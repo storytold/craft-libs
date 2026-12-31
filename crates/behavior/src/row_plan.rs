@@ -19,7 +19,7 @@
 mod text;
 
 pub(crate) use text::is_line_break;
-pub use text::{MeasureId, MeasureParts, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap};
+pub use text::{FacesNow, MeasureId, MeasureParts, Reliance, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap};
 
 use crate::extent_cache::ExtentKey;
 use crate::extent_index::MAX_EXTENT;
@@ -247,15 +247,18 @@ impl RowPlan {
 
     /// The extent of the row laid out by `key`, which an [`ExtentCache`](crate::ExtentCache) can keep. This is the only way
     /// to one, so no extent of another width or of other fonts gets under the key. An error if `measure` is not the one the
-    /// key was made for, or is another one after than before: a face that was loaded for a text of this row. Then make a new
-    /// key and ask again.
+    /// key was made for, or is another one after than before, with its faces: a face that was loaded meanwhile. Then make a
+    /// new key and ask again.
     ///
     /// `memo` is as for [`extent`](Self::extent).
     pub fn extent_for(&self, key: &ExtentKey, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> Result<KeyedExtent, KeyMismatch> {
-        let check = |measure: MeasureId| if measure == key.measure { Ok(()) } else { Err(KeyMismatch { key: key.measure, measure }) };
-        check(measure.identity())?;
+        let check = |measure: &dyn TextMeasure| {
+            let found = (measure.identity(), measure.faces());
+            if found == (Some(key.measure), key.faces) { Ok(()) } else { Err(KeyMismatch { key: key.measure, measure: found.0, faces: found.1 }) }
+        };
+        check(measure)?;
         let placed = self.extent(key.width(), measure, memo);
-        check(measure.identity())?;
+        check(measure)?;
         Ok(KeyedExtent { content: self.content_hash(), key: *key, placed })
     }
 
@@ -266,19 +269,22 @@ impl RowPlan {
     /// changes often (a text that is being written), and only the blocks that changed are measured. For any other row pass
     /// `&mut PlanMemo::default()`.
     pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent {
-        let id = measure.identity();
-        if memo.measure != Some(id) {
-            *memo = PlanMemo { measure: Some(id), texts: HashMap::new() };
+        let (id, faces) = (measure.identity(), measure.faces());
+        if id.is_none() || memo.measure != id {
+            memo.texts.clear();
         }
-        let mut pass = Pass { measure, memo };
+        memo.texts.retain(|_, kept| memo.faces.keep(kept.text.reliance, &faces));
+        (memo.measure, memo.faces) = (id, faces);
+        let mut pass = Pass { measure, memo, reliance: Reliance::Fixed };
         let room = if width > 0.0 { width } else { 0.0 };
         let (blocks, extent) = pass.column(&self.blocks, room, 0, f64::INFINITY);
+        let reliance = pass.reliance;
         memo.texts.retain(|_, kept| std::mem::take(&mut kept.used));
-        if measure.identity() != id {
+        if (measure.identity(), measure.faces()) != (id, faces) {
             // Some texts were measured before a face was loaded and some after.
             *memo = PlanMemo::default();
         }
-        PlanExtent { extent: given(extent), width: covered(&blocks), blocks }
+        PlanExtent { extent: given(extent), width: covered(&blocks), blocks, reliance }
     }
 
     /// The hash of all that decides the extent. It is the same in every run and on every platform. Parts,
@@ -324,6 +330,17 @@ impl KeyedExtent {
         &self.key
     }
 
+    /// How far it rests on the faces of the key ([`ExtentKey::faces`]).
+    pub const fn reliance(&self) -> Reliance {
+        self.placed.reliance
+    }
+
+    /// Whether the row has this extent laid out by `key` too: the same key, but that other faces than these may have been
+    /// loaded.
+    pub fn is_for(&self, key: &ExtentKey) -> bool {
+        self.key.faces(key.faces) == *key && self.key.faces.keep(self.placed.reliance, &key.faces)
+    }
+
     /// The height of the row: a real number from 0 to 2^40.
     pub const fn extent(&self) -> f32 {
         self.placed.extent
@@ -346,13 +363,20 @@ impl KeyedExtent {
 pub struct KeyMismatch {
     /// The measure of the key.
     pub key: MeasureId,
-    /// The measure given.
-    pub measure: MeasureId,
+    /// The measure given; `None` where it cannot tell what it measures with.
+    pub measure: Option<MeasureId>,
+    /// The faces it has now, for the new key ([`ExtentKey::faces`]).
+    pub faces: FacesNow,
 }
 
 impl fmt::Display for KeyMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the key is for text measure {:016x}, not {:016x}", self.key.0, self.measure.0)
+        write!(f, "the key is for text measure {:016x}, not ", self.key.0)?;
+        match self.measure {
+            Some(measure) if measure == self.key => f.write_str("for the faces it has now"),
+            Some(measure) => write!(f, "{:016x}", measure.0),
+            None => f.write_str("one without an identity"),
+        }
     }
 }
 
@@ -362,6 +386,7 @@ impl std::error::Error for KeyMismatch {}
 #[derive(Debug, Default)]
 pub struct PlanMemo {
     measure: Option<MeasureId>,
+    faces: FacesNow,
     texts: HashMap<(u128, u32), Kept>,
 }
 
@@ -381,6 +406,8 @@ pub struct PlanExtent {
     pub width: f32,
     /// The blocks, one for each of the plan's.
     pub blocks: Vec<BlockExtent>,
+    /// How far any text of it rests on the faces of the measure ([`TextMeasure::faces`]).
+    pub reliance: Reliance,
 }
 
 /// The place of one block, counted from the top and the start edge of what it lies in: the row, or the block around it.
@@ -469,6 +496,8 @@ fn covered(blocks: &[BlockExtent]) -> f32 {
 struct Pass<'a> {
     measure: &'a mut dyn TextMeasure,
     memo: &'a mut PlanMemo,
+    /// The furthest that a text so far rests on the measure's faces.
+    reliance: Reliance,
 }
 
 impl Pass<'_> {
@@ -535,7 +564,8 @@ impl Pass<'_> {
         let kept = self.memo.texts.entry((hash.finish(), room.to_bits()));
         let kept = kept.or_insert_with(|| Kept { text: self.measure.measure(text, room), used: true });
         kept.used = true;
-        let TextExtent { size, lines, ends } = kept.text.clone();
+        let TextExtent { size, lines, ends, reliance } = kept.text.clone();
+        self.reliance = self.reliance.max(reliance);
         BlockExtent { start, extent: length(size.y), width: holding(size.x).min(room), room, lines, ends, ..BlockExtent::default() }
     }
 }

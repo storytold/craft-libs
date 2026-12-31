@@ -36,17 +36,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
   font was loaded while it was measured. `MeasureId::from_parts` names all that a text's size depends on, and gives none
   where a part is missing. `MemoryExtentCache` keeps the rows used last, and turns into bytes and back, so a list that
   opens again needs to measure nothing.
+- A `TextExtent` says how far its size rests on the faces at hand (`Reliance`), and `TextMeasure::faces` names those
+  (`FacesNow`). A face that comes later measures only the rows again that it can change. The heights of rows that rest on
+  faces of this run alone are not saved.
 - `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
 
 ### craft-ui-contract: rows are measured with the fonts and the layout that paint them
 
 - `primitives::FontsMeasure` is the `TextMeasure` of a context: a text of a `RowPlan` is painted at the size and with the
-  line ends it was measured at. A worker with a context of its own, set up as the window's is, measures the same, and the
-  identity of the measure says whether it is.
-- `TextRun::of_plan` is the one way from a `TextSpec` to a run. A painter gives each stretch its look as a `SpanPaint`,
+  line ends it was measured at, whatever was laid out before it. A worker with a context of its own, set up as the window's
+  is, measures the same. The identity of the measure says whether it is: it names the fonts by their contents and stays
+  the same in every run of the app.
+- `PlanText` is the one way from a `TextSpec` to a painted text. A painter gives each stretch its look as a `SpanPaint`,
   which has no field that changes a size.
-- `fonts::loaded_faces` lists the faces of the interface's families in the order they stand in for each other, also those
-  found while text was laid out, with a revision that goes up when the list changes.
+- `fonts::OnDemandFaces` holds the faces read on demand for several contexts, given with `UiFonts::on_demand_from`. A
+  worker that only measures loads the faces its texts need, and the window shows the same ones.
+- Which face draws a character depends on the character and the fonts, and not on the texts drawn before it. So a symbol
+  that several fallback faces have can come from another face than before.
+- Repinned egui at `8906b7e406af0cf62f00be22641ec3f4cf47906e`, the branch `feature/order-independent-fallback` of
+  storytold/egui, for that rule. `FontProvider::fingerprint` and `LineBreaker::name` name what a provider finds and how
+  a breaker breaks. Without them the saved heights of the rows concerned are not used in the next run.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 

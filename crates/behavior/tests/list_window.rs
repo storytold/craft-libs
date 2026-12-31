@@ -1975,7 +1975,7 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
     list.splice(folded..folded + 20_000, exact((ROWS..ROWS + 20_000).map(|key| (key, 0.0))));
     list.reveal(&(ROWS / 2), RevealAlign::Center);
     painted(&mut list, 50.0);
-    let changes: [(&str, Change); 17] = [
+    let changes: [(&str, Change); 18] = [
         ("window over folded rows", |list| assert!(now(list).range.len() > 20_000)),
         ("painted", |list| assert!(!paint(list).rows.is_empty())),
         ("remove the rows in view", |list| assert_eq!(list.splice(49_990..50_005, []), 0)),
@@ -1992,6 +1992,7 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
         ("mark", |list| list.mark_pending(&[3])),
         ("take work", |list| assert_eq!(list.take_measure_work(20).keys.len(), 20)),
         ("forget work", ListWindow::forget_work),
+        ("mark the provisional", ListWindow::mark_provisional_pending),
         ("mark all", ListWindow::mark_all_pending),
     ];
     for (name, change) in changes {
@@ -2002,6 +2003,58 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
         assert!(looked_at.max(written) < ROWS as usize / 20, "{name} looked at {looked_at} rows and wrote {written}");
     }
     assert!((0..ROWS).step_by(997).all(|key| list.stamp(&key).is_none()), "all are marked");
+}
+
+/// Any mix of measuring, changes and marks: the rows to measure are those that a plain list of what was said of each row has.
+#[test]
+fn the_rows_to_measure_are_those_that_were_marked_and_no_others() {
+    for seed in 1..=20 {
+        let draws = &mut Draws(seed);
+        let mut list = ListWindow::new(300.0, Overscan::default());
+        list.splice(0..0, guessed(0..200));
+        // Each row with whether it is measured, and whether that is provisional.
+        let mut model: Vec<(u64, bool, bool)> = (0..200).map(|key| (key, false, false)).collect();
+        for step in 0..400 {
+            let at = draws.upto(model.len() - 1);
+            match draws.upto(11) {
+                0 => {
+                    list.mark_provisional_pending();
+                    model.iter_mut().filter(|row| row.2).for_each(|row| row.1 = false);
+                }
+                1 if draws.one_in(4) => {
+                    list.mark_all_pending();
+                    model.iter_mut().for_each(|row| row.1 = false);
+                }
+                2 => {
+                    list.mark_pending([&model[at].0]);
+                    model[at].1 = false;
+                }
+                3 => {
+                    let (to, key) = ((at + draws.upto(5)).min(model.len() - 1), 1_000 + step);
+                    list.splice(at..to, guessed(key..key + 1));
+                    model.splice(at..to, [(key, false, false)]);
+                }
+                4 => {
+                    // Given out, and measured or not: it is still one to measure.
+                    list.take_measure_work(3);
+                    list.forget_work();
+                }
+                _ => {
+                    let provisional = draws.one_in(2);
+                    let measured = Measurement::new(20.0, 7);
+                    list.set_extent(&model[at].0, if provisional { measured.provisional() } else { measured });
+                    (model[at].1, model[at].2) = (true, provisional);
+                }
+            }
+            let measured: Vec<bool> = model.iter().map(|row| list.stamp(&row.0).is_some()).collect();
+            assert_eq!(measured, model.iter().map(|row| row.1).collect::<Vec<_>>(), "seed {seed}, step {step}");
+            let mut wanted = list.clone().take_measure_work(1_000).keys;
+            wanted.sort_unstable();
+            let mut missing: Vec<u64> = model.iter().filter(|row| !row.1).map(|row| row.0).collect();
+            missing.sort_unstable();
+            assert_eq!(wanted, missing, "seed {seed}, step {step}");
+        }
+    }
 }
 
 #[test]

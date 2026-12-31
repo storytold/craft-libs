@@ -18,6 +18,9 @@ pub(super) trait FontIndex: Send + 'static {
     type Locale: Send + Sync + 'static;
 
     fn font_for(&mut self, request: &FallbackRequest<'_>, locale: &Self::Locale) -> Option<FontInsert>;
+
+    /// Stands for the fonts of the index and `locale`, in every run of the app.
+    fn fingerprint(&self, locale: &Self::Locale) -> Option<u64>;
 }
 
 enum State<T> {
@@ -83,6 +86,11 @@ impl<T: FontIndex> Shared<T> {
         }
     }
 
+    /// The index if it is built. No context reloads its fonts for having asked.
+    fn built(&self) -> Option<Arc<Mutex<T>>> {
+        if let State::Ready(index) = &*self.lock() { Some(Arc::clone(index)) } else { None }
+    }
+
     /// Run `f` on the index, waiting until it is built; `None` if its build failed.
     pub(super) fn with<R>(&'static self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         let index = self.get(true)?;
@@ -135,5 +143,12 @@ impl<T: FontIndex> FontProvider for Lookup<T> {
         let index = self.index.get(self.wait)?;
         let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
         index.font_for(request, &self.locale)
+    }
+
+    /// `None` until the index is built, and for ever where its build failed.
+    fn fingerprint(&self) -> Option<u64> {
+        let index = if self.wait { self.index.get(true) } else { self.index.built() }?;
+        let index = index.lock().unwrap_or_else(PoisonError::into_inner);
+        index.fingerprint(&self.locale)
     }
 }

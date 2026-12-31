@@ -5,11 +5,11 @@ use super::kit::{Dismissed, Row};
 use craft_behavior::testing::{measure_rows, moved_rows, painted_rows};
 use craft_behavior::{
     ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, ItemSource, ListWindow, MeasureId, Overscan, RowEntry, RowExtent, RowWindow,
-    Selection,
+    Selection, SelectionModel as _,
 };
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, PaintUi, PlaceholderRow, Props as _, Role, SelectMode,
-    ShowCollection as _, Sizing,
+    Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, PaintUi, PlaceholderRow, Props as _,
+    Role, SelectMode, ShowCollection as _, Sizing,
 };
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::in_region;
@@ -74,6 +74,7 @@ struct LogList<'a> {
     items: CollectionProps,
     window: &'a mut RowWindow<u64>,
     skeletons: &'a RefCell<Vec<Rect>>,
+    measure: Option<MeasureId>,
 }
 
 impl Component for LogList<'_> {
@@ -109,8 +110,8 @@ impl Collection for LogList<'_> {
         Some(&mut *self.window)
     }
 
-    fn extent_key(&self, _: &Ui, width: f32) -> ExtentKey {
-        ExtentKey::new(width, 1.0, MeasureId(1))
+    fn extent_key(&self, _: &Ui, width: f32) -> Option<ExtentKey> {
+        self.measure.map(|measure| ExtentKey::new(width, 1.0, measure))
     }
 
     fn paint_placeholder(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>, row: PlaceholderRow) {
@@ -128,6 +129,9 @@ struct Rig {
     /// The rows the last frame built, by position, with their tops and heights in the view.
     rows: Vec<(u64, f64, f32)>,
     skeletons: Vec<Rect>,
+    /// The fonts, if they have a name.
+    measure: Option<MeasureId>,
+    selection: Selection<u64>,
 }
 
 impl Rig {
@@ -140,12 +144,15 @@ impl Rig {
             view: VIEW,
             rows: Vec::new(),
             skeletons: Vec::new(),
+            measure: Some(MeasureId(1)),
+            selection: Selection::default(),
         }
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let Rig { frames, source, window, items, view, .. } = self;
+        let Rig { frames, source, window, items, view, measure, .. } = self;
         let (rows, skeletons) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let changes = RefCell::new(Vec::new());
         frames.frame(events, |ui| {
             rows.borrow_mut().clear();
             skeletons.borrow_mut().clear();
@@ -156,13 +163,19 @@ impl Rig {
                     items: items.clone(),
                     window: &mut *window,
                     skeletons: &skeletons,
+                    measure: *measure,
                 };
-                list.id_salt("log").show_items(ui, &*source, &mut |key, cx| {
+                let out = list.id_salt("log").show_items(ui, &*source, &mut |key, cx| {
                     rows.borrow_mut().push((*key, f64::from(cx.rect.top() - ORIGIN.y), cx.rect.height()));
                     Row::new()
                 });
+                changes.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+                    CollectionEvent::Selection { change, .. } => Some(change),
+                    _ => None,
+                }));
             });
         });
+        changes.into_inner().into_iter().for_each(|change| self.selection.apply(change));
         self.rows = rows.into_inner();
         self.rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.skeletons = skeletons.into_inner();
@@ -187,6 +200,24 @@ impl Rig {
     fn seen(&self) -> Vec<(u64, f64, f32)> {
         let bottom = f64::from(self.view.y);
         self.rows.iter().filter(|(_, top, height)| *top < bottom && top + f64::from(*height) > 0.0).copied().collect()
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![input::key_press(key, Modifiers::NONE)]);
+    }
+
+    /// A press and release on row `key`.
+    fn click(&mut self, key: u64) {
+        let at = self.place(key).center();
+        self.frame(vec![pointer::moved(at)]);
+        self.frame(vec![pointer::press(at)]);
+        self.frame(vec![pointer::release(at)]);
+    }
+
+    /// Where row `key` is on screen.
+    fn place(&self, key: u64) -> Rect {
+        let (_, top, height) = self.rows.iter().find(|row| row.0 == key).copied().unwrap_or_else(|| panic!("row {key} is not built"));
+        Rect::from_min_size(ORIGIN + Vec2::new(0.0, top as f32), Vec2::new(self.view.x - 40.0, height))
     }
 
     fn wheel(&mut self, dy: f32) {
@@ -307,6 +338,127 @@ fn rows_that_come_in_place_of_placeholders_move_no_other() {
         mixed += usize::from(!before.is_empty() && !rig.skeletons.is_empty());
     }
     assert!(mixed > 0 && rig.skeletons.is_empty());
+}
+
+/// The keys move the lead by what the view holds, past rows that are not measured, and the row it comes to is shown whole
+/// once it is. Home and End come to the ends.
+#[trial]
+fn the_keys_reach_rows_that_are_not_measured_yet() {
+    let mut rig = Rig::new(3_000, list());
+    rig.ready();
+    rig.click(3);
+    assert_eq!(rig.selection.items, [3]);
+    let mut from = 3;
+    for _ in 0..12 {
+        rig.key(Key::PageDown);
+        rig.ready();
+        let &[to] = rig.selection.items.as_slice() else { panic!("{:?} are selected", rig.selection.items) };
+        let (row, view) = (rig.place(to), Rect::from_min_size(ORIGIN, VIEW));
+        assert!(row.top() >= view.top() - 0.1 && row.bottom() <= view.bottom() + 0.1, "row {to} at {row:?}");
+        let passed: f32 = (from..to).map(|at| rig.source.height(at as usize, VIEW.x)).sum();
+        assert!(to > from && passed < VIEW.y * 1.7, "from {from} to {to}, {passed} points");
+        from = to;
+    }
+    rig.key(Key::End);
+    rig.ready();
+    assert_eq!((rig.selection.items.as_slice(), rig.last_bottom()), ([2_999].as_slice(), f64::from(VIEW.y)));
+    rig.key(Key::Home);
+    rig.ready();
+    assert_eq!((rig.selection.items.as_slice(), rig.rows.first().map(|row| row.1)), ([0].as_slice(), Some(0.0)));
+}
+
+/// The lead's row stays built while it is scrolled out of view, where it paints nothing, and an arrow from there comes back
+/// to the row after it.
+#[trial]
+fn the_leads_row_lives_on_out_of_view_and_an_arrow_comes_back_to_it() {
+    let mut rig = Rig::new(3_000, list());
+    rig.ready();
+    rig.click(3);
+    rig.window.list_mut().reveal(&2_000, craft_behavior::RevealAlign::Start);
+    rig.ready();
+    assert!(rig.seen().iter().all(|row| row.0 >= 2_000), "{:?}", rig.seen());
+    rig.key(Key::ArrowDown);
+    rig.ready();
+    assert_eq!(rig.selection.items, [4]);
+    assert!(rig.seen().iter().any(|row| row.0 == 4), "{:?}", rig.seen());
+}
+
+/// A press picks the row the person sees under the pointer, also in a frame in which the rows above got their heights.
+#[trial]
+fn a_press_picks_the_row_that_was_seen_there() {
+    let mut rig = Rig::new(3_000, list());
+    rig.ready();
+    rig.window.list_mut().reveal(&1_000, craft_behavior::RevealAlign::Start);
+    rig.ready();
+    let row = rig.seen()[2];
+    let at = rig.place(row.0).center();
+    rig.frame(vec![pointer::moved(at)]);
+    rig.window.list_mut().scroll_by(-120.0);
+    rig.frame(vec![pointer::press(at)]);
+    rig.frame(vec![pointer::release(at)]);
+    assert_eq!(rig.selection.items, [row.0]);
+}
+
+/// A width the list had before brings the heights back at once: nothing is measured, and nothing waits.
+#[trial]
+fn a_width_that_comes_back_needs_no_measuring() {
+    let mut rig = Rig::new(3_000, list());
+    rig.ready();
+    let before = rig.seen();
+    rig.view.x -= 60.0;
+    rig.frame(Vec::new());
+    assert_eq!(rig.seen(), before, "the last frame stays while the rows are measured");
+    rig.ready();
+    assert_ne!(rig.seen(), before);
+    rig.view.x += 60.0;
+    rig.frame(Vec::new());
+    assert!(!rig.window.is_busy());
+    assert_eq!(rig.seen(), before);
+}
+
+/// Fonts without a name measure nothing: the rows there are stay, and a list that has none yet is busy and asks for a frame.
+#[trial]
+fn a_list_waits_for_fonts_that_have_a_name() {
+    let mut rig = Rig::new(100, list());
+    rig.measure = None;
+    rig.frame(Vec::new());
+    assert!(rig.rows.is_empty() && rig.skeletons.is_empty());
+    assert!(rig.frames.repaint_requested());
+    rig.measure = Some(MeasureId(1));
+    rig.ready();
+    let before = rig.seen();
+    assert!(!before.is_empty());
+    rig.measure = None;
+    rig.frame(Vec::new());
+    assert_eq!(rig.seen(), before);
+}
+
+/// A sweep held at the view's edge goes on through rows as they are measured, and takes every row it passes.
+#[trial]
+fn a_sweep_held_at_the_edge_takes_the_rows_that_come() {
+    let mut rig = Rig::new(400, list());
+    rig.items = CollectionProps::new().select(SelectMode::Multi).marquee(true);
+    rig.source.keys.truncate(3);
+    rig.ready();
+    // It starts in the empty space below three rows; more come while it is held.
+    let below = ORIGIN + Vec2::new(60.0, rig.last_bottom() as f32 + 20.0);
+    assert!(below.y < ORIGIN.y + VIEW.y, "there is room below the rows");
+    rig.frame(vec![pointer::moved(below)]);
+    rig.frame(vec![pointer::press(below)]);
+    let edge = ORIGIN + Vec2::new(60.0, VIEW.y - 4.0);
+    rig.frame(vec![pointer::moved(edge)]);
+    rig.source.keys.extend(3..400);
+    rig.window.list_mut().splice(3..3, (3..400).map(|key| RowEntry::pending(key, GUESS)));
+    for _ in 0..400 {
+        rig.frame(Vec::new());
+        rig.work(10);
+    }
+    let last = rig.seen().last().map_or(0, |row| row.0);
+    assert!(last > 10, "it scrolled to {last}");
+    let taken = &rig.selection.items;
+    let first = taken.first().copied().unwrap_or(400);
+    assert!(first == 3 && taken.iter().copied().eq(first..first + taken.len() as u64), "{taken:?} without a gap");
+    assert!(*taken.last().unwrap_or(&0) + 2 >= last, "{taken:?} up to {last}");
 }
 
 /// A list that follows its end does so while rows come and are measured.

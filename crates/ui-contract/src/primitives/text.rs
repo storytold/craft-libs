@@ -11,8 +11,9 @@ use crate::style::{DataColor, LetterCase, StyleColor, TextWeight, TypeRole, UiTo
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::{Direction, Folder};
 use craft_theme::variant::Tone;
+use egui::emath::GuiRounding as _;
 use egui::epaint::text::{FontCacheRevision, LineBreakKind, LineBreaker as _, PlacedRow, SimpleLineBreaker};
-use egui::text::{LayoutJob, TextWrapping};
+use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -58,6 +59,9 @@ pub struct TextRun<'a> {
     /// The height of a line as a multiple of its font's row height, which counts as no taller than the role's line
     /// height; `None` is one row.
     pub line_spacing: Option<f32>,
+    /// Each span is shaped by itself, whatever its neighbours look like, so that no look changes a size
+    /// ([`PlanText`](super::PlanText)). Otherwise spans that look the same are shaped as one.
+    pub(super) apart: bool,
 }
 
 impl<'a> TextRun<'a> {
@@ -83,6 +87,7 @@ impl<'a> TextRun<'a> {
             case: None,
             font: None,
             line_spacing: None,
+            apart: false,
         }
     }
 
@@ -270,6 +275,7 @@ impl<'a> TextRun<'a> {
             case: self.case,
             font: self.font.clone(),
             line_spacing: self.line_spacing,
+            apart: self.apart,
         };
         words.into_iter().map(word).collect()
     }
@@ -775,6 +781,7 @@ impl LayoutQuery<'_> {
                 case: self.run.case,
                 font: self.run.font.clone(),
                 line_spacing: self.run.line_spacing,
+                apart: self.run.apart,
             },
             host: self.host,
             tokens: self.tokens,
@@ -903,8 +910,10 @@ impl TextRun<'_> {
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
     /// paragraph direction comes from the run and the caller's env, so measure and paint agree. `max_width` is the room; a
-    /// `Line` run ignores it.
+    /// `Line` run ignores it. It counts as the nearest width that egui's sizes can have: a room that is the difference of
+    /// two edges can be a rounding error narrower than the text it was made for.
     pub(crate) fn layout(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+        let max_width = max_width.round_ui();
         if let Some(run) = self.with_usable_type(ctx) {
             return run.layout(ctx, env, max_width);
         }
@@ -1093,7 +1102,14 @@ impl TextRun<'_> {
             {
                 flags.push((char_at..char_end, tone));
             }
-            job.append(text_part, 0.0, format);
+            if self.apart {
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(text_part);
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range: start..ByteIndex(job.text.len()), format });
+            } else {
+                // Merges the spans of one format.
+                job.append(text_part, 0.0, format);
+            }
             char_at = char_end;
         }
         (job, flags)

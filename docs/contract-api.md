@@ -92,6 +92,10 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::ExtentKey`: re-export of `craft_behavior::extent_cache::ExtentKey`.
 - `craft_behavior::ExtentLayout`: re-export of `craft_behavior::extent_layout::ExtentLayout`.
 - `craft_behavior::FRAME_STEP_MAX`: re-export of `craft_behavior::frame_step::FRAME_STEP_MAX`.
+- `craft_behavior::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+  - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
+  - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::FixedPart`: re-export of `craft_behavior::row_plan::FixedPart`.
 - `craft_behavior::Flow`: re-export of `craft_behavior::flow::Flow`.
 - `craft_behavior::FlowItem`: re-export of `craft_behavior::row_plan::FlowItem`.
@@ -218,6 +222,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Preview`: re-export of `craft_behavior::value::Preview`.
 - `craft_behavior::Proposal`: re-export of `craft_behavior::sizing::Proposal`.
 - `craft_behavior::Reader`: re-export of `craft_behavior::quantity::Reader`.
+- `craft_behavior::Reliance`: `pub enum Reliance { Fixed, Loaded, Open }`. How far the size of a text rests on faces that its [`MeasureId`] does not name ([`FacesNow`]).
 - `craft_behavior::ReorderKeys`: re-export of `craft_behavior::keys::ReorderKeys`.
 - `craft_behavior::ResolveFor`: re-export of `craft_behavior::hit::ResolveFor`.
 - `craft_behavior::RevealAlign`: re-export of `craft_behavior::list_window::RevealAlign`.
@@ -274,12 +279,15 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::TextExtent`: `pub struct TextExtent`. The size of a laid out text and where its lines end.
   - `pub fn new(width: f32, line_ends: Vec<f32>) -> Self`. A text `width` wide, with lines that end at `line_ends`, counted from its top.
   - `pub fn uniform(width: f32, line: f32, lines: usize) -> Self`. A text `width` wide of `lines` lines that are all `line` high.
+  - `pub const fn relying(mut self, reliance: Reliance) -> Self`. Says how far the size rests on the faces of [`TextMeasure::faces`]; not at all if this is not called.
+  - `pub const fn reliance(&self) -> Reliance`. How far the size rests on the faces of [`TextMeasure::faces`].
   - `pub const fn size(&self) -> Vec2`. Its size: the width of its longest line, and the height of all lines.
   - `pub const fn lines(&self) -> u32`. How many lines it has.
   - `pub fn line_end(&self, at: usize) -> Option<f32>`. Where line `at` ends, counted from the top of the text; `None` where there is no such line.
 - `craft_behavior::TextMeasure`: `pub trait TextMeasure`. Measures the texts of a [`RowPlan`](super::RowPlan).
   - `fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent`. The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest width.
-  - `fn identity(&self) -> MeasureId`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.
+  - `fn identity(&self) -> Option<MeasureId>`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.
+  - `fn faces(&self) -> FacesNow`. The faces at hand now that come and go while the app runs, which the identity does not name: a face that is loaded when a text first needs it.
 - `craft_behavior::TextPos`: re-export of `craft_behavior::intent::TextPos`.
 - `craft_behavior::TextSpan`: `pub struct TextSpan { pub text: String, pub strong: bool, pub italic: bool, pub mono: bool, pub role_size: bool, pub tabular: bool, pub paint: u32 }`. One styled stretch of a [`TextSpec`].
   - `pub fn new(text: impl Into<String>) -> Self`. A plain span.
@@ -888,11 +896,12 @@ When a component's remembered state is due for eviction.
 `ExtentCache`: extents of rows kept by what the row shows and how it was laid out, so a list that opens again needs to measure nothing.
 
 - `craft_behavior::extent_cache::ExtentCache`: `pub trait ExtentCache`. Where extents are kept between uses of a row.
-  - `fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>`. The extent kept for `content` laid out by `key`.
+  - `fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>`. The extent kept for `content` laid out by `key`, or by the same key with other [`faces`](ExtentKey::faces) where that changes nothing for the row ([`KeyedExtent::is_for`]).
   - `fn put(&mut self, extent: &KeyedExtent)`. Keeps an extent, which only [`RowPlan::extent_for`](crate::RowPlan::extent_for) makes.
 - `craft_behavior::extent_cache::ExtentCacheError`: `pub enum ExtentCacheError { NotExtentCache, UnsupportedVersion(u16), Damaged }`. Why bytes are no saved cache.
-- `craft_behavior::extent_cache::ExtentKey`: `pub struct ExtentKey { pub width_px: u32, pub scale_bits: u32, pub measure: MeasureId, pub mode: u64, pub language: u64, pub version: u32 }`. How a row was laid out: all that changes its extent besides its content.
+- `craft_behavior::extent_cache::ExtentKey`: `pub struct ExtentKey { pub width_px: u32, pub scale_bits: u32, pub measure: MeasureId, pub mode: u64, pub language: u64, pub version: u32, pub faces: FacesNow }`. How a row was laid out: all that changes its extent besides its content.
   - `pub fn new(width: f32, pixels_per_point: f32, measure: MeasureId) -> Self`. The key of rows in a room of `width` points on a screen of `pixels_per_point`, with 0 for the numbers of the caller.
+  - `pub const fn faces(mut self, faces: FacesNow) -> Self`. The key with the faces the measure has at hand ([`TextMeasure::faces`](crate::TextMeasure::faces)).
   - `pub fn width(&self) -> f32`. The width in points that rows are laid out and painted in.
 - `craft_behavior::extent_cache::MemoryExtentCache`: `pub struct MemoryExtentCache`. An [`ExtentCache`] in memory, bounded.
   - `pub fn new(rows: usize, keys: usize) -> Self`. An empty cache for `keys` keys of `rows` rows each, both at least 1.
@@ -2037,17 +2046,19 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::row_plan::ContentHash`: `pub struct ContentHash(pub u128)`. The hash of what decides the extent of a [`RowPlan`].
 - `craft_behavior::row_plan::FixedPart`: `pub struct FixedPart { pub extent: f32, pub part: PartRef }`. Something of a height known without measuring.
 - `craft_behavior::row_plan::FlowItem`: `pub struct FlowItem { pub size: Vec2, pub part: PartRef }`. One item of a [`PlanBlock::Flow`].
-- `craft_behavior::row_plan::KeyMismatch`: `pub struct KeyMismatch { pub key: MeasureId, pub measure: MeasureId }`. A [`TextMeasure`] is not the one an [`ExtentKey`] was made for: its fonts or the interface have changed.
+- `craft_behavior::row_plan::KeyMismatch`: `pub struct KeyMismatch { pub key: MeasureId, pub measure: Option<MeasureId>, pub faces: FacesNow }`. A [`TextMeasure`] is not the one an [`ExtentKey`] was made for: its fonts or the interface have changed.
 - `craft_behavior::row_plan::KeyedExtent`: `pub struct KeyedExtent`. The extent of a [`RowPlan`] with the content and the [`ExtentKey`] it belongs to, from [`RowPlan::extent_for`].
   - `pub const fn content(&self) -> ContentHash`. The content.
   - `pub const fn key(&self) -> &ExtentKey`. How it was laid out.
+  - `pub const fn reliance(&self) -> Reliance`. How far it rests on the faces of the key ([`ExtentKey::faces`]).
+  - `pub fn is_for(&self, key: &ExtentKey) -> bool`. Whether the row has this extent laid out by `key` too: the same key, but that other faces than these may have been loaded.
   - `pub const fn extent(&self) -> f32`. The height of the row: a real number from 0 to 2^40.
   - `pub const fn placed(&self) -> &PlanExtent`. The place of every block.
   - `pub fn into_placed(self) -> PlanExtent`. The place of every block, taken out.
 - `craft_behavior::row_plan::MAX_PLAN_DEPTH`: `pub const MAX_PLAN_DEPTH: usize`. How deep cards and clamps can lie in each other.
 - `craft_behavior::row_plan::NestedBlocks`: `pub struct NestedBlocks`. The blocks in a card or a clamp: a `Vec` that is safe where content nests without end, as quotes in a message can.
 - `craft_behavior::row_plan::PlanBlock`: `pub enum PlanBlock { Text(TextSpec), Gap(f32), Fixed(FixedPart), Flow { items: Vec<FlowItem>, gap: f32, line_gap: f32 }, Card { inset: Insets, max_width: Option<f32>, blocks: NestedBlocks }, Media { size: Vec2, max: Vec2, part: PartRef }, Clamp { max_extent: f32, more: FixedPart, blocks: NestedBlocks } }`. One block of a [`RowPlan`].
-- `craft_behavior::row_plan::PlanExtent`: `pub struct PlanExtent { pub extent: f32, pub width: f32, pub blocks: Vec<BlockExtent> }`. The extent of a [`RowPlan`] in one width, and the place of every block.
+- `craft_behavior::row_plan::PlanExtent`: `pub struct PlanExtent { pub extent: f32, pub width: f32, pub blocks: Vec<BlockExtent>, pub reliance: Reliance }`. The extent of a [`RowPlan`] in one width, and the place of every block.
   - `pub fn split(&self, max_extent: f32) -> Vec<Range<usize>>`. Cuts the row into runs of blocks, each at most `max_extent` high, but for a block that is higher itself, which is alone.
   - `pub fn split_from(&self, last_cut: usize, max_extent: f32) -> Vec<Range<usize>>`. The runs of the blocks from `last_cut` on, as [`split`] makes them, by their places in the whole row.
 - `craft_behavior::row_plan::PlanMemo`: `pub struct PlanMemo`. The texts of one row as measured last ([`RowPlan::extent`]).
@@ -2057,18 +2068,26 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn extent(&self, width: f32, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> PlanExtent`. The extent of the row in a room of `width`, and the place of every block, for a painter that has the extent already.
   - `pub fn content_hash(&self) -> ContentHash`. The hash of all that decides the extent.
   - `pub fn is_cut_off(&self) -> bool`. Whether a card or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show.
+- `craft_behavior::row_plan::FacesNow`: `pub struct FacesNow { pub shelf: u64, pub loaded: u32, pub open: u64, pub lasting: bool }`. The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name.
+  - `pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self`. The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
+  - `pub const fn lasting(open: u64) -> Self`. No faces but those that `open` stands for in every run of the app.
+  - `pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool`. Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces `now`.
 - `craft_behavior::row_plan::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
   - `pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self>`. The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part is missing: an empty name, no face or an empty one, or a scale that is not a number above zero.
 - `craft_behavior::row_plan::MeasureParts`: `pub struct MeasureParts<'a> { pub engine: &'a str, pub fonts: &'a [&'a [u8]], pub types: &'a TypeTokens, pub pixels_per_point: f32, pub line_breaker: &'a str, pub language: &'a str, pub direction: Direction }`. All that a measured size depends on besides the text and the width.
+- `craft_behavior::row_plan::Reliance`: `pub enum Reliance { Fixed, Loaded, Open }`. How far the size of a text rests on faces that its [`MeasureId`] does not name ([`FacesNow`]).
 - `craft_behavior::row_plan::TextExtent`: `pub struct TextExtent`. The size of a laid out text and where its lines end.
   - `pub fn new(width: f32, line_ends: Vec<f32>) -> Self`. A text `width` wide, with lines that end at `line_ends`, counted from its top.
   - `pub fn uniform(width: f32, line: f32, lines: usize) -> Self`. A text `width` wide of `lines` lines that are all `line` high.
+  - `pub const fn relying(mut self, reliance: Reliance) -> Self`. Says how far the size rests on the faces of [`TextMeasure::faces`]; not at all if this is not called.
+  - `pub const fn reliance(&self) -> Reliance`. How far the size rests on the faces of [`TextMeasure::faces`].
   - `pub const fn size(&self) -> Vec2`. Its size: the width of its longest line, and the height of all lines.
   - `pub const fn lines(&self) -> u32`. How many lines it has.
   - `pub fn line_end(&self, at: usize) -> Option<f32>`. Where line `at` ends, counted from the top of the text; `None` where there is no such line.
 - `craft_behavior::row_plan::TextMeasure`: `pub trait TextMeasure`. Measures the texts of a [`RowPlan`](super::RowPlan).
   - `fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent`. The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest width.
-  - `fn identity(&self) -> MeasureId`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.
+  - `fn identity(&self) -> Option<MeasureId>`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.
+  - `fn faces(&self) -> FacesNow`. The faces at hand now that come and go while the app runs, which the identity does not name: a face that is loaded when a text first needs it.
 - `craft_behavior::row_plan::TextSpan`: `pub struct TextSpan { pub text: String, pub strong: bool, pub italic: bool, pub mono: bool, pub role_size: bool, pub tabular: bool, pub paint: u32 }`. One styled stretch of a [`TextSpec`].
   - `pub fn new(text: impl Into<String>) -> Self`. A plain span.
 - `craft_behavior::row_plan::TextSpec`: `pub struct TextSpec { pub spans: Vec<TextSpan>, pub role: TypeRole, pub scale: f32, pub case: Option<LetterCase>, pub wrap: TextWrap, pub line_spacing: Option<f32>, pub ltr: bool, pub align: Align, pub indent: f32, pub max_width: Option<f32> }`. A text of a [`RowPlan`](super::RowPlan): all that decides how it is laid out.
@@ -3981,6 +4000,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::Draw`: `pub struct Draw<'a>`. The content-paint API `PaintUi::draw` gives.
   - `pub fn role(&self, pick: impl FnOnce(&craft_theme::ColorTokens) -> craft_theme::Rgba) -> StyleColor`. A colour role of the scope's theme, for content that paints a state with no style of its own: a selected row in `draw.role(|c| c.state.selected)`, its text in `|c| c.text.on_selected`.
   - `pub fn text(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout`. Lays `run` out in `rect`'s width and paints it placed in `rect`'s width by the run's alignment (Start at the reading start).
+  - `pub fn plan_text(&self, rect: Rect, room: f32, text: &PlanText<'_>) -> TextLayout`. Lays the text of a row plan out in the `room` of its block ([`BlockExtent::room`]) and paints it from the top of `rect`, the block's place, at the side its alignment says.
   - `pub fn text_x(&self, rect: Rect, run: &TextRun<'_>, layout: &TextLayout) -> f32`. Where `layout` of `run` starts in `rect`'s width: the free room shared out by the run's alignment, the reading start being the right edge in a right-to-left paragraph.
   - `pub fn text_on_centre_line(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout`. Paints a one-line `run` as `text` does, with the middle of its lowercase letters (the x-height) on the middle of `rect`'s height.
   - `pub fn text_on_line(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole) -> TextLayout`. Paints a one-line `run` as `text` does, on the baseline of a line of `line` centred on the middle of `rect`'s height ([`line_baseline`]): a field's unit, in a smaller role than the field's text, sits on the text's baseline.
@@ -4188,6 +4208,11 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::PartResult`: `pub struct PartResult { pub rect: Rect, pub press: PressState, pub hovered: bool, pub flags: Flags, pub sense: Sense, pub inactive: bool, pub held: bool }`. A part's results this pass.
   - `pub const IDLE: PartResult`. What a read returns for a part with no press history: face mode, or a part first registered this pass.
   - `pub fn pressed(&self) -> bool`. The part paints pressed: its own press, or one its component holds on it.
+- `craft_ui::primitives::PlanText`: `pub struct PlanText<'a>`. A text of a row plan with its look, for [`Draw::plan_text`](super::Draw::plan_text).
+  - `pub fn new(spec: &'a TextSpec, paint: impl Fn(u32) -> SpanPaint) -> Self`. The text `spec`. `paint` gives the look of each stretch from its [`TextSpan::paint`].
+  - `pub fn color(mut self, color: StyleColor) -> Self`. Sets the colour of the text ([`TextRun::color`]).
+  - `pub fn data_color(mut self, color: DataColor) -> Self`. Sets the colour of the text from data ([`TextRun::data_color`]).
+  - `pub fn link_color(mut self, color: Color32) -> Self`. Sets the colour of its links ([`TextRun::link_color`]).
 - `craft_ui::primitives::Priority`: re-export of `craft_ui::primitives::textures::Priority` (defined outside these crates).
 - `craft_ui::primitives::RangeInk`: `pub enum RangeInk { Muted, Accent, Good, Warn, Bad, Info }`. A theme colour for a stretch of a field's text.
 - `craft_ui::primitives::ReadingMeasure`: `pub struct ReadingMeasure { pub target: f32, pub least: f32 }`. The width of a reading column, from the text it holds: a count of characters of the role's average character width, as a print measure is counted, so the column follows the text size.
@@ -4237,6 +4262,14 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn strikethrough(mut self) -> Self`. Struck through: text that stands for something removed or done.
   - `pub fn strong(mut self) -> Self`. The role's semibold face: a short mark that stands out among the row's other text, such as a layer's `fx`.
 - `craft_ui::primitives::SpanPaint`: `pub struct SpanPaint { pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub link: bool, pub flag: Option<Tone> }`. How a stretch of a [`TextSpec`] is painted, where that changes no size: what a painter makes of a [`TextSpan::paint`].
+  - `pub fn new() -> Self`. Text in the colour of the whole, with nothing added.
+  - `pub fn muted(mut self) -> Self`. In the muted text colour.
+  - `pub fn shortcut(mut self) -> Self`. As a shortcut hint.
+  - `pub fn highlight(mut self) -> Self`. Marked as a search match.
+  - `pub fn underline(mut self) -> Self`. Underlined.
+  - `pub fn strikethrough(mut self) -> Self`. Struck through.
+  - `pub fn link(mut self) -> Self`. In the text's link colour.
+  - `pub fn flag(mut self, tone: Tone) -> Self`. Underlined in the ink of `tone`.
 - `craft_ui::primitives::StateLayer`: `pub struct StateLayer`. The state layer painter.
   - `pub fn shapes(kind: StateLayerKind, color: StyleColor, rect: Rect, radius: CornerRadius, width: f32) -> Vec<Shape>`. The shape of `color` over `rect`; an outline is `width` wide.
 - `craft_ui::primitives::StateLayerKind`: `pub enum StateLayerKind { Fill, Outline }`. How a state layer paints its colour.

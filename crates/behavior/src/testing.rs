@@ -1,6 +1,6 @@
 //! Helpers for the tests of code that builds on this crate.
 
-use crate::extent_cache::ExtentKey;
+use crate::extent_cache::{ExtentKey, MeasuredExtent};
 use crate::item_source::ItemSource;
 use crate::list_window::{BuiltRows, PlacedRow};
 use crate::row_plan::{MeasureId, TextExtent, TextMeasure, TextSpec, TextWrap, is_line_break};
@@ -59,18 +59,18 @@ impl TextMeasure for MonospaceMeasure {
         TextExtent::uniform(longest as f32 * char_width, self.line_height * text.scale * spacing, lines.min(most_lines))
     }
 
-    fn identity(&self) -> MeasureId {
-        self.id
+    fn identity(&self) -> Option<MeasureId> {
+        Some(self.id)
     }
 }
 
 /// Gives heights to up to `most` rows that `window` asks for, as `measure` finds them by the row's position in `source` and
 /// what it is laid out by: a worker that answers at once. How many it measured.
-pub fn measure_rows<K: Clone + Eq + Hash>(
+pub fn measure_rows<K: Clone + Eq + Hash, M: Into<MeasuredExtent>>(
     window: &mut RowWindow<K>,
     source: &(impl ItemSource<K> + ?Sized),
     most: usize,
-    mut measure: impl FnMut(usize, &ExtentKey) -> f32,
+    mut measure: impl FnMut(usize, &ExtentKey) -> M,
 ) -> usize {
     let Some(work) = window.take_work(source, most) else { return 0 };
     for key in &work.keys {

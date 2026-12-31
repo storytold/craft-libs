@@ -407,16 +407,16 @@ jxl-color = { path = "vendor/jxl-color" }
 jxl-frame = { path = "vendor/jxl-frame" }
 jxl-oxide = { path = "vendor/jxl-oxide" }
 jxl-render = { path = "vendor/jxl-render" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761c72bc078cf4ea737ff24d76aa" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "8906b7e406af0cf62f00be22641ec3f4cf47906e" }
 # egui-winit at the egui rev above calls `with_tool_window` and the X11 `with_skip_taskbar`, which
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }

@@ -1,7 +1,7 @@
 //! Where a collection's items come from: the data traits and the one way to show a slice.
 
 use crate::columns::ColumnKey;
-use crate::extent_cache::ExtentKey;
+use crate::extent_cache::{ExtentKey, MeasuredExtent};
 use crate::item_layout::ItemLayout;
 use crate::nav::NavOutline;
 use crate::row_plan::ContentHash;
@@ -163,7 +163,7 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     /// Measures entry `at` as laid out by `key` now, in the frame, for the few rows a frame has time for
     /// ([`RowWindow::budget`](crate::RowWindow::budget)): a row that grows while it is written. `None`, the default, leaves
     /// it to whoever takes the window's work ([`RowWindow::take_work`](crate::RowWindow::take_work)).
-    fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<f32> {
+    fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent> {
         None
     }
 

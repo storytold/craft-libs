@@ -2,8 +2,8 @@
 //! when the width changes; and how much of a source a frame reads.
 
 use craft_behavior::{
-    Arranged, ContentHash, DisplayOrder, ExtentKey, ItemLayout as _, ItemSource, ListWindow, MeasureId, MeasureResult, Overscan, RowExtent,
-    RowWindow, ScrollPos, Showing,
+    Arranged, ContentHash, DisplayOrder, ExtentKey, FacesNow, ItemLayout as _, ItemSource, ListWindow, MeasureId, MeasureResult, MeasuredExtent,
+    MemoryExtentCache, Overscan, Reliance, RowExtent, RowWindow, ScrollPos, Showing,
 };
 use emath::Pos2;
 use std::cell::{Cell, RefCell};
@@ -47,6 +47,16 @@ impl Rows {
         let letters = 40 + key.wrapping_mul(2_654_435_761) % 300 + u64::from(self.edits(key)) * 200;
         20.0 + 18.0 * (letters as f32 * 8.0 / width).ceil()
     }
+
+    /// The height by all of `key`. Every fifth row has a character without a face, and one that comes makes the row higher.
+    fn measured(&self, key: u64, by: &ExtentKey) -> MeasuredExtent {
+        let height = self.height(key, by.width());
+        if waits(key) { MeasuredExtent::new(height + by.faces.open as f32, Reliance::Open) } else { height.into() }
+    }
+}
+
+fn waits(key: u64) -> bool {
+    key.is_multiple_of(5)
 }
 
 impl DisplayOrder<u64> for Rows {
@@ -70,10 +80,10 @@ impl ItemSource<u64> for Rows {
         self.keyed.then(|| ContentHash(u128::from(key) << 32 | u128::from(self.edits(key))))
     }
 
-    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<f32> {
+    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
         self.in_frame.then(|| {
             self.measures.set(self.measures.get() + 1);
-            self.height(self.keys[at], key.width())
+            self.measured(self.keys[at], key)
         })
     }
 }
@@ -87,7 +97,7 @@ fn work(window: &mut RowWindow<u64>, rows: &Rows, most: usize) {
     let work = window.take_work(rows, most).unwrap();
     for key in &work.keys {
         let at = rows.keys.iter().position(|row| row == key).unwrap();
-        window.answer(&work, key, rows.content(at), rows.height(*key, work.extent_key.width()));
+        window.answer(&work, key, rows.content(at), rows.measured(*key, &work.extent_key));
     }
 }
 
@@ -229,6 +239,63 @@ fn an_answer_for_another_width_is_kept_for_that_width_only() {
     assert!(answers.iter().all(|answer| *answer == MeasureResult::Stale));
     assert_ne!(window.arrange(&rows, wide(300.0), VIEW, 2.0 * FRAME).showing, Showing::Rows);
     assert_eq!(window.arrange(&rows, wide(400.0), VIEW, 3.0 * FRAME).showing, Showing::Rows);
+}
+
+/// When a face comes, the rows that wait for one are measured again and the others are not, also those that no memory of
+/// heights has. The rows in view stay as they are until they all have their new heights.
+#[test]
+fn a_face_that_comes_measures_only_the_rows_again_that_wait_for_one() {
+    let rows = Rows::new(300);
+    let mut window = window().memory(MemoryExtentCache::new(1, 1)).budget(0);
+    let with = |face: u64| wide(400.0).faces(FacesNow::new(0, 0, face));
+    let paint = |window: &mut RowWindow<u64>, face: u64, now: f64| {
+        let arranged = window.arrange(&rows, with(face), VIEW, now);
+        assert!(window.painted(&arranged));
+        arranged
+    };
+    let all = |window: &mut RowWindow<u64>| {
+        let work = window.take_work(&rows, 1_000).unwrap();
+        for key in &work.keys {
+            assert_eq!(window.answer(&work, key, rows.content(*key as usize), rows.measured(*key, &work.extent_key)), MeasureResult::Set);
+        }
+        work.keys
+    };
+    paint(&mut window, 1, 0.0);
+    assert_eq!(all(&mut window).len(), 300);
+    window.list_mut().reveal(&150, craft_behavior::RevealAlign::Start);
+    let before = seen(&paint(&mut window, 1, LATER), &rows);
+
+    let held = paint(&mut window, 9, LATER + FRAME);
+    assert_eq!((held.showing, seen(&held, &rows)), (Showing::Held, before.clone()));
+    let mut again = all(&mut window);
+    again.sort_unstable();
+    assert_eq!(again, rows.keys.iter().copied().filter(|key| waits(*key)).collect::<Vec<_>>());
+    let after = paint(&mut window, 9, LATER + 2.0 * FRAME);
+    assert_eq!(after.showing, Showing::Rows);
+    let after = seen(&after, &rows);
+    assert_eq!(after[0].0, 150);
+    for (key, _, height) in &after {
+        assert_eq!(*height, rows.height(*key, 400.0) + if waits(*key) { 9.0 } else { 0.0 });
+    }
+}
+
+/// An answer that was measured before a face came counts where the face changes nothing. Where it may, the row is given out
+/// again.
+#[test]
+fn an_answer_from_before_a_face_came_counts_only_where_the_face_changes_nothing() {
+    let rows = Rows::new(40);
+    let mut window = window();
+    let with = |face: u64| wide(400.0).faces(FacesNow::new(0, 0, face));
+    window.arrange(&rows, with(1), VIEW, 0.0);
+    let work = window.take_work(&rows, 1_000).unwrap();
+    window.arrange(&rows, with(2), VIEW, FRAME);
+    for key in &work.keys {
+        let answer = window.answer(&work, key, rows.content(*key as usize), rows.measured(*key, &work.extent_key));
+        assert_eq!(answer, if waits(*key) { MeasureResult::Stale } else { MeasureResult::Set }, "row {key}");
+    }
+    let again = window.take_work(&rows, 1_000).unwrap().keys;
+    assert_eq!(again.len(), 8);
+    assert!(again.iter().all(|key| waits(*key)), "{again:?}");
 }
 
 #[test]

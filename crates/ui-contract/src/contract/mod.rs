@@ -1120,10 +1120,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// What the rows of a [`window`](Self::window) are laid out by where they are `width` wide in `ui`. The default is that
-    /// width, the scale and the fonts of [`FontsMeasure`](crate::primitives::FontsMeasure); a collection whose rows have an
-    /// inset gives the width of what it measures.
-    fn extent_key(&self, ui: &Ui, width: f32) -> ExtentKey {
-        ExtentKey::new(width, ui.ctx().pixels_per_point(), craft_behavior::TextMeasure::identity(&crate::primitives::FontsMeasure::of(ui)))
+    /// width, the scale, and the fonts and faces of [`FontsMeasure`](crate::primitives::FontsMeasure); a collection whose
+    /// rows have an inset gives the width of what it measures. `None` where the fonts have no identity, as in the rest of a
+    /// pass that was given others: the rows then stay at the heights they had, and without any yet the list shows no row.
+    fn extent_key(&self, ui: &Ui, width: f32) -> Option<ExtentKey> {
+        use craft_behavior::TextMeasure as _;
+        let measure = crate::primitives::FontsMeasure::of(ui);
+        Some(ExtentKey::new(width, ui.ctx().pixels_per_point(), measure.identity()?).faces(measure.faces()))
     }
 
     /// Paints a placeholder in the room of a row whose height is not known yet. The default is a bubble at the reading start

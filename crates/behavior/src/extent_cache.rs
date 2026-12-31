@@ -15,13 +15,14 @@
 //! | 16 | Checksum of all bytes before it: 128-bit FNV-1a. It catches damage, not forgery |
 //!
 //! Each key is its `width_px` (4 bytes), `scale_bits` (4), `measure` (8), `mode` (8), `language` (8), `version` (4), the
-//! number of its rows (4), and its rows, the one used last first. A row is its content hash (16) and its extent (4, `f32`,
-//! from 0 to 2^40).
+//! number of its rows (4), and its rows, the one used last first. A row is its content hash (16), its extent (4, `f32`, from
+//! 0 to 2^40) and what [`FacesNow::open`] was (8), or 0 where the row does not rest on it. Rows that rest on faces of this
+//! run of the app are not saved.
 //!
 //! A saved cache can be lost at any time: at any error start with an empty one.
 
 use crate::extent_index::MAX_EXTENT;
-use crate::row_plan::{ContentHash, KeyedExtent, MeasureId};
+use crate::row_plan::{ContentHash, FacesNow, KeyedExtent, MeasureId, Reliance};
 use crate::stable_hash::StableHash;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -31,10 +32,10 @@ const VERSION: u16 = 1;
 const CHECKSUM: usize = 16;
 /// The bytes of a key without its rows.
 const KEY_BYTES: usize = 40;
-const ROW_BYTES: usize = 20;
+const ROW_BYTES: usize = 28;
 
-/// How a row was laid out: all that changes its extent besides its content. If any of it changes, every extent does, so a
-/// cache drops extents by the key and not one by one.
+/// How a row was laid out: all that changes its extent besides its content. If any of it but [`faces`](Self::faces) changes,
+/// every extent does, so a cache drops extents by the key and not one by one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ExtentKey {
@@ -55,6 +56,9 @@ pub struct ExtentKey {
     /// The version of the caller's code that makes plans from its data. Raise it where a row of the same content hash is to
     /// be painted at another height.
     pub version: u32,
+    /// The faces at hand that `measure` does not name ([`TextMeasure::faces`](crate::TextMeasure::faces)). They change the
+    /// extents of the rows that rest on them only.
+    pub faces: FacesNow,
 }
 
 impl ExtentKey {
@@ -67,7 +71,14 @@ impl ExtentKey {
         let scale = if pixels_per_point > 0.0 && pixels_per_point.is_finite() { pixels_per_point } else { 1.0 };
         // A cast to a whole number holds it within its range and takes what is not a number for 0.
         let width_px = (f64::from(width) * f64::from(scale) + 1.0 / 16.0).floor() as u32;
-        ExtentKey { width_px, scale_bits: scale.to_bits(), measure, mode: 0, language: 0, version: 0 }
+        ExtentKey { width_px, scale_bits: scale.to_bits(), measure, mode: 0, language: 0, version: 0, faces: FacesNow::default() }
+    }
+
+    /// The key with the faces the measure has at hand ([`TextMeasure::faces`](crate::TextMeasure::faces)).
+    #[must_use]
+    pub const fn faces(mut self, faces: FacesNow) -> Self {
+        self.faces = faces;
+        self
     }
 
     /// The width in points that rows are laid out and painted in.
@@ -88,10 +99,41 @@ pub fn stable_id<P: AsRef<[u8]>>(parts: impl IntoIterator<Item = P>) -> u64 {
     hash.short()
 }
 
+/// The extent a row was measured at, and how far it rests on the faces the measure had at hand
+/// ([`ExtentKey::faces`]). A plain number is an extent that no face changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MeasuredExtent {
+    /// The extent, in points.
+    pub extent: f32,
+    /// How far it rests on the faces.
+    pub reliance: Reliance,
+}
+
+impl MeasuredExtent {
+    /// A row of the extent `extent` that rests on the faces as `reliance` says.
+    pub const fn new(extent: f32, reliance: Reliance) -> Self {
+        MeasuredExtent { extent, reliance }
+    }
+}
+
+impl From<f32> for MeasuredExtent {
+    fn from(extent: f32) -> Self {
+        MeasuredExtent::new(extent, Reliance::Fixed)
+    }
+}
+
+impl From<&KeyedExtent> for MeasuredExtent {
+    fn from(extent: &KeyedExtent) -> Self {
+        MeasuredExtent::new(extent.extent(), extent.reliance())
+    }
+}
+
 /// Where extents are kept between uses of a row. An extent of one content under one key stays right for ever, so a cache may
 /// forget but never has to be told of a change.
 pub trait ExtentCache {
-    /// The extent kept for `content` laid out by `key`.
+    /// The extent kept for `content` laid out by `key`, or by the same key with other [`faces`](ExtentKey::faces) where that
+    /// changes nothing for the row ([`KeyedExtent::is_for`]).
     fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32>;
 
     /// Keeps an extent, which only [`RowPlan::extent_for`](crate::RowPlan::extent_for) makes. Leave out rows that are still
@@ -101,7 +143,7 @@ pub trait ExtentCache {
 
 /// An [`ExtentCache`] in memory, bounded. For each of the `keys` keys used last it keeps exactly the `rows` rows used last,
 /// where [`get`](ExtentCache::get) and [`put`](ExtentCache::put) are use. Only a `put` of a row or a key that is not there
-/// drops one, and then the one used longest ago.
+/// drops one, and then the one used longest ago. Of a row that was measured with other faces the last extent is kept.
 #[derive(Clone, Debug)]
 pub struct MemoryExtentCache {
     /// The key used last at the end.
@@ -113,35 +155,56 @@ pub struct MemoryExtentCache {
 /// The extents under one key.
 #[derive(Clone, Debug)]
 struct Table {
+    /// Without its faces.
     key: ExtentKey,
-    /// Each extent with the turn it was used in.
-    extents: HashMap<ContentHash, (f32, u64)>,
+    extents: HashMap<ContentHash, Row>,
     /// The rows by the turn they were used in, the one used longest ago first.
     turns: BTreeMap<u64, ContentHash>,
 }
 
+/// An extent, with the faces it was measured with and how far it rests on them.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    extent: f32,
+    reliance: Reliance,
+    faces: FacesNow,
+    /// The turn it was used in.
+    turn: u64,
+}
+
+impl Row {
+    /// What the saved form names the faces with; `None` where the row is not to be saved.
+    fn saved_faces(&self) -> Option<u64> {
+        match self.reliance {
+            Reliance::Fixed => Some(0),
+            Reliance::Open if self.faces.lasting && self.faces.open != 0 => Some(self.faces.open),
+            _ => None,
+        }
+    }
+}
+
 impl Table {
     fn new(key: ExtentKey) -> Self {
-        Table { key, extents: HashMap::new(), turns: BTreeMap::new() }
+        Table { key: key.faces(FacesNow::default()), extents: HashMap::new(), turns: BTreeMap::new() }
     }
 
     fn next_turn(&self) -> u64 {
         self.turns.last_key_value().map_or(0, |(turn, _)| turn + 1)
     }
 
-    fn get(&mut self, content: ContentHash) -> Option<f32> {
+    fn get(&mut self, content: ContentHash, faces: &FacesNow) -> Option<MeasuredExtent> {
         let next = self.next_turn();
-        let (extent, turn) = self.extents.get_mut(&content)?;
-        self.turns.remove(turn);
-        *turn = next;
+        let row = self.extents.get_mut(&content).filter(|row| row.faces.keep(row.reliance, faces))?;
+        self.turns.remove(&row.turn);
+        row.turn = next;
         self.turns.insert(next, content);
-        Some(*extent)
+        Some(MeasuredExtent::new(row.extent, row.reliance))
     }
 
-    fn put(&mut self, content: ContentHash, extent: f32, most: usize) {
+    fn put(&mut self, content: ContentHash, row: Row, most: usize) {
         let next = self.next_turn();
-        if let Some((_, turn)) = self.extents.insert(content, (extent, next)) {
-            self.turns.remove(&turn);
+        if let Some(before) = self.extents.insert(content, Row { turn: next, ..row }) {
+            self.turns.remove(&before.turn);
         }
         self.turns.insert(next, content);
         if self.extents.len() > most
@@ -153,7 +216,7 @@ impl Table {
 }
 
 impl MemoryExtentCache {
-    /// An empty cache for `keys` keys of `rows` rows each, both at least 1. A row takes about 100 bytes.
+    /// An empty cache for `keys` keys of `rows` rows each, both at least 1. A row takes about 130 bytes.
     pub fn new(rows: usize, keys: usize) -> Self {
         MemoryExtentCache { tables: Vec::new(), rows: rows.max(1), keys: keys.max(1) }
     }
@@ -171,26 +234,34 @@ impl MemoryExtentCache {
     /// Keeps the extent of a row that was not measured from a [`RowPlan`](crate::RowPlan), as `put` keeps one that was. The
     /// caller vouches that `extent` is what `content` takes when it is laid out by `key`. One that no row can have (below
     /// 0, above 2^40 or not a number) is not kept.
-    pub fn remember(&mut self, content: ContentHash, key: &ExtentKey, extent: f32) {
+    pub fn remember(&mut self, content: ContentHash, key: &ExtentKey, extent: impl Into<MeasuredExtent>) {
+        let MeasuredExtent { extent, reliance } = extent.into();
         if !(0.0..=MAX_EXTENT).contains(&extent) {
             return;
         }
         let rows = self.rows;
+        let row = Row { extent, reliance, faces: key.faces, turn: 0 };
         if let Some(table) = self.table(key) {
-            table.put(content, extent, rows);
+            table.put(content, row, rows);
             return;
         }
         if self.tables.len() >= self.keys {
             self.tables.remove(0);
         }
         let mut table = Table::new(*key);
-        table.put(content, extent, rows);
+        table.put(content, row, rows);
         self.tables.push(table);
+    }
+
+    /// What `get` finds, with how far it rests on the faces of `key`.
+    pub(crate) fn find(&mut self, content: ContentHash, key: &ExtentKey) -> Option<MeasuredExtent> {
+        self.table(key)?.get(content, &key.faces)
     }
 
     /// The table of `key`, which is now the one used last.
     fn table(&mut self, key: &ExtentKey) -> Option<&mut Table> {
-        let at = self.tables.iter().rposition(|table| table.key == *key)?;
+        let key = key.faces(FacesNow::default());
+        let at = self.tables.iter().rposition(|table| table.key == key)?;
         if let Some(later) = self.tables.get_mut(at..) {
             later.rotate_left(1);
         }
@@ -198,25 +269,27 @@ impl MemoryExtentCache {
     }
 
     /// The saved form, described [above](self). It holds the order of use, so a cache that is loaded forgets in the order
-    /// this one would.
+    /// this one would. Rows that rest on faces of this run of the app ([`FacesNow`]) are left out.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(14 + CHECKSUM + self.tables.len() * KEY_BYTES + self.len() * ROW_BYTES);
         bytes.extend(MAGIC);
         bytes.extend(VERSION.to_le_bytes());
         bytes.extend((self.tables.len() as u32).to_le_bytes());
         for Table { key, extents, turns } in self.tables.iter().rev() {
-            let ExtentKey { width_px, scale_bits, measure, mode, language, version } = key;
+            let ExtentKey { width_px, scale_bits, measure, mode, language, version, faces: _ } = key;
             bytes.extend(width_px.to_le_bytes());
             bytes.extend(scale_bits.to_le_bytes());
             bytes.extend(measure.0.to_le_bytes());
             bytes.extend(mode.to_le_bytes());
             bytes.extend(language.to_le_bytes());
             bytes.extend(version.to_le_bytes());
-            bytes.extend((extents.len() as u32).to_le_bytes());
-            for content in turns.values().rev() {
-                let extent = extents.get(content).map_or(0.0, |(extent, _)| *extent);
+            let saved = |content: &ContentHash| extents.get(content).and_then(|row| Some((*content, row.extent, row.saved_faces()?)));
+            let rows: Vec<(ContentHash, f32, u64)> = turns.values().rev().filter_map(saved).collect();
+            bytes.extend((rows.len() as u32).to_le_bytes());
+            for (content, extent, faces) in rows {
                 bytes.extend(content.0.to_le_bytes());
                 bytes.extend(extent.to_le_bytes());
+                bytes.extend(faces.to_le_bytes());
             }
         }
         let sum = checksum(&bytes);
@@ -263,18 +336,23 @@ impl MemoryExtentCache {
             mode: u64::from_le_bytes(read.take()?),
             language: u64::from_le_bytes(read.take()?),
             version: u32::from_le_bytes(read.take()?),
+            faces: FacesNow::default(),
         });
         let count = read.count()?;
         for at in 0..count {
             let content = ContentHash(u128::from_le_bytes(read.take()?));
             let extent = f32::from_le_bytes(read.take()?);
+            let (reliance, faces) = match u64::from_le_bytes(read.take()?) {
+                0 => (Reliance::Fixed, FacesNow::default()),
+                open => (Reliance::Open, FacesNow::lasting(open)),
+            };
             if !(0.0..=MAX_EXTENT).contains(&extent) || table.extents.contains_key(&content) {
                 return Err(ExtentCacheError::Damaged);
             }
             if at < most {
                 // The first was used last.
                 let turn = (count - at) as u64;
-                table.extents.insert(content, (extent, turn));
+                table.extents.insert(content, Row { extent, reliance, faces, turn });
                 table.turns.insert(turn, content);
             }
         }
@@ -284,11 +362,11 @@ impl MemoryExtentCache {
 
 impl ExtentCache for MemoryExtentCache {
     fn get(&mut self, content: ContentHash, key: &ExtentKey) -> Option<f32> {
-        self.table(key)?.get(content)
+        self.find(content, key).map(|found| found.extent)
     }
 
     fn put(&mut self, extent: &KeyedExtent) {
-        self.remember(extent.content(), extent.key(), extent.extent());
+        self.remember(extent.content(), extent.key(), extent);
     }
 }
 

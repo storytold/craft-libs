@@ -21,6 +21,8 @@ pub(crate) struct RowState {
     /// The epoch in which the row came or was last marked or measured: an answer to what was asked before it is of something
     /// else.
     pub(crate) since: u64,
+    /// The extent it was measured at holds only until `mark_provisional`.
+    pub(crate) provisional: bool,
 }
 
 /// How many rows a tree holds, and how many of them are of a kind the list looks for.
@@ -30,6 +32,8 @@ struct Tally {
     pending: usize,
     /// Pending and given out.
     asked: usize,
+    /// Not pending, and provisional.
+    provisional: usize,
 }
 
 /// The rows a search counts.
@@ -46,11 +50,21 @@ pub(crate) enum Among {
 impl Tally {
     fn of(state: RowState) -> Self {
         let pending = state.stamp.is_none();
-        Self { rows: 1, pending: usize::from(pending), asked: usize::from(pending && state.asked) }
+        Self {
+            rows: 1,
+            pending: usize::from(pending),
+            asked: usize::from(pending && state.asked),
+            provisional: usize::from(!pending && state.provisional),
+        }
     }
 
     fn plus(self, other: Self) -> Self {
-        Self { rows: self.rows + other.rows, pending: self.pending + other.pending, asked: self.asked + other.asked }
+        Self {
+            rows: self.rows + other.rows,
+            pending: self.pending + other.pending,
+            asked: self.asked + other.asked,
+            provisional: self.provisional + other.provisional,
+        }
     }
 
     fn among(self, among: Among) -> usize {
@@ -72,18 +86,33 @@ struct Node {
     right: usize,
     /// The rows of the subtree.
     tally: Tally,
-    /// The last `mark_all` that `state` and `tally` know of.
-    marked: u64,
+    /// The last marks that `state` and `tally` know of.
+    marked: Marked,
+}
+
+/// The epochs in which rows were marked last, many at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Marked {
+    all: u64,
+    provisional: u64,
 }
 
 impl Node {
-    /// The node once all rows were marked in the epoch `marked`.
-    fn at(self, marked: u64) -> Self {
+    /// The node once rows were marked as `marked` says.
+    fn at(self, marked: Marked) -> Self {
         if self.marked == marked {
             return self;
         }
-        let state = RowState { stamp: None, asked: false, since: marked, ..self.state };
-        let tally = Tally { rows: self.tally.rows, pending: self.tally.rows, asked: 0 };
+        let Self { state, tally, .. } = self;
+        let pending = |since| RowState { stamp: None, asked: false, since, ..state };
+        let (state, tally) = if self.marked.all != marked.all {
+            // No row is left for the other mark.
+            (pending(marked.all), Tally { rows: tally.rows, pending: tally.rows, asked: 0, provisional: 0 })
+        } else {
+            let is_marked = state.provisional && state.stamp.is_some();
+            let tally = Tally { pending: tally.pending + tally.provisional, provisional: 0, ..tally };
+            (if is_marked { pending(marked.provisional) } else { state }, tally)
+        };
         Self { state, tally, marked, ..self }
     }
 }
@@ -128,8 +157,8 @@ pub(crate) struct RowOrder<K> {
     root: usize,
     /// The nodes ever used, which the priorities are made from.
     made: u64,
-    /// The epoch of the last `mark_all`.
-    marked: u64,
+    /// The last `mark_all` and `mark_provisional`.
+    marked: Marked,
     pub(crate) work: WorkCount,
 }
 
@@ -142,7 +171,7 @@ impl<K> Default for RowOrder<K> {
             free: NONE,
             root: NONE,
             made: 0,
-            marked: 0,
+            marked: Marked::default(),
             work: WorkCount::default(),
         }
     }
@@ -202,7 +231,12 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     /// Makes every row one to measure, in the epoch `since`, later than every one before. This takes one step: a node written
     /// before is read as marked, and one that is written is brought up to date first.
     pub(crate) fn mark_all(&mut self, since: u64) {
-        self.marked = since;
+        self.marked.all = since;
+    }
+
+    /// As `mark_all`, for the measured rows whose extents are provisional.
+    pub(crate) fn mark_provisional(&mut self, since: u64) {
+        self.marked.provisional = since;
     }
 
     fn node(&self, node: usize) -> Option<Node> {

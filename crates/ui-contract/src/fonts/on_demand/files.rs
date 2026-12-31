@@ -219,12 +219,12 @@ fn mac_pingfang() -> Option<PathBuf> {
 
 /// Every font file in the platform's font folders, listed on first use and kept for the
 /// process (names only; nothing is opened).
-fn listing() -> &'static [PathBuf] {
+pub(in crate::fonts) fn listing() -> &'static [PathBuf] {
     static FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
     FILES.get_or_init(|| {
         let mut files = Vec::new();
         for dir in font_dirs(&FontEnv::from_process()) {
-            collect(&dir, 0, &mut files);
+            collect(&dir, 0, &is_font_file, &mut files);
         }
         files.sort();
         files.dedup();
@@ -232,7 +232,8 @@ fn listing() -> &'static [PathBuf] {
     })
 }
 
-fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// The files in and below `dir` that `is_wanted` takes.
+pub(in crate::fonts) fn collect(dir: &Path, depth: usize, is_wanted: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -240,8 +241,8 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect(&path, depth + 1, out);
-        } else if is_font_file(&path) {
+            collect(&path, depth + 1, is_wanted, out);
+        } else if is_wanted(&path) {
             out.push(path);
         }
     }

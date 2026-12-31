@@ -65,7 +65,7 @@ pub use kit::{
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;
-pub use plan_text::SpanPaint;
+pub use plan_text::{PlanText, SpanPaint};
 pub use pointer_art::{DrawingCursorLook, painted_image};
 pub use reset_mark::ResetMark;
 pub use rule::{RectSide, Rule, RuleKind};

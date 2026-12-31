@@ -31,23 +31,24 @@ pub struct RowEntry<K> {
     key: K,
     extent: f32,
     stamp: Option<u64>,
+    provisional: bool,
 }
 
 impl<K> RowEntry<K> {
     /// A measured row. `stamp` names what it was measured for, for example a hash of its content and width: the model
     /// only keeps it (`ListWindow::stamp`).
     pub fn exact(key: K, extent: f32, stamp: u64) -> Self {
-        Self { key, extent, stamp: Some(stamp) }
+        Self { key, extent, stamp: Some(stamp), provisional: false }
     }
 
     /// A row not measured yet, about `guess` long. A guess that is not above 0 counts as one point.
     pub fn pending(key: K, guess: f32) -> Self {
-        Self { key, extent: if guess > 0.0 { guess } else { LEAST_GUESS }, stamp: None }
+        Self { key, extent: if guess > 0.0 { guess } else { LEAST_GUESS }, stamp: None, provisional: false }
     }
 
     /// A row with this measurement.
     pub(crate) fn measured(key: K, measured: &Measurement) -> Self {
-        Self::exact(key, measured.extent, measured.stamp)
+        Self { key, extent: measured.extent, stamp: Some(measured.stamp), provisional: measured.provisional }
     }
 }
 
@@ -58,12 +59,21 @@ pub struct Measurement {
     stamp: u64,
     epoch: Option<u64>,
     keep: Option<(f64, f64)>,
+    provisional: bool,
 }
 
 impl Measurement {
     /// The row is `extent` points long, as measured for what `stamp` names.
     pub fn new(extent: f32, stamp: u64) -> Self {
-        Self { extent, stamp, epoch: None, keep: None }
+        Self { extent, stamp, epoch: None, keep: None, provisional: false }
+    }
+
+    /// The extent holds until [`mark_provisional_pending`](ListWindow::mark_provisional_pending) is called: the row was
+    /// measured without something that may still come, such as a font for a character in it.
+    #[must_use]
+    pub fn provisional(mut self) -> Self {
+        self.provisional = true;
+        self
     }
 
     /// It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
@@ -434,7 +444,7 @@ struct Hold {
 /// from the top of the content, so a change of the rows above cannot move it.
 ///
 /// **The person moves the view** with `scroll_by`, `reveal`, `follow_end`, `thumb_drag_to` and `restore`. All else
-/// (`set_extent`, `splice`, `rekey`, `mark_pending`, `mark_all_pending`, `set_view`, `set_insets`) changes the list under
+/// (`set_extent`, `splice`, `rekey`, `set_view`, `set_insets` and the methods that mark rows) changes the list under
 /// the view. What was painted last then stays by one row, the **held row**: the one that covered the largest part of the
 /// view, the first of several that covered as much.
 ///
@@ -1189,7 +1199,8 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             self.count_measured(old, -1.0);
         }
         self.count_measured(new, 1.0);
-        self.rows.set_state(key, RowState { stamp: Some(measured.stamp), asked: false, counted: true, since });
+        let provisional = measured.provisional;
+        self.rows.set_state(key, RowState { stamp: Some(measured.stamp), asked: false, counted: true, since, provisional });
 
         if let Place::At(spot) = &mut self.place {
             if let Some(top) = kept {
@@ -1258,6 +1269,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.rows.mark_all(self.epoch);
     }
 
+    /// The rows whose extents are provisional ([`Measurement::provisional`]) must be measured again, as when a font came. It
+    /// does for them what [`mark_pending`](Self::mark_pending) does, in one step however many there are.
+    pub fn mark_provisional_pending(&mut self) {
+        self.epoch += 1;
+        self.rows.mark_provisional(self.epoch);
+    }
+
     /// Gives the row `old` the key `new`, as when an entry that was shown early gets its lasting key. Nothing else changes,
     /// but if the row was given out to be measured, it is offered again under its new key. False, and no change, if `old` is
     /// not in the list or `new` is.
@@ -1308,8 +1326,8 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if let Some(hold) = &mut self.hold {
             hold.scale.splice(range.clone(), added.iter().map(|row| row.extent));
         }
-        let state = |stamp: Option<u64>| RowState { stamp, asked: false, counted: stamp.is_some(), since };
-        self.rows.splice(range, added.into_iter().map(|row| (row.key, state(row.stamp))).collect());
+        let state = |stamp: Option<u64>, provisional| RowState { stamp, asked: false, counted: stamp.is_some(), since, provisional };
+        self.rows.splice(range, added.into_iter().map(|row| (row.key, state(row.stamp, row.provisional))).collect());
         for row in exact {
             self.count_measured(self.extents.extent(row), 1.0);
         }

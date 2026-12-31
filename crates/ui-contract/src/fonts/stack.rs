@@ -55,14 +55,14 @@ use egui::{FontData, FontDefinitions, FontFamily, FontProvider, FontTweak};
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
 pub(crate) use fit::descent;
 pub(in crate::fonts) use fit::{cjk_ink_extent, fit_cjk, fitted_name, into_row, row_face};
-pub(in crate::fonts) use install::record_facts;
 pub(crate) use install::{StackFacts, installed_covers, refresh_system_rows, stack_facts};
+pub(in crate::fonts) use install::{installed, installs, record_facts};
 
 use super::FontRef;
 use super::coverage::script_sample;
 use super::faces::FaceList;
 use super::language::{I18nScripts, LanguageScripts};
-use super::on_demand::{FontCandidates, OnDemandFonts, han_for_locale};
+use super::on_demand::{FontCandidates, OnDemandFaces, OnDemandFonts, han_for_locale};
 use super::packed::Packed;
 use super::served::loader::FontFetcher;
 use super::system::ui_face;
@@ -212,7 +212,7 @@ pub struct UiFonts<'a> {
     system_provider: Option<Arc<dyn FontProvider>>,
     cjk_rows: CjkRows,
     interface: InterfaceFont,
-    candidates: Option<Arc<dyn FontCandidates>>,
+    on_demand: Option<OnDemandFaces>,
     os_locale: Option<String>,
     fetcher: Option<Arc<dyn FontFetcher>>,
 }
@@ -237,7 +237,7 @@ impl<'a> UiFonts<'a> {
             system_provider: None,
             cjk_rows: CjkRows::default(),
             interface: InterfaceFont::default(),
-            candidates: None,
+            on_demand: None,
             os_locale: None,
             fetcher: None,
         }
@@ -279,8 +279,7 @@ impl<'a> UiFonts<'a> {
     /// take the places embedded faces would. [`Self::stack`] unpacks the faces that lead a family, the UI language's best
     /// face for each of its scripts that the app's own faces don't cover, and with [`SystemFonts::BeforeCraft`] the faces
     /// asked after the system fonts. Any other face is unpacked the first time text needs a character that it has and
-    /// the unpacked faces lack, ahead of the installed system fonts. Until then a character it shares with a face later
-    /// in the order draws in that later face if text unpacked it first. Where [`Stack::install`] keeps the context's
+    /// the unpacked faces lack, ahead of the installed system fonts. Where [`Stack::install`] keeps the context's
     /// own providers, those are asked before these faces.
     pub fn packed_faces(mut self, faces: &'static [PackedFace]) -> Self {
         for face in faces {
@@ -380,7 +379,9 @@ impl<'a> UiFonts<'a> {
     }
 
     /// The provider to use for installed fonts instead of [`super::system_font_provider`] (with the
-    /// `system_fonts` feature, on desktop). It is wrapped in [`RegularWeight`](super::RegularWeight).
+    /// `system_fonts` feature, on desktop). It is wrapped in [`RegularWeight`](super::RegularWeight). One that
+    /// tells its [`fingerprint`](FontProvider::fingerprint) lets the row heights measured with its fonts be used in later
+    /// runs of the app.
     pub fn system_provider(mut self, provider: Arc<dyn FontProvider>) -> Self {
         self.system_provider = Some(provider);
         self
@@ -388,8 +389,15 @@ impl<'a> UiFonts<'a> {
 
     /// Register faces for other scripts on demand from `candidates`: nothing beyond the app and
     /// craft faces is installed until a character needs it. Off by default.
-    pub fn on_demand(mut self, candidates: Arc<dyn FontCandidates>) -> Self {
-        self.candidates = Some(candidates);
+    pub fn on_demand(self, candidates: Arc<dyn FontCandidates>) -> Self {
+        self.on_demand_from(&OnDemandFaces::new(candidates))
+    }
+
+    /// [`Self::on_demand`] with the faces read so far for other contexts, such as those of a window and of a worker that
+    /// measures its text ([`FontsMeasure`](crate::primitives::FontsMeasure)): give all of them the same `faces`. A
+    /// context takes one face at the end of each pass, and asks for another pass while it lacks one.
+    pub fn on_demand_from(mut self, faces: &OnDemandFaces) -> Self {
+        self.on_demand = Some(faces.clone());
         self
     }
 
@@ -404,8 +412,9 @@ impl<'a> UiFonts<'a> {
     pub fn install(&self, ctx: &egui::Context) -> Stack {
         let stack = self.stack();
         stack.install(ctx);
-        if let Some(candidates) = &self.candidates {
-            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).cjk_rows(self.cjk_rows).install(ctx);
+        if let Some(faces) = &self.on_demand {
+            let han = han_for_locale(&self.ui_language, self.os_locale.as_deref());
+            OnDemandFonts::from_shelf(faces.clone(), han).cjk_rows(self.cjk_rows).install(ctx);
         }
         stack
     }

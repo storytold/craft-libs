@@ -3,11 +3,12 @@
 //! being installed up front. CJK copies can be fitted to each family's rows.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod files;
+pub(super) mod files;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
+use craft_behavior::stable_id;
 use craft_host::Wake;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_host::target::Runtime;
@@ -17,6 +18,7 @@ use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
 use super::CjkRows;
+use super::digest::unique;
 use super::faces::{baseline_fallback, font_is_drawable_at_weight, is_text_face, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
@@ -109,10 +111,119 @@ const MAX_FONT_BYTES: u64 = 128 << 20;
 /// Weight applied to variable on-demand faces when registered (regular).
 const REGISTER_WEIGHT: u16 = 400;
 
+/// The faces read so far from a set of [`FontCandidates`], in the order they were needed. Every context whose fonts were
+/// installed with a clone of it ([`super::UiFonts::on_demand_from`]) gets the same faces in the same order, whichever
+/// context needed them, so a text has one size in all of them once they have caught up.
+#[derive(Clone)]
+pub struct OnDemandFaces(Arc<Shelf>);
+
+struct Shelf {
+    /// Stands for this shelf, in this run of the app.
+    id: u64,
+    candidates: Arc<dyn FontCandidates>,
+    read: Mutex<FilesRead>,
+}
+
+/// What a shelf has read. A face stays at its place.
+#[derive(Default)]
+struct FilesRead {
+    faces: Vec<ShelfFace>,
+    /// Scripts tried so far and how many files each has read. A script that ran out of
+    /// candidates counts [`MAX_SCRIPT_READS`].
+    reads: Vec<(String, usize)>,
+    /// Face counts learned when reading candidate files, so a path is skipped once all its faces are there.
+    face_counts: Vec<(PathBuf, u32)>,
+}
+
+/// A face as it is before it is fitted to a context's rows. Its bytes are shared with every context that has it.
+struct ShelfFace {
+    path: PathBuf,
+    data: FontData,
+}
+
+impl ShelfFace {
+    fn is(&self, path: &Path, index: u32) -> bool {
+        self.path == path && self.data.index == index
+    }
+}
+
+impl OnDemandFaces {
+    /// No faces yet, to be read from `candidates`.
+    pub fn new(candidates: Arc<dyn FontCandidates>) -> Self {
+        OnDemandFaces(Arc::new(Shelf { id: unique(), candidates, read: Mutex::default() }))
+    }
+
+    /// What was read, or `None` while another context reads a file.
+    fn try_read(&self) -> Option<MutexGuard<'_, FilesRead>> {
+        match self.0.read.try_lock() {
+            Ok(read) => Some(read),
+            Err(TryLockError::Poisoned(read)) => Some(read.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for OnDemandFaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let paths = self.try_read().map(|read| read.faces.iter().map(|face| face.path.clone()).collect::<Vec<_>>());
+        f.debug_tuple("OnDemandFaces").field(&paths).finish()
+    }
+}
+
+impl FilesRead {
+    fn has(&self, path: &Path, index: u32) -> bool {
+        self.faces.iter().any(|face| face.is(path, index))
+    }
+
+    fn has_all_of(&self, path: &Path) -> bool {
+        let Some((_, total)) = self.face_counts.iter().find(|(p, _)| p == path) else {
+            return false;
+        };
+        let there = self.faces.iter().filter(|face| face.path == path && face.data.index < *total).count();
+        there >= usize::try_from(*total).unwrap_or(usize::MAX)
+    }
+
+    fn record_face_count(&mut self, path: &Path, count: u32) {
+        match self.face_counts.iter_mut().find(|(p, _)| p == path) {
+            Some((_, total)) => *total = count,
+            None => self.face_counts.push((path.to_path_buf(), count)),
+        }
+    }
+
+    fn reads_of(&self, script: &str) -> usize {
+        self.reads.iter().find(|(s, _)| s == script).map_or(0, |(_, n)| *n)
+    }
+
+    /// Whether a face for `c` may still be found.
+    fn wants(&self, c: char) -> bool {
+        face_script(c).is_some_and(|script| self.reads_of(script) < MAX_SCRIPT_READS)
+    }
+
+    fn count_read(&mut self, script: &str) {
+        self.set_reads(script, self.reads_of(script) + 1);
+    }
+
+    fn set_reads(&mut self, script: &str, reads: usize) {
+        match self.reads.iter_mut().find(|(s, _)| s == script) {
+            Some((_, n)) => *n = reads,
+            None => self.reads.push((script.to_owned(), reads)),
+        }
+    }
+}
+
+/// The faces a context has from its shelf, as its text layout uses them.
+pub(crate) struct ShelfUse {
+    /// Stands for the faces and their order. Two contexts with one `id` have the same faces as far as both have them.
+    pub(crate) id: u64,
+    /// The names of each face's copies.
+    pub(crate) faces: Vec<Vec<String>>,
+}
+
 /// The loader that registers faces on demand, kept in the context's runtime store. A host installs one with
 /// [`OnDemandFonts::install`].
 ///
-/// After each pass it looks at the shapes drawn for a missing glyph, picks the script of the first such
+/// After each pass it looks for a missing glyph among the shapes drawn and the texts measured
+/// ([`FontsMeasure`](crate::primitives::FontsMeasure)), picks the script of the first such
 /// character, reads that script's candidates until one covers it, and registers that face after
 /// the craft faces of every family (lowest priority, so it follows the stack's own chain). It keeps
 /// the registration until the definitions drop the face and refits CJK copies when their rows change.
@@ -121,14 +232,18 @@ const REGISTER_WEIGHT: u16 = 400;
 /// `MAX_FONT_BYTES` per file and [`MAX_SCRIPT_READS`] files per script. In a collection the face is chosen by
 /// character-map coverage, then by the Han region's family, and a face whose tables are malformed is skipped.
 pub struct OnDemandFonts {
-    candidates: Arc<dyn FontCandidates>,
+    shelf: OnDemandFaces,
     han: Option<Han>,
-    /// Scripts tried so far and how many files each has read. A script that ran out of
-    /// candidates counts [`MAX_SCRIPT_READS`].
-    reads: Vec<(String, usize)>,
     registered: Vec<RegisteredFace>,
-    /// Face counts learned when reading candidate files, so a path is skipped once all its faces are registered.
-    face_counts: Vec<(PathBuf, u32)>,
+    /// Stands for the order of `registered` where it is not the shelf's, for a face carried over from another loader.
+    own_order: Option<u64>,
+    /// The name of a face from another loader that egui still adds.
+    taken: Option<String>,
+    /// Characters without a face in measured texts.
+    measured: Vec<char>,
+    /// Goes to another number with each change of `used`.
+    generation: u64,
+    used: Arc<ShelfUse>,
     /// Skips scanning a pass whose shapes may have used the previous definitions after an install or refit.
     skip_pass: bool,
     /// A face was registered by the last pass; egui adds it at the start of the next one.
@@ -182,12 +297,20 @@ impl RegisteredFace {
 impl OnDemandFonts {
     /// A loader over `candidates`, with the Han preference of the effective locale.
     pub fn new(candidates: Arc<dyn FontCandidates>, han: Option<Han>) -> Self {
+        OnDemandFonts::from_shelf(OnDemandFaces::new(candidates), han)
+    }
+
+    /// A loader that takes the faces of `shelf` and adds those it needs beyond them.
+    pub(super) fn from_shelf(shelf: OnDemandFaces, han: Option<Han>) -> Self {
         OnDemandFonts {
-            candidates,
+            shelf,
             han,
-            reads: Vec::new(),
             registered: Vec::new(),
-            face_counts: Vec::new(),
+            own_order: None,
+            taken: None,
+            measured: Vec::new(),
+            generation: 0,
+            used: Arc::new(ShelfUse { id: 0, faces: Vec::new() }),
             skip_pass: false,
             adding: false,
             waiting: false,
@@ -195,23 +318,12 @@ impl OnDemandFonts {
         }
     }
 
-    fn is_registered(&self, path: &Path, index: u32) -> bool {
-        self.registered.iter().any(|face| face.path == path && face.index == index)
-    }
-
-    fn all_faces_registered(&self, path: &Path) -> bool {
-        let Some((_, total)) = self.face_counts.iter().find(|(p, _)| p == path) else {
-            return false;
-        };
-        let registered = self.registered.iter().filter(|face| face.path == path && face.index < *total).count();
-        registered >= usize::try_from(*total).unwrap_or(usize::MAX)
-    }
-
-    fn record_face_count(&mut self, path: &Path, count: u32) {
-        match self.face_counts.iter_mut().find(|(p, _)| p == path) {
-            Some((_, total)) => *total = count,
-            None => self.face_counts.push((path.to_path_buf(), count)),
-        }
+    /// Notes that `registered` changed.
+    fn changed(&mut self) {
+        let of = self.own_order.unwrap_or(self.shelf.0.id);
+        let id = stable_id([&of.to_le_bytes()[..], format!("{:?}", self.cjk_rows).as_bytes()]);
+        self.used = Arc::new(ShelfUse { id, faces: self.registered.iter().map(|face| face.copies.clone()).collect() });
+        self.generation = unique();
     }
 
     /// Sets whether CJK text fallbacks try to fit each family's first face's rows
@@ -230,46 +342,35 @@ impl OnDemandFonts {
             if let Some(mut old) = loader.0.take()
                 && old.adding
                 && let Some(face) = old.registered.pop()
-                && face.baseline.is_some()
-                && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty())
             {
-                self.registered.push(face);
-                self.adding = true;
+                match &face.baseline {
+                    Some(data) if self.cjk_rows == CjkRows::Fit || !face.rows.is_empty() => {
+                        self.own_order = self.order_with(&face, data);
+                        self.registered.push(face);
+                        self.adding = true;
+                    }
+                    _ => self.taken = Some(face.base_name),
+                }
             }
+            self.changed();
             loader.0 = Some(self);
         });
         egui_fonts::ensure_plugin(ctx);
     }
 
-    fn reads_of(&self, script: &str) -> usize {
-        self.reads.iter().find(|(s, _)| s == script).map_or(0, |(_, n)| *n)
-    }
-
-    fn wanted(&self, script: &str) -> bool {
-        self.reads_of(script) < MAX_SCRIPT_READS
-    }
-
-    fn count_read(&mut self, script: &str) {
-        match self.reads.iter_mut().find(|(s, _)| s == script) {
-            Some((_, n)) => *n += 1,
-            None => self.reads.push((script.to_owned(), 1)),
+    /// What stands for the order of the faces when `face`, which is `data` before it is fitted, comes first: `None` where
+    /// that is the shelf's order. A shelf without a face takes it.
+    fn order_with(&self, face: &RegisteredFace, data: &FontData) -> Option<u64> {
+        let Some(mut read) = self.shelf.try_read() else { return Some(unique()) };
+        if read.faces.is_empty() {
+            read.faces.push(ShelfFace { path: face.path.clone(), data: data.clone() });
         }
+        (!read.faces.first().is_some_and(|first| first.is(&face.path, face.index))).then(unique)
     }
 
-    fn set_reads(&mut self, script: &str, reads: usize) {
-        match self.reads.iter_mut().find(|(s, _)| s == script) {
-            Some((_, n)) => *n = reads,
-            None => self.reads.push((script.to_owned(), reads)),
-        }
-    }
-
-    fn exhaust(&mut self, script: &str) {
-        self.set_reads(script, MAX_SCRIPT_READS);
-    }
-
-    /// The first character with no glyph among `shapes`, if any: what the next pass loads for.
+    /// The first character with no glyph among `shapes` and the texts measured, if any: what the next pass loads for.
     /// Only characters of scripts that still have candidates to read count.
-    fn missing_char(&self, ctx: &Context, shapes: &[egui::epaint::ClippedShape]) -> Option<char> {
+    fn missing_char(&mut self, ctx: &Context, read: &FilesRead, shapes: &[egui::epaint::ClippedShape]) -> Option<char> {
         fn collect(shape: &Shape, out: &mut Vec<char>, wanted: &dyn Fn(char) -> bool) {
             match shape {
                 Shape::Text(t) => {
@@ -290,12 +391,13 @@ impl OnDemandFonts {
                 _ => {}
             }
         }
-        let wanted = |c: char| face_script(c).is_some_and(|script| self.wanted(script));
         let mut chars = Vec::new();
         for shape in shapes {
-            collect(&shape.shape, &mut chars, &wanted);
+            collect(&shape.shape, &mut chars, &|c| read.wants(c));
         }
-        egui_fonts::first_without_glyph(ctx, chars)
+        // Those that were measured stay until they have a glyph or nothing is left to read for them.
+        self.measured.retain(|c| read.wants(*c) && egui_fonts::first_without_glyph(ctx, [*c]).is_some());
+        egui_fonts::first_without_glyph(ctx, chars).or_else(|| self.measured.first().copied())
     }
 
     /// Whether the stack was reinstalled since the last face was registered: egui's definitions
@@ -308,47 +410,48 @@ impl OnDemandFonts {
     /// The next face to register for `c`: the first unread candidate of its script whose
     /// character map has it. `None` when nothing is left, or while a background lookup may still
     /// add candidates for the preferred script.
-    fn next_face(&mut self, ctx: &Context, c: char, script: &'static str) -> Option<(PathBuf, FontData)> {
+    fn next_face(&mut self, ctx: &Context, read: &mut FilesRead, c: char, script: &'static str) -> Option<ShelfFace> {
+        let candidates = Arc::clone(&self.shelf.0.candidates);
         let cjk = is_cjk(script);
-        let pending = cjk && self.candidates.pending();
+        let pending = cjk && candidates.pending();
         if pending && !self.waiting {
             self.waiting = true;
             let ctx = ctx.clone();
-            self.candidates.wake_when_ready(Wake::new(move || egui_fonts::wake(&ctx)));
+            candidates.wake_when_ready(Wake::new(move || egui_fonts::wake(&ctx)));
         } else if !pending {
             self.waiting = false;
         }
-        let reads_before = self.reads_of(script);
+        let reads_before = read.reads_of(script);
         let region = match script {
             "Kana" => Some(Han::Japanese),
             "Hang" => Some(Han::Korean),
             "Bopo" => Some(Han::Traditional),
             _ => self.han,
         };
-        for path in self.candidates.files(script, self.han) {
-            if self.reads_of(script) >= MAX_SCRIPT_READS {
+        for path in candidates.files(script, self.han) {
+            if read.reads_of(script) >= MAX_SCRIPT_READS {
                 break;
             }
-            if self.all_faces_registered(&path) {
+            if read.has_all_of(&path) {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
             // A file with a registered face is read again only for its other faces; like the skip
             // it replaces, that read uses up none of the script's bound.
-            if !self.registered.iter().any(|face| face.path == path) {
-                self.count_read(script);
+            if !read.faces.iter().any(|face| face.path == path) {
+                read.count_read(script);
             }
             let Some(face_count) = file_face_count(&bytes) else {
                 continue;
             };
-            self.record_face_count(&path, face_count);
-            let Some(mut index) = self.candidates.covers(&bytes, c) else { continue };
+            read.record_face_count(&path, face_count);
+            let Some(mut index) = candidates.covers(&bytes, c) else { continue };
             if let Some(region) = region.filter(|_| cjk)
                 && let Some(regional) = regional_face(&bytes, c, region)
             {
                 index = regional;
             }
-            if self.is_registered(&path, index) {
+            if read.has(&path, index) {
                 continue;
             }
             if !face_is_readable(&bytes, index) {
@@ -356,55 +459,75 @@ impl OnDemandFonts {
             }
             let mut data = FontData::from_owned(bytes);
             data.index = index;
-            return Some((path, data));
+            set_weight(&mut data, REGISTER_WEIGHT);
+            return Some(ShelfFace { path, data: baseline_fallback(data) });
         }
         if pending {
             // The lookup may add a better candidate: try again, reading the same files.
-            self.set_reads(script, reads_before);
+            read.set_reads(script, reads_before);
             return None;
         }
         log::info!("UI font fallback: no installed font covers {script}");
-        self.exhaust(script);
+        read.set_reads(script, MAX_SCRIPT_READS);
         None
     }
 }
 
 impl OnDemandFonts {
-    /// What a pass leaves to do: registers one face for the first drawn character without a glyph.
+    /// What a pass leaves to do: registers the next face of the shelf that the context lacks, or else reads one for the
+    /// first character without a glyph.
     fn scan(&mut self, ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
         if std::mem::take(&mut self.skip_pass) {
             egui_fonts::wake(ctx);
             return;
         }
         if self.faces_dropped(ctx) {
-            *self = OnDemandFonts::new(self.candidates.clone(), self.han).cjk_rows(self.cjk_rows);
+            self.registered.clear();
+            self.own_order = None;
+            self.changed();
             egui_fonts::wake(ctx);
             return;
         }
-        let Some(c) = self.missing_char(ctx, shapes) else { return };
+        let shelf = self.shelf.clone();
+        let Some(mut read) = shelf.try_read() else {
+            egui_fonts::wake(ctx);
+            return;
+        };
+        let lacks = |face: &&ShelfFace| !self.registered.iter().any(|known| face.is(&known.path, known.index));
+        if let Some(face) = read.faces.iter().find(lacks) {
+            self.add(ctx, face);
+            return;
+        }
+        let Some(c) = self.missing_char(ctx, &read, shapes) else { return };
         let Some(script) = face_script(c) else { return };
-        let pending = is_cjk(script) && self.candidates.pending();
-        match self.next_face(ctx, c, script) {
-            Some((path, mut data)) => {
-                // A queued face carried over from a replaced loader can still use a later slot.
-                let mut slot = self.registered.len();
-                let mut name = format!("on-demand-{slot}");
-                while self.registered.iter().any(|face| face.base_name == name) {
-                    slot += 1;
-                    name = format!("on-demand-{slot}");
-                }
-                set_weight(&mut data, REGISTER_WEIGHT);
-                let face = register(ctx, name, path, baseline_fallback(data), self.cjk_rows, None);
-                log::info!("UI font fallback: registered {} (face {}) for {script} as {}", face.path.display(), face.index, face.name);
-                self.registered.push(face);
-                self.adding = true;
-                egui_fonts::wake(ctx);
+        let pending = is_cjk(script) && self.shelf.0.candidates.pending();
+        match self.next_face(ctx, &mut read, c, script) {
+            Some(face) => {
+                self.add(ctx, &face);
+                read.faces.push(face);
             }
             // The lookup's wake requests the next frame.
             None if pending => {}
             // The script ran out of candidates for this character; another script may still load.
             None => egui_fonts::wake(ctx),
         }
+    }
+
+    /// Registers `face` after the others. egui adds it at the start of the next pass.
+    fn add(&mut self, ctx: &Context, face: &ShelfFace) {
+        // A queued face carried over from a replaced loader can still use a later slot.
+        let mut slot = self.registered.len();
+        let mut name = format!("on-demand-{slot}");
+        while self.taken.as_ref() == Some(&name) || self.registered.iter().any(|face| face.base_name == name) {
+            slot += 1;
+            name = format!("on-demand-{slot}");
+        }
+        let face = register(ctx, name, face.path.clone(), face.data.clone(), self.cjk_rows, None);
+        log::info!("UI font fallback: registered {} (face {}) as {}", face.path.display(), face.index, face.name);
+        self.registered.push(face);
+        self.adding = true;
+        self.changed();
+        egui_fonts::wake(ctx);
     }
 }
 
@@ -449,6 +572,7 @@ pub(crate) fn before_pass(ctx: &Context) {
                 }
                 *face = updated;
             }
+            loader.changed();
             egui_fonts::set_definitions(ctx, definitions);
             loader.skip_pass = true;
             egui_fonts::wake(ctx);
@@ -460,6 +584,34 @@ pub(crate) fn before_pass(ctx: &Context) {
 /// reads and writes the context without holding the store's lock.
 pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
     with_loader(ctx, |loader| loader.scan(ctx, shapes));
+}
+
+/// The faces the context has from its shelf, with a number that changes with them. `None` and 0 without a loader.
+pub(crate) fn shelf_use(ctx: &Context) -> (u64, Option<Arc<ShelfUse>>) {
+    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map_or((0, None), |loader| (loader.generation, Some(Arc::clone(&loader.used)))))
+}
+
+/// Has the loader read faces for `chars`, which a measured text has and no face draws.
+pub(crate) fn ask(ctx: &Context, chars: &[char]) {
+    if chars.is_empty() {
+        return;
+    }
+    let is_new = memory::with::<Loader, _>(ctx, |loader| {
+        let Some(loader) = &mut loader.0 else { return false };
+        let before = loader.measured.len();
+        let shelf = loader.shelf.clone();
+        let read = shelf.try_read();
+        for c in chars {
+            let wants = read.as_ref().map_or_else(|| face_script(*c).is_some(), |read| read.wants(*c));
+            if wants && loader.measured.len() < 256 && !loader.measured.contains(c) {
+                loader.measured.push(*c);
+            }
+        }
+        loader.measured.len() > before
+    });
+    if is_new {
+        egui_fonts::wake(ctx);
+    }
 }
 
 /// The proportional copy's name for the last registration if egui still has its insertion queued.

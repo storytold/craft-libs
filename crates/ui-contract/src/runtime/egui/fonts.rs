@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egui::epaint::ClippedShape;
-use egui::epaint::text::{FontCacheRevision, Fonts, TextOptions};
+use egui::epaint::text::{FontCacheRevision, Fonts, FontsView, TextOptions};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontPriority, FontProvider, FullOutput, InsertFontFamily};
 use egui::{Plugin, Ui, ViewportId};
 
@@ -28,10 +28,22 @@ pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
+    let (in_pass, pass) = (frame::in_pass(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
+    memory::with::<Providers, _>(ctx, |providers| {
+        if in_pass || providers.in_begin_hook {
+            providers.waiting_in = Some(pass);
+        }
+    });
     ctx.set_fonts(definitions);
     if first {
         reload_providers(ctx);
     }
+}
+
+/// Whether text is laid out with other fonts than the context was given last: in the rest of the root's pass in which it was
+/// given definitions.
+pub(crate) fn definitions_wait(ctx: &Context) -> bool {
+    memory::with::<Providers, _>(ctx, |providers| providers.waiting_in) == Some(pass::pass_nr(ctx, ViewportId::ROOT))
 }
 
 /// A face served as a family of its own.
@@ -111,6 +123,10 @@ struct Providers {
     served: Arc<Served>,
     /// The root frame in which the served faces' provider was given to egui, and whether that was inside a pass.
     served_since: Option<(u64, bool)>,
+    /// The root's pass in which the context was given definitions that it uses from the next one on.
+    waiting_in: Option<u64>,
+    /// The fonts plugin's begin-pass hook runs: egui has taken the definitions for this pass.
+    in_begin_hook: bool,
 }
 
 impl Providers {
@@ -323,35 +339,28 @@ pub(crate) fn has_face(ctx: &Context, name: &str) -> bool {
     ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(name))
 }
 
-/// The fonts egui lays text out with, and how many faces its providers have found for characters: the faces of every family
-/// are the same while neither changes.
-pub(crate) type FontsAt = (FontCacheRevision, usize);
-
-/// What the context lays text out with now. The fonts then stay as they are until the pass ends, but for the faces found.
-pub(crate) fn fonts_at(ctx: &Context) -> FontsAt {
-    ctx.fonts_mut(|fonts| (fonts.cache_revision_and_mark_used(), fonts.discovered_fonts().len()))
+/// Stands for the fonts egui lays text out with, which then stay as they are until the pass ends.
+pub(crate) fn revision(ctx: &Context) -> FontCacheRevision {
+    ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used())
 }
 
-/// The faces of `family` in the order they stand in for each other: those of the definitions, those the context's providers
-/// have for it from the start, and those the providers have found for a character.
-pub(crate) fn chain(ctx: &Context, family: &FontRef) -> Vec<(String, FontData)> {
-    let family = family.family();
-    let (configured, found) = ctx.fonts(|fonts| {
+/// Runs `f` with the fonts egui lays text out with.
+pub(crate) fn with_view<R>(ctx: &Context, f: impl FnOnce(&mut FontsView<'_>) -> R) -> R {
+    ctx.fonts_mut(f)
+}
+
+/// The faces that egui's definitions have for `family`, in order.
+pub(crate) fn configured(ctx: &Context, family: &FontFamily) -> Vec<(String, FontData)> {
+    ctx.fonts(|fonts| {
         let definitions = fonts.definitions();
-        let names = definitions.families.get(&family).into_iter().flatten();
-        let configured: Vec<_> = names.filter_map(|name| Some((name.clone(), (**definitions.font_data.get(name)?).clone()))).collect();
-        let found = fonts.discovered_fonts().iter().filter(|insert| insert.families.iter().any(|of| of.family == family));
-        (configured, found.map(|insert| (insert.name.clone(), insert.data.clone())).collect::<Vec<_>>())
-    });
-    let providers = memory::with::<Providers, _>(ctx, |providers| providers.kept.clone());
-    let provided = providers.iter().flat_map(|provider| provider.fonts_for_family(&family)).map(|insert| (insert.name, insert.data));
-    let mut faces: Vec<(String, FontData)> = Vec::new();
-    for (name, data) in configured.into_iter().chain(provided).chain(found) {
-        if !faces.iter().any(|(known, _)| *known == name) {
-            faces.push((name, data));
-        }
-    }
-    faces
+        let names = definitions.families.get(family).into_iter().flatten();
+        names.filter_map(|name| Some((name.clone(), (**definitions.font_data.get(name)?).clone()))).collect()
+    })
+}
+
+/// The provider of the faces served one family at a time ([`serve_face`]).
+pub(crate) fn served_provider(ctx: &Context) -> Arc<dyn FontProvider> {
+    served(ctx)
 }
 
 /// How the context places letters: whether their outlines are fitted to the pixels, and whether one can start between two.
@@ -402,11 +411,14 @@ impl Plugin for FontsPlugin {
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
+        let hook_runs = |runs| memory::with::<Providers, _>(ui.ctx(), |providers| providers.in_begin_hook = runs);
+        hook_runs(true);
         crate::fonts::on_demand::before_pass(ui.ctx());
         let steps = memory::with::<Steps, _>(ui.ctx(), |steps| steps.0.clone());
         for step in steps {
             step(ui.ctx());
         }
+        hook_runs(false);
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {

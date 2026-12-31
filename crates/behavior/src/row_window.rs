@@ -1,10 +1,10 @@
 //! `RowWindow`: a [`ListWindow`] joined to the source its rows come from, for a view that builds only the rows near it.
 
-use crate::extent_cache::{ExtentCache, ExtentKey, MemoryExtentCache};
+use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache};
 use crate::extent_index::{ExtentIndex, stored};
 use crate::item_source::{ItemSource, RowExtent};
 use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, RowEntry, SavedPosition, WindowRows};
-use crate::row_plan::ContentHash;
+use crate::row_plan::{ContentHash, Reliance};
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -108,6 +108,9 @@ pub struct RowWork<K> {
 /// [`mark_pending`](ListWindow::mark_pending) for a row that is folded away and comes back. The keys of the source must be
 /// unique: of two entries with the same key the list has only the first, and shows others at the wrong places.
 ///
+/// When a font comes that a text may need, the key changes in its [`faces`](ExtentKey::faces) only. The rows that rest on
+/// them ([`MeasuredExtent::reliance`]) are then measured again, and all others keep their heights.
+///
 /// A clone is cheap, and shares the memory of heights.
 #[derive(Clone, Debug)]
 pub struct RowWindow<K> {
@@ -189,7 +192,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             RowExtent::Pending { guess } => guess,
         };
         let content = source.content(at).ok_or(guess)?;
-        self.remembered().get(content, key).map(|extent| Measurement::new(extent, stamp(Some(content)))).ok_or(guess)
+        self.remembered().find(content, key).map(|extent| measurement(extent, Some(content))).ok_or(guess)
     }
 
     /// Makes the list one of the entries of the source, through a pass over both.
@@ -257,7 +260,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                     if let Some(content) = content {
                         self.remembered().remember(content, key, extent);
                     }
-                    Some(Measurement::new(extent, stamp(content)))
+                    Some(measurement(extent, content))
                 });
                 if let Some(measured) = measured {
                     self.list.set_extent(row, measured);
@@ -277,8 +280,12 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// forward. It changes nothing on screen by itself, and can be called again in a frame, after a scroll in it.
     pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
         if self.key != Some(key) {
-            if self.key.is_some() {
-                self.list.mark_all_pending();
+            match self.key {
+                Some(before) if same_but_faces(&before, &key) && before.faces.keep(Reliance::Loaded, &key.faces) => {
+                    self.list.mark_provisional_pending();
+                }
+                Some(_) => self.list.mark_all_pending(),
+                None => {}
             }
             self.key = Some(key);
         }
@@ -423,15 +430,21 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
 
     /// The row `key` of `work` is `extent` points high, with what it shows if the source says that
     /// ([`ItemSource::content`]), as it was when it was measured. An answer that comes after the row or the width changed is
-    /// stale; it is still remembered for when they change back.
-    pub fn answer(&mut self, work: &RowWork<K>, key: &K, content: Option<ContentHash>, extent: f32) -> MeasureResult {
+    /// stale; it is still remembered for when they change back. So is one that rests on the faces of the work, after others
+    /// came: the row is then given out again.
+    pub fn answer(&mut self, work: &RowWork<K>, key: &K, content: Option<ContentHash>, extent: impl Into<MeasuredExtent>) -> MeasureResult {
+        let extent = extent.into();
         if let Some(content) = content {
             self.remembered().remember(content, &work.extent_key, extent);
         }
-        if self.key != Some(work.extent_key) {
+        let Some(now) = self.key.filter(|now| same_but_faces(&work.extent_key, now)) else { return MeasureResult::Stale };
+        if !work.extent_key.faces.keep(extent.reliance, &now.faces) {
+            if self.list.stamp(key).is_none() {
+                self.list.mark_pending([key]);
+            }
             return MeasureResult::Stale;
         }
-        self.list.set_extent(key, Measurement::new(extent, stamp(content)).answers(work.epoch))
+        self.list.set_extent(key, measurement(extent, content).answers(work.epoch))
     }
 
     /// The person takes hold of the scroll bar's thumb.
@@ -463,6 +476,17 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn is_thumb_held(&self) -> bool {
         self.press.is_some()
     }
+}
+
+/// Whether rows are laid out alike by both keys, but for the faces at hand.
+fn same_but_faces(one: &ExtentKey, other: &ExtentKey) -> bool {
+    one.faces(other.faces) == *other
+}
+
+/// What the list keeps of a row that shows `content`.
+fn measurement(measured: MeasuredExtent, content: Option<ContentHash>) -> Measurement {
+    let kept = Measurement::new(measured.extent, stamp(content));
+    if measured.reliance == Reliance::Open { kept.provisional() } else { kept }
 }
 
 /// What a row is measured for, as the list keeps it.

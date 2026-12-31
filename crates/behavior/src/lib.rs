@@ -94,7 +94,7 @@ pub use doc_key::DocKey;
 pub use dock::DockSide;
 pub use edit_history::EditHistory;
 pub use editor::{EditorInput, SurroundingUnit};
-pub use extent_cache::{ExtentCache, ExtentCacheError, ExtentKey, MemoryExtentCache, stable_id};
+pub use extent_cache::{ExtentCache, ExtentCacheError, ExtentKey, MeasuredExtent, MemoryExtentCache, stable_id};
 pub use extent_index::ExtentIndex;
 pub use extent_layout::ExtentLayout;
 pub use flow::{Axis, Flow, Insets};
@@ -130,8 +130,8 @@ pub use press::{
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
 pub use row_plan::{
-    BlockExtent, ContentHash, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent, PlanMemo,
-    RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
+    BlockExtent, ContentHash, FacesNow, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent,
+    PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
 };
 pub use row_window::{Arranged, Placeholder, RowWindow, RowWork, Showing};
 pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};

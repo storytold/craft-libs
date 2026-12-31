@@ -6,12 +6,13 @@
 //! unpacked faces lack; the face's uncompressed character map answers whether it has the character.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_fonts_build::PackedFace;
 use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
 use skrifa::MetadataProvider as _;
 
+use super::digest::named;
 use super::faces::{baseline_fallback, draws};
 use super::stack::fit_cjk;
 use super::{CjkRows, FontRef, Stack};
@@ -40,6 +41,12 @@ impl Packed {
         }
     }
 
+    /// All that decides how the face `name` draws. The metadata stands for the whole font: it has the checksums of every
+    /// table. It unpacks nothing.
+    pub(in crate::fonts) fn named(&self, name: &str) -> Vec<u8> {
+        named(name, &self.described)
+    }
+
     /// Whether both stand for one stored font.
     pub(in crate::fonts) fn same_font(&self, other: &Self) -> bool {
         std::ptr::eq(self.face, other.face)
@@ -64,6 +71,8 @@ struct PackedProvider {
     /// The CJK faces to fit into the rows of `row`.
     cjk: Vec<String>,
     row: Option<Arc<FontData>>,
+    /// Those that were fitted. egui asks for each new cluster.
+    fitted: Mutex<BTreeMap<String, FontData>>,
 }
 
 impl FontProvider for PackedProvider {
@@ -84,7 +93,12 @@ impl FontProvider for PackedProvider {
         let name = match (own_chain, &self.row) {
             (None, _) => format!("{name} (baseline)"),
             (Some(_), Some(row)) if self.cjk.contains(&name) => {
-                fit_cjk(row, &mut data);
+                let mut fitted = self.fitted.lock().unwrap_or_else(PoisonError::into_inner);
+                let fit = || {
+                    fit_cjk(row, &mut data);
+                    data
+                };
+                data = fitted.entry(name.clone()).or_insert_with(fit).clone();
                 name
             }
             _ => name,
@@ -101,7 +115,7 @@ impl Stack {
         }
         let cjk = if self.cjk_rows == CjkRows::Fit { self.cjk_faces.clone() } else { Vec::new() };
         let chains = self.definitions.families.clone();
-        Some(Arc::new(PackedProvider { faces: self.packed.clone(), chains, cjk, row: self.row_primary() }))
+        Some(Arc::new(PackedProvider { faces: self.packed.clone(), chains, cjk, row: self.row_primary(), fitted: Mutex::default() }))
     }
 
     /// Whether a packed face of `family` maps `c`. It unpacks nothing.

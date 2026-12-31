@@ -178,7 +178,9 @@ pub(crate) const fn is_line_break(ch: char) -> bool {
 /// nothing of it but that.
 pub trait TextMeasure {
     /// The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest
-    /// width. It must depend on nothing but the two and what [`identity`](Self::identity) stands for.
+    /// width. It must depend on nothing but the two, what [`identity`](Self::identity) stands for and the faces of
+    /// [`faces`](Self::faces): not on the texts measured before, their order or the thread. A text that rests on those faces
+    /// must say so ([`TextExtent::relying`]).
     ///
     /// A long code text need not be laid out: with [`TextWrap::Line`] a measure may count its lines
     /// ([`TextSpec::counted_lines`]) and answer with [`TextExtent::uniform`]. It may only where it knows that
@@ -190,8 +192,67 @@ pub trait TextMeasure {
     fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent;
 
     /// Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and
-    /// lists what that is. Two measures with one identity give the same sizes, also in different runs of the app.
-    fn identity(&self) -> MeasureId;
+    /// lists what that is. Two measures with one identity give the same sizes, also in different runs of the app, to every
+    /// text that does not rest on the [`faces`](Self::faces). `None` where the measure cannot tell: no extent of it can be
+    /// kept.
+    fn identity(&self) -> Option<MeasureId>;
+
+    /// The faces at hand now that come and go while the app runs, which the identity does not name: a face that is loaded
+    /// when a text first needs it. None if this is not implemented.
+    fn faces(&self) -> FacesNow {
+        FacesNow::default()
+    }
+}
+
+/// How far the size of a text rests on faces that its [`MeasureId`] does not name ([`FacesNow`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Reliance {
+    /// Not at all: a face the identity names draws every character.
+    #[default]
+    Fixed,
+    /// A face that was loaded while the app runs draws some of it. Another face that is loaded later changes nothing.
+    Loaded,
+    /// Some of it has no face, or one that another face can take the place of when it is loaded.
+    Open,
+}
+
+/// The faces a [`TextMeasure`] has at hand that its [`MeasureId`] does not name. An extent is used again where the faces it
+/// rests on are there ([`FacesNow::keep`]), so a face that is loaded makes only the rows that waited for one measured again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct FacesNow {
+    /// Stands for the place that keeps the loaded faces, which a window and a worker can share. It is of this run of the app.
+    pub shelf: u64,
+    /// How many faces of the shelf are in use. They are used in the order they were loaded, and the later ones only for what
+    /// the ones before them lack.
+    pub loaded: u32,
+    /// Stands for all else that a character without a face can get one from.
+    pub open: u64,
+    /// `open` means the same in every run of the app, and nothing is loaded.
+    pub lasting: bool,
+}
+
+impl FacesNow {
+    /// The faces of the shelf `shelf`, the first `loaded` of which are in use, and what `open` stands for.
+    pub const fn new(shelf: u64, loaded: u32, open: u64) -> Self {
+        FacesNow { shelf, loaded, open, lasting: false }
+    }
+
+    /// No faces but those that `open` stands for in every run of the app.
+    pub const fn lasting(open: u64) -> Self {
+        FacesNow { shelf: 0, loaded: 0, open, lasting: true }
+    }
+
+    /// Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces
+    /// `now`.
+    pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool {
+        match reliance {
+            Reliance::Fixed => true,
+            Reliance::Loaded => self.shelf == now.shelf && self.loaded <= now.loaded,
+            Reliance::Open => self == now,
+        }
+    }
 }
 
 /// Stands for all that a [`TextMeasure`] measures with.
@@ -211,8 +272,8 @@ pub struct MeasureParts<'a> {
     /// - how the face is changed to fit the others: its factor on the size, its shift, whether it stands on the baseline of
     ///   the first face or in the middle of the line.
     ///
-    /// A face that is loaded on demand belongs here once it is loaded: a text that was measured before has another height
-    /// after, so the identity must change then.
+    /// Faces that are loaded when a text first needs them do not belong here, or every row would have to be measured again
+    /// then, and none would be found in the next run: [`TextMeasure::faces`] tells of them.
     pub fonts: &'a [&'a [u8]],
     /// The size, the line height and the font slot of every type role.
     pub types: &'a TypeTokens,
@@ -254,6 +315,7 @@ pub struct TextExtent {
     pub(super) size: Vec2,
     pub(super) lines: u32,
     pub(super) ends: LineEnds,
+    pub(super) reliance: Reliance,
 }
 
 /// The ends of the lines of a text, from its top.
@@ -279,12 +341,26 @@ impl TextExtent {
     /// so the sum can be a thirty-second of a point off where the scale is not a whole number.
     pub fn new(width: f32, line_ends: Vec<f32>) -> Self {
         let height = line_ends.last().copied().unwrap_or(0.0);
-        TextExtent { size: vec2(width, height), lines: line_count(line_ends.len()), ends: LineEnds::Each(line_ends.into()) }
+        let (size, lines) = (vec2(width, height), line_count(line_ends.len()));
+        TextExtent { size, lines, ends: LineEnds::Each(line_ends.into()), reliance: Reliance::Fixed }
     }
 
     /// A text `width` wide of `lines` lines that are all `line` high.
     pub fn uniform(width: f32, line: f32, lines: usize) -> Self {
-        TextExtent { size: vec2(width, (f64::from(line) * lines as f64) as f32), lines: line_count(lines), ends: LineEnds::Alike(line) }
+        let size = vec2(width, (f64::from(line) * lines as f64) as f32);
+        TextExtent { size, lines: line_count(lines), ends: LineEnds::Alike(line), reliance: Reliance::Fixed }
+    }
+
+    /// Says how far the size rests on the faces of [`TextMeasure::faces`]; not at all if this is not called.
+    #[must_use]
+    pub const fn relying(mut self, reliance: Reliance) -> Self {
+        self.reliance = reliance;
+        self
+    }
+
+    /// How far the size rests on the faces of [`TextMeasure::faces`].
+    pub const fn reliance(&self) -> Reliance {
+        self.reliance
     }
 
     /// Its size: the width of its longest line, and the height of all lines.

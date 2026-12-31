@@ -15,8 +15,8 @@ use crate::runtime::env::Env;
 use crate::runtime::{frame, motion};
 use crate::style::UiTokens;
 use craft_behavior::{
-    Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, NavMove, PressPhase,
-    RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, Showing, SizeHint,
+    Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent, NavMove,
+    PressPhase, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, Showing, SizeHint,
 };
 use craft_theme::Contrast;
 use egui::{Context, Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -117,7 +117,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let view = room.min(super::hooks::unbounded_height(ui.ctx()));
             // A collection as high as its rows takes the heights of this pass. The copy goes: the pass places the rows once it
             // has a view.
-            rows.arrange(&*self.source, comp.extent_key(ui, width), view, frame::clock(ui.ctx()));
+            if let Some(key) = comp.extent_key(ui, width).or(rows.extent_key()) {
+                rows.arrange(&*self.source, key, view, frame::clock(ui.ctx()));
+            }
         }
         C::ItemLayout::of_extents(rows.list().extents(), width, &[])
     }
@@ -132,8 +134,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.across = self.layout.take();
         }
         let key = comp.extent_key(ui, width);
+        if key.is_none() {
+            // The fonts come with the next pass, which nothing else may ask for.
+            motion::wake_at(ui.ctx(), frame::clock(ui.ctx()) + WAVE_TICK);
+        }
         if let Some(window) = &mut self.window {
-            (window.key, window.view) = (Some(key), view.height());
+            (window.key, window.view) = (key.or(window.rows.extent_key()), view.height());
         }
         self.arrange_window(ui.ctx());
         if let Some(layout) = self.layout.as_deref().filter(|_| beside.is_some()) {
@@ -284,7 +290,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// The rows to build: those the window gave, of which those in the view `size` are shown.
     pub(super) fn window_rows(&self, layout: &C::ItemLayout, offset: ScrollPos, size: Vec2) -> Option<(Vec<usize>, Vec<usize>)> {
-        let arranged = self.window.as_ref()?.arranged.as_ref()?;
+        // Without a key there is no row yet.
+        let Some(arranged) = self.window.as_ref()?.arranged.as_ref() else { return Some((Vec::new(), Vec::new())) };
         let shown = |&at: &usize| {
             let row = layout.rect(at, offset).y_range();
             row.max > 0.0 && row.min < size.y
@@ -332,7 +339,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Whether what the collection shows waits for rows to be measured.
     pub(super) fn window_waits(&self) -> bool {
-        self.window.as_ref().and_then(Placed::showing).is_some_and(|showing| showing != Showing::Rows)
+        self.window.as_ref().is_some_and(|window| window.showing() != Some(Showing::Rows))
     }
 
     /// Gives the window back to the collection, with what the pass painted.
@@ -449,7 +456,7 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
         self.given.content(at)
     }
 
-    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<f32> {
+    fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
         self.given.measure_extent(at, key)
     }
 

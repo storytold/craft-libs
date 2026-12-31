@@ -5,22 +5,18 @@ use craft_behavior::{
     BlockExtent, ExtentKey, FixedPart, Insets, MeasureId, PartKey, PlanBlock, PlanMemo, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec,
     TextWrap,
 };
-use craft_fonts_build::EmbeddedFace;
+use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont};
 use craft_host::{AppInfo, Host, InlineJobs};
-use craft_i18n::{Direction, Han, I18n};
+use craft_i18n::{Direction, I18n};
 use craft_theme::variant::Tone;
 use craft_theme::{LetterCase, TextSize, TypeRole};
-use craft_ui::fonts::{
-    FaceList, Family, FontCandidates, FontRef, I18nScripts, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
-    loaded_faces,
-};
-use craft_ui::primitives::{Draw, FontsMeasure, HAlign, Span, SpanPaint, TextLayout, TextRun, Wrap};
+use craft_ui::fonts::{FaceList, Family, FontRef, I18nScripts, SEMIBOLD, SystemFonts, UiFonts, deflated_default_definitions};
+use craft_ui::primitives::{Draw, FontsMeasure, HAlign, PlanText, Span, SpanPaint, TextLayout, TextRun, Wrap};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{Ink, UiTokens};
 use craft_ui::testing::style::paint_frame;
 use craft_ui::testing::{Frames, trial};
 use egui::{Align, FontData, Rect, Shape, pos2, vec2};
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use crate::fonts::synthetic_ttf;
@@ -37,25 +33,28 @@ const DEVANAGARI: &str = "अआइकखगचजटडतदनपबमयर
 
 /// Where the faces for scripts that the interface's own faces lack come from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fallback {
+pub(super) enum Fallback {
     /// They are in the families from the start.
     Installed,
-    /// A font provider finds each for the first character that needs it.
+    /// They are packed: the stack unpacks each for the first character that needs it.
+    Packed,
+    /// A font provider finds each for the characters that need it.
     Found,
     /// There are none but those for symbols: other characters draw as boxes.
     Missing,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Setup {
-    fallback: Fallback,
-    language: &'static str,
-    direction: Direction,
-    scale: f32,
-    text_size: TextSize,
+pub(super) struct Setup {
+    pub(super) fallback: Fallback,
+    pub(super) language: &'static str,
+    pub(super) direction: Direction,
+    pub(super) scale: f32,
+    pub(super) text_size: TextSize,
 }
 
-const PLAIN: Setup = Setup { fallback: Fallback::Installed, language: "en", direction: Direction::Ltr, scale: 1.0, text_size: TextSize::Small };
+pub(super) const PLAIN: Setup =
+    Setup { fallback: Fallback::Installed, language: "en", direction: Direction::Ltr, scale: 1.0, text_size: TextSize::Small };
 
 /// Boxes for Hebrew and for Devanagari: no test face of ours has them.
 fn boxes(script: &'static str) -> &'static [u8] {
@@ -65,7 +64,7 @@ fn boxes(script: &'static str) -> &'static [u8] {
     if script == "Hebr" { &all[0] } else { &all[1] }
 }
 
-fn faces() -> [EmbeddedFace; 5] {
+pub(super) fn faces() -> [EmbeddedFace; 5] {
     let face = |family, scripts, bytes| EmbeddedFace { family, style: "Regular", scripts, bytes, index: 0, role: None };
     [
         face("Test Arabic", &["Arab"], ARABIC),
@@ -76,7 +75,17 @@ fn faces() -> [EmbeddedFace; 5] {
     ]
 }
 
-fn stack(setup: Setup) -> UiFonts<'static> {
+/// [`faces`] as a build packs them.
+fn packed() -> &'static [PackedFace] {
+    static MADE: OnceLock<Vec<PackedFace>> = OnceLock::new();
+    MADE.get_or_init(|| {
+        let pack =
+            |face: &EmbeddedFace| PackedFace::new(face.family, face.style, face.scripts, PackedFont::leaked(face.bytes).expect("the face packs"));
+        faces().iter().map(pack).collect()
+    })
+}
+
+pub(super) fn stack(setup: Setup) -> UiFonts<'static> {
     let own = |name: &str| (**deflated_default_definitions().font_data.get(name).expect("a default face")).clone();
     let fonts = UiFonts::new(&I18nScripts)
         .app_face("Inter", own("Inter-Regular"), &[FontRef::proportional()])
@@ -87,6 +96,7 @@ fn stack(setup: Setup) -> UiFonts<'static> {
         .ui_language(setup.language);
     match setup.fallback {
         Fallback::Installed => fonts.craft_faces(&faces()).system_fonts(SystemFonts::Off),
+        Fallback::Packed => fonts.packed_faces(packed()).system_fonts(SystemFonts::Off),
         Fallback::Missing => fonts.system_fonts(SystemFonts::Off),
         Fallback::Found => {
             let mut found = FaceList::default();
@@ -100,18 +110,18 @@ fn stack(setup: Setup) -> UiFonts<'static> {
 }
 
 /// A context set up as an app sets up its window's, and a worker its own.
-struct App {
-    frames: Frames,
+pub(super) struct App {
+    pub(super) frames: Frames,
     tokens: Arc<UiTokens>,
     direction: Direction,
 }
 
 impl App {
-    fn new(setup: Setup) -> Self {
+    pub(super) fn new(setup: Setup) -> Self {
         Self::with_fonts(setup, &stack(setup))
     }
 
-    fn with_fonts(setup: Setup, fonts: &UiFonts<'_>) -> Self {
+    pub(super) fn with_fonts(setup: Setup, fonts: &UiFonts<'_>) -> Self {
         let catalogs = ["tr", "de", "ar"].map(|code| (code.to_owned(), String::new(), "\tCut\tCut it\n".to_owned()));
         let (i18n, _) = I18n::from_owned(catalogs, &["tr", "de", "ar"]);
         let i18n = Arc::new(i18n);
@@ -130,7 +140,7 @@ impl App {
     }
 
     /// Runs a pass in which `f` measures and paints with the context's fonts; also returns the texts painted.
-    fn pass<R>(&mut self, mut f: impl FnMut(&mut FontsMeasure, &Draw<'_>) -> R) -> (R, Vec<(egui::Pos2, Arc<egui::Galley>)>) {
+    pub(super) fn pass<R>(&mut self, mut f: impl FnMut(&mut FontsMeasure, &Draw<'_>) -> R) -> (R, Vec<(egui::Pos2, Arc<egui::Galley>)>) {
         let (ctx, tokens, direction) = (self.frames.ctx.clone(), Arc::clone(&self.tokens), self.direction);
         let mut out = None;
         let (shapes, _) = paint_frame(&mut self.frames, &self.tokens, direction, Ink::default(), |draw| {
@@ -140,30 +150,35 @@ impl App {
         (out.expect("the pass ran"), texts.collect())
     }
 
-    fn identity(&mut self) -> MeasureId {
-        self.pass(|measure, _| measure.identity()).0
+    pub(super) fn identity(&mut self) -> MeasureId {
+        self.pass(|measure, _| id(measure)).0
     }
 
-    fn measured(&mut self, cases: &[(TextSpec, f32)]) -> (MeasureId, Vec<TextExtent>) {
+    pub(super) fn measured(&mut self, cases: &[(TextSpec, f32)]) -> (MeasureId, Vec<TextExtent>) {
         self.pass(|measure, _| {
             let sizes = cases.iter().map(|(text, width)| measure.measure(text, *width)).collect();
-            (measure.identity(), sizes)
+            (id(measure), sizes)
         })
         .0
     }
 }
 
+pub(super) fn id(measure: &FontsMeasure) -> MeasureId {
+    measure.identity().expect("a measure of a context knows its fonts")
+}
+
 /// All that a painter can add to a stretch.
 fn loud(paint: u32) -> SpanPaint {
-    let mut look = SpanPaint::default();
+    let mut look = SpanPaint::new().highlight().underline().strikethrough().flag(Tone::Bad);
     look.muted = paint % 2 == 1;
     look.shortcut = paint % 3 == 1;
-    look.highlight = true;
-    look.underline = true;
-    look.strikethrough = true;
     look.link = !paint.is_multiple_of(5);
-    look.flag = Some(Tone::Bad);
     look
+}
+
+/// Paints `text` in `room` with its top left at `at`, and returns the layout.
+fn paint(draw: &Draw<'_>, at: egui::Pos2, room: f32, text: &PlanText<'_>) -> TextLayout {
+    draw.plan_text(Rect::from_min_size(at, vec2(room, 10.0)), room, text)
 }
 
 fn span(text: &str, set: impl FnOnce(&mut TextSpan)) -> TextSpan {
@@ -174,7 +189,7 @@ fn span(text: &str, set: impl FnOnce(&mut TextSpan)) -> TextSpan {
 }
 
 /// Texts of every kind a row can hold, each with its name.
-fn texts() -> Vec<(&'static str, TextSpec)> {
+pub(super) fn texts() -> Vec<(&'static str, TextSpec)> {
     let plain = |text: &str| TextSpec::spans(vec![span(text, |_| {})]);
     let prose = "The quick brown fox jumps over the lazy dog, then reads “a well-known/path” twice; naïve façades cost €12.50. ";
     let mut all: Vec<(&'static str, TextSpec)> = vec![
@@ -320,22 +335,17 @@ fn a_text_is_painted_at_the_size_it_was_measured_at_here_and_on_a_worker() {
     let mut wrong = Vec::new();
     let both = SCALES.into_iter().flat_map(|scale| [(scale, Direction::Ltr), (scale, Direction::Rtl)]);
     for (at, (scale, direction)) in both.enumerate() {
-        let fallback = [Fallback::Installed, Fallback::Found, Fallback::Missing][at % 3];
-        let setup = Setup { fallback, language: ["en", "tr", "de", "ar"][at % 4], direction, scale, ..PLAIN };
+        let fallback = [Fallback::Installed, Fallback::Found, Fallback::Missing, Fallback::Packed][(at + at / 4) % 4];
+        let setup = Setup { fallback, language: ["en", "tr", "de", "ar"][at / 2 % 4], direction, scale, ..PLAIN };
         let cases = cases();
         let sized: Vec<(TextSpec, f32)> = WIDTHS.iter().flat_map(|width| cases.iter().map(|(_, text)| (text.clone(), *width))).collect();
         let names: Vec<&str> = WIDTHS.iter().flat_map(|_| cases.iter().map(|(name, _)| *name)).collect();
         let mut app = App::new(setup);
         let ((id, here, painted), _) = app.pass(|measure, draw| {
             let here: Vec<TextExtent> = sized.iter().map(|(text, width)| measure.measure(text, *width)).collect();
-            let painted: Vec<TextLayout> = sized
-                .iter()
-                .zip(&here)
-                .map(|((text, width), size)| {
-                    draw.text(Rect::from_min_size(pos2(0.0, 0.0), vec2(*width, size.size().y)), &TextRun::of_plan(text, loud))
-                })
-                .collect();
-            (measure.identity(), here, painted)
+            let painted: Vec<TextLayout> =
+                sized.iter().map(|(text, width)| paint(draw, pos2(7.77, 0.0), *width, &PlanText::new(text, loud))).collect();
+            (id(measure), here, painted)
         });
         for (at, (measured, painted)) in here.iter().zip(&painted).enumerate() {
             if let Some(why) = mismatch(measured, painted) {
@@ -367,7 +377,7 @@ fn paint_texts<'e>(
         let (start, end) = (edge(at.start), edge(at.start + at.room));
         let rect = Rect::from_x_y_ranges(start.min(end)..=start.max(end), top + at.top..=top + at.top + at.extent);
         match block {
-            PlanBlock::Text(text) => painted.push((at, rect, draw.text(rect, &TextRun::of_plan(text, loud)))),
+            PlanBlock::Text(text) => painted.push((at, rect, draw.plan_text(rect, at.room, &PlanText::new(text, loud)))),
             PlanBlock::Card { blocks, .. } => paint_texts(draw, (blocks, &at.children), (rect.left(), rect.right(), rect.top()), direction, painted),
             _ => {}
         }
@@ -393,7 +403,7 @@ fn a_row_painted_from_its_plan_is_as_high_as_the_plan_says() {
             let plan = RowPlan::new([vec![part(11.4), card, PlanBlock::Gap(3.3)], texts].concat());
             let width = WIDTHS[at % WIDTHS.len()];
             let ((placed, painted), shown) = app.pass(|measure, draw| {
-                let key = ExtentKey::new(width, scale, measure.identity());
+                let key = ExtentKey::new(width, scale, id(measure)).faces(measure.faces());
                 let placed = plan.extent_for(&key, measure, &mut PlanMemo::default()).expect("no face is loaded").into_placed();
                 let mut painted = Vec::new();
                 paint_texts(draw, (&plan.blocks, &placed.blocks), (0.0, key.width(), 0.0), direction, &mut painted);
@@ -417,9 +427,101 @@ fn a_row_painted_from_its_plan_is_as_high_as_the_plan_says() {
     }
 }
 
-/// The size of a text does not depend on where its lines sit, and a spec gives the run that its fields say.
+/// Texts cut into stretches of one style where a look can change: pairs that kern, words that join, and a text that wraps.
+fn cut_texts() -> Vec<TextSpec> {
+    let cut = |pieces: &[&str]| TextSpec::spans(pieces.iter().map(|piece| TextSpan::new(*piece)).collect());
+    let kerned = "To AV Ty We. LT AWAY Yo, fjord office Tr".repeat(5);
+    let letters: Vec<String> = kerned.chars().map(String::from).collect();
+    let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+    let words: Vec<&str> = kerned.split_inclusive(' ').flat_map(|word| word.split_at_checked(1).map_or(vec![word], |(a, b)| vec![a, b])).collect();
+    let arabic = ["الع", "ربي", " في ", "عا", "م م", "رة "].repeat(8);
+    vec![
+        cut(&["T", "o AV"]),
+        cut(&["A", "V", "A"]),
+        cut(&words),
+        cut(&letters),
+        cut(&arabic),
+        cut(&["", "To", "", " AV", ""]),
+        cut(&["e", "\u{301}T", "o"]),
+    ]
+}
+
+/// Whatever each stretch is painted in, a text keeps the size and the lines that were measured, in every width: also where
+/// a look ends in the middle of a kerned pair or of a word whose letters join.
 #[trial]
-fn a_plan_text_is_the_run_its_fields_say() {
+fn no_look_of_a_stretch_changes_a_size() {
+    let plain = SpanPaint::new;
+    let looks = [
+        plain(),
+        plain().muted(),
+        plain().shortcut(),
+        plain().highlight(),
+        plain().underline(),
+        plain().strikethrough(),
+        plain().link(),
+        plain().flag(Tone::Bad),
+    ];
+    let mut app = App::new(PLAIN);
+    let wrong = app.pass(|measure, draw| {
+        let mut wrong = Vec::new();
+        for mut text in cut_texts() {
+            text.spans.iter_mut().enumerate().for_each(|(at, span)| span.paint = at as u32);
+            let widths: Vec<f32> = if text.spans.len() < 9 { vec![20.0, 300.0] } else { (150..=700).map(|width| width as f32).collect() };
+            for (at, width) in widths.into_iter().enumerate() {
+                for wrap in [TextWrap::Wrap, TextWrap::Elide] {
+                    // Every look in turn over all the widths, and all of them in a short text.
+                    let looks = if text.spans.len() < 9 { &looks[..] } else { &looks[at % looks.len()..][..1] };
+                    let text = text.clone().wrap(wrap);
+                    let measured = measure.measure(&text, width);
+                    for look in looks {
+                        let some = |paint: u32| if paint % 2 == 1 { *look } else { SpanPaint::new() };
+                        let colored = PlanText::new(&text, some).link_color(egui::Color32::RED);
+                        wrong.extend(
+                            mismatch(&measured, &paint(draw, pos2(0.0, 0.0), width, &colored)).map(|why| format!("{look:?} in {width}: {why}")),
+                        );
+                    }
+                }
+            }
+        }
+        wrong
+    });
+    assert!(wrong.0.is_empty(), "{} texts, the first: {:#?}", wrong.0.len(), &wrong.0[..wrong.0.len().min(6)]);
+}
+
+/// A text whose longest line fills its room to the last bit keeps its lines wherever it is painted: the edges of its rect
+/// are rounded, and their difference can be less than the room.
+#[trial]
+fn a_text_that_just_fits_keeps_its_lines_wherever_it_is_painted() {
+    let prose = "Every line of this text ends where the next word would not fit any more, and one of them fills the room. ".repeat(3);
+    for scale in [1.0, 1.25, 1.5] {
+        let mut app = App::new(Setup { scale, ..PLAIN });
+        app.pass(|measure, draw| {
+            for wrap in [TextWrap::Wrap, TextWrap::Clamp(3), TextWrap::Elide, TextWrap::Line] {
+                let text = if wrap == TextWrap::Elide { TextSpec::new("A name that fits") } else { TextSpec::new(prose.as_str()) }.wrap(wrap);
+                for from in (100..420).step_by(3) {
+                    // As wide as the longest line, so that one fits exactly.
+                    let first = if wrap == TextWrap::Elide { f32::INFINITY } else { from as f32 };
+                    let room = measure.measure(&text, first).size().x;
+                    let measured = measure.measure(&text, room);
+                    // A cut line takes in less of the text where the ellipsis has less room.
+                    assert!(measured.size().x == room || matches!(wrap, TextWrap::Clamp(_)), "{wrap:?} from {from} at {scale}");
+                    for left in [0.0, 100.3, 7.77, 1234.567] {
+                        let at = pos2(left, 0.0);
+                        let painted = paint(draw, at, room, &PlanText::new(&text, loud));
+                        assert_eq!(mismatch(&measured, &painted), None, "{wrap:?} in {room} at {left}, scale {scale}");
+                        let other = draw.text(Rect::from_x_y_ranges(left..=left + room, 0.0..=10.0), &TextRun::new(prose.as_str()).wrap(Wrap::Wrap));
+                        let whole = draw.text(Rect::from_x_y_ranges(0.0..=room, 0.0..=10.0), &TextRun::new(prose.as_str()).wrap(Wrap::Wrap));
+                        assert_eq!(other.size(), whole.size(), "a run in {room} at {left}, scale {scale}");
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// The size of a text does not depend on where its lines sit, and a spec is laid out as its fields say.
+#[trial]
+fn a_plan_text_is_laid_out_as_its_fields_say() {
     let mut app = App::new(PLAIN);
     app.pass(|measure, _| {
         for (name, text) in cases() {
@@ -450,10 +552,21 @@ fn a_plan_text_is_the_run_its_fields_say() {
     ];
     for (planned, wrap, from, align) in pairs {
         (text.wrap, text.align) = (planned, from);
-        assert_eq!(TextRun::of_plan(&text, |_| SpanPaint::default()), all(TextRun::spans(spans()), align).wrap(wrap));
+        let (jobs, shown) = app.pass(|_, draw| {
+            let planned = paint(draw, pos2(3.0, 0.0), 200.0, &PlanText::new(&text, |_| SpanPaint::new()));
+            let rect = Rect::from_min_size(pos2(3.0, 0.0), vec2(200.0, 0.0));
+            let run = draw.text(rect, &all(TextRun::spans(spans()), align).wrap(wrap));
+            (planned.galley.job.clone(), run.galley.job.clone())
+        });
+        assert_eq!(jobs.0, jobs.1, "{planned:?}");
+        assert_eq!(shown[0].0, shown[1].0, "the place of {planned:?} at {from:?}");
     }
     text.case = Some(LetterCase::Upper);
-    assert_eq!(TextRun::of_plan(&text, |_| SpanPaint::default()).full_text(), "AB");
+    let ((capitals, given), _) = app.pass(|_, draw| {
+        let planned = paint(draw, pos2(0.0, 0.0), 200.0, &PlanText::new(&text, |_| SpanPaint::new()));
+        (planned.galley.text().to_owned(), planned.galley.job.sections.len())
+    });
+    assert_eq!((capitals.as_str(), given), ("AB", 2));
 }
 
 /// Two contexts set up alike have measures of one identity, and one of another language, direction, scale or text size has
@@ -474,14 +587,14 @@ fn a_measure_is_known_by_all_that_changes_a_size() {
         let id = app.identity();
         assert_eq!(id, App::new(setup).identity(), "{setup:?}");
         let mut of = None;
-        app.frames.frame(Vec::new(), |ui| of = Some(FontsMeasure::of(ui).identity()));
+        app.frames.frame(Vec::new(), |ui| of = FontsMeasure::of(ui).identity());
         assert_eq!(of, Some(id), "{setup:?}");
         id.0
     })
     .collect::<Vec<_>>();
     let mut app = App::new(PLAIN);
     let mut named = None;
-    app.frames.frame(Vec::new(), |ui| named = Some(FontsMeasure::of(ui).line_breaker("words 1").identity().0));
+    app.frames.frame(Vec::new(), |ui| named = FontsMeasure::of(ui).line_breaker("words 1").identity().map(|id| id.0));
     ids.extend(named);
     // Fonts that egui is told to place on whole pixels only.
     app.frames.ctx.all_styles_mut(|style| style.visuals.text_options.subpixel_binning = !style.visuals.text_options.subpixel_binning);
@@ -491,90 +604,4 @@ fn a_measure_is_known_by_all_that_changes_a_size() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), count);
-}
-
-/// A row whose text loads a face has no height under the key made before, and one under the next key.
-#[trial]
-fn a_row_that_loads_a_face_is_measured_again_for_the_new_fonts() {
-    let mut app = App::new(Setup { fallback: Fallback::Found, ..PLAIN });
-    let plan = RowPlan::new(vec![PlanBlock::Text(TextSpec::new("one")), PlanBlock::Text(TextSpec::new("ภาษาไทย"))]);
-    app.pass(|measure, _| {
-        let memo = &mut PlanMemo::default();
-        let before = measure.identity();
-        let refused = plan.extent_for(&ExtentKey::new(200.0, 1.0, before), measure, memo).expect_err("a face was loaded");
-        assert_eq!((refused.key, refused.measure), (before, measure.identity()));
-        plan.extent_for(&ExtentKey::new(200.0, 1.0, refused.measure), measure, memo).expect("the fonts stay");
-    });
-}
-
-struct ThaiFile(PathBuf);
-
-impl FontCandidates for ThaiFile {
-    fn files(&self, script: &str, _: Option<Han>) -> Vec<PathBuf> {
-        if script == "Thai" { vec![self.0.clone()] } else { Vec::new() }
-    }
-
-    fn covers(&self, data: &[u8], c: char) -> Option<u32> {
-        SystemCandidates.covers(data, c)
-    }
-}
-
-/// A face that is read once a frame shows a character without one changes the identity, as it changes the height of the
-/// text.
-#[trial]
-fn a_face_loaded_on_demand_makes_another_measure() {
-    let file = std::env::temp_dir().join(format!("craft-plan-thai-{}.ttf", std::process::id()));
-    std::fs::write(&file, THAI).expect("write the face");
-    let setup = Setup { fallback: Fallback::Missing, ..PLAIN };
-    let mut app = App::with_fonts(setup, &stack(setup).on_demand(Arc::new(ThaiFile(file.clone()))));
-    let text = [(TextSpec::new("ภาษาไทย"), 300.0)];
-    let faces = loaded_faces(&app.frames.ctx);
-    let before = app.measured(&text);
-    assert_eq!(app.measured(&text), before, "measuring loads no such face");
-    app.frames.idle(8, |ui| {
-        ui.label("ภาษาไทย");
-    });
-    std::fs::remove_file(&file).expect("remove the face");
-    let after = app.measured(&text);
-    assert_ne!(before.0, after.0);
-    assert_ne!(before.1, after.1);
-    assert!(loaded_faces(&app.frames.ctx).revision > faces.revision);
-}
-
-/// Texts that need a fallback face, by script. Several of the faces have the characters of more than one.
-const SCRIPTS: [(&str, &str); 14] = [
-    ("arabic", "العربي"),
-    ("hebrew", "שלום"),
-    ("devanagari", "नमस्ते"),
-    ("thai", "ภาษาไทย"),
-    ("cjk", "漢文名称"),
-    ("emoji", "🎉🔍👍"),
-    ("menu", "☰⊞"),
-    ("arrows", "⇧▸◀"),
-    ("math", "∀∃⊂∴"),
-    ("boxes", "│┌█"),
-    ("stars", "★☆✓✗"),
-    ("dingbats", "✂✈❤"),
-    ("shapes", "▲●◆"),
-    ("keyboard", "⌘⌥⌫"),
-];
-
-/// A fallback face stays once it is found, and then draws characters that another face would have been found for. So the
-/// order in which texts are laid out can change their sizes. Where it does, the measures have another identity.
-#[trial]
-fn texts_laid_out_in_another_order_have_another_identity_where_a_size_changes() {
-    let setup = Setup { fallback: Fallback::Found, ..PLAIN };
-    let mut other_size = 0;
-    for (at, (first_name, first)) in SCRIPTS.iter().enumerate() {
-        for (then_name, then) in &SCRIPTS[at + 1..] {
-            let [first, then] = [first, then].map(|text| (TextSpec::new(*text), 300.0));
-            let (one_id, one) = App::new(setup).measured(&[first.clone(), then.clone()]);
-            let (two_id, two) = App::new(setup).measured(&[then, first]);
-            if one[0] != two[1] || one[1] != two[0] {
-                assert_ne!(one_id, two_id, "{first_name} and {then_name}");
-                other_size += 1;
-            }
-        }
-    }
-    assert!(other_size > 0, "no order changed a size, so the trial shows nothing");
 }

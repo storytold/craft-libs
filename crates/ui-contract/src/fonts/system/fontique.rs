@@ -1,8 +1,10 @@
 //! The installed fonts, indexed once with fontique for every locale. The lookup is
 //! egui_system_font_provider 0.37's, whose provider builds its own index per locale.
 
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
+use craft_behavior::stable_id;
 use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
 use fontique::{
     Attributes, Collection, CollectionOptions, FallbackKey, FamilyId, FontStyle, FontWeight, FontWidth, GenericFamily, Language, QueryFamily,
@@ -11,11 +13,15 @@ use fontique::{
 
 use super::index::{FontIndex, Lookup, Shared};
 use super::ui_face::{self, SystemUiFace, instance};
+use crate::fonts::digest::unique;
+use crate::fonts::on_demand::files::{collect, listing};
 use crate::fonts::script;
 
 pub(super) struct Index {
     collection: Collection,
     source_cache: SourceCache,
+    /// Stands for the installed fonts and what chooses between them.
+    fonts: u64,
 }
 
 static INDEX: Shared<Index> = Shared::new(build, ui_face::index_built);
@@ -24,10 +30,30 @@ static INDEX: Shared<Index> = Shared::new(build, ui_face::index_built);
 /// no font, so the index is empty then.
 fn build() -> Index {
     let system_fonts = craft_font_os_fontconfig::has_fonts() != Some(false);
-    Index {
-        collection: Collection::new(CollectionOptions { shared: false, system_fonts }),
-        source_cache: SourceCache::new(SourceCacheOptions::default()),
-    }
+    std::thread::scope(|scope| {
+        // Read beside the index, so the index is not later for it.
+        let fonts = std::thread::Builder::new().spawn_scoped(scope, installed_fonts);
+        let collection = Collection::new(CollectionOptions { shared: false, system_fonts });
+        let source_cache = SourceCache::new(SourceCacheOptions::default());
+        let fonts = fonts.map_or_else(|_| installed_fonts(), |fonts| fonts.join().unwrap_or_else(|_| unique()));
+        Index { collection, source_cache, fonts }
+    })
+}
+
+/// A number for the font files in the platform's folders, by their paths, sizes and times, and for the settings of
+/// fontconfig, which on Linux and FreeBSD say which font stands in for which. What the platform itself prefers is not in it.
+fn installed_fonts() -> u64 {
+    let has_fontconfig = cfg!(any(target_os = "linux", target_os = "freebsd"));
+    let settings: &[&str] = if has_fontconfig { &["/etc/fonts", "/usr/local/etc/fonts", "/usr/share/fontconfig"] } else { &[] };
+    let mut files = listing().to_vec();
+    settings.iter().for_each(|folder| collect(Path::new(folder), 0, &|_| true, &mut files));
+    let files = files.iter().map(|path| {
+        let about = std::fs::metadata(path).ok();
+        let time = about.as_ref().and_then(|about| about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok());
+        format!("{}/{:?}/{time:?}", path.display(), about.map(|about| about.len()))
+    });
+    let files: Vec<String> = files.collect();
+    stable_id([concat!("fontique 0.11, ", env!("CARGO_PKG_VERSION"))].into_iter().chain(files.iter().map(String::as_str)))
 }
 
 /// A provider over the shared index that prefers `locale`'s fonts. With `wait`, a lookup before the
@@ -128,10 +154,14 @@ fn wght_of(data: &FontData) -> Option<u16> {
 impl FontIndex for Index {
     type Locale = Option<Language>;
 
+    fn fingerprint(&self, locale: &Option<Language>) -> Option<u64> {
+        Some(stable_id([self.fonts.to_le_bytes().as_slice(), format!("{locale:?}").as_bytes()]))
+    }
+
     fn font_for(&mut self, request: &FallbackRequest<'_>, locale: &Option<Language>) -> Option<FontInsert> {
         let FallbackRequest { cluster, family } = request;
         let base_char = cluster.chars().next()?;
-        let Self { collection, source_cache } = self;
+        let Self { collection, source_cache, .. } = self;
         let generic = match family {
             FontFamily::Monospace => GenericFamily::Monospace,
             FontFamily::Proportional | FontFamily::Name(_) => GenericFamily::SansSerif,
