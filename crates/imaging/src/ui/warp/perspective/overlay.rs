@@ -11,7 +11,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
@@ -70,20 +70,25 @@ pub(crate) mod warp_look_tests;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PerspectiveWarpStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// A plane's outline, its thirds and the rubber band of a new plane.
-    line: StyleColor,
-    /// Contrasting ink and underlay on an arbitrary image.
-    stroke: StyleColor,
-    halo: StyleColor,
+    pub line: StyleColor,
+    /// The ink of the plane outline and corner rings in Warp mode.
+    pub stroke: StyleColor,
+    /// The contrasting underlay that keeps the outline and rings visible over the image.
+    pub halo: StyleColor,
     /// A corner's fill.
-    corner_fill: StyleColor,
+    pub corner_fill: StyleColor,
     /// A corner's diameter.
-    corner: f32,
-    /// How far from a corner a press takes it, and the distance within which a dragged corner snaps to another
-    /// plane's corner, in points.
-    reach: f32,
+    pub corner: f32,
+    /// A corner's outline: a circle.
+    pub corner_shape: HandleShape,
+    /// How far from a corner a press takes it, and the distance within which a dragged corner snaps to another plane's
+    /// corner, in points: change it with `corner`.
+    pub reach: f32,
 }
 
 /// The rubber band of a plane being drawn: where it started and the pointer, kept for the paint step.
@@ -406,6 +411,7 @@ impl Component for PerspectiveWarp<'_> {
             halo: cx.color(overlay.halo),
             corner_fill: cx.color(overlay.handle_fill),
             corner: tokens.size.handle.md,
+            corner_shape: HandleShape::Circle,
             reach: tokens.size.hit.target,
         }
     }
@@ -473,7 +479,7 @@ impl Component for PerspectiveWarp<'_> {
             draw.stroke(&border, StrokeWidth::Thick, style.halo);
             draw.stroke(&border, StrokeWidth::Thin, if warp { style.stroke } else { style.line });
             for &at in &outline[..4] {
-                let disc = PaintShape::Circle(at, style.corner / 2.0);
+                let disc = style.corner_shape.outline(at, style.corner);
                 if warp {
                     draw.stroke(&disc, StrokeWidth::Thick, style.stroke);
                     draw.stroke(&disc, StrokeWidth::Thin, style.halo);
@@ -506,7 +512,7 @@ impl Component for PerspectiveWarp<'_> {
                 }
                 let node = access.node(CORNER.at(index_of(here)), Role::GRAPHICS_OBJECT);
                 node.name = Name::Text(name);
-                node.numeric = Some(Numeric::empty(0.0..=0.0).text(value));
+                node.numeric = Some(Numeric::empty(0.0..=0.0).settable(false).text(value));
             }
         }
     }

@@ -12,11 +12,13 @@ use craft_draw::ui::crop::{
     CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveCropZone, PerspectiveInput, grid_lines, grid_steps,
     is_valid,
 };
-use craft_ui::canvas::{Canvas, Snap, ToolHost, tool_pass};
+use craft_ui::canvas::{Canvas, CanvasStyle, CropShield, Snap, ToolHost, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::{Adjust, Stateful, StyleColor};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
+use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
 pub(crate) const SIZE: Size = Size::new(400.0, 300.0);
 pub(crate) const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
@@ -200,8 +202,19 @@ fn rectangle((a, b): (Point, Point)) -> [(f64, f64); 4] {
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 }
 
+/// A quad shared with the canvas that shows it.
+type SharedQuad = Rc<RefCell<Option<[Point; 4]>>>;
+
 /// The quad alone on a canvas, kept inside [`BOUNDS`], starting at `start`; and its value.
-fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
+fn bounded(start: [Point; 4]) -> (Fixture, SharedQuad) {
+    let (fixture, quad, _) = bounded_counting(start);
+    (fixture, quad)
+}
+
+/// [`bounded`] and the count of its edit events.
+fn bounded_counting(start: [Point; 4]) -> (Fixture, SharedQuad, Rc<Cell<usize>>) {
+    let edits = Rc::new(Cell::new(0));
+    let count = Rc::clone(&edits);
     let quad = Rc::new(RefCell::new(Some(start)));
     let shown = Rc::clone(&quad);
     let mut fixture = Fixture::new(move |ui| {
@@ -209,11 +222,12 @@ fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
         let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
         let _ = Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
             let mut quad = shown.borrow_mut();
-            let _ = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            let out = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            count.set(count.get() + out.edit.events.len());
         });
     });
     fixture.settle();
-    (fixture, quad)
+    (fixture, quad, edits)
 }
 
 fn inside(q: &[Point; 4]) -> bool {
@@ -337,10 +351,20 @@ fn perspective_box_and_corner_modifiers_and_clicks() {
 }
 
 #[trial]
+fn a_small_quad_far_from_the_origin_is_valid_in_either_winding() {
+    for at in [0.0, 1e9] {
+        let quad = |side: f64| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)].map(|(x, y)| Point::new(at + x, at + y));
+        let [a, b, c, d] = quad(5.0);
+        assert!(is_valid(&[a, b, c, d]) && is_valid(&[a, d, c, b]), "5 by 5 at {at}");
+        assert!(!is_valid(&quad(0.5)), "under one unit^2 at {at}");
+    }
+}
+
+#[trial]
 fn a_bounded_quad_stays_inside_its_bounds_whatever_moves_it() {
     let upright = [(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y));
     let (mut fixture, quad) = bounded(upright);
-    let value = |quad: &Rc<RefCell<Option<[Point; 4]>>>| quad.borrow().expect("a quad");
+    let value = |quad: &SharedQuad| quad.borrow().expect("a quad");
 
     // An Alt corner drag past the bounds' corner: the corner and its moved neighbours stop at the edges.
     drag_on(&mut fixture, (300.0, 220.0), (370.0, 270.0), ALT, ALT);
@@ -414,7 +438,7 @@ fn a_session_starts_once_and_a_document_switch_discards_it() {
 }
 
 /// photocraft#11803: with Snap To Document Bounds on, a box drag started on the pasteboard starts on the document.
-#[test]
+#[trial]
 fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
     let box_from = |rig: &mut Rig, press: (f64, f64), to: (f64, f64)| {
         rig.tool.borrow_mut().clear();
@@ -543,6 +567,57 @@ fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
         expected[0] = kept;
         assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
     }
+}
+
+static RED_CANVAS: Adjust<CanvasStyle> = Adjust::new("test.red-canvas", |style, _| {
+    if let Some(surface) = &mut style.surface {
+        surface.fill = Stateful::new(StyleColor(Color32::RED));
+    }
+});
+
+/// Outside the quad an opaque Match Canvas shield paints the canvas's own colour, also where an app changed that.
+#[trial]
+fn the_shield_matches_a_canvas_an_app_recoloured() {
+    let outside = |change: fn(&mut Overrides)| {
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+            let mut shield = CropShield::default();
+            shield.show_cropped_area = false;
+            with_env(ui, change, |ui| {
+                Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
+                    let mut quad = Some([(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y)));
+                    PerspectiveCropQuad::new("Crop", Bind::bound(&mut quad)).shield(shield.clone()).show_at(ui, body.rect);
+                });
+            });
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|vertex| vertex.color == Color32::RED)))
+    };
+    assert!(!outside(|_| {}), "the theme's canvas is not red");
+    assert!(outside(|scope| _ = scope.adjust(&RED_CANVAS)), "the shield is as red as the canvas");
+}
+
+/// A slow drag smaller than slop moves the whole quad by the drag, wherever inside it begins; a click leaves the quad
+/// where it is, a slow one included.
+#[trial]
+fn a_slow_small_drag_moves_the_quad() {
+    let start = [Point::new(120.0, 100.0), Point::new(280.0, 100.0), Point::new(280.0, 200.0), Point::new(120.0, 200.0)];
+    let (mut fixture, quad) = bounded(start);
+    let (at, by) = (screen(&fixture, 200.0, 130.0), Vec2::new(2.0, 2.0));
+    fixture.drag_at(at, by).settle();
+    assert_eq!(*quad.borrow(), Some(start), "a click moves nothing");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let moved = quad.borrow().expect("the quad");
+    assert!(moved != start && same_shape(&start, &moved), "{moved:?}");
+
+    let (mut fixture, quad, edits) = bounded_counting(start);
+    let elsewhere = at + Vec2::new(40.0, 30.0);
+    fixture.drag_slowly_at(elsewhere, Vec2::ZERO).settle();
+    assert_eq!(edits.get(), 0, "a slow click edits nothing");
+    fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
+    let again = quad.borrow().expect("the quad");
+    assert!((again[0] - moved[0]).hypot() < 0.01, "the quad moves by the drag alone: {again:?} and {moved:?}");
 }
 
 #[trial]

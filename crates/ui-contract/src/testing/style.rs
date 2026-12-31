@@ -110,7 +110,7 @@ pub fn with_cx_values<R>(
         Scale::default(),
         Os::Linux,
         true,
-        env_key(tokens).with_line(line_ratio).with_words(0),
+        env_key(tokens).with_line(line_ratio).with_words(0, None),
         line_ratio,
     );
     f(&cx)

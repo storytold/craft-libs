@@ -17,6 +17,9 @@
 //! nested sequences mixes their sound and passes it as media like any other; Premiere Pro's OMF
 //! export does the same.
 //!
+//! The reader also follows nested scopes (`NEST`) and the scope references (`SREF`) in them. A component
+//! that it cannot follow becomes a gap, with a warning.
+//!
 //! Private properties. `FilmCraft:SCLP:ClipName` (a clip's name) and `FilmCraft:EFFE:EffectID` (a
 //! transition's name) are not in the specification; they were first written by FilmCraft and keep
 //! their names so that existing files read back.
@@ -28,12 +31,14 @@ mod write;
 use crate::model::Document;
 use crate::{Identity, Report, Result};
 
-/// Write the sound of `doc`'s first composition as an OMF 2.0 file.
+/// Write the sound of `doc`'s first composition as an OMF 2.0 file. It is an error when the file would have
+/// more than 4 GiB, or when a track, a clip gain or the media need a list of more than 65,535 entries.
 pub fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Result<Vec<u8>> {
     write::write(doc, identity, report)
 }
 
-/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures).
+/// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures),
+/// big-endian or little-endian.
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read(bytes, report)
 }
@@ -43,5 +48,11 @@ pub fn sniff(bytes: &[u8]) -> bool {
     bento::sniff(bytes)
 }
 
+#[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
+mod testbento;
 #[cfg(test)]
 mod tests;

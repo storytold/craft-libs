@@ -10,6 +10,8 @@
 
 #[cfg(feature = "decode")]
 mod brob;
+#[cfg(feature = "container")]
+mod container;
 #[cfg(feature = "decode")]
 mod decode;
 #[cfg(feature = "encode")]
@@ -89,7 +91,8 @@ pub struct Metadata {
     pub icc: Option<Vec<u8>>,
     /// TIFF-structured Exif payload, without an `Exif\0\0` prefix.
     pub exif: Option<Vec<u8>>,
-    /// XMP packet bytes.
+    /// The first XMP packet with valid UTF-8 within the metadata budgets, or the first damaged
+    /// packet's raw bytes if no valid packet fits.
     pub xmp: Option<Vec<u8>>,
 }
 
@@ -168,6 +171,8 @@ pub struct DecodeLimits {
     pub max_pixels: u64,
     /// Maximum allocation budget passed to `jxl-oxide`'s tracked allocator. `None` scales the
     /// budget from `max_pixels` and preserves fixed decoder overhead for small images.
+    /// The same byte limit applies separately to the combined Exif and XMP payloads, including
+    /// inflated payloads. Brotli inflation also has a shared 8 MiB limit per file.
     pub max_tracked_bytes: Option<u64>,
     /// Largest compressed input size. Defaults to `usize::MAX`.
     pub max_input_bytes: usize,
@@ -180,6 +185,8 @@ impl Default for DecodeLimits {
     }
 }
 
+#[cfg(feature = "container")]
+pub use container::{PixelBoxes, pixel_boxes};
 /// Decode the first image frame.
 #[cfg(feature = "decode")]
 pub use decode::{decode, decode_with_color};

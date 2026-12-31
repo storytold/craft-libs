@@ -5,13 +5,16 @@ use std::rc::Rc;
 
 use craft_audio::ui::controls::Fader;
 use craft_audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook};
-use craft_audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
+use craft_audio::ui::mixer::{
+    ChannelStrip, NameTurn, RouteCablesStyle, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter,
+};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::{Env, with_env};
+use craft_ui::runtime::env::{Env, Overrides, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use craft_ui::value_drag::{AngleDial, DialSize};
@@ -1579,5 +1582,39 @@ fn a_short_docked_strip_leaves_its_dial_under_the_pan_out_and_keeps_its_fader_pe
         assert!(!peak.intersects(inner) && !send.intersects(inner), "{layout:?}: the peak and the send keep clear of the fader");
         fixture.room(Vec2::new(400.0, 900.0)).settle();
         assert!(rect(&fixture, "Width 1").is_some(), "{layout:?}: with room again the dial comes back");
+    }
+}
+
+/// A change of a scope's settings.
+type Change = fn(&mut Overrides);
+
+static LOW_RAIL: Adjust<RouteCablesStyle> = Adjust::new("test.low-rail", |style, _| style.send_rail += 20.0);
+static BIG_DOT: Adjust<RouteCablesStyle> = Adjust::new("test.big-dot", |style, _| style.dot = 15.0);
+
+/// The band under a row holds the rail an app moved down and the dots it enlarged.
+#[trial]
+fn the_band_of_the_routes_grows_with_its_rails_and_dots() {
+    let row = |change: Change| {
+        let height = Rc::new(Cell::new(0.0));
+        let seen = Rc::clone(&height);
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().show(ui, |ui, _| {
+                with_env(ui, change, |ui| {
+                    let routes = vec![StripRoute { from: 1, to: 0, kind: RouteKind::Send, level: 1.0 }];
+                    let out = StripRow::new("Mixer").routes(routes).show(ui, &[0, 1], |ui, index| {
+                        ChannelStrip::new(format!("A{index}"), format!("Channel {index}")).show(ui);
+                    });
+                    seen.set(out.response.rect.height());
+                });
+            });
+        });
+        fixture.room(Vec2::new(400.0, 900.0)).settle();
+        height.get()
+    };
+    let shared = row(|_| {});
+    let rows: [(&str, Change, f32); 2] = [("rail", |scope| _ = scope.adjust(&LOW_RAIL), 19.0), ("dot", |scope| _ = scope.adjust(&BIG_DOT), 10.0)];
+    for (name, change, by) in rows {
+        let grown = row(change) - shared;
+        assert!(grown >= by, "{name}: the row grows by {grown}");
     }
 }

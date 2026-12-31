@@ -13,7 +13,8 @@
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
 //!
-//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. Every read is
+//! The reader is pure Rust over byte slices (no file system), so it builds for wasm. [`PartReader`]
+//! reads the same files from a source that can seek, without holding them whole. Every read is
 //! bounds-checked and every count is capped; hostile input yields a shorter picture or an [`Error`],
 //! never a panic. Records follow MS-WMF, MS-EMF and MS-EMFPLUS, and CGM elements ISO/IEC 8632-3;
 //! the README lists the records read and the limits. Records of a type the reader does not know
@@ -35,12 +36,15 @@ mod emfplus;
 mod eof;
 mod frame;
 mod geom;
+mod limits;
+mod parts;
 pub mod pict;
 mod place;
 mod plusclip;
 mod rop;
 mod size;
 mod text;
+mod tiff;
 mod units;
 mod wmf;
 
@@ -51,6 +55,7 @@ pub mod write;
 mod tests;
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -58,13 +63,17 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
+pub use limits::Limits;
+use parts::Input;
+pub use parts::PartReader;
 pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
 pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window, pull_in_boxes};
 pub use size::size;
 pub use text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
 pub use units::{EmfDevice, EmfPhysicalSize, UnitFacts, unit_facts};
 
-/// Items kept from one file. Past the cap the parse stops and keeps what it has.
+/// Items kept from each chunk of a file ([`Limits`]). Past the cap the parse stops and keeps what it
+/// has.
 pub(crate) const MAX_ITEMS: usize = 200_000;
 /// Object table slots (WMF handles, EMF object indices).
 pub(crate) const MAX_OBJECTS: usize = 4096;
@@ -72,9 +81,10 @@ pub(crate) const MAX_OBJECTS: usize = 4096;
 pub(crate) const MAX_PIXELS: usize = 40_000_000;
 /// DC save-stack depth.
 pub(crate) const MAX_STACK: usize = 1024;
-/// Operations in one open path bracket.
+/// Points in one record, and operations that each chunk of a file ([`Limits`]) adds to an open path
+/// bracket.
 pub(crate) const MAX_PATH_OPS: usize = 2_000_000;
-/// Bytes of path ops and pixels kept from one file (about 256 MB).
+/// Bytes of path ops and pixels kept from each chunk of a file ([`Limits`], about 256 MB).
 pub(crate) const MAX_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum metafile nesting depth (EMF+ metafile images and WMF-wrapped EMFs).
 pub(crate) const MAX_NESTED_DEPTH: u8 = 3;
@@ -280,24 +290,32 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
-    budget::start(budget::MAX_WORK);
-    parse_nested(bytes, 0)
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse(bytes).unwrap_or(Err(Error::NoRecords))
+}
+
+/// [`Limits::parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
+    limits.run(|| play(input, 0))
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
+    limits::nested(|| play(Input::memory(bytes), depth))
+}
+
+fn play(input: Input<'_>, depth: u8) -> Result<Picture, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
-    let b = Bytes(bytes);
+    let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
-        emf::parse(b, depth)?
+        emf::parse(input, depth)?
     } else if wmf::is_wmf(b) {
         // A WMF converted from an EMF can carry the original in MFCOMMENT escapes; Office draws
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
         // WMF produces no drawing items of its own.
-        let mut parsed = wmf::parse(b)?;
+        let mut parsed = wmf::parse(input)?;
         if parsed.cv.items.is_empty() {
             if parsed.embedded_emf_capped {
                 parsed.cv.truncated_inside = true;
@@ -317,11 +335,15 @@ pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
             }
         }
         (parsed.cv, parsed.frame)
-    } else if pict::is_pict(bytes) {
-        return pict::parse_nested(bytes);
+    } else if pict::is_pict(input.head) {
+        return pict::parse_nested(input);
     } else {
         return Err(Error::NotMetafile);
     };
+    if limits::refused() {
+        // The file gives no picture, so none is built.
+        return Err(Error::NoRecords);
+    }
     let (skipped, truncated) = (cv.skipped, cv.full() || cv.truncated_inside);
     let (dropped_images, ignored_clips, unplayed_raster_ops) = (cv.dropped_images, cv.ignored_clips, cv.unplayed_raster_ops);
     let pic = build(cv.items, frame);
@@ -421,7 +443,7 @@ pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnM
             let (region, clips) = clip(region)?;
             Some(Item::Path { segs, fill, stroke, line: line.scaled(stroke_scale)?, even_odd, region, clips })
         }
-        Raw::Bitmap { rect: r, xf, img, region } => {
+        Raw::Bitmap { rect: r, xf, img, region, .. } => {
             let (x, y) = tf((r[0], r[1]));
             let rect = [f(x)?, f(y)?, f(r[2] * sx)?, f(r[3] * sy)?];
             let (e, g) = tf((xf[4], xf[5]));
@@ -576,9 +598,10 @@ fn bbox(raw: &[Raw]) -> Option<[f64; 4]> {
                     }
                 }
             }
-            Raw::Bitmap { rect, .. } => {
-                grow((rect[0], rect[1]));
-                grow((rect[0] + rect[2], rect[1] + rect[3]));
+            Raw::Bitmap { rect: [x, y, w, h], mapped_bounds, .. } => {
+                let [l, t, r, b] = mapped_bounds.unwrap_or([*x, *y, x + w, y + h]);
+                grow((l, t));
+                grow((r, b));
             }
             Raw::Text { text: t, .. } => grow((t.transform[4], t.transform[5])),
         }

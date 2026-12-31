@@ -7,7 +7,11 @@
 //! mobs and file source mobs: here, a [`Source`] per essence, grouped into one media item by its
 //! key. All times are ticks; the format serialisers convert to and from edit units.
 
+use std::sync::Arc;
+
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
+
+use crate::Report;
 
 /// Picture or sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +96,52 @@ impl CItem {
             CItem::Transition(t) => t.len,
         }
     }
+
+    /// The length of `items` one after another. A transition overlaps its neighbours, so it takes
+    /// its length off. The sum is an `i128`, so long items and long transitions always cancel out.
+    pub(crate) fn total(items: &[CItem]) -> i128 {
+        items.iter().fold(0, |total, i| match i {
+            CItem::Transition(t) => total - i128::from(t.len.0),
+            _ => total + i128::from(i.len().0),
+        })
+    }
+
+    /// Makes `items` exactly `len` long: cut at the end, or filled up with a gap. Returns whether the gap
+    /// would be longer than [`MAX_TIME`] and was cut to it.
+    pub(crate) fn fit(items: &mut Vec<CItem>, len: Tick) -> bool {
+        if items.is_empty() {
+            items.push(CItem::Filler(len));
+            return false;
+        }
+        let mut excess = CItem::total(items) - i128::from(len.0);
+        if excess < 0 {
+            items.push(CItem::Filler(length_of(-excess)));
+            // transitions take off, so what is missing can be longer than the component
+            return -excess > i128::from(MAX_TIME.0);
+        }
+        if excess == 0 {
+            return false;
+        }
+        while excess > 0 || matches!(items.last(), Some(CItem::Transition(_))) {
+            match items.last_mut() {
+                Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if i128::from(x.0) > excess => {
+                    *x = length_of(i128::from(x.0) - excess);
+                    excess = 0;
+                }
+                Some(CItem::Transition(t)) => {
+                    // without the transition, the items before it no longer lose its length
+                    excess += i128::from(t.len.0);
+                    items.pop();
+                }
+                Some(other) => {
+                    excess -= i128::from(other.len().0);
+                    items.pop();
+                }
+                None => break,
+            }
+        }
+        false
+    }
 }
 
 /// A clip: a stretch of one source on a track.
@@ -121,6 +171,47 @@ pub enum Gain {
         /// The gain at each offset.
         points: Vec<(Tick, f64)>,
     },
+}
+
+/// Applies a gain to the clips in `items`. One that changes over time needs a single clip, which can have gaps
+/// after it. A clip keeps its own gain when the two cannot be combined. A gain on gaps alone has no effect.
+pub(crate) fn apply_gain(items: &mut [CItem], gain: Gain, report: &mut Report) {
+    let gaps = |items: &[CItem]| items.iter().all(|item| matches!(item, CItem::Filler(_)));
+    let one_clip = matches!(items, [CItem::Clip(_), rest @ ..] if gaps(rest));
+    if matches!(gain, Gain::Varying { .. }) && !one_clip {
+        if !gaps(items) {
+            report.warn("a changing audio gain around several clips was not imported");
+        }
+        return;
+    }
+    for item in items {
+        let CItem::Clip(clip) = item else { continue };
+        let combined = clip.gain.as_ref().map_or_else(|| Some(gain.clone()), |inner| compose_gain(inner, &gain));
+        match combined {
+            Some(combined) => clip.gain = Some(combined),
+            None => report.warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
+        }
+    }
+}
+
+/// Scaling every control point preserves both step and linear interpolation. The
+/// product of two varying envelopes is not in general representable by one curve.
+fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+    let (gain, scale) = match (inner, outer) {
+        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
+        _ => return None,
+    };
+    let scaled = |value: f64| {
+        let product = value * scale;
+        product.is_finite().then_some(product)
+    };
+    match gain {
+        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
+        Gain::Varying { linear, points } => {
+            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
+            Some(Gain::Varying { linear: *linear, points })
+        }
+    }
 }
 
 /// A transition between the segments before and after it.
@@ -189,10 +280,12 @@ pub struct Source {
     pub start_tc: Option<i64>,
     /// The rate `start_tc` counts in.
     pub tc_rate: FrameRate,
-    /// Essence data stored in the file itself.
-    pub embedded: Option<Vec<u8>>,
-    /// Markers on the source, at times in the essence.
-    pub markers: Vec<CMarker>,
+    /// Essence data stored in the file itself. Sources that a reader takes from the same data share
+    /// one copy of it.
+    pub embedded: Option<Arc<[u8]>>,
+    /// Markers on the source, at times in the essence. Sources that a reader takes from one master
+    /// mob share one list; [`Arc::make_mut`] gives a list to change.
+    pub markers: Arc<[CMarker]>,
     /// Not media but a nested composition: its index in [`Document::nested`]. `start` of a clip
     /// that uses it is a time in that composition.
     pub nested: Option<usize>,
@@ -207,6 +300,11 @@ impl Source {
 
 /// The largest time read from a document (about 3.3 days).
 pub const MAX_TIME: Tick = Tick(1 << 56);
+
+/// A sum of times as a length: from zero to [`MAX_TIME`].
+pub(crate) fn length_of(ticks: i128) -> Tick {
+    Tick(ticks.clamp(0, i128::from(MAX_TIME.0)) as i64)
+}
 
 /// Ticks of `n` edit units at rate `num/den` (rounded to the nearest tick).
 pub fn units_to_ticks(n: i64, num: i64, den: i64) -> Tick {

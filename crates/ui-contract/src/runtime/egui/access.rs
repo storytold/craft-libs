@@ -3,10 +3,12 @@
 //! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
 //! `runtime::access`.
 
+mod join;
 mod layout;
 mod node;
 mod patch;
 mod roles;
+mod sets;
 mod text;
 mod tree;
 
@@ -18,7 +20,7 @@ use super::{memory, pass};
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
@@ -95,6 +97,13 @@ struct Settled {
     inert: HashMap<ViewportId, Vec<accesskit::NodeId>>,
     /// Layout-only body Uis to check before delivering an accessibility update.
     layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+    /// The nodes the runtime wrote in a viewport's last pass with a place in a set, taken when the pass settles: they
+    /// carry the size of their set until [`sets::size_holders`] moves it. A node a host wrote itself already has the
+    /// size of what it holds.
+    set_items: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+    /// The fault of the pass that ended last, and its viewport, until it is known whether egui keeps the pass
+    /// ([`report_kept_fault`]).
+    fault: Option<(ViewportId, String)>,
 }
 
 /// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
@@ -129,22 +138,64 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
 }
 
-/// The output step of a pass: settles the update's focus ([`settle_focus`]), records the settled update as the
-/// ending viewport's, or forgets that viewport's update while AccessKit is off, and then clamps the bounds of the
-/// update the platform gets into the clips its nodes show under ([`note_clip`]).
-pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
+/// Whether a tree fault in a pass that egui keeps triggers a panic.
+const PANIC_ON_TREE_FAULT: bool = cfg!(any(debug_assertions, feature = "testing"));
+
+/// Reports the tree fault of a pass that egui keeps: it panics where `panics` ([`PANIC_ON_TREE_FAULT`]) says so, with
+/// debug assertions or the `testing` feature, and other builds log the first report. Reports include node labels only
+/// with the `testing` feature.
+fn report_fault(wrong: &str, panics: bool) {
+    assert!(!panics, "the AccessKit nodes of the pass are not one tree: {wrong}");
+    crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
+}
+
+/// Reports the tree fault that waits, now that it is known whether egui kept its pass. `rerun` is the viewport whose
+/// pass begins in place of the one before it, which egui discarded with its fault.
+pub(crate) fn report_kept_fault(ctx: &Context, rerun: Option<ViewportId>) {
+    let fault = memory::with::<Settled, _>(ctx, |settled| settled.fault.take());
+    if let Some((_, wrong)) = fault.filter(|(viewport, _)| Some(*viewport) != rerun) {
+        report_fault(&wrong, PANIC_ON_TREE_FAULT);
+    }
+}
+
+/// The output step of a pass: settles the update's focus ([`settle_focus`]), moves the size of each set to the node
+/// that holds it ([`sets::size_holders`]), records the settled update as the ending viewport's, or forgets that
+/// viewport's update while AccessKit is off, and then clamps the bounds of the update the platform gets into the clips
+/// its nodes show under ([`note_clip`]).
+///
+/// Repairs a malformed tree with [`join_tree`]. Unless egui runs the pass again (`discarded`), it also reports the
+/// fault ([`report_fault`]). The hook of a plugin after the runtime's can still ask for another pass while the frame has
+/// one left, so the fault of such a pass waits for [`report_kept_fault`].
+pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discarded: bool) {
+    let fault = output.platform_output.accesskit_update.as_mut().and_then(join_tree).filter(|_| !discarded);
+    if let Some(wrong) = fault {
+        if super::sizing::output_discardable(ctx, output) {
+            memory::with::<Settled, _>(ctx, |settled| settled.fault = settled.ending.last().map(|viewport| (*viewport, wrong)));
+            if PANIC_ON_TREE_FAULT {
+                // An idle app has no next pass to report it.
+                ctx.request_repaint();
+            }
+        } else {
+            report_fault(&wrong, PANIC_ON_TREE_FAULT);
+        }
+    }
     settle_focus(output);
     disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
+    let mut own_sizes = HashMap::new();
     if let Some(update) = output.platform_output.accesskit_update.as_mut() {
-        let bodies = memory::with::<Settled, _>(ctx, |settled| {
-            let viewport = *settled.ending.last()?;
-            settled.layout_bodies.remove(&viewport)
+        let (bodies, items) = memory::with::<Settled, _>(ctx, |settled| {
+            let viewport = settled.ending.last().copied();
+            let bodies = viewport.and_then(|viewport| settled.layout_bodies.remove(&viewport));
+            (bodies, viewport.and_then(|viewport| settled.set_items.remove(&viewport)))
         });
         if let Some(bodies) = bodies {
             layout::fold_bodies(update, &bodies);
+        }
+        if let Some(items) = items {
+            own_sizes = sets::size_holders(update, &items);
         }
     }
     let update = output.platform_output.accesskit_update.clone();
@@ -154,7 +205,8 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update, hinted, clips.clone().unwrap_or_default())));
+                let tree = AccessTree::new(update, hinted, clips.clone().unwrap_or_default()).with_own_sizes(own_sizes);
+                settled.trees.insert(viewport, std::sync::Arc::new(tree));
             }
             None => {
                 settled.trees.remove(&viewport);
@@ -212,6 +264,7 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
         settled.clips.retain(|viewport, _| live.contains(viewport));
         settled.hinted.retain(|viewport, _| live.contains(viewport));
         settled.layout_bodies.retain(|viewport, _| live.contains(viewport));
+        settled.set_items.retain(|viewport, _| live.contains(viewport));
     });
 }
 
@@ -459,13 +512,18 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
         Some(node) => memory::put(ctx, focused_node_key(viewport), FocusedNode(node)),
         None => drop(memory::take::<FocusedNode>(ctx, focused_node_key(viewport))),
     }
+    let mut set_items = HashSet::new();
     for parent in &emitted.written {
         ctx.accesskit_node_builder(*parent, |node| {
             let mut children = node.children().to_vec();
             children.sort_by_key(|id| emitted.order.get(&id.0).copied().unwrap_or(usize::MAX));
             node.set_children(children);
+            if node.position_in_set().is_some() {
+                set_items.insert(parent.accesskit_id());
+            }
         });
     }
+    memory::with::<Settled, _>(ctx, |settled| settled.set_items.insert(viewport, set_items));
     emitted.written
 }
 
@@ -671,6 +729,17 @@ pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTre
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
     output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new(), HashMap::new()))
+}
+
+/// Makes `update` one tree under its root and returns what was wrong, or `None` for an update that was one tree,
+/// which is not written. A node that no other node lists goes under the root with what it holds. A ring of nodes also
+/// goes under the root with one link removed. A child without a node or with a place already is taken out. Of the
+/// nodes with one id, the last stays. A platform adapter can panic on an update with any of these faults.
+///
+/// `update` must hold every node of the tree, as egui's update of a pass does: the children that an update with only the
+/// changed nodes leaves out would be taken out. An update without tree info, or without its root's node, is not checked.
+pub fn join_tree(update: &mut TreeUpdate) -> Option<String> {
+    join::join(update)
 }
 
 /// Drops relations that name a node this update does not carry.
