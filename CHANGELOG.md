@@ -5713,6 +5713,10 @@ default, and without them everything is drawn as before.
 - A `Change` sets each of these for an area; what a control sets itself is nearer and wins. A control without a hook works
   as before. The guide has a sample for each ("Your app's rules in a shared control").
 
+### craft-ui: a text caret that moves in the hidden half of its blink shows at once
+
+- In a memoized view, the caret of a text field stayed hidden until its next blink when a key moved it while it was hidden.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
