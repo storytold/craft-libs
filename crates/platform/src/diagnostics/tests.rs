@@ -8,6 +8,8 @@ use super::computer::{Firmware, binary_flag, container, translated_flag, virtual
 use super::desktop::{Answer, desktop, portal_error, portal_versions, session};
 use super::displays::{flipped, intersection, merged, millihertz, mode_rate, percent};
 use super::fact::Slot;
+#[cfg(unix)]
+use super::folder::resolved;
 use super::folder::{Volume, file_system, folder_facts, linux_mount};
 use super::package::{flatpak_permissions, kind, missing_programs};
 use super::probe::{Os, Probe, read_limited, short_line};
@@ -452,6 +454,41 @@ fn a_cloud_folder_is_known_by_its_usual_name() {
     }
     assert_eq!(file_system("NTFS"), ("ntfs", Some(Place::Local)));
     assert_eq!(file_system("fuse.rclone").1, Some(Place::Cloud));
+}
+
+/// The name of a cloud service counts for a folder on the way to a file, and not for the file itself.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn a_file_with_the_name_of_a_cloud_service_is_not_in_a_cloud_folder() {
+    let folder = crate::temp::TempDir::new("craft-facts").unwrap();
+    let reader = FactReader::new().with_limit(PATIENT);
+    let place = |path: &Path| reader.folder(path).known().unwrap().place;
+    let plain = place(folder.path());
+    assert_ne!(plain, Some(Place::Cloud), "the temporary folder is not a cloud folder");
+    let file = folder.path().join("Dropbox");
+    std::fs::write(&file, "a drawing").unwrap();
+    assert_eq!(place(&file), plain);
+    let cloud = folder.path().join("Nextcloud");
+    std::fs::create_dir(&cloud).unwrap();
+    assert_eq!(place(&cloud), Some(Place::Cloud));
+    std::fs::write(cloud.join("a.svg"), "a drawing").unwrap();
+    assert_eq!(place(&cloud.join("a.svg")), Some(Place::Cloud));
+}
+
+/// A path is followed up to the part that the system does not show. A link whose target is out of reach leaves the volume
+/// unknown.
+#[test]
+#[cfg(unix)]
+fn a_link_that_cannot_be_followed_leaves_the_volume_unknown() {
+    let folder = crate::temp::TempDir::new("craft-facts").unwrap();
+    let real = std::fs::canonicalize(folder.path()).unwrap();
+    std::fs::create_dir(real.join("target")).unwrap();
+    std::os::unix::fs::symlink(real.join("target"), real.join("link")).unwrap();
+    assert_eq!(resolved(&real.join("link")), Some(real.join("target")));
+    assert_eq!(resolved(&real.join("link").join("hidden")), Some(real.join("target").join("hidden")));
+    std::os::unix::fs::symlink(real.join("gone"), real.join("broken")).unwrap();
+    assert_eq!(resolved(&real.join("broken")), None);
+    assert_eq!(resolved(&real.join("broken").join("hidden")), None);
 }
 
 /// The running system: a new file in a folder that exists gets the facts of the folder, and the facts hold no part of the path.

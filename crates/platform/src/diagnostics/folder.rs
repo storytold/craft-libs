@@ -73,8 +73,26 @@ pub(super) fn read(path: &Path) -> Option<FolderFacts> {
     };
     let access_denied = metadata.as_ref().is_err_and(|error| error.kind() == ErrorKind::PermissionDenied);
     let not_downloaded = metadata.as_ref().ok().filter(|_| existing == path.as_path()).and_then(not_downloaded);
-    let real: PathBuf = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-    folder_facts(volume(&real), &real, existing, not_downloaded, access_denied)
+    let real = resolved(existing);
+    let is_file = metadata.is_ok_and(|metadata| metadata.is_file());
+    // The name of a file says nothing about the folder that it is in.
+    let folder = |path| if is_file { Path::parent(path).unwrap_or(path) } else { path };
+    folder_facts(real.as_deref().and_then(volume), folder(real.as_deref().unwrap_or(existing)), folder(existing), not_downloaded, access_denied)
+}
+
+/// `path` with its links followed as far as the system lets this app look, and the rest as it is given. `None` when the
+/// part that cannot be followed starts with a link, whose target can be on another volume.
+pub(super) fn resolved(path: &Path) -> Option<PathBuf> {
+    for known in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(known) {
+            let rest = path.strip_prefix(known).unwrap_or(Path::new(""));
+            return Some(if rest.as_os_str().is_empty() { real } else { real.join(rest) });
+        }
+        if std::fs::symlink_metadata(known).is_ok_and(|metadata| metadata.is_symlink()) {
+            return None;
+        }
+    }
+    Some(path.to_path_buf())
 }
 
 /// The facts from the volume and from the names of the path, as it is given and with its links followed. `None` when nothing is
