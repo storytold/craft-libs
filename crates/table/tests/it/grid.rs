@@ -846,8 +846,8 @@ fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
     assert!(craft_ui::testing::relations::inside(add, dialog), "the button is inside the dialog: {add:?} in {dialog:?}");
 }
 
-/// Escape first ends the edit of a cell, then removes the mark of a copied range. In a sheet at rest it closes the dialog
-/// around it, and the sheet keeps its selection.
+/// Escape first ends the edit of a cell, then removes the mark of a copied range, and it ends End mode. In a sheet at
+/// rest it closes the dialog around it, and the sheet keeps its selection.
 #[trial]
 fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
     use craft_ui::contract::{Bind, ShowContainer as _};
@@ -881,6 +881,11 @@ fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
     assert!(open.get() && marked.get(), "Shift+Escape leaves the dialog open while a copied range is marked");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(open.get() && !marked.get(), "the next Escape removes the mark");
+    fixture.key(Key::End, Modifiers::NONE).idle(2);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(open.get(), "Escape ends End mode");
+    fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]).idle(2);
+    assert!(open.get(), "so does an Escape in the frame of the End");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(!open.get(), "Escape in the sheet at rest closes the dialog");
     assert_eq!(state.borrow().selection, selected, "the selection stays");

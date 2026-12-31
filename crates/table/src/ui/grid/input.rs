@@ -441,7 +441,8 @@ impl CellGrid<'_> {
             }
             (paste, unused_escape) = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
         }
-        if unused_escape && at_rest {
+        // An Escape in the pass of the End that turned End mode on ends the mode, as it does in a later pass.
+        if unused_escape && !std::mem::take(&mut state.end_mode) && at_rest {
             cx.pass_on_cancel();
         }
         self.pass.edits.extend(edits);
