@@ -1266,6 +1266,8 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> (TextBody, NotesPage) {
     if let Some(csld) = root.child(Local("cSld")) {
         page.background = background(imp, part, csld);
         if let Some(tree) = csld.child(Local("spTree")) {
+            // The ids a shape without one gets come after those of this page.
+            max_cnvpr(tree, &mut imp.next);
             page.shapes = shapes::sp_tree(imp, part, &mut shapes::IdCtx::default(), tree, 0);
         }
     }
