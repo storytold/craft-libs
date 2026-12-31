@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
-use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, is_for_screen, parse_stylesheets};
+use crate::cascade::{Cascade, Slots};
+use crate::href::href;
+use crate::paths::{MAX_CSS_SELECTOR_CHECKS, is_for_screen, parse_stylesheets};
 use crate::preflight::{Allowance, Refusal};
 use crate::selector_index::{Key, SelectorIndex};
 use crate::{guard, svgz};
@@ -42,9 +44,13 @@ pub mod document;
 pub mod draw;
 #[cfg(feature = "tree-render")]
 mod image_href;
+mod nesting;
 pub mod primitive;
+mod sheets;
 #[cfg(feature = "tree-render")]
 mod validated;
+use nesting::{Nesting, References};
+use sheets::Sheets;
 #[cfg(feature = "tree-render")]
 pub use validated::ValidatedImageResolver;
 
@@ -124,10 +130,9 @@ pub enum Error {
     /// An element has more than this many attributes, or all elements together too many.
     #[error("an element of the SVG has more than {0} attributes, or its elements have too many in all")]
     TooWide(usize),
-    /// A style sheet that names other elements (`url(#…)`) and that this crate cannot read as
-    /// usvg will, so the nesting it makes cannot be measured. Also style sheets that hold more rules
-    /// and declarations than usvg's parser keeps, or too many parts to put in order, also over all
-    /// the SVG documents embedded in one drawing.
+    /// Style sheets with too many selectors to match with this many elements, with more rules and
+    /// declarations than usvg's parser keeps, or with too many parts to put in order. Also over all the
+    /// SVG documents embedded in one drawing.
     #[error("the SVG's style sheet can't be checked: {0}")]
     Stylesheet(String),
     #[error("invalid SVG: {0}")]
@@ -151,7 +156,8 @@ pub fn text<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Cow<'a, str>, Error>
     Ok(text)
 }
 
-/// The checks of [`text`] for SVG text the caller already holds and gives to usvg itself.
+/// The checks of [`text`] for SVG text the caller already holds and gives to [`usvg`] itself. They hold for this usvg:
+/// one older than 0.48 takes `xlink:href` before a plain `href`, so it can nest deeper than `limits` say.
 /// The rules of `style_sheet`, the caller's own (`usvg::Options::style_sheet`), count with the drawing's.
 /// All of them may have 4,000,000 rules and declarations, also when the options of the caller's usvg set another limit.
 pub fn check_text(svg: &str, limits: &Limits, style_sheet: Option<&str>) -> Result<(), Error> {
@@ -393,6 +399,13 @@ fn parse_sheet(text: &str, limit: usize) -> simplecss::StyleSheet<'_> {
     sheet
 }
 
+/// Whether `sheet` of [`parse_sheet`], emptied since, left out a rule of its text: then it reads nothing more, also when
+/// it is empty. `StyleSheet::truncated` would tell too, but the crates.io package lacks it.
+fn left_a_rule_out(sheet: &mut simplecss::StyleSheet<'_>) -> bool {
+    sheet.parse_more("a { b: c }");
+    sheet.rules.is_empty()
+}
+
 /// The most rules, over all the style sheets of a drawing, that may be put in order again for a sheet with a rule
 /// that goes before some of them.
 const MAX_RULE_SORTS: usize = 100_000_000;
@@ -412,7 +425,12 @@ pub(crate) struct StyleAllowance {
 impl StyleAllowance {
     /// As much as one document may cost.
     pub(crate) fn new() -> Self {
-        StyleAllowance { limit: MAX_STYLES, kept: 0, sorts: MAX_RULE_SORTS, selectors: SelectorWork { steps: MAX_CSS_SELECTOR_CHECKS } }
+        StyleAllowance {
+            limit: MAX_STYLES,
+            kept: 0,
+            sorts: MAX_RULE_SORTS,
+            selectors: SelectorWork { steps: MAX_CSS_SELECTOR_CHECKS, tries: MAX_TRIES },
+        }
     }
 
     /// Whether documents have been read that leave no rule or declaration for another.
@@ -421,11 +439,17 @@ impl StyleAllowance {
     }
 }
 
+/// The most selectors that [`height`] tries on elements, and steps back it makes for them to try a farther ancestor.
+/// Past these it matches no more rules, and what any of them names counts at every element.
+const MAX_TRIES: usize = 100_000_000;
+
 /// What matching the selectors of style sheets may still cost.
 #[derive(Clone, Copy, Debug)]
 struct SelectorWork {
     /// Parents and siblings that combinators walk to, of [`MAX_CSS_SELECTOR_CHECKS`].
     steps: usize,
+    /// Of [`MAX_TRIES`].
+    tries: usize,
 }
 
 impl SelectorWork {
@@ -506,16 +530,16 @@ fn take_selectors(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'
         index.add(selector_keys(selector), number);
     }
     left.take_steps(|checks| {
-        let steps = Cell::new(*checks);
+        let walk = Walk { steps: Cell::new(*checks), first: None };
         for element in xml.descendants().filter(|n| n.is_element()) {
             for selector in index.candidates(element).into_iter().filter_map(|number| walking.get(number)) {
-                selector.matches(&Walked { node: element, steps: &steps });
+                selector.matches(&walk.start(element, true));
             }
-            if steps.get() > MAX_CSS_SELECTOR_CHECKS {
+            if walk.check().is_err() {
                 break;
             }
         }
-        *checks = steps.get();
+        *checks = walk.steps.get();
         if *checks > MAX_CSS_SELECTOR_CHECKS { Err(Refusal::Own(too_large_for_elements())) } else { Ok(()) }
     })?;
     Ok(())
@@ -530,9 +554,34 @@ fn takes_steps(selector: &simplecss::Selector<'_>) -> bool {
 
 /// What `selector` asks of the element it styles, as far as [`SelectorIndex`] looks it up.
 fn selector_keys(selector: &simplecss::Selector<'_>) -> Vec<Key> {
+    let key = |part| match part {
+        Part::Name(name) => Some(Key::Name(name)),
+        Part::Attribute(name, '=', value) => Some(Key::Attribute(name, value)),
+        // A word between spaces is one between white space too, unless it holds some or is empty.
+        Part::Attribute(name, '~', word) if name == "class" && word.split_ascii_whitespace().eq([word.as_str()]) => Some(Key::Class(word)),
+        Part::Attribute(..) | Part::FirstChild | Part::Never => None,
+    };
+    selector_parts(selector).into_iter().filter_map(key).collect()
+}
+
+/// All that `selector` asks of the element it styles. Two selectors without a combinator that ask the same match the same
+/// elements. (`simplecss::Selector` can be compared in `vendor/simplecss`, and not in the crates.io package.)
+fn selector_parts(selector: &simplecss::Selector<'_>) -> Vec<Part> {
     let asked = Anything::default();
     selector.matches(&asked);
-    asked.keys.into_inner()
+    asked.parts.into_inner()
+}
+
+/// One thing that a selector asks of an element.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Part {
+    /// Its local name.
+    Name(String),
+    /// An attribute: its local name, then how it compares (`=`, `~`, `|`, or a space for any value) and with what.
+    Attribute(String, char, String),
+    FirstChild,
+    /// A state that no element of a drawing has, such as `:hover`.
+    Never,
 }
 
 /// An element that every selector without a combinator matches. It has no parent or sibling, and notes when it is
@@ -540,7 +589,7 @@ fn selector_keys(selector: &simplecss::Selector<'_>) -> Vec<Key> {
 #[derive(Default)]
 struct Anything {
     walked: Cell<bool>,
-    keys: RefCell<Vec<Key>>,
+    parts: RefCell<Vec<Part>>,
 }
 
 impl simplecss::Element for Anything {
@@ -555,40 +604,107 @@ impl simplecss::Element for Anything {
     }
 
     fn has_local_name(&self, name: &str) -> bool {
-        self.keys.borrow_mut().push(Key::Name(name.into()));
+        self.parts.borrow_mut().push(Part::Name(name.into()));
         true
     }
 
     fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator<'_>) -> bool {
-        let key = match operator {
-            simplecss::AttributeOperator::Matches(value) => Some(Key::Attribute(local_name.into(), value.into())),
-            // A word between spaces is one between white space too, unless it holds some or is empty.
-            simplecss::AttributeOperator::Contains(word) if local_name == "class" && word.split_ascii_whitespace().eq([word]) => {
-                Some(Key::Class(word.into()))
-            }
-            _ => None,
+        let (compares, value) = match operator {
+            simplecss::AttributeOperator::Exists => (' ', ""),
+            simplecss::AttributeOperator::Matches(value) => ('=', value),
+            simplecss::AttributeOperator::Contains(word) => ('~', word),
+            simplecss::AttributeOperator::StartsWith(start) => ('|', start),
         };
-        self.keys.borrow_mut().extend(key);
+        self.parts.borrow_mut().push(Part::Attribute(local_name.into(), compares, value.into()));
         true
     }
 
-    fn pseudo_class_matches(&self, _: simplecss::PseudoClass<'_>) -> bool {
+    fn pseudo_class_matches(&self, class: simplecss::PseudoClass<'_>) -> bool {
+        let is_first = matches!(class, simplecss::PseudoClass::FirstChild);
+        self.parts.borrow_mut().push(if is_first { Part::FirstChild } else { Part::Never });
         true
     }
 }
 
-/// An element as usvg matches selectors with it. Each parent and sibling that a combinator walks to adds one to
-/// `steps`, and past [`MAX_CSS_SELECTOR_CHECKS`] there are none to walk to.
+/// Why a walk ended before every selector was matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// It took more than [`MAX_CSS_SELECTOR_CHECKS`] steps.
+    Steps,
+    /// It used up its [`MAX_TRIES`].
+    Tries,
+}
+
+/// The work of matching selectors with the elements of a document.
+struct Walk {
+    /// Parents and siblings that combinators walked to.
+    steps: Cell<usize>,
+    /// Counts in `steps` only the way through the nearest elements that fit, and the others as tries. Else all are steps.
+    first: Option<FirstWay>,
+}
+
+struct FirstWay {
+    /// The tries left, of [`MAX_TRIES`].
+    tries: Cell<usize>,
+    /// The last element on the way from the one a selector is tried on. None once it goes back to try a farther one.
+    last: Cell<Option<roxmltree::NodeId>>,
+}
+
+impl FirstWay {
+    fn take_try(&self) {
+        self.tries.set(self.tries.get().saturating_sub(1));
+    }
+}
+
+impl Walk {
+    /// `node`, to try a selector on. Unless it `takes_steps`, those of [`Walk::first`] are tries too.
+    fn start<'a, 'i>(&'a self, node: XNode<'a, 'i>, takes_steps: bool) -> Walked<'a, 'i> {
+        if let Some(first) = &self.first {
+            first.take_try();
+            first.last.set(takes_steps.then_some(node.id()));
+        }
+        Walked { node, walk: self }
+    }
+
+    /// An error once there are no more parents and siblings to walk to, so that a selector can match less than it should.
+    fn check(&self) -> Result<(), Stop> {
+        if self.steps.get() > MAX_CSS_SELECTOR_CHECKS {
+            return Err(Stop::Steps);
+        }
+        if self.first.as_ref().is_some_and(|first| first.tries.get() == 0) {
+            return Err(Stop::Tries);
+        }
+        Ok(())
+    }
+
+    /// Counts the step from an element to `to`.
+    fn count(&self, from: roxmltree::NodeId, to: Option<roxmltree::NodeId>) {
+        if let Some(first) = &self.first {
+            if first.last.get() != Some(from) {
+                first.last.set(None);
+                first.take_try();
+                return;
+            }
+            first.last.set(to);
+        }
+        if to.is_some() {
+            self.steps.set(self.steps.get().saturating_add(1));
+        }
+    }
+}
+
+/// An element as usvg matches selectors with it. Each parent and sibling that a combinator walks to counts in `walk`,
+/// and past its limits there are none to walk to.
 struct Walked<'a, 'i> {
     node: XNode<'a, 'i>,
-    steps: &'a Cell<usize>,
+    walk: &'a Walk,
 }
 
 impl<'a, 'i> Walked<'a, 'i> {
     fn step(&self, to: Option<XNode<'a, 'i>>) -> Option<Self> {
-        let node = to.filter(|_| self.steps.get() <= MAX_CSS_SELECTOR_CHECKS)?;
-        self.steps.set(self.steps.get().saturating_add(1));
-        Some(Walked { node, steps: self.steps })
+        self.walk.check().ok()?;
+        self.walk.count(self.node.id(), to.map(|node| node.id()));
+        to.map(|node| Walked { node, walk: self.walk })
     }
 }
 
@@ -657,12 +773,10 @@ fn check_style_parts(xml: &roxmltree::Document<'_>, injected: Option<&str>, left
             left.kept = usize::MAX;
             return if styles > limit { too_many() } else { too_many_shared() };
         }
-        // A sheet that left a rule out reads nothing more, also when it is empty. `StyleSheet::truncated` would tell
-        // too, but the crates.io package lacks it. Before the order is looked at: a refusal for that takes no more
-        // styles than were counted, and this one takes all.
+        // Before the order is looked at: a refusal for that takes no more styles than were counted, and this one takes
+        // all.
         let read = std::mem::take(&mut sheet.rules);
-        sheet.parse_more("a { b: c }");
-        if sheet.rules.is_empty() {
+        if left_a_rule_out(&mut sheet) {
             left.kept = usize::MAX;
             return too_many();
         }
@@ -752,7 +866,7 @@ impl From<Error> for Refusal<Error> {
 }
 
 /// What the SVG documents embedded in one drawing may still cost, all of them together, for a
-/// caller that resolves `<image>` data URLs itself, such as one with a usvg of another version. The
+/// caller that resolves `<image>` data URLs itself, such as one with limits of its own. The
 /// resolvers of this module keep one of their own.
 #[derive(Debug)]
 pub struct EmbeddedAllowance {
@@ -764,8 +878,7 @@ impl EmbeddedAllowance {
     /// The allowance for the documents in one drawing: together they may come to
     /// [`Limits::entity_bytes`], [`Limits::attribute_work`] and [`Limits::xml_nodes`], and their
     /// style sheets to the rules and declarations, the sorting and the selector tests of one
-    /// document: as much as the drawing itself. The rules and declarations are 4,000,000, also when
-    /// the options of the caller's usvg set another limit.
+    /// document: as much as the drawing itself.
     pub fn new(limits: Limits) -> Self {
         EmbeddedAllowance { limits, left: Allowance::new(&text_limits(&limits)) }
     }
@@ -773,7 +886,21 @@ impl EmbeddedAllowance {
     /// [`check_text`] for the next embedded document, `svg`. It is also refused when it needs more
     /// than the ones before it left. The rules and the selector tests of `style_sheet` count for each document.
     /// [`Limits::embedded_bytes`] and [`Limits::embedded_depth`] are left to the caller.
+    /// The documents may have 4,000,000 rules and declarations together, also when the options of the
+    /// caller's usvg set another limit.
     pub fn check_text(&mut self, svg: &str, style_sheet: Option<&str>) -> Result<(), Error> {
+        self.check_within(svg, style_sheet, MAX_STYLES)
+    }
+
+    /// [`Self::check_text`] for a caller that converts `svg` with the usvg of this crate and `options`: their
+    /// style sheet counts, and the documents may have as many rules and declarations together as one drawing
+    /// converted with `options`.
+    pub fn check_text_for(&mut self, svg: &str, options: &usvg::Options<'_>) -> Result<(), Error> {
+        self.check_within(svg, options.style_sheet.as_deref(), options.style_parts_limit())
+    }
+
+    fn check_within(&mut self, svg: &str, style_sheet: Option<&str>, style_parts: usize) -> Result<(), Error> {
+        self.left.styles.limit = style_parts;
         let checked = preflight_within(svg, &self.limits, &mut self.left)?;
         check_styles(&checked.xml, style_sheet, Styles::Shared(&mut self.left.styles))
     }
@@ -886,19 +1013,39 @@ pub fn rewrite_root_viewport(svg: &str, target: Viewport, limits: &Limits, outpu
     Ok(output)
 }
 
-/// Properties whose value an element's descendants use too: the paint server they name is
-/// converted at each descendant, under everything between.
-const INHERITED: [&str; 6] = ["fill", "stroke", "marker", "marker-start", "marker-mid", "marker-end"];
-
-/// Properties that name other elements and that the cascade does not track by itself.
-const MARKERS: [&str; 4] = ["marker", "marker-start", "marker-mid", "marker-end"];
-
-/// The ids of the `url(#id)` references in a property value.
+/// The ids of the `url(#id)` references in a property value, as usvg reads them: one in quotes ends at the same quote and
+/// may have spaces around it, any other one ends at a space or a `)`. No part of the value is read twice.
 fn urls(value: &str) -> impl Iterator<Item = &str> {
-    value.split("url(").skip(1).filter_map(|rest| {
-        let id = rest.trim_start().trim_start_matches(['"', '\'']).strip_prefix('#')?;
-        id.split([')', '"', '\'']).next().map(str::trim).filter(|id| !id.is_empty())
+    let mut rest = value;
+    std::iter::from_fn(move || {
+        loop {
+            rest = rest.split_once("url(")?.1.trim_start();
+            let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''));
+            if let Some(quote) = quote {
+                rest = rest.strip_prefix(quote)?.trim_start();
+            }
+            let Some(link) = rest.strip_prefix('#') else { continue };
+            let ends = |ch: char| quote.map_or(matches!(ch, ' ' | ')'), |quote| ch == quote);
+            let (id, after) = link.split_at(link.find(ends).unwrap_or(link.len()));
+            rest = after;
+            let id = if quote.is_some() { id.trim_end() } else { id };
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
     })
+}
+
+/// The id that an `href` names, as usvg reads it: up to a space, with nothing after that.
+fn linked_id(href: &str) -> Option<&str> {
+    let link = href.trim_start().strip_prefix('#')?;
+    let (id, rest) = link.split_once(' ').unwrap_or((link, ""));
+    rest.trim_start().is_empty().then_some(id)
+}
+
+/// Whether usvg reads the attribute `a` of an element by its local name.
+fn is_read(a: &roxmltree::Attribute<'_, '_>) -> bool {
+    matches!(a.namespace(), None | Some("http://www.w3.org/2000/svg" | "http://www.w3.org/1999/xlink" | "http://www.w3.org/XML/1998/namespace"))
 }
 
 type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
@@ -910,131 +1057,121 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// refers to, and a clip path, mask, pattern, marker or filter is converted where it is used
 /// (`clip-path: url(#a)` on an element of a clip path makes a chain as deep as there are clip
 /// paths). So each element's depth is the deepest of what it holds and what it refers to, by
-/// attribute, `style` and style sheet. A loop of references is not deep: usvg leaves it out.
+/// attribute, `style` and style sheet. An `xlink:href` beside a plain `href` refers to nothing, as in
+/// usvg. The paint and the markers that a shape, a text or a `<use>`
+/// inherits count at that element, even when the element that names them is outside the pattern,
+/// marker or mask being converted. Inherited paint and markers also count inside a clip path.
+/// This can make the measured depth larger than what usvg converts, since it paints clip path
+/// shapes black and leaves out their markers. Context paint counts through all references below
+/// a marker or a copy, and in the mask and the filters of a `<use>`, but not in a clip path.
 ///
-/// An error when a style sheet names elements and cannot be read here as usvg reads it (a
-/// selector or at-rule this crate's cascade does not apply, a sheet for another medium, a sheet
-/// past its size or work limits): the nesting such a sheet makes cannot be measured.
+/// usvg cuts reference loops. Each loop gets one limit that includes its longest exit. A drawing
+/// with a long loop can be refused even when usvg would cut it short.
+///
+/// The style sheets are read and matched by simplecss, as in usvg. Where they hold more than
+/// usvg keeps, or their selectors take too many tries to match, the rules are not matched, and what
+/// they name counts at every element.
+///
+/// An error when the selectors walk to too many parents and siblings.
 pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize>, Error> {
     height_within(xml, most, &mut StyleAllowance::new()).map_err(Error::from)
 }
 
 /// [`height`], with the selector tests also taken from `left`, which other documents may share.
 fn height_within(xml: &roxmltree::Document<'_>, most: usize, left: &mut StyleAllowance) -> Result<Option<usize>, Refusal<Error>> {
-    let mut rules = height_rules(xml)?;
-    drop_idle_rules(xml, &mut rules);
-    left.selectors.take_steps(|checks| Ok(measure_height(xml, most, &rules, checks)?))
-}
-
-/// Leaves out the rules that change nothing in [`measure_height`]: those without a combinator, which take no steps, that
-/// set no property with a `url()` anywhere in `xml` or its style sheets.
-fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
-    if rules.is_empty() {
-        return;
-    }
-    let names = |value: &str| value.contains("url(");
-    let mut naming: HashSet<String> = HashSet::new();
-    for rule in rules.iter() {
-        naming.extend(rule.declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
-    }
-    for attribute in xml.descendants().flat_map(|n| n.attributes()).filter(|a| names(a.value())) {
-        if attribute.name() == "style" {
-            let inline = attribute.value().split(';').filter(|declaration| names(declaration));
-            naming.extend(inline.filter_map(|declaration| declaration.split_once(':')).map(|(property, _)| property.trim().to_ascii_lowercase()));
-        } else if !naming.contains(attribute.name()) {
-            naming.insert(attribute.name().to_string());
+    let mut sheets = Sheets::read(xml);
+    sheets.drop_idle(xml);
+    let mut tries = left.selectors.tries;
+    let depth = left.selectors.take_steps(|checks| {
+        let first = FirstWay { tries: Cell::new(tries), last: Cell::default() };
+        let walk = Walk { steps: Cell::new(*checks), first: Some(first) };
+        let matched = if sheets.is_cut { Err(Stop::Tries) } else { measure_height(xml, &sheets, Some(&walk)) };
+        tries = walk.first.map_or(0, |first| first.tries.get());
+        let steps = walk.steps.get();
+        if steps > *checks && takes_from_budget(xml) {
+            *checks = steps;
+            if matched == Err(Stop::Steps) {
+                return Err(Refusal::Own(too_large_for_elements()));
+            }
         }
-    }
-    rules.retain(|rule| rule.has_combinator() || rule.declarations().any(|(property, _)| naming.contains(property)));
+        matched.or_else(|_| measure_height(xml, &sheets, None)).map_err(|_| Refusal::Own(too_large_for_elements()))
+    });
+    left.selectors.tries = tries;
+    Ok(Some(depth?).filter(|depth| *depth <= most))
 }
 
-/// The rules of the style sheets of `xml` that can make its elements nest deeper.
-fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
-    let mut warnings = Vec::new();
+/// Whether the steps to match the style sheets of `xml` for a screen count against [`MAX_CSS_SELECTOR_CHECKS`]. Those of
+/// sheets that [`crate::paths::import`] does not read, too large or broken, do not: a drawing with them is refused for its
+/// depth alone.
+fn takes_from_budget(xml: &roxmltree::Document<'_>) -> bool {
     let sheets = style_elements(xml).filter(is_for_screen).filter_map(|n| n.text());
-    let rules = parse_stylesheets(sheets, &MARKERS, "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
-    let names_elements = style_texts(xml).any(|t| t.contains("url("));
-    let rules = match rules {
-        Ok(rules) => rules,
-        // A sheet that names no element adds no nesting, whatever else is in it.
-        Err(_) if !names_elements => Vec::new(),
-        Err(e) => return Err(e),
-    };
-    if names_elements {
-        if let Some(w) = warnings.first() {
-            return Err(Error::Stylesheet(w.clone()));
-        }
-        if !style_elements(xml).all(|n| is_for_screen(&n)) {
-            return Err(Error::Stylesheet("a style sheet for another medium names elements".into()));
-        }
-    }
-    Ok(rules)
+    parse_stylesheets(sheets, &[], "", &mut Vec::new()).is_ok()
 }
 
-/// [`height`] with `rules`, adding the steps that their combinators walk to `checks`: an error past
-/// [`MAX_CSS_SELECTOR_CHECKS`].
-fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule], checks: &mut usize) -> Result<Option<usize>, Error> {
+/// How deep `xml` nests with the rules of `sheets`, matched with its elements as far as `walk` lets them be. Without a
+/// `walk` none is matched, and every element can have what any of them gives, so the depth is an upper limit and no
+/// error.
+fn measure_height(xml: &roxmltree::Document<'_>, sheets: &Sheets<'_>, walk: Option<&Walk>) -> Result<usize, Stop> {
     let elements = || xml.descendants().filter(|n| n.is_element());
-    // The first element of an id, as usvg resolves references: a later one of the same id would
-    // hide a deep target behind a shallow one.
-    let mut ids: HashMap<&str, XNode> = HashMap::new();
+    let last = elements().next_back().unwrap_or_else(|| xml.root_element()).id();
+    let mut nesting = Nesting::new(last);
+    // The first element of an id, which usvg copies for a `<use>`.
+    let mut first: HashMap<&str, u32> = HashMap::new();
+    // All elements of an id. Every other reference follows the last one that usvg reads.
+    let mut ids: HashMap<&str, u32> = HashMap::new();
     for n in elements() {
         if let Some(id) = n.attribute("id") {
-            ids.entry(id).or_insert(n);
+            first.entry(id).or_insert(nesting::index(n.id()));
         }
-    }
-    let nothing = StyleMap::new();
-    let rules = IndexedRules::new(rules);
-    // The elements `n` refers to, each with whether `n`'s descendants use it too.
-    let mut references = |n: XNode, out: &mut Vec<(roxmltree::NodeId, bool)>| -> Result<(), Error> {
-        for a in n.attributes().filter(|a| a.name() == "href") {
-            out.extend(a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)).map(|t| (t.id(), false)));
-        }
-        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, checks) {
-            let inherited = INHERITED.contains(&name.as_str());
-            out.extend(urls(&value).filter_map(|id| ids.get(id)).map(|t| (t.id(), inherited)));
-        }
-        if *checks > MAX_CSS_SELECTOR_CHECKS {
-            return Err(too_large_for_elements());
-        }
-        Ok(())
-    };
-    // How deep each element's own tree goes, itself included; 0 while it is being worked out: a
-    // reference back to it then is a loop, which usvg leaves out.
-    let mut heights: HashMap<roxmltree::NodeId, usize> = HashMap::new();
-    enum Step {
-        Enter(roxmltree::NodeId),
-        Leave(roxmltree::NodeId, Vec<(roxmltree::NodeId, bool)>),
-    }
-    let mut stack = vec![Step::Enter(xml.root_element().id())];
-    while let Some(step) = stack.pop() {
-        match step {
-            Step::Enter(id) => {
-                let Some(n) = xml.get_node(id) else { continue };
-                match heights.entry(id) {
-                    Entry::Occupied(_) => continue,
-                    Entry::Vacant(v) => v.insert(0),
-                };
-                let mut refs = vec![];
-                references(n, &mut refs)?;
-                let targets: Vec<roxmltree::NodeId> = refs.iter().map(|(t, _)| *t).collect();
-                stack.push(Step::Leave(id, refs));
-                stack.extend(n.children().filter(|c| c.is_element()).map(|c| c.id()).chain(targets).map(Step::Enter));
-            }
-            Step::Leave(id, refs) => {
-                let Some(n) = xml.get_node(id) else { continue };
-                let of = |id: roxmltree::NodeId| heights.get(&id).copied().unwrap_or(0);
-                let held = n.children().filter(|c| c.is_element()).map(|c| of(c.id())).max().unwrap_or(0);
-                let used = |inherited: bool| refs.iter().filter(|(_, i)| *i == inherited).map(|(t, _)| of(*t)).max().unwrap_or(0);
-                let height = 1 + held.max(used(false)) + used(true);
-                if height > most {
-                    return Ok(None);
-                }
-                heights.insert(id, height);
+        for a in n.attributes().filter(|a| a.name() == "id") {
+            match ids.entry(a.value()) {
+                Entry::Occupied(mut held) => *held.get_mut() = nesting.gather(*held.get(), n.id()),
+                Entry::Vacant(held) => _ = held.insert(nesting::index(n.id())),
             }
         }
     }
-    Ok(Some(heights.get(&xml.root_element().id()).copied().unwrap_or(0)))
+    let matched = walk.map(|walk| (sheets.index(), walk));
+    let given = if matched.is_some() { Vec::new() } else { sheets.for_any_element(xml, &ids, &mut nesting) };
+    let mut references = References::default();
+    // The properties of each element whose value can be important, which an `inherit` takes with the value.
+    let mut important: Vec<Slots> = vec![0; last.get_usize().saturating_add(1)];
+    for n in elements() {
+        references.clear();
+        let targets = if n.tag_name().name() == "use" { &first } else { &ids };
+        if let Some(target) = href(n).and_then(linked_id).and_then(|id| targets.get(id)) {
+            references.link(*target);
+        }
+        let mut style = Cascade::default();
+        for a in n.attributes().filter(is_read) {
+            style.attribute(a.name(), a.value());
+        }
+        if let Some((index, walk)) = &matched {
+            for rule in index.matching(n, walk)? {
+                style.apply(rule);
+            }
+        }
+        if let Some(inline) = n.attribute("style") {
+            style.read(inline);
+        }
+        let outer = match n.parent_element() {
+            // A rule that is not matched can make any value important.
+            _ if matched.is_none() => Slots::MAX,
+            Some(parent) => important.get(parent.id().get_usize()).copied().unwrap_or(0),
+            None => 0,
+        };
+        if let Some(own) = important.get_mut(n.id().get_usize()) {
+            *own = style.important(outer);
+        }
+        for (name, value, inherits) in style.values(outer) {
+            references.property(name, value, urls(value).filter_map(|id| ids.get(id)).copied(), inherits, true);
+        }
+        // What the rules can give counts beside the values of the element.
+        for given in &given {
+            references.property(given.name, given.value, given.target.into_iter(), given.inherits, false);
+        }
+        nesting.add(n, &references);
+    }
+    Ok(if nesting.has_references() { nesting.depth(xml.root_element().id()) } else { element_depth(xml) })
 }
 
 #[cfg(feature = "tree")]
@@ -1170,8 +1307,7 @@ impl ImageResolver {
 // these omissions separately, including feImage, without reading linked resources.
 fn account_invalid_data_urls(xml: &roxmltree::Document<'_>, used: &Used) {
     for node in xml.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "image" | "feImage")) {
-        let href = node.attribute(("http://www.w3.org/1999/xlink", "href")).or_else(|| node.attribute("href"));
-        let Some(href) = href else { continue };
+        let Some(href) = href(node) else { continue };
         let url = match data_url::DataUrl::process(href) {
             Ok(url) => url,
             // Use the parser's normalized scheme recognition, including whitespace.
@@ -1433,6 +1569,9 @@ fn image_resolver_for(limits: Limits, used: Arc<Used>) -> usvg::ImageHrefResolve
 
 #[cfg(all(test, feature = "tree"))]
 mod tests;
+
+#[cfg(all(test, feature = "tree-text"))]
+mod font_tests;
 
 #[cfg(test)]
 thread_local! {

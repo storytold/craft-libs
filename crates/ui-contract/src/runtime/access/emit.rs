@@ -225,10 +225,10 @@ fn declare_actions(
         // A step that cannot move the value is not offered: no Increment at the range's end, unless the value wraps.
         let stuck = |at_end: bool| at_end && !numeric.wraps;
         let (increment, decrement) = variable_steps.unwrap_or_else(|| {
-            let has_step = numeric.step.is_some();
+            let (has_step, value) = (numeric.step.is_some(), numeric.reported_value());
             (
-                has_step && !stuck(numeric.value.is_some_and(|value| value >= *numeric.range.end())),
-                has_step && !stuck(numeric.value.is_some_and(|value| value <= *numeric.range.start())),
+                has_step && !stuck(value.is_some_and(|value| value >= *numeric.range.end())),
+                has_step && !stuck(value.is_some_and(|value| value <= *numeric.range.start())),
             )
         });
         if increment {
@@ -237,7 +237,9 @@ fn declare_actions(
         if decrement {
             spec.actions.push(NodeAction::Decrement);
         }
-        spec.actions.push(NodeAction::SetValue);
+        if numeric.settable {
+            spec.actions.push(NodeAction::SetValue);
+        }
     }
 }
 

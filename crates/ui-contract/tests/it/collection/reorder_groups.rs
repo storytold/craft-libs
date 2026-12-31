@@ -1,15 +1,15 @@
 //! Reordering into the groups of a tree: where a drop lands below an open group, that a group does not drop inside
-//! itself, and the drop a release would make, reported while the drag is held.
+//! itself, the drop a release would make, reported while the drag is held, and the cost of a gap among siblings.
 
 use super::kit::{Dismissed, List, ROW_H, Row, Words};
-use craft_behavior::Selection;
-use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, PendingDrop, Props as _, Role, SelectMode, ShowCollection as _};
+use craft_behavior::{NavOutline, Selection};
+use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, PendingDrop, Props as _, Role, SelectMode, ShowCollection as _, reorder};
 use craft_ui::runtime::drag;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
 const VIEW: Vec2 = Vec2::new(300.0, 200.0);
@@ -205,4 +205,48 @@ fn a_held_drag_reports_the_move_its_release_makes() {
     release_at(&mut frames, at, &mut show);
     assert_eq!(run.moves(), vec![(pending.keys, pending.to, pending.parent)]);
     assert_eq!(*run.pending.borrow(), None, "after the drop nothing is pending");
+}
+
+/// One open group over `leaves` rows, which counts how often a row's depth is asked for.
+struct Counted {
+    leaves: usize,
+    asked: Cell<usize>,
+}
+
+impl NavOutline for Counted {
+    fn len(&self) -> usize {
+        self.leaves + 1
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        self.asked.set(self.asked.get() + 1);
+        usize::from(at > 0)
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        at == 0
+    }
+
+    fn open(&self, _: usize) -> bool {
+        true
+    }
+
+    fn is_section(&self, _: usize) -> bool {
+        false
+    }
+
+    fn enabled(&self, _: usize) -> bool {
+        true
+    }
+}
+
+/// A drag among siblings asks for its gap in every frame, so the search reads each row of a large group a few times, not
+/// once for each sibling.
+#[trial]
+fn the_gap_among_siblings_reads_each_row_a_few_times() {
+    let outline = Counted { leaves: 2_000, asked: Cell::new(0) };
+    let row = |at: usize| Rect::from_min_size(Pos2::new(0.0, at as f32 * 20.0), Vec2::new(200.0, 20.0));
+    let gap = reorder::sibling_gap_at(&outline, 1, row, false, 16.0, Pos2::new(50.0, 1_501.0 * 20.0)).expect("the group has gaps");
+    assert_eq!((gap.insert, gap.parent), (1_501, Some(0)));
+    assert!(outline.asked.get() < 20 * outline.leaves, "{} reads of {} rows", outline.asked.get(), outline.leaves);
 }

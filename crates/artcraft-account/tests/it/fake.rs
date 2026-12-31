@@ -37,7 +37,6 @@ impl Default for TestClock {
 
 impl TestClock {
     /// Moves the date alone, as while the computer sleeps or when its clock is set.
-    #[cfg(feature = "generate")]
     pub fn move_date(&self, seconds: i64) {
         *self.date.lock().unwrap() += seconds;
     }
@@ -229,7 +228,7 @@ pub fn state(status: &str, failure: &str) -> Reply {
     let body = serde_json::json!({
         "success": true,
         "status": status,
-        "maybe_failure_type": Some(failure).filter(|f| !f.is_empty()),
+        "maybe_failure_type": (!failure.is_empty()).then_some(failure),
     });
     Reply::Json(200, body.to_string())
 }

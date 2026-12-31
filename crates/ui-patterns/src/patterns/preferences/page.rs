@@ -515,7 +515,9 @@ fn show_body<H: PreferencesModel + ?Sized>(
         return snap;
     };
     let source = Pages(&snap.list);
-    let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone());
+    let title_of = |key: &String| snap.list.iter().find(|entry| entry.id == *key).map_or_else(Label::default, |entry| entry.title.clone());
+    let mut sections =
+        SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone()).select_when_narrow(title_of);
     if look.layout.framed() {
         sections = sections.framed();
     }
@@ -523,7 +525,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
         ui,
         |key| {
             let entry = snap.list.iter().find(|entry| entry.id == *key);
-            let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            let mut row = ListRow::new(title_of(key));
             if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
                 row = row.tooltip(hint);
             }
@@ -914,7 +916,7 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for at in 0..count {
-        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
         let column = usize::from(heights[1] < heights[0]);
         heights[column] += height + gap;
         columns[column].push(at);

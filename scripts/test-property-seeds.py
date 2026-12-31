@@ -30,19 +30,30 @@ ALLOW = re.compile(r"allow\(.*\S.*\)")
 JOBS = re.compile(r"jobs:\s*(#.*)?$")
 JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
 JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
-SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
+# The shared workflow that a job without aliases calls.
+SHARED = re.compile(r"^    uses:\s*(?:&[\w-]+\s+)?[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
-GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
+GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules", "pr-lint"}
 # `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
 NODE = r"^(?P<lead> *(?:- +)*)(?:(?P<key>(?P<quote>[\"']?)[\w-]+(?P=quote)\s*:\s+)|(?<=- ))"
 ANCHOR = re.compile(NODE + r"&(?P<name>[\w-]+)(?:\s+(?P<value>.*))?$")
 ALIAS = re.compile(NODE + r"\*(?P<name>[\w-]+)\s*(?:#.*)?$")
+# A line of YAML outside quotes and brackets: its dashes, its key, both with their anchors and tags, and its value.
+PROPERTIES = r"(?:[&!]\S*(?:\s+|$))*"
+LINE = re.compile(rf"(?P<lead>\s*(?:- +)*){PROPERTIES}"
+                  r"(?P<key>(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^\s\"'\[\]{}#&!*|>,][^:#]*?)\s*:(?:\s+|$))?"
+                  rf"{PROPERTIES}(?P<value>.*)$")
+# What stands for a value where none goes on in the next lines: nothing, a comment, a marker such as `---`, or a key.
+NO_TEXT = re.compile(r"$|#|(?:-|\?|---|\.\.\.)(?:\s|$)|.*?:(?:\s|$)")
+# The rest of a text in quotes with its last quote, and a word outside quotes in `{..}` or `[..]`.
+QUOTED = {'"': re.compile(r'((?:[^"\\]|\\.)*)"'), "'": re.compile(r"((?:[^']|'')*)'(?!')")}
+WORD = re.compile(r"(?:[^\s,\[\]{}:]|:(?=[^\s,\[\]{}]))+")
 # The name can stand in quotes as a YAML key, but not in `NAME=value`.
 SETS = re.compile(rf"\s*(?P<quote>[\"']?){NAME}(?P=quote)(?P<sign>:|(?<![\"'])=)\s*(?P<value>.*?)\s*$")
 SCRIPT = re.compile(r"scripts/[\w./-]+\.sh")
 # The arguments with which a script that runs tests only prints what it would run. Without one this script runs nothing,
 # as where a checkout lists its path.
-QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards"}}
+QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards", "profile"}}
 WASM = "wasm32-unknown-unknown"
 
 
@@ -167,14 +178,70 @@ def anchors_of(lines):
     return anchors
 
 
-def literal_lines(lines):
-    """The indexes of the lines in the block scalars, such as the script of `run: |`. Their text is no YAML."""
-    found, end = set(), 0
+def owner_column(node, above):
+    """The column that a value has to be indented further than: that of the key or the dash on its line, which `node` is the
+    match of LINE for, or `above`, that of a line before, where it has none."""
+    lead, value = node["lead"], node["value"]
+    if not node["key"] and "-" in lead:
+        return lead.rindex("-")
+    # A dash without a space after it and a key that LINE does not read are taken for a value.
+    return len(lead) if node["key"] or value and value[0] != "#" and NO_TEXT.match(value) else above
+
+
+def tokens(lines):
+    """(line index, kind, text) of what the values of a YAML file hold: `text` for a line that goes on with a block scalar or
+    a plain value, `inside` for one that starts within quotes, and each part of the values in quotes, in `{..}` and in
+    `[..]`: a `mark` such as `{`, a `word`, and a text in quotes as `quoted`. A quote within a plain value is text."""
+    quote, depth, plain, end, column = "", 0, False, 0, -1
     for index, line in enumerate(lines):
-        if index >= end and (match := PROFILES.KEY.match(line)) and PROFILES.BLOCK.match(match["value"]):
-            end = index + len(indented(lines, index, len(match["lead"])))
-            found.update(range(index + 1, end))
-    return found
+        if index < end:
+            yield index, "text", ""
+            continue
+        at, follows_quote = 0, False
+        if quote:
+            yield index, "inside", ""
+        elif not depth:
+            # A directive, such as `%YAML 1.2`, which stands before the first key.
+            if column < 0 and line.startswith("%"):
+                continue
+            node = LINE.match(line)
+            column = owner_column(node, column)
+            if not node["value"].startswith(("{", "[", '"', "'")):
+                if PROFILES.BLOCK.match(node["value"]) or not NO_TEXT.match(node["value"]):
+                    end = index + len(indented(lines, index, column))
+                continue
+            at, plain = node.start("value"), False
+        while at < len(line):
+            char = line[at]
+            if quote:
+                rest = QUOTED[quote].match(line, at)
+                if rest is None:
+                    break
+                quote, at, follows_quote = "", rest.end(), True
+                yield index, "quoted", rest[1]
+            elif char in QUOTED and not plain:
+                quote, at = char, at + 1
+            elif char == "#" and (at == 0 or line[at - 1].isspace()):
+                break
+            elif char.isspace():
+                at += 1
+            elif char in "{[]}," or char == ":" and (follows_quote or WORD.match(line, at) is None):
+                depth += (char in "{[") - (char in "]}")
+                at, follows_quote, plain = at + 1, False, False
+                yield index, "mark", char
+            else:
+                word = WORD.match(line, at)
+                # A value can follow an anchor or a tag.
+                at, follows_quote, plain = word.end(), False, plain or char not in "&!*"
+                yield index, "word", word[0]
+            if not quote and not depth:
+                break
+
+
+def literal_lines(lines):
+    """The indexes of the lines that are text and no YAML of their own: those of a block scalar, such as the script of
+    `run: |`, those that go on with a plain value, and those that start within quotes."""
+    return {index for index, kind, _ in tokens(lines) if kind in {"text", "inside"}}
 
 
 def expanded(lines, anchors):
@@ -248,11 +315,11 @@ def findings(text, seed, scripts):
     # The lines of the jobs that run tests. Only there may a scheduled workflow not name the variable elsewhere.
     testing = set()
     for number, job in jobs_of(lines):
-        shared = SHARED.search("\n".join(job))
+        whole = with_aliases(job, anchors)
+        shared = SHARED.search("\n".join(whole))
         # The gate reads `env` in `with`, one variable to a line.
         key, sign = ("      env:", "=") if shared else ("    env:", ":")
         places |= {number + at for at in seeds(job, key, sign)}
-        whole = with_aliases(job, anchors)
         values = seeds(whole, key, sign) or ({} if shared else of_workflow)
         seeded = bool(values) and all(value == seed if fixed else value for value in values.values())
         unknown = None
@@ -395,6 +462,10 @@ class PropertySeeds(unittest.TestCase):
         self.assertEqual(self.lines(self.workflow(first + second)), [11])
         self.assertEqual(self.lines(self.workflow(first + second + "      env: *env\n")), [])
         self.assertEqual(self.lines(self.workflow(first + second + "      \"env\": *env # shared\n")), [])
+        # The second job can take the gate itself from the first one.
+        first, second = first.replace("uses: ", "uses: &gate "), second.replace(gate, "    uses: *gate\n    with:\n")
+        self.assertEqual(self.lines(self.workflow(first + second + f"      env: {NAME}=7\n")), [])
+        self.assertEqual(self.lines(self.workflow(first + second)), [11])
 
     def test_an_alias_stands_for_the_value_of_its_anchor(self):
         lines = ("a:\n  - name: &title Test\n    run: cargo test\n  - run: &block |\n      cargo build\n    shell: bash\n"
@@ -414,6 +485,18 @@ class PropertySeeds(unittest.TestCase):
             with self.subTest(key):
                 self.assertEqual(with_aliases([key] + script[1:], anchors), [key] + script[1:])
                 self.assertNotIn("other", anchors_of([key] + script[1:]))
+
+    def test_the_lines_that_are_text_are_told_from_yaml(self):
+        for text, expected in (("- |\n  a: |\n- b: 1\n", [1]), ("a: >- # b\n  c\n\n  d\ne: 1\n", [1, 2, 3]), ("a: b\n  'c\nd: 1\n", [1]), ("a:\n  b\n  \"c\nd: 1\n", [2]),
+                               ("# a\n%YAML 1.2\n---\na: b\nc: |\n  d\n", [5]), ("a: b\n  %c\nd: 1\n", [1]),
+                               ("a: 'b\n  c: |\n  d'\ne: |\n  f\n", [1, 2, 4]), ("a: {b: \"c\n  d\", e: f}\ng: 1\n", [1]),
+                               # Lines with keys, markers, comments and anchors, after which the next line is one of YAML.
+                               ("---\na: &a\n  b: 1\n<<: *a\nc: # d\n  - &e\n    f: 1\n  -\n    g: \"h\"\n", []), ("a b: \"c\n  d\"\n", [1]),
+                               ("a:\n  - b # c: \"d\n  - 'e\n    f'\n", [3]),
+                               # A value below its key or dash goes on in each line that is indented further than that one.
+                               ("a:\n    b\n  'c\nd: 1\n", [2]), ("a:\n  -\n      b\n    'c\n  - d: \"e\n     f\"\n", [3, 5])):
+            with self.subTest(text):
+                self.assertEqual(sorted(literal_lines(text.splitlines())), expected)
 
     def test_a_key_can_have_a_space_before_its_colon(self):
         anchors = anchors_of(["command : &command cargo test"])

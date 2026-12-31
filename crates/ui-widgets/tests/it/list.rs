@@ -15,6 +15,278 @@ type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
 
 const NAMES: [&str; 3] = ["Artboard 1", "Artboard 2", "Artboard 3"];
 
+/// The three rows of `NAMES` at their natural height, with the keyboard lead at `lead`.
+#[derive(Clone, Copy, craft_ui::contract::MemoProps)]
+struct Artboards {
+    list: Id,
+    lead: Option<usize>,
+}
+
+fn artboards(props: &mut Artboards, ui: &mut egui::Ui) {
+    let source = keyed(&[0_usize, 1, 2], |key| *key);
+    let lead = craft_ui::contract::Bind::given(props.lead);
+    let list = List::new("Artboards").id(props.list).natural_height(true).keyboard_lead(lead);
+    list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+}
+
+/// A shorter outer view reveals the focused list's lead row, also in a memoized view and where the view showed only
+/// the first rows of the list. A list with no lead row comes into view whole. A body reset in the pass of the resize
+/// stays at its start.
+#[trial]
+fn a_shorter_scrolling_body_reveals_the_focused_lists_lead() {
+    use craft_ui::contract::{MemoView, Scroll, Show as _, ShowContainer as _, reset_scroll, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use std::cell::Cell;
+
+    let whole = (Some(0), false, false);
+    let partly = (Some(0), true, false);
+    let no_lead = (None, false, false);
+    let reset = (Some(0), false, true);
+    for memoized in [false, true] {
+        for (lead_at, partly, reset) in [whole, partly, no_lead, reset] {
+            let what = format!("memoized {memoized}, lead {lead_at:?}, partly shown {partly}, reset {reset}");
+            let (owner, list) = (Id::unique("scrolling body"), Id::unique("focused list"));
+            let resets = Rc::new(Cell::new(false));
+            let asked = Rc::clone(&resets);
+            let mut fixture = Fixture::new(move |ui| {
+                if asked.take() {
+                    reset_scroll(ui.ctx(), owner);
+                }
+                Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                    Block::new(Vec2::new(100.0, 240.0)).show(ui);
+                    let mut props = Artboards { list, lead: lead_at };
+                    if memoized {
+                        MemoView::new("artboards", props, artboards).show(ui);
+                    } else {
+                        artboards(&mut props, ui);
+                    }
+                    Block::new(Vec2::new(100.0, 450.0)).show(ui);
+                });
+            });
+            let tall = 450.0;
+            fixture.room(Vec2::new(400.0, tall)).settle();
+            request(fixture.ctx(), FocusTarget::Id(list));
+            fixture.settle();
+            assert_eq!(fixture.focused_stop(), Some((list, None)), "{what}");
+            let lead = fixture.by_label(NAMES[0]).expect("the lead row").rect;
+            let last = fixture.by_label(NAMES[2]).expect("the last row").rect;
+            assert!(last.bottom() <= tall, "{what}: the list starts wholly in view");
+            if partly {
+                fixture.room(Vec2::new(400.0, lead.bottom() + 4.0)).settle();
+            }
+            assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0, "{what}: the lead row is in view");
+
+            let short = lead.top() - 40.0;
+            resets.set(reset);
+            fixture.room(Vec2::new(400.0, short)).settle();
+            let offset = scroll_position(fixture.ctx(), owner).y;
+            let end = if lead_at.is_some() { lead.bottom() } else { last.bottom() };
+            let expected = if reset { 0.0 } else { f64::from(end - short) };
+            assert!((offset - expected).abs() <= 1.0, "{what}: the view scrolls {offset}, not {expected}");
+            assert_eq!(fixture.focused_stop(), Some((list, None)), "{what}");
+        }
+    }
+}
+
+/// A body that scrolls, `room` tall at first, around a list of twenty rows capped at four, with its lead at row `lead`.
+/// Each row has a segmented control, whose segments are named by the row ("Small 0", "Large 0").
+fn capped_list_in_a_body(owner: Id, list: Id, lead: usize, room: f32) -> Fixture {
+    use craft_ui::choice::Segmented;
+    use craft_ui::contract::{Bind, Entry, Scroll, Show as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::layout::Block;
+
+    let sizes: Vec<Vec<Entry<u8>>> = (0..20).map(|key| vec![Entry::new(1, format!("Small {key}")), Entry::new(2, format!("Large {key}"))]).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Block::new(Vec2::new(100.0, 240.0)).show(ui);
+            let keys: Vec<usize> = (0..20).collect();
+            let source = keyed(&keys, |key| *key);
+            List::new("Layers").id(list).sizing(Sizing::Content).max_rows(4).keyboard_lead(Bind::given(Some(lead))).show_items(
+                ui,
+                &source,
+                &mut |key, _| {
+                    let size = Segmented::new(format!("Size {key}"), Bind::given(1_u8), &sizes[*key]);
+                    ListRow::new(format!("Layer {key}")).trailing_field(size, |_| {})
+                },
+            );
+            Block::new(Vec2::new(100.0, 450.0)).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(400.0, room)).settle();
+    fixture
+}
+
+/// A shorter outer view reveals the lead row of a capped list where the list's own scrolling has it, and leaves a lead
+/// the user scrolled out of the list alone.
+#[trial]
+fn a_shorter_scrolling_body_reveals_the_lead_of_a_capped_list() {
+    use craft_ui::contract::scroll_position;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::pointer;
+
+    let tall = 450.0;
+    for (lead, scrolled, away) in [(2, 0.0, false), (12, 10.0, false), (2, 6.0, true)] {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let mut fixture = capped_list_in_a_body(owner, list, lead, tall);
+        request(fixture.ctx(), FocusTarget::Id(list));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some((list, None)));
+        let around = fixture.node_of(list).expect("the list").rect;
+        assert!(around.top() >= 0.0 && around.bottom() <= tall, "the list starts wholly in view: {around:?}");
+        let name = format!("Layer {lead}");
+        let first = fixture.by_label("Layer 0").expect("the first row shows").rect;
+        if scrolled > 0.0 {
+            fixture.frame(vec![pointer::moved(around.center()), pointer::wheel(-scrolled * first.height())]).settle();
+        }
+        let row = fixture.by_label(&name).expect("the lead row is reported").rect;
+        assert_eq!(around.expand(0.5).contains_rect(row), !away, "the list shows its lead row {lead}: {row:?} in {around:?}");
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+
+        let short = if away { around.top() + 8.0 } else { row.top() - 40.0 };
+        fixture.room(Vec2::new(400.0, short)).settle();
+        let offset = scroll_position(fixture.ctx(), owner).y;
+        let expected = if away { 0.0 } else { f64::from(row.bottom() - short) };
+        assert!((offset - expected).abs() <= 1.0, "row {lead}, scrolled away: {away}: the body scrolls {offset}, not {expected}");
+        assert_eq!(fixture.focused_stop(), Some((list, None)));
+    }
+}
+
+/// A resize of the body around a list keeps the list where the user scrolls it at the same time, though the focused
+/// control in a row was in view before. Regression: the resize scrolled the control back in.
+#[trial]
+fn a_shorter_scrolling_body_leaves_the_scrolling_of_a_capped_list() {
+    use craft_ui::testing::access::focused_key;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::{input, pointer};
+    use egui::{Key, Modifiers};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum By {
+        Wheel,
+        Page,
+    }
+    for by in [By::Wheel, By::Page] {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let mut fixture = capped_list_in_a_body(owner, list, 0, 450.0);
+        let segment = fixture.by_label("Small 0").expect("the first row's segment");
+        fixture.access(AccessActionKind::Focus, &segment).settle();
+        let focused = fixture.focused_stop();
+        assert_eq!(focused_key(fixture.tree()), segment.node, "the first row's segment takes the focus");
+        let around = fixture.node_of(list).expect("the list").rect;
+        let row = fixture.by_label("Layer 0").expect("the first row shows").rect;
+        fixture.frame(vec![pointer::moved(around.center())]).settle();
+        // The body gets shorter in the pass that moves the rows: at once for the wheel, and in the pass after the key
+        // for a page move, which the control leaves to the list.
+        let short = Vec2::new(400.0, around.bottom() + 20.0);
+        match by {
+            By::Wheel => fixture.room(short).frame(vec![pointer::wheel(-6.0 * row.height())]),
+            By::Page => fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)]).room(short).frame(vec![]),
+        };
+        fixture.settle();
+        // The list may report the row with the focus while it is scrolled out.
+        let first = fixture.by_label("Layer 0").map(|row| row.rect);
+        assert!(first.is_none_or(|row| row.bottom() <= around.top() + 0.5), "{by:?}: the first row stays scrolled out: {first:?}");
+        let later = fixture.by_label("Layer 6").expect("a later row shows").rect;
+        assert!(around.expand(0.5).contains_rect(later), "{by:?}: the list keeps its offset: {later:?} in {around:?}");
+        assert_eq!(fixture.focused_stop(), focused, "{by:?}: the control keeps the focus");
+    }
+}
+
+/// The wheel over a list that holds the focus itself keeps the body around where it is when the body gets shorter in
+/// the same pass, though the list still shows its lead row. Regression: the resize scrolled the body to the lead row.
+#[trial]
+fn the_wheel_over_a_focused_list_wins_over_a_resize_of_the_body_around() {
+    use craft_ui::contract::scroll_position;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::pointer;
+
+    for (wheel, scrolls) in [(false, true), (true, false)] {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let mut fixture = capped_list_in_a_body(owner, list, 3, 450.0);
+        request(fixture.ctx(), FocusTarget::Id(list));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some((list, None)));
+        let around = fixture.node_of(list).expect("the list").rect;
+        let row = fixture.by_label("Layer 0").expect("the first row shows").rect;
+        fixture.frame(vec![pointer::moved(around.center_top() + Vec2::new(0.0, 4.0))]).settle();
+        let events = if wheel { vec![pointer::wheel(-row.height())] } else { vec![] };
+        fixture.room(Vec2::new(400.0, around.top() + 8.0)).frame(events);
+        fixture.settle();
+        let offset = scroll_position(fixture.ctx(), owner).y;
+        assert_eq!(offset > 0.0, scrolls, "wheel {wheel}: the body scrolls to the lead row only without it: {offset}");
+        let lead = fixture.by_label("Layer 3").expect("the lead row is reported").rect;
+        let list_now = fixture.node_of(list).expect("the list").rect;
+        assert!(list_now.expand(0.5).contains_rect(lead), "wheel {wheel}: the list shows its lead row: {lead:?} in {list_now:?}");
+        assert_eq!(fixture.focused_stop(), Some((list, None)));
+    }
+}
+
+/// The view around a capped list keeps the offset the wheel gives it when a scrolling body in a row, which holds the
+/// focus, gets shorter in the same pass, as when that body keeps its height.
+#[trial]
+fn the_wheel_around_a_capped_list_wins_over_a_resize_of_a_body_in_its_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ColumnSpec, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use craft_ui::testing::pointer;
+    use egui::Rect;
+    use std::cell::Cell;
+    const CONTROLS: ColumnKey = ColumnKey::new("controls");
+
+    let offset_with = |body_height: f32| {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let (body, control) = (Id::unique("body in a row"), Id::unique("control in the body"));
+        let height = Rc::new(Cell::new(180.0));
+        let shown = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 60.0)).show(ui);
+                let source = keyed(&[0_usize], |key| *key);
+                let columns = vec![ColumnSpec::new(CONTROLS, "Controls", ColumnWidth::fill(1.0))];
+                List::new("Layers").id(list).columns(columns).max_rows(1).show_items(ui, &source, &mut |_, icx| {
+                    let height = shown.clone();
+                    ListRow::new("Layer").cells(icx.cells()).cell_body(
+                        CONTROLS,
+                        Stack::new(),
+                        move |ui, _| {
+                            let view = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(200.0, height.get()));
+                            Stack::new().id(body).fill().scroll(Scroll::vertical()).show_at_taking_room(ui, view, |ui, _| {
+                                Block::new(Vec2::new(100.0, 120.0)).show(ui);
+                                Button::new("Bake").id(control).show(ui);
+                                Block::new(Vec2::new(100.0, 800.0)).show(ui);
+                            });
+                        },
+                        |_| {},
+                    )
+                });
+                Block::new(Vec2::new(100.0, 1200.0)).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        request(fixture.ctx(), FocusTarget::Id(control));
+        fixture.settle();
+        assert!(craft_ui::testing::focus::is_focused(fixture.ctx(), control), "the control in the row takes the focus");
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+        assert_eq!(scroll_position(fixture.ctx(), body).y, 0.0);
+        // Above the list, so the view around it takes the wheel.
+        let around = fixture.node_of(list).expect("the list").rect;
+        fixture.frame(vec![pointer::moved(around.center_top() - Vec2::new(0.0, 30.0))]).settle();
+        height.set(body_height);
+        fixture.frame(vec![pointer::wheel(-300.0)]).settle();
+        scroll_position(fixture.ctx(), owner).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 240.0, "the wheel scrolls the body in the row out of view: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the view around the list keeps its offset: {resized} against {kept}");
+}
+
 /// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
 /// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]
@@ -1105,6 +1377,31 @@ fn picks_rig(on: bool) -> (Fixture, Events) {
 /// The picks among `seen`.
 fn picks_in(seen: &Events) -> usize {
     seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
+}
+
+/// With `menu_moves_lead(false)` neither a secondary nor a middle press on a row moves the lead, also where they pick.
+#[trial]
+fn only_a_primary_press_moves_the_lead_where_a_menu_does_not() {
+    use craft_ui::testing::pointer;
+    for moves in [true, false] {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").menu_moves_lead(moves).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let leads = |fixture: &mut Fixture, row: usize, button: fn(egui::Pos2, bool) -> egui::Event| {
+            let at = fixture.by_label(NAMES[row]).expect("the row").rect.center();
+            seen.borrow_mut().clear();
+            fixture.frame(vec![pointer::moved(at), button(at, true)]).frame(vec![button(at, false)]).idle(1);
+            seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == row))
+        };
+        assert_eq!(leads(&mut fixture, 1, pointer::middle), moves, "a middle press");
+        assert_eq!(leads(&mut fixture, 2, pointer::secondary), moves, "a secondary press");
+    }
 }
 
 /// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
@@ -3845,6 +4142,40 @@ fn document_rows_take_the_documents_size_and_alignment() {
     assert!(start.center().x < start_row.center().x, "a start-aligned label starts at the row's start: {start:?} in {start_row:?}");
     assert!(plain.center().x < plain_row.center().x, "a row of UI text keeps its label at the start: {plain:?} in {plain_row:?}");
     assert!((centred.center().x - centred_row.center().x).abs() < 1.0, "a centred label centres on the row: {centred:?} in {centred_row:?}");
+}
+
+/// A row of document text shows its further shortcuts only when its whole label fits beside them, measured at the
+/// document's size and where its alignment puts it. The first shortcut always shows.
+#[trial]
+fn a_document_row_keeps_its_whole_label_before_its_further_shortcuts() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    const LABEL: &str = "Quarterly figures";
+    const KEYS: [&str; 3] = ["Ctrl+Shift+F1", "Ctrl+Shift+F2", "Ctrl+Shift+F3"];
+    for align in [HAlign::Start, HAlign::Center] {
+        // The shortcuts that show in a list `width` wide, and whether the whole label does.
+        let shown_in = |width: f32| {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize];
+                let source = keyed(&keys, |key: &usize| *key);
+                let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, align));
+                let chords = KEYS.map(|key| (key.to_owned(), key.to_owned()));
+                let _ = list.show_items(ui, &source, &mut |_, _| ListRow::new(LABEL).trailing_chords(chords.clone()));
+            });
+            fixture.room(Vec2::new(width, 300.0));
+            fixture.settle();
+            let shown = KEYS.iter().filter(|key| painted_at(&fixture.frame_shapes(), key).is_some()).count();
+            let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label paints");
+            (shown, !label.elided && label.clip.expand(0.5).contains_rect(label.rect))
+        };
+        let seen: Vec<(usize, bool)> = (0..60).map(|at| shown_in(200.0 + 20.0 * at as f32)).collect();
+        assert_eq!(seen.first(), Some(&(1, false)), "{align:?}: a narrow row keeps the first shortcut");
+        assert_eq!(seen.last(), Some(&(3, true)), "{align:?}: a wide row shows everything");
+        let cut: Vec<_> = seen.iter().filter(|(shown, whole)| *shown > 1 && !whole).collect();
+        assert_eq!(cut, Vec::<&(usize, bool)>::new(), "{align:?}: {seen:?}");
+        assert!(seen.is_sorted_by_key(|(shown, _)| *shown), "{align:?}: {seen:?}");
+    }
 }
 
 /// The texts among `names` the latest frame painted, top to bottom.

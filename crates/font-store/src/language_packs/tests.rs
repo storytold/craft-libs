@@ -12,7 +12,7 @@ use crate::store::Caller;
 const RELEASE: &str = "https://github.com/storytold/craft-i18n/releases/download/language-packs-1/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IoFailure {
+pub(crate) enum IoFailure {
     Rename,
     RecordWrite,
     Cleanup,
@@ -31,10 +31,11 @@ thread_local! {
     static REPLACE_MOVE_PARENT: RefCell<Option<(PathBuf, bool)>> = const { RefCell::new(None) };
 }
 
-struct InjectFailure(Option<IoFailure>);
+/// Makes one kind of step of this thread fail until it is dropped.
+pub(crate) struct InjectFailure(Option<IoFailure>);
 
 impl InjectFailure {
-    fn new(failure: IoFailure) -> Self {
+    pub(crate) fn new(failure: IoFailure) -> Self {
         Self(IO_FAILURE.replace(Some(failure)))
     }
 }
@@ -757,7 +758,8 @@ fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
     let (mut store, _server, pin, _) = setup("cancel-lock");
     let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
     let dir = store.dir().to_path_buf();
-    let lock = store.lock().unwrap();
+    let holder = FontStore::new(dir.clone(), Caller::User);
+    let lock = holder.lock().unwrap();
     let cancel = Cancel::new();
     let flag = cancel.clone();
     let (contended, waiting) = std::sync::mpsc::channel();

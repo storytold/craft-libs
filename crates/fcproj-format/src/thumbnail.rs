@@ -141,6 +141,7 @@ impl Thumbnail {
     /// Decode the image. Fails (never panics) on damaged data, on an image larger than
     /// [`MAX_THUMBNAIL_SIDE`], or one whose size is not the size recorded.
     pub fn decode_rgba(&self) -> Result<ThumbnailImage, ThumbnailError> {
+        craft_png::check_palette(&self.data).map_err(|e| ThumbnailError(e.to_string()))?;
         let err = |e: image::ImageError| ThumbnailError(e.to_string());
         let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&self.data), self.format.image_format());
         let mut limits = image::Limits::default();
@@ -672,6 +673,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_png_thumbnail_with_a_cut_palette_is_an_error() {
+        let data = craft_png::test_support::cut_palette_png(3, 2).unwrap();
+        assert!(Thumbnail { format: ThumbnailFormat::Png, width: 3, height: 2, data }.decode_rgba().is_err());
+    }
+
     /// Damaged image bytes behind a valid header never panic and never decode to the wrong size.
     #[test]
     fn mutated_thumbnails_fail_cleanly() {
@@ -679,34 +686,40 @@ mod tests {
         // a stored size that does not match the image
         let wrong = Thumbnail { width: 63, ..t.clone() };
         assert!(wrong.decode_rgba().is_err());
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for round in 0..400 {
-            let mut data = t.data.clone();
-            match round % 3 {
-                0 => data.truncate((next() as usize) % data.len()),
-                1 => {
-                    for _ in 0..4 {
-                        let i = (next() as usize) % data.len();
-                        data[i] ^= 1 << (next() % 8);
+        let data = craft_png::test_support::indexed_png(64, 36, &[10, 20, 30]).unwrap();
+        let indexed = Thumbnail { format: ThumbnailFormat::Png, data, ..t.clone() };
+        let data = craft_png::test_support::cut_palette_png(64, 36).unwrap();
+        let cut = Thumbnail { data, ..indexed.clone() };
+        for t in [t, indexed, cut] {
+            let mut seed = 0x2545_F491_4F6C_DD1Du64;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            for round in 0..400 {
+                let mut data = t.data.clone();
+                match round % 3 {
+                    0 => data.truncate((next() as usize) % data.len()),
+                    1 => {
+                        for _ in 0..4 {
+                            let i = (next() as usize) % data.len();
+                            data[i] ^= 1 << (next() % 8);
+                        }
+                    }
+                    _ => {
+                        let i = (next() as usize) % data.len().saturating_sub(4).max(1);
+                        data[i..i + 2].copy_from_slice(&[0xFF, 0xFF]);
                     }
                 }
-                _ => {
-                    let i = (next() as usize) % data.len().saturating_sub(4).max(1);
-                    data[i..i + 2].copy_from_slice(&[0xFF, 0xFF]);
+                let m = Thumbnail { data, ..t.clone() };
+                let r = std::panic::catch_unwind(|| m.decode_rgba());
+                match r {
+                    Ok(Ok(img)) => assert_eq!(img.rgba.len(), 64 * 36 * 4),
+                    Ok(Err(_)) => {}
+                    Err(_) => panic!("{:?} round {round}: decoding a damaged thumbnail panicked", t.format),
                 }
-            }
-            let m = Thumbnail { data, ..t.clone() };
-            let r = std::panic::catch_unwind(|| m.decode_rgba());
-            match r {
-                Ok(Ok(img)) => assert_eq!(img.rgba.len(), 64 * 36 * 4),
-                Ok(Err(_)) => {}
-                Err(_) => panic!("round {round}: decoding a damaged thumbnail panicked"),
             }
         }
         // a valid PNG one pixel wider than MAX_THUMBNAIL_SIDE is refused by the dimension limit
