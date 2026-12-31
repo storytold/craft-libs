@@ -218,7 +218,7 @@ impl Reader {
             while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
+            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal || (self.accept_decimal_point && self.decimal == ',' && *c == '.');
             let before = start.checked_sub(1).and_then(|i| raw.get(i));
             if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
                 let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);

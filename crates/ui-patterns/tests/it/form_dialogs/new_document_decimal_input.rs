@@ -40,4 +40,9 @@ fn decimal_point_and_comma_edit_the_same_document_fields() {
     assert!((options.borrow().pixels_per_inch - 72.456).abs() < 0.0001);
     let other = Reader::new().decimal(',').group('.');
     assert_eq!(other.read("72.456", None).unwrap(), 72456.0);
+    let input = other.accept_decimal_point();
+    for split in ["1 .5", "1. 5", "1 .567", "1. 567"] {
+        assert!(input.read(split, None).is_err(), "{split}");
+    }
+    assert_eq!(input.read("1.5 + 2", None).unwrap(), 3.5);
 }
