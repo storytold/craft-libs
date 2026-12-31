@@ -2,27 +2,31 @@
 //! "DDS_HEADER", "DDS_PIXELFORMAT", "DDS_HEADER_DXT10").
 //!
 //! Reading: the top mip level of a 2D texture, either uncompressed (8 to 32 bits per pixel
-//! described by channel masks, RGB or luminance, or 16 bits per channel: `R16_UNORM`,
-//! `R16G16_UNORM`, `R16G16B16A16_UNORM`) or block-compressed BC1/BC2/BC3
-//! (DXT1/DXT3/DXT5) or unsigned BC4/BC5 (ATI1/ATI2), with or without the DX10 header. BC4 opens
-//! as gray, and BC5 and `R16G16_UNORM` as RGB with blue 0: they store only red and green, and a
-//! normal map's Z is left for the caller to reconstruct. Cubemaps, texture arrays and volume
-//! textures are refused rather than flattened to one face or slice, and signed (SNORM) BC4/BC5 is
-//! refused too.
+//! described by channel masks, RGB or luminance, alpha-only channel masks, 16 bits per channel:
+//! `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM`, or RGBA half/float) or block-compressed
+//! BC1/BC2/BC3 (DXT1/DXT3/DXT5) or unsigned or signed BC4/BC5 (ATI1/ATI2), with or without
+//! the DX10 header.
+//! Premultiplied DXT2/DXT4 decode as straight alpha; idTech's RXGB and GIMP's AEXP/YCG1/YCG2
+//! channel orders decode too. BC4 opens as gray, and BC5 and `R16G16_UNORM` as RGB with blue 0:
+//! they store only red and green, and a normal map's Z is left for the caller to reconstruct.
+//! Cubemaps, texture arrays, volume textures and DX10 textures whose alpha mode is premultiplied
+//! are refused rather than read in part.
 //!
-//! Writing: a 2D texture, uncompressed (BGRA or BGRX, luminance with or without alpha),
-//! BC1/BC2/BC3 or BC4/BC5, optionally with its full mip chain. The legacy header describes all
-//! but BC4, BC5 and the 16-bit formats, which are written with the DX10 header (`BC4_UNORM`, `BC5_UNORM`): their
-//! legacy FourCCs are vendor names that programs read differently (ATI2's two blocks are swapped
-//! by some). BC6H, BC7 and sRGB formats aren't written.
+//! Writing: a 2D texture, uncompressed (BGRA or BGRX, luminance with or without alpha, or
+//! alpha-only A8), BC1/BC1a/BC2/BC3 or BC4/BC5, optionally with its full mip chain. The legacy
+//! header describes all but BC4, BC5 and the 16-bit formats, which use the DX10 header
+//! (`BC4_UNORM`, `BC5_UNORM` or the corresponding UNORM format): their legacy FourCCs are vendor
+//! names that programs read differently (ATI2's two blocks are swapped by some). BC6H, BC7 and
+//! sRGB formats aren't written.
 //!
-//! Pixels are 8 bits per channel ([`encode`], [`Texture::decode`]) or 16 bits per channel
-//! ([`encode16`], [`Texture::decode16`]), interleaved, top row first, in one of the [`Layout`]s.
+//! Pixels are 8 bits per channel ([`encode`], [`Texture::decode`]), 16 bits per channel
+//! ([`encode16`], [`Texture::decode16`]) or exact float samples ([`Texture::decode_f32`]),
+//! interleaved, top row first, in one of the [`Layout`]s.
 //! Uncompressed 16-bit pixels are written with the DX10 header as `R16_UNORM` (gray),
 //! `R16G16_UNORM` (two channels, such as a normal map's X and Y, read back as red and green) or
 //! `R16G16B16A16_UNORM` (RGB, with alpha 65535, and RGBA). BC4 and BC5 fit their 8-bit endpoints
-//! and their indices to the 16-bit values; BC1 to BC3 round the pixels to 8 bits first. The
-//! crate has no dependencies; the `parallel` feature encodes and decodes rows of blocks (and mip
+//! and their indices to the 16-bit values; BC1, BC1a, BC2 and BC3 round the pixels to 8 bits first.
+//! The crate has no dependencies; the `parallel` feature encodes and decodes rows of blocks (and mip
 //! levels) on several threads with rayon.
 //!
 //! ```
@@ -489,7 +493,8 @@ fn dx10_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
         return Err(unsupported(format!("texture arrays are not supported ({array} textures)")));
     }
     // miscFlags2 bits 0-2 are the alpha mode; 2 is premultiplied. Only the formats with a real
-    // alpha channel are affected, and the legacy path refuses their DXT2/DXT4 equivalents too.
+    // alpha channel are affected. Legacy DXT2/DXT4 name premultiplied storage explicitly and decode;
+    // this DXGI metadata form is still refused rather than reinterpreted.
     if le32(b, HEADER + 16)? & 0x7 == 2 && matches!(dxgi, 2 | 9..=11 | 24 | 27..=29 | 73..=78 | 86 | 87 | 90 | 91 | 115) {
         return Err(unsupported(format!("premultiplied-alpha DX10 textures are not supported (DXGI format {dxgi})")));
     }
