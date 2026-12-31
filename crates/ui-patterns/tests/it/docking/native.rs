@@ -355,6 +355,8 @@ struct NativeDock {
     grip: bool,
     /// Whether every panel is a frame (`DockConfig::side_edge_zones`).
     frames: bool,
+    /// Whether the workspace is locked with its sizes held (`DockConfig::lock_holds_sizes`).
+    holds_sizes: bool,
     /// The width the app gives the palette in the next frame, before the dock draws, keeping the rest of the place
     /// `native::native_place` reads.
     widen: Option<f32>,
@@ -408,6 +410,7 @@ impl NativeDock {
             cells,
             grip: false,
             frames: false,
+            holds_sizes: false,
             widen: None,
         }
     }
@@ -425,7 +428,7 @@ impl NativeDock {
         let panels: &mut dyn DockPanels<u32> = if self.stepped { &mut stepped } else { &mut palettes };
         let specs = &self.specs;
         let raise = self.raise.take();
-        let (grip, frames) = (self.grip, self.frames);
+        let (grip, frames, holds_sizes) = (self.grip, self.frames, self.holds_sizes);
         let widen = self.widen.take().zip(self.palette);
         // Another palette's pass may run first, which would get the events that name no window.
         let unnamed = match self.palette {
@@ -441,8 +444,11 @@ impl NativeDock {
                 place.normal.size[0] = width;
                 Arc::make_mut(workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
             }
-            let config = DockConfig::default().floating_grip(grip).side_edge_zones(frames);
+            let config = DockConfig::default().floating_grip(grip).side_edge_zones(frames).lock_holds_sizes(holds_sizes);
             let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config);
+            if holds_sizes {
+                area = area.locked();
+            }
             if let Some(panel) = raise {
                 area = area.raise(panel);
             }
@@ -472,6 +478,22 @@ impl NativeDock {
         }
         let commands = out.commands.into_iter().filter(|(viewport, _)| Some(*viewport) == palette).map(|(_, command)| command).collect();
         (actions, commands)
+    }
+}
+
+/// A lock that holds the sizes leaves a native palette resizable: its window is the system's to resize.
+#[trial]
+fn a_lock_that_holds_sizes_leaves_a_native_palette_resizable() {
+    for os in [Os::Windows, Os::Mac] {
+        let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        let resizable = |dock: &NativeDock| dock.builder.as_ref().expect("the palette's window opened").resizable;
+        let free = resizable(&dock);
+        assert_ne!(free, Some(false), "{os:?}: an unlocked palette resizes");
+        dock.holds_sizes = true;
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        assert_eq!(resizable(&dock), free, "{os:?}: the lock leaves the window resizable");
     }
 }
 

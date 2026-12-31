@@ -2,7 +2,7 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, DockError, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Bind, Component, ContainerStyle, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
@@ -382,6 +382,28 @@ fn a_dock_column_edge_with_an_inverted_range_refuses_set_value_and_arrow_keys() 
 }
 
 #[trial]
+fn a_dock_column_holding_sizes_hides_its_step_arrow() {
+    use craft_ui::docking::ColumnArrow;
+
+    let held = Rc::new(Cell::new(false));
+    let hold = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0)]);
+        let spec = |_: &usize| PanelSpec::new("Explorer");
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(260.0, 360.0));
+        DockColumn::new("Panels", global("dock", "stepped column"), &column, &spec)
+            .arrow(ColumnArrow::Steps(1))
+            .hold_sizes(hold.get())
+            .show_groups_at(ui, rect, |_, _, _, _| ());
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    assert!(fixture.by_label("Show in two columns").is_some());
+    held.set(true);
+    fixture.settle();
+    assert!(fixture.by_label("Show in two columns").is_none());
+}
+
+#[trial]
 fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
     let sizes = sizes();
     let rect = Rect::from_min_size(Pos2::new(sizes.least, 0.0), vec2(sizes.column, sizes.column * 2.0));
@@ -535,6 +557,34 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     fixture.click_at(at).click_at(at);
     assert_eq!(resets.borrow().as_slice(), [Vec::<bool>::new()], "a double click asks for a reset of the pair's split");
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
+}
+
+/// A divider whose sizes start to be held in the pass of a double click's second press asks for no reset: the press
+/// still reaches the divider that the pass before declared.
+#[trial]
+fn a_double_click_as_the_sizes_start_to_be_held_asks_for_no_reset() {
+    for holds in [false, true] {
+        let held = Rc::new(Cell::new(false));
+        let resets = Rc::new(RefCell::new(Vec::<Vec<bool>>::new()));
+        let mut fixture = Fixture::new({
+            let (held, resets) = (held.clone(), resets.clone());
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::at_least(vec2(40.0, 40.0));
+                let area = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::FixedFirst(200.0), FrameRules::new(&limits), 0);
+                let area = area.hold_sizes(held.get()).show(ui, |_, _| ());
+                resets.borrow_mut().extend(area.output.reset);
+            }
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let at = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").center();
+        fixture.click_at(at);
+        assert!(resets.borrow().is_empty(), "one click asks for no reset");
+        held.set(holds);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        let expected = if holds { Vec::new() } else { vec![Vec::<bool>::new()] };
+        assert_eq!(*resets.borrow(), expected, "only a pair that gives up its sizes resets, holds={holds}");
+    }
 }
 
 /// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
@@ -775,6 +825,38 @@ fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
     };
     workspace.apply_all(joins, false, allow).expect("the workspace takes the move");
     assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
+}
+
+/// Hide Tabs is a toggle: its state is checked while the strip is hidden, and running it again shows the strip, so a
+/// shortcut brings the tabs back. An accordion section and a panel shown in a flyout have no strip to hide.
+#[trial]
+fn hide_tabs_toggles_and_is_off_where_no_strip_hides() {
+    let state = |workspace: &Workspace<usize>| {
+        let space = space();
+        let states = dock_states(&DockScene::new(workspace.layout(), &space, false, &allow), &LIBRARY);
+        let state = states.iter().find(|(command, _)| *command == DockCommands::HideTabs).map(|(_, state)| state.clone());
+        state.map(|state| (state.is_enabled(), state.is_checked())).expect("Hide Tabs has a state")
+    };
+    let mut workspace = workspace();
+    assert_eq!(state(&workspace), (true, Some(false)), "the strip shows");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(true)), "the command hides it");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(false)), "the command shows it again");
+    let room = space();
+    let scene = DockScene::new(workspace.layout(), &room, false, &allow);
+    assert!(matches!(actions(&scene, DockCommands::HideTabs, &0), Err(DockError::MissingPanel)), "the absent panel is refused");
+
+    let mut icons = Column::new(vec![Group::new(vec![LIBRARY], 0)]);
+    icons.iconic = true;
+    let accordion = Node::stack(vec![craft_behavior::dock::StackEntry::new(LIBRARY)]);
+    for root in [accordion, Node::dock(DockEdge::End, vec![icons])] {
+        let workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        assert!(!state(&workspace).0, "no strip hides: {:?}", workspace.layout());
+        let space = space();
+        let scene = DockScene::new(workspace.layout(), &space, false, &allow);
+        assert!(matches!(actions(&scene, DockCommands::HideTabs, &LIBRARY), Err(DockError::InvalidPlacement)), "the placement is refused");
+    }
 }
 
 /// Title rows six points taller, padding included.

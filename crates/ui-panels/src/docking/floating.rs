@@ -829,16 +829,13 @@ impl Container for FloatingGroup<'_> {
         if let Some(column) = self.column.filter(|column| column.held.is_some()) {
             // A resize of the collapsed window sets the column's width; the rect keeps its expanded size. A minimized
             // window's rect takes the width and keeps its height.
-            let resized = match change.kind {
-                PlacementKind::Size(_) => true,
-                PlacementKind::Keyboard => self.held_rect().is_some_and(|shown| change.rect.width() != shown.width()),
-                _ => false,
-            };
+            let resized = change.resizes
+                && (change.kind != PlacementKind::Keyboard || self.held_rect().is_some_and(|shown| change.rect.width() != shown.width()));
             if resized && column.collapsed.is_some() {
                 self.collapsed_width = Some(change.rect.width());
             }
             change.rect = column.kept(change.rect, self.rect, self.chrome, self.rtl);
-        } else if (fitted || self.sized == Sizing::Content) && change.kind == PlacementKind::Move {
+        } else if (fitted || self.sized == Sizing::Content) && !change.resizes {
             // A window its content sizes moves (a cancel too, which reports the rect from before the gesture); the
             // rect keeps the size the caller gave, not the one measured from the body.
             change.rect = Rect::from_min_size(change.rect.min, self.rect.size());

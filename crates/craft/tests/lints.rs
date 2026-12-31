@@ -229,6 +229,75 @@ fn denials_split_over_attributes_add_up() {
     assert!(!denies_panics(&format!("#![deny({first})]\n#![deny({first})]\n")), "the same lints twice");
 }
 
+/// The features of `serde_json` that change how other crates of the build read JSON and that `manifest` turns on, in a
+/// dependency or through a feature of its own. A dependency counts by its package, whatever name it has.
+/// `workspace` has the dependencies a crate takes with `workspace = true`.
+fn json_features_for_all(manifest: &toml::Table, workspace: Option<&toml::Value>) -> Vec<String> {
+    let changing = |feature: &&str| ["raw_value", "arbitrary_precision"].contains(feature);
+    let package = |name: &str, dependency: &toml::Value| dependency.get("package").and_then(toml::Value::as_str).unwrap_or(name) == "serde_json";
+    let texts = |list: Option<&toml::Value>| -> Vec<String> {
+        list.and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str).map(String::from).collect()
+    };
+    let (mut names, mut found) = (BTreeSet::new(), Vec::new());
+    let targets = manifest.get("target").and_then(toml::Value::as_table).into_iter().flatten().filter_map(|(_, target)| target.as_table());
+    for table in std::iter::once(manifest).chain(targets) {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for (name, dependency) in table.get(kind).and_then(toml::Value::as_table).into_iter().flatten() {
+                let shared = dependency.get("workspace").and(workspace).and_then(|shared| shared.get(name));
+                if package(name, shared.unwrap_or(dependency)) {
+                    names.insert(name.as_str());
+                    found.extend(texts(dependency.get("features")).into_iter().filter(|feature| changing(&feature.as_str())));
+                }
+            }
+        }
+    }
+    for (_, turned_on) in manifest.get("features").and_then(toml::Value::as_table).into_iter().flatten() {
+        found.extend(
+            texts(Some(turned_on)).into_iter().filter(|entry| {
+                entry.split_once('/').is_some_and(|(name, feature)| names.contains(name.trim_end_matches('?')) && changing(&feature))
+            }),
+        );
+    }
+    found
+}
+
+/// Cargo turns a feature on for every crate of a build. With `raw_value` or `arbitrary_precision`, `serde_json::Value`
+/// reads an object with a certain key as another value, so a file of an app that has nothing to do with the crate can
+/// change.
+#[test]
+fn no_crate_changes_how_the_others_read_json() {
+    let root = common::read_toml(&common::crates_dir().join("../Cargo.toml"));
+    let workspace = root["workspace"].as_table().unwrap();
+    let mut found = json_features_for_all(workspace, None);
+    for (name, dir) in crates() {
+        let manifest = common::read_toml(&dir.join("Cargo.toml"));
+        found.extend(json_features_for_all(&manifest, workspace.get("dependencies")).into_iter().map(|feature| format!("{name}: {feature}")));
+    }
+    assert!(found.is_empty(), "read the text of a value without `serde_json`'s feature, as craft-model-list does:\n{}", found.join("\n"));
+}
+
+#[test]
+fn a_feature_that_changes_json_is_found_in_every_form() {
+    let shared: toml::Value = toml::from_str("json = { package = \"serde_json\", version = \"1\" }\nserde_json = \"1\"\n").unwrap();
+    let found = |text: &str| json_features_for_all(&toml::from_str(text).unwrap(), Some(&shared));
+    for (text, feature) in [
+        ("[dependencies]\nserde_json = { version = \"1\", features = [\"raw_value\"] }", "raw_value"),
+        ("[dev-dependencies]\nj = { package = \"serde_json\", version = \"1\", features = [\"arbitrary_precision\"] }", "arbitrary_precision"),
+        ("[target.'cfg(unix)'.dependencies]\njson = { workspace = true, features = [\"raw_value\"] }", "raw_value"),
+        ("[dependencies]\nserde_json = \"1\"\n[features]\ndefault = [\"serde_json/raw_value\"]", "serde_json/raw_value"),
+        ("[dependencies]\njson = { workspace = true, optional = true }\n[features]\nx = [\"json?/raw_value\"]", "json?/raw_value"),
+    ] {
+        assert_eq!(found(text), [feature], "{text}");
+    }
+    for text in [
+        "[dependencies]\nserde_json = { version = \"1\", features = [\"unbounded_depth\"] }",
+        "[dependencies]\nserde_json = { package = \"other\", version = \"1\", features = [\"raw_value\"] }",
+        "[dependencies]\nserde_json = \"1\"\n[features]\nraw_value = [\"serde_json/std\", \"other/raw_value\"]",
+    ] {
+        assert!(found(text).is_empty(), "{text}");
+    }
+}
+
 /// Cargo can't override one workspace lint, so a crate that needs `unsafe` copies the table. A lint added to the
 /// workspace has to reach the copies too.
 #[test]

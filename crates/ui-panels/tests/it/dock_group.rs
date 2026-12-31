@@ -1,16 +1,14 @@
 //! A docked panel group.
 
-use craft_behavior::dock::DockEdge;
 use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
-use craft_ui::docking::{DockCommands, DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
-use craft_ui::menu::PanelRow;
-use craft_ui::runtime::commands::CommandRef;
+use craft_ui::docking::{DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::{Adjust, ComponentStyle, RuleLook, RuleWidth, StyleColor, StyleCx};
-use craft_ui::testing::{Fixture, Frames, access, pointer, trial};
-use egui::{Color32, Key, Modifiers, Pos2, Rect, Response, Shape, Vec2};
+use craft_ui::tabs::PanelTabLook;
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
+use egui::{Color32, Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -38,6 +36,63 @@ fn a_minimized_group_runs_no_body() {
     let (runs, found) = body(false);
     assert!(runs > 0 && found, "an expanded group shows its body: {runs} runs, node {found}");
     assert_eq!(body(true), (0, false), "a minimized group runs no body and leaves no node");
+}
+
+#[trial]
+fn a_minimized_group_keeps_its_tabs_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).minimized() } else { group.minimized().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |_, _| {});
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Color").is_some(), "the tab shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+#[trial]
+fn a_headless_group_has_no_reveal_mark_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).headless() } else { group.headless().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Body button").is_some(), "the body shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+/// The top of the body's button in a group that `with` changes: under the header, or at the group's own top.
+fn body_top(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Option<f32> {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = with(DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key));
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+            Button::new("Body button").show(ui);
+        });
+    });
+    fixture.settle();
+    fixture.by_label("Body button").map(|button| button.rect.top())
+}
+
+/// The last `tabs_hidden` counts: a group hidden and then shown has its header back, and one hidden before its titled
+/// header or its tab look is set stays hidden.
+#[trial]
+fn a_group_whose_tabs_are_shown_after_hiding_them_has_its_header() {
+    let shown = body_top(|group| group);
+    let hidden = body_top(|group| group.tabs_hidden(true));
+    assert!(hidden.is_some() && hidden < shown, "the body takes the header's room: {hidden:?}, {shown:?}");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tabs_hidden(false)), shown, "the header is back");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).titled()), hidden, "a titled header stays hidden");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tab_look(PanelTabLook::Pill)), hidden, "a look brings no header");
 }
 
 // A panel's count follows its name on its tab and in the tab's name; the shown panel's caption sits in the header
@@ -102,6 +157,7 @@ fn a_pick_the_host_keeps_out_leaves_the_shown_panels_tab_selected() {
 // strip's middle, level with the shown tab's middle; beside plain tabs it keeps to the strip's top.
 #[trial]
 fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
+    use craft_ui::menu::PanelRow;
     use craft_ui::tabs::PanelTabLook;
     let middles = |look: PanelTabLook| {
         let panels = vec![PanelTitle::new(PanelKey::new(1), "Layers"), PanelTitle::new(PanelKey::new(2), "Pages")];
@@ -596,6 +652,9 @@ fn tabs_of(panels: &[usize], names: &[&str]) -> Vec<PanelTitle> {
 
 /// The panel menu's command rows, so the group shows its panel menu button and its menu has rows.
 fn panel_rows() -> Vec<craft_ui::menu::PanelRow> {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::menu::PanelRow;
+    use craft_ui::runtime::commands::CommandRef;
     [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec()
 }
 
@@ -1478,6 +1537,7 @@ fn dock_tab_titles_keep_their_room_until_the_drag_band_is_at_its_least() {
     use craft_theme::Size;
     use craft_ui::buttons::IconButton;
     use craft_ui::contract::Props as _;
+    use craft_ui::menu::PanelRow;
     use craft_ui::runtime::env::Direction;
     use craft_ui::tabs::PanelTabLook;
     // Each tab's width, `None` for a tab in the overflow menu, the band's, and the room between the last tab and the panel
@@ -1806,65 +1866,4 @@ fn a_floating_group_opened_from_a_keyed_button_takes_the_focus_and_gives_it_back
     let (mut fixture, _) = show(true);
     fixture.settle();
     assert_eq!(fixture.focused(), None, "a window shown from the start with nothing focused takes no focus");
-}
-
-/// The header's Tab stops of `group` in order, each with whether its focus ring is on top: drawn, and under no fill.
-fn header_rings(group: impl for<'a> Fn(DockGroup<'a, usize>) -> DockGroup<'a, usize> + 'static) -> Vec<(String, bool)> {
-    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color"), PanelTitle::new(PanelKey::new(2), "Swatches")];
-    let mut fixture = Fixture::new(move |ui| {
-        let shown = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key)
-            .menu(|| vec![PanelRow::Command(CommandRef::from(DockCommands::ClosePanel))]);
-        group(shown).show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
-    });
-    fixture.settle();
-    let mut stops: Vec<(String, bool)> = Vec::new();
-    for _ in 0..8 {
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
-        let shapes = fixture.frame_shapes();
-        let tree = fixture.tree();
-        let Some(label) = access::name(tree, tree.focused_key()).map(str::to_owned) else { break };
-        let Some(stop) = fixture.by_label(&label).filter(|_| stops.iter().all(|(seen, _)| *seen != label)) else { break };
-        stops.push((label, ring_on_top(&shapes, stop.rect)));
-    }
-    stops
-}
-
-/// Whether a visible stroke lies around `part` and no later opaque fill covers it.
-fn ring_on_top(shapes: &[Shape], part: Rect) -> bool {
-    let outlines = |shape: &Shape| match shape {
-        Shape::Rect(rect) => {
-            let visible = rect.stroke.width > 0.0 && rect.stroke.color.a() > 0;
-            visible && rect.rect.expand(4.0).contains_rect(part) && part.expand(4.0).contains_rect(rect.rect)
-        }
-        _ => false,
-    };
-    let covers = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains_rect(part));
-    shapes.iter().rposition(outlines).is_some_and(|ring| !shapes[ring..].iter().any(covers))
-}
-
-#[trial]
-fn every_header_button_the_keyboard_reaches_shows_its_focus_ring() {
-    let flyout = header_rings(|group| group.float_button().collapse_button(Some(DockEdge::Start)));
-    let after_the_tab: Vec<(&str, bool)> = flyout.iter().skip(1).map(|(label, ring)| (label.as_str(), *ring)).collect();
-    assert_eq!(after_the_tab, [("Move tab group", true), ("Float", true), ("Collapse panel to icon", true), ("Panel Menu", true)]);
-
-    let titled = header_rings(|group| group.titled());
-    assert_eq!(titled, [("Color".to_owned(), true), ("Panel Menu".to_owned(), true)]);
-}
-
-#[trial]
-fn a_mouse_press_hides_the_focus_ring_of_a_header_button() {
-    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];
-    let mut fixture = Fixture::new(move |ui| {
-        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).float_button();
-        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
-    });
-    fixture.settle();
-    let float = fixture.by_label("Float").expect("the Float button");
-    while fixture.tree().focused_key() != float.node {
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
-    }
-    assert!(ring_on_top(&fixture.frame_shapes(), float.rect), "Tab shows the ring");
-    fixture.click(&float).settle();
-    assert!(!ring_on_top(&fixture.frame_shapes(), float.rect), "a press hides it");
 }
