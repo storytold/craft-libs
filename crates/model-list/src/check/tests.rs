@@ -496,6 +496,19 @@ fn the_wait_that_a_host_with_an_error_asks_for_is_kept() {
     assert_eq!(fault_of(&lines, "other.safetensors"), Some(Fault::Gone { status: 404 }));
     assert!(waits.lock().unwrap().iter().all(|wait| *wait < Duration::from_secs(10)));
 
+    // An address that two files are sent on to is asked once.
+    let host = StandIn::start(|address, _| match address {
+        STORE => Reply::status(503).with("Retry-After", "86400"),
+        OTHER => right(FILE),
+        _ => right(address),
+    });
+    let (sent_on, _) = checker(&host, limits());
+    let lines = sent_on.links(&self::entry(&json));
+    for file in [WEIGHTS, "other.safetensors"] {
+        assert!(matches!(fault_of(&lines, file), Some(Fault::HostError { status: 503, wait: Some(_) })), "{file}: {:?}", fault_of(&lines, file));
+    }
+    assert_eq!((host.asked(FILE), host.asked(OTHER), host.asked(STORE)), (1, 1, 1));
+
     let host = except(FILE, Reply::status(503).with("Retry-After", "Fri, 31 Dec 9999 23:59:59 GMT"));
     let (checker, waits) = checker(&host, limits());
     assert_eq!(fault_of(&checker.links(&entry), WEIGHTS), Some(Fault::HostError { status: 503, wait: None }));

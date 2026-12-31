@@ -158,9 +158,9 @@ impl Checker {
         let mut url = first.clone();
         let mut facts = Facts::default();
         // Without a fragment, which is no part of the request.
-        let file = format!("{}{}", first.host, first.path);
-        self.check_busy(&file)?;
+        let place = |url: &Url| format!("{}{}", url.host_header(), url.path);
         for _ in 0..=MAX_REDIRECTS {
+            self.check_busy(&place(&url))?;
             let response = self.send(&url, ask)?;
             let headers = response.headers();
             let at_first_host = url.host == first.host;
@@ -191,9 +191,9 @@ impl Checker {
                     return Err(Fault::AccountNeeded { confirmed: text(headers, "x-error-code") == Some("GatedRepo") });
                 }
                 404 | 410 | 451 if at_first_host => return Err(Fault::Gone { status: response.status().as_u16() }),
-                429 => return Err(self.keep_busy(&file, Fault::TooManyRequests { wait: asked_wait(headers) })),
+                429 => return Err(self.keep_busy([place(&first), place(&url)], Fault::TooManyRequests { wait: asked_wait(headers) })),
                 status @ (408 | 425 | 500..=599) => {
-                    return Err(self.keep_busy(&file, Fault::HostError { status, wait: retry_after(headers) }));
+                    return Err(self.keep_busy([place(&first), place(&url)], Fault::HostError { status, wait: retry_after(headers) }));
                 }
                 // The host's storage does not have what the host sends people to.
                 status if !at_first_host => return Err(Fault::HostError { status, wait: None }),
@@ -204,13 +204,14 @@ impl Checker {
     }
 
     /// Gives `fault` back. When it asks for a longer wait than a check makes, the later requests to
-    /// `address` end with it until that time.
-    fn keep_busy(&self, address: &str, fault: Fault) -> Fault {
+    /// `addresses` end with it until that time: the one that was asked for, and the one it was sent on to.
+    fn keep_busy(&self, addresses: [String; 2], fault: Fault) -> Fault {
         if let Fault::TooManyRequests { wait: Some(wait) } | Fault::HostError { wait: Some(wait), .. } = &fault
             && with_rounding(*wait) > self.limits.longest_wait
             && let Some(until) = Instant::now().checked_add((*wait).min(MAX_BUSY))
         {
-            self.busy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(address.to_owned(), (until, fault.clone()));
+            let mut busy = self.busy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            busy.extend(addresses.map(|address| (address, (until, fault.clone()))));
         }
         fault
     }
