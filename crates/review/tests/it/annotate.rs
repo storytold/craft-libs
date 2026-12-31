@@ -435,6 +435,54 @@ fn a_move_and_a_resize_slip_within_screen_points_at_every_zoom() {
     }
 }
 
+/// A corner of a small aspect-keeping box put back where it was grabbed changes nothing, and a short drag grows the box
+/// by that drag: the smallest aspect-keeping size does not make a smaller box jump up to it.
+#[trial]
+fn a_small_fixed_aspect_box_resizes_by_the_drag_and_not_to_a_minimum() {
+    for zoom in ZOOMS {
+        let mut small = annotation(1, AnnotationKind::Rectangle, page_rect(1.0, (-1.0, -1.0, 1.0, 1.0)));
+        small.aspect = Some(1.0);
+        let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
+        tool.selected = vec![small.id];
+        tool.annotations = vec![small];
+        let mut rig = zoomed(tool, zoom);
+        let corner = (zoom as f32, zoom as f32);
+        let events = ended(drag_out_back(&mut rig, corner, (0.0, 0.0)));
+        assert!(
+            matches!(events[..], [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }]),
+            "zoom {zoom}: a corner put back changes nothing: {events:?}"
+        );
+        if zoom > 1.0 {
+            let events = ended(drag_out_back(&mut rig, corner, (6.0, 6.0)));
+            let [EditEvent::Commit { after: AnnotationEdit::Resize { rect, .. }, .. }] = &events[..] else {
+                panic!("zoom {zoom}: a corner dragged 6 points resizes: {events:?}");
+            };
+            assert!((rect.width() - (2.0 + 6.0 / zoom)).abs() < 1e-3, "zoom {zoom}: the box grows by the drag: {rect:?}");
+        }
+    }
+}
+
+/// The slip distance is the same on a turned or mirrored page.
+#[trial]
+fn a_move_slips_within_screen_points_on_a_turned_page() {
+    for zoom in ZOOMS {
+        for (rotation, flip_x) in [(std::f64::consts::FRAC_PI_2, false), (0.7, true)] {
+            let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
+            tool.annotations = vec![annotation(1, AnnotationKind::Rectangle, page_rect(zoom, (-100.0, -80.0, 100.0, 80.0)))];
+            let view = move |room| {
+                let mut view = CanvasView::new(room, PAGE_MIDDLE, zoom);
+                (view.rotation, view.flip_x) = (rotation, flip_x);
+                view
+            };
+            let mut rig = ToolFixture::with_view("Document", tool, view, |_, _| {});
+            let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (1.9, 0.0)));
+            assert!(matches!(events[..], [EditEvent::Cancel { .. }]), "zoom {zoom}, turned {rotation}: 1.9 points is a slip: {events:?}");
+            let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (2.1, 0.0)));
+            assert!(matches!(events[..], [EditEvent::Commit { .. }]), "zoom {zoom}, turned {rotation}: 2.1 points move: {events:?}");
+        }
+    }
+}
+
 /// A box or line dragged under 2 screen points makes nothing zoomed in and a drag of 2 or more makes one; zoomed out a
 /// shape of 2 page units or more is still made, so a small shape that can be drawn is not newly refused. A drag of less
 /// than 2 page units and than 2 points makes none at any zoom.

@@ -963,7 +963,9 @@ fn screen_len(view: &CanvasView, v: Vec2) -> f64 {
 /// [`MIN_SHAPE`] in both: zoomed in the screen length decides, so the smallest shape is as big on screen at any
 /// zoom; zoomed out the page length does, so a shape of a few page units a user can still draw is not refused.
 fn too_small(page: f64, screen: f64) -> bool {
-    page < MIN_SHAPE && screen < MIN_SHAPE
+    // Asked as "reaches the minimum", so a length that is not a number is too small.
+    let reaches = |length: f64| length >= MIN_SHAPE;
+    !reaches(page) && !reaches(screen)
 }
 
 fn edit_label<'a>(change: &Change, words: &'a AnnotateWords) -> &'a str {

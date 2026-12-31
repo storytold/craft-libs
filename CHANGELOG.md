@@ -18,12 +18,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A user's accent now preserves a theme's pinned `line.border` and `line.divider` when one of its bars uses the accent.
 - The title bar of a floating window that paints no title now has the window's name for assistive technology, and its menu
   button starts with that name. `TitleRow::spoken` sets the accessible name of a row that paints no title.
+
 ### craft-review: a mark's drag distances are the same on screen at every zoom
 
 - A move or resize that stays within 2 or 4 screen points is a slip, a shape under 2 screen points is not made (zoomed
   out, a shape of 2 or more page units still is), and a callout's leader needs 8 screen points, at any zoom. They were
-  page units, so at 6400 % a move needed about 128 points. `SLIP_MOVE`, `SLIP_RESIZE` and `MIN_SHAPE` keep their names
-  and values, now in screen points.
+  page units, so at 6400 % a move needed about 128 points. Zoomed out, a move, resize or callout leader that ends
+  within those screen distances is dropped where it used to count. An aspect-keeping corner resize of a box smaller than
+  4 page units starts from the box's own size instead of jumping to 4. `SLIP_MOVE`, `SLIP_RESIZE` and `MIN_SHAPE`
+  keep their names and values, now in screen points.
 
 ### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
 
