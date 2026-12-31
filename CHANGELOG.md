@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: a WMF keeps the picture that only its embedded EMF has
+
+- A WMF that carries the EMF it was converted from is drawn from that EMF when the conversion left out a picture with
+  alpha. Word processors save such a WMF for a file embedded as an icon. Before, only the caption was drawn. The WMF's
+  own drawing stays when the EMF is cut short, reaches a limit or has a picture that is not readable.
+- An EMF drawn in place of a WMF without a placeable header fills the WMF's window. Before, a WMF that draws nothing
+  itself gave the size in points where its `UnitFacts` say logical units.
+
 ### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
 
 - `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent

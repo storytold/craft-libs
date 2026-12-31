@@ -2,7 +2,7 @@
 
 use crate::canvas::Canvas;
 use crate::dib::Rgba;
-use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
+use crate::{Item, MAX_BYTES, PartReader, Picture, Seg, is_metafile, parse};
 
 mod chunks;
 mod clips;
@@ -2403,6 +2403,126 @@ fn wmf_with_native_records_ignores_embedded_emf_escape() {
     assert_eq!(p.items.len(), 1);
     assert!(matches!(p.items[0], Item::Path { .. }));
     assert_eq!(p.skipped_records, 0);
+}
+
+/// EMR_ALPHABLEND of [`dib24_bottom_up`] at half opacity, 2 by 2 units at the origin. `info` is
+/// its bitmap header.
+fn blended_icon(info: &[u8]) -> Vec<u8> {
+    let size = [(32, 2), (36, 2), (100, 2), (104, 2)];
+    dib_rec(114, &size, &[(40, &[0u8, 0, 128, 0][..])], info, &dib24_bottom_up()[40..])
+}
+
+/// The caption beside [`blended_icon`]: a rectangle, as an EMF and as a WMF record.
+fn emf_caption() -> Vec<u8> {
+    erec(43, &cat(vec![e32(10), e32(10), e32(90), e32(40)]))
+}
+
+fn wmf_caption() -> Vec<u8> {
+    wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)]))
+}
+
+/// The records of a WMF that carries `inner` and draws the caption itself.
+fn captioned(inner: &[u8]) -> Vec<Vec<u8>> {
+    let mut recs = wmfc_chunks(inner, &[inner.len()]);
+    recs.push(wmf_caption());
+    recs
+}
+
+fn has_bitmap(p: &Picture) -> bool {
+    p.items.iter().any(|item| matches!(item, Item::Bitmap { .. }))
+}
+
+/// The picture a word processor keeps for a file embedded as an icon: the EMF has the icon and the
+/// caption, the WMF made from it only the caption.
+#[test]
+fn wmf_that_lost_a_blended_picture_plays_its_emf() {
+    let inner = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let direct = parse(&inner).unwrap();
+    assert!(matches!(direct.items[..], [Item::Bitmap { .. }, Item::Path { .. }]));
+
+    let mut recs = captioned(&inner);
+    let file = wmf(&recs, Some([0, 0, 100, 100]));
+    let p = parse(&file).unwrap();
+    assert_eq!(p, direct);
+    assert_eq!(crate::size(&file).unwrap(), (p.width, p.height));
+    assert_eq!(PartReader::new(std::io::Cursor::new(&file)).unwrap().parse().unwrap(), Ok(p));
+
+    // What the WMF left out is not reported for the EMF that is shown in its place.
+    let unknown = wrec(0x0999, &[0; 4]);
+    assert_eq!(parse(&wmf(&[&recs[..], &[unknown]].concat(), Some([0, 0, 100, 100]))).unwrap(), direct);
+
+    // A WMF that has a picture of its own is played as it is, also when that picture is not readable.
+    let stretch = |dib: &[u8]| {
+        let fields = [h32(0x00CC_0020), h16(0), h16(2), h16(2), h16(0), h16(0), h16(20), h16(20), h16(0), h16(0)];
+        wrec(0x0F43, &[fields.concat(), dib.to_vec()].concat())
+    };
+    recs.push(stretch(&dib24_bottom_up()));
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert!(matches!(p.items[..], [Item::Path { .. }, Item::Bitmap { .. }]), "{:?}", p.items);
+    *recs.last_mut().unwrap() = stretch(&[0; 40]);
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert!(matches!(p.items[..], [Item::Path { .. }]) && p.dropped_images == 1, "{:?}", p.items);
+}
+
+/// The WMF's own drawing stays when its EMF cannot give back the picture that was lost.
+#[test]
+fn wmf_with_drawing_is_not_replaced_by_an_emf_that_is_not_whole() {
+    let icon = blended_icon(&dib24_bottom_up()[..40]);
+    let file = |inner: &[u8]| parse(&wmf(&captioned(inner), Some([0, 0, 100, 100]))).unwrap();
+    let play = |recs: &[Vec<u8>]| file(&emf(recs, [0; 4], [0, 0, 2500, 1250]));
+    let own = parse(&wmf(&[wmf_caption()], Some([0, 0, 100, 100]))).unwrap();
+    assert_eq!(own.items.len(), 1);
+    assert!(has_bitmap(&play(&[icon.clone(), emf_caption()])));
+
+    // The EMF stops after the icon, before its end record or inside the caption.
+    let whole = emf(&[icon.clone(), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let end = whole.len() - 20;
+    for cut in [end, end - 4, end - emf_caption().len()] {
+        assert_eq!(file(&whole[..cut]), own, "{cut} of {} bytes", whole.len());
+    }
+    // It is read only up to the limit on saved states, between two icons.
+    let saves = vec![erec(33, &[]); crate::MAX_STACK + 1];
+    let icon = [icon];
+    assert_eq!(play(&[&icon[..], &saves, &icon].concat()), own);
+    // One of its records is not one the reader knows.
+    assert_eq!(play(&[&icon[..], &[emf_caption(), erec(200, &[0; 4])]].concat()), own);
+    // The EMF has an unplayed raster operation that the WMF does not have.
+    let invert = erec_at(76, 100, &[(32, 10), (36, 10), (40, 0x0055_0009)], &[]);
+    assert_eq!(play(&[&icon[..], &[emf_caption(), invert]].concat()), own);
+    // It has a clip region that is not readable.
+    assert_eq!(play(&[&icon[..], &[erec(75, &[]), emf_caption()]].concat()), own);
+    // One of its icons is not readable, or the only one comes after the end record.
+    assert_eq!(play(&[&icon[..], &[blended_icon(&[0; 40]), emf_caption()]].concat()), own);
+    assert_eq!(play(&[emf_caption(), erec(14, &[0; 12]), blended_icon(&dib24_bottom_up()[..40])]), own);
+}
+
+/// The picture of a WMF without a placeable header is in logical units, as its unit facts say,
+/// whichever of the two drawings it shows.
+#[test]
+fn an_emf_in_a_wmf_without_a_placeable_header_fills_the_window() {
+    let inner = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let direct = parse(&inner).unwrap();
+    let window = [wrec(0x020C, &cat(vec![h16(720), h16(1440)]))];
+    // The part of the picture's width that the icon takes.
+    let share = |p: &Picture| {
+        let width = p.items.iter().find_map(|item| if let Item::Bitmap { rect, .. } = item { Some(rect[2]) } else { None });
+        width.unwrap() / p.width
+    };
+    for recs in [captioned(&inner), wmfc_chunks(&inner, &[inner.len()])] {
+        let file = wmf(&[&window[..], &recs].concat(), None);
+        let p = parse(&file).unwrap();
+        assert_eq!((p.width, p.height), (1440.0, 720.0));
+        assert_eq!(crate::size(&file).unwrap(), (p.width, p.height));
+        assert!((share(&p) - share(&direct)).abs() < 1e-6);
+    }
+    // Without a window nothing says how large the EMF is in logical units, so the WMF's drawing stays.
+    let p = parse(&wmf(&captioned(&inner), None)).unwrap();
+    assert!(!has_bitmap(&p) && p.items.len() == 1, "{:?}", p.items);
+    // A placeable WMF is in points. An EMF that states only its bounds in pixels fills it.
+    let unsized_emf = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0, 0, 100, 50], [0; 4]);
+    let p = parse(&wmf(&captioned(&unsized_emf), Some([0, 0, 2880, 1440]))).unwrap();
+    assert!(has_bitmap(&p));
+    assert_eq!((p.width, p.height), (144.0, 72.0));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::canvas::{
 use crate::combine::MAX_REGION_RECTS;
 use crate::dib::{self, Blend, Rgba};
 use crate::geom::{self, ArcKind, P};
-use crate::parts::Input;
+use crate::parts::{Body, Input};
 use crate::place::MAX_BITMAP_SIDE;
 use crate::text::{ETO_GLYPH_INDEX, ETO_PDY, Font, MAX_CHARS, decode_bytes, decode_utf16};
 use crate::{Error, Frame, MAX_PATH_OPS, rop};
@@ -23,6 +23,9 @@ const ETO_SMALL_CHARS: u32 = 0x0200;
 const EMF_SIGNATURE: u32 = 0x464D_4520;
 /// Hundredths of a millimetre to points.
 const HMM_TO_PT: f64 = 72.0 / 2540.0;
+/// The record that ends the file, and the one that draws a bitmap with alpha.
+const EMR_EOF: u32 = 14;
+const EMR_ALPHABLEND: u32 = 114;
 /// SRCCOPY, the plain copy of a bitmap.
 const SRCCOPY: u32 = 0x00CC_0020;
 /// Most pixels of the image that stands for a MASKBLT without a source bitmap. A larger drawing
@@ -40,6 +43,33 @@ const GRADIENT_FILL_TRIANGLE: u32 = 2;
 
 pub(crate) fn is_emf(b: Bytes) -> bool {
     b.u32(0) == Some(1) && b.u32(40) == Some(EMF_SIGNATURE)
+}
+
+/// The type, the length and the end of the record at `pos`, which may be the end record. `None` when
+/// the file stops before it or inside it, or its length is not one a record can have.
+fn record_at(input: &mut Body<'_>, pos: usize) -> Option<(u32, usize, usize)> {
+    let (typ, size) = (input.u32(pos)?, input.u32(pos.checked_add(4)?)? as usize);
+    if size < 8 || !size.is_multiple_of(4) {
+        return None;
+    }
+    let next = pos.checked_add(size).filter(|next| *next <= input.len())?;
+    Some((typ, size, next))
+}
+
+/// Whether the file has its end record and an `EMR_ALPHABLEND` record before it. The records are
+/// walked and not played.
+pub(crate) fn is_whole_with_alpha_blend(b: Bytes) -> bool {
+    let mut body = Body::Memory(b.0);
+    let mut pos = b.u32(4).map_or(0, |header| header as usize).max(88);
+    let mut found = false;
+    while let Some((typ, _, next)) = record_at(&mut body, pos) {
+        if typ == EMR_EOF {
+            return found;
+        }
+        found |= typ == EMR_ALPHABLEND;
+        pos = next;
+    }
+    false
 }
 
 /// The picture frame: `rclFrame` (0.01 mm) mapped to device units through `szlDevice` and
@@ -66,13 +96,8 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
     let mut parsed = 0usize;
     let mut pos = hsize.max(88);
     while !cv.full() {
-        let (Some(typ), Some(size)) = (input.u32(pos), pos.checked_add(4).and_then(|o| input.u32(o))) else { break };
-        let size = size as usize;
-        if size < 8 || !size.is_multiple_of(4) {
-            break;
-        }
-        let Some(next) = pos.checked_add(size).filter(|next| *next <= input.len()) else { break };
-        if typ == 14 {
+        let Some((typ, size, next)) = record_at(&mut input, pos) else { break };
+        if typ == EMR_EOF {
             break;
         }
         let comment = typ == 70 && size >= 16 && input.u32(pos + 12) == Some(crate::emfplus::EMF_PLUS);
