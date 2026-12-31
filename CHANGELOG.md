@@ -55,6 +55,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `file/private-mode` takes `::std` for the standard library in imports, and checks a `>` or `<=` comparison of a mode
   that the bits of others decide.
 
+### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
+
+- Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
+  zoom, and Shift no longer turns it sideways. A finger scroll and its momentum count with the modifiers held as the
+  fingers began to move, or moved on after a rest; a zoom that began with the key coasts on as one. A mouse wheel's
+  notch counts with the keys held at it, as before.
+- `craft_behavior::WheelMods` holds the rule. The runtime applies it to the raw wheel events before egui reads them, so
+  `zoom_delta()` and the events' own modifiers follow it. App code that reads egui's scroll delta beside the live
+  modifier keys still zooms when a key goes down during the coast: read the wheel events' modifiers there instead.
+
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
 - On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
