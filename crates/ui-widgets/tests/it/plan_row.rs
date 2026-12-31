@@ -310,16 +310,19 @@ fn a_wrapped_link_is_one_link_to_the_keyboard_and_to_assistive_technology() {
 /// The name of a row has the texts on screen: not those behind "Show more".
 #[trial]
 fn text_behind_a_cut_is_not_in_the_name() {
-    let hidden = PlanBlock::Clamp {
-        max_extent: 60.0,
-        more: FixedPart { extent: 20.0, part: MORE.into() },
-        blocks: vec![text("Shown"), PlanBlock::Gap(50.0), text("Hidden")].into(),
-    };
-    let mut rig = Rig::new(RowPlan::new(vec![hidden]), Direction::Ltr);
-    rig.frame(Vec::new());
-    let tree = rig.frames.tree();
-    let name = tree.with_role(Role::LIST_ITEM).first().and_then(|row| tree.name_of(*row)).map(str::to_owned);
-    assert_eq!(name.as_deref(), Some("Shown"));
+    // The text behind the cut starts below the limit, or above it and does not fit.
+    for gap in [50.0, 35.0] {
+        let hidden = PlanBlock::Clamp {
+            max_extent: 60.0,
+            more: FixedPart { extent: 20.0, part: MORE.into() },
+            blocks: vec![text("Shown"), PlanBlock::Gap(gap), text("Hidden")].into(),
+        };
+        let mut rig = Rig::new(RowPlan::new(vec![hidden]), Direction::Ltr);
+        rig.frame(Vec::new());
+        let tree = rig.frames.tree();
+        let name = tree.with_role(Role::LIST_ITEM).first().and_then(|row| tree.name_of(*row)).map(str::to_owned);
+        assert_eq!(name.as_deref(), Some("Shown"), "after a gap of {gap}");
+    }
 }
 
 /// Each text of a selectable row can be copied, and is as large as one that is only painted.

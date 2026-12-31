@@ -491,14 +491,60 @@ impl ExtentBytes for Kept {
     }
 }
 
+/// A list that opens at a message waits for the fonts of that one and not for those at its end. One that was told of a
+/// message and then to follow its end opens there.
+#[trial]
+fn a_conversation_opens_elsewhere_with_the_fonts_there() {
+    let rows = || {
+        let mut rows = Messages { is_plain: false, ..Messages::plain(500) };
+        (0..20).for_each(|key| rows.write(key, 0));
+        rows
+    };
+    let jobs = jobs();
+    let open = |state| {
+        let mut rig = Rig::new(rows(), state, Arc::clone(&jobs) as Arc<dyn Jobs>);
+        rig.fonts.come();
+        rig.frame(Vec::new());
+        rig
+    };
+    let mut state = RichListState::at_end();
+    state.reveal(10, RevealAlign::Start);
+    let mut rig = open(state);
+    assert_eq!(rig.seen, []);
+    rig.settle(|| {
+        jobs.run_all();
+    });
+    assert!(rig.seen.first().is_some_and(|row| row.0 == 10 && row.1.abs() < 0.1), "{:?}", rig.seen);
+    let shown = rig.seen.clone();
+
+    let mut state = RichListState::at_end();
+    state.restore(&rig.state.position().expect("rows are shown"));
+    let mut rig = open(state);
+    assert_eq!(rig.seen, []);
+    rig.settle(|| {
+        jobs.run_all();
+    });
+    assert_eq!(rig.seen, shown);
+
+    let mut state = RichListState::new();
+    state.reveal(10, RevealAlign::Start);
+    state.follow_end();
+    assert_eq!(open(state).seen.last().map(|row| row.0), Some(499));
+}
+
 /// With the heights of an earlier run the length of the whole list is exact without a row that a job lays out.
 #[trial]
 fn the_heights_of_an_earlier_run_are_there_in_the_next() {
+    heights_outlive_a_run(|| Messages::new(900));
+    heights_outlive_a_run(|| Messages::plain(900));
+}
+
+fn heights_outlive_a_run(rows: impl Fn() -> Messages) {
     let bytes = Arc::new(Kept::default());
     let mut runs = Vec::new();
     for _ in 0..2 {
         let jobs = jobs();
-        let mut rig = Rig::new(Messages::new(900), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let mut rig = Rig::new(rows(), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
         let store = ExtentStore::new(2000, 4, Arc::clone(&bytes) as Arc<dyn ExtentBytes>).on_demand(&rig.shelf);
         rig.state = std::mem::take(&mut rig.state).store(store.clone());
         rig.fonts.come();

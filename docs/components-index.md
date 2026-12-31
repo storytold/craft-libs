@@ -116,6 +116,7 @@ Grouped by gallery level, then shape, then name.
 | `MenuItem` | Leaf | `craft_ui_widgets::menu::item` | A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label |
 | `Node` | Leaf | `craft_ui_widgets::graph::node` | A node of a kind: a title, ports, the kind's inline controls and its body paint |
 | `Notice` | Leaf | `craft_ui_widgets::notices::notice` | A message in a tone |
+| `PlanRow` | Leaf | `craft_ui_widgets::list::plan_row` | A row that shows a [`RowPlan`] at the places of its [`PlanExtent`], so it is exactly as high as it was measured: texts with links, cards, pictures and controls, some of them behind a "Show more" |
 | `RadialMenu` | Leaf | `craft_ui_widgets::menu::radial` | A radial command menu over `open`, the point the ring is open around (`None`: closed) |
 | `RowThumb` | Leaf | `craft_ui_widgets::list::row::thumb` | The picture of a row's thumbnail, painted by the host through the content painter, which is clipped to the thumbnail's rect |
 | `SliderField` | Leaf | `craft_ui_widgets::form::slider_field` | A caption and number field over a full-width slider, on one value |
@@ -137,6 +138,7 @@ Grouped by gallery level, then shape, then name.
 | `FindingsList` | Items | `craft_ui_widgets::list::findings` | The list of findings: one selected finding, a click or Enter activates it (the app goes to what it is about), and an empty list says so |
 | `List` | Items | `craft_ui_widgets::list::view` | A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off unless `type_ahead`, so tool keys keep working), rename in place, drag to reorder, and the request for the app's context menu |
 | `NodeGraph` | Items | `craft_ui_widgets::graph` | A graph of nodes at stored positions, joined by wires |
+| `RichList` | Items | `craft_ui_widgets::list::rich_list` | A list of very many rows whose heights differ, each of which shows a [`RowPlan`]: a conversation of a hundred thousand messages scrolls as one of ten |
 | `Table` | Items | `craft_ui_widgets::table::view` | A table: one Tab stop, a header row over the columns, the selection rules of the collection contract, type-ahead on the rows' text (with `type_ahead`), rename in place, drag to reorder, and the requests for the app's row and header menus |
 | `TabStrip` | Items | `craft_ui_widgets::tabs::strip` | A strip of tabs: one Tab stop, arrows move the lead without showing its tab, a click, Space or Enter shows the tab, Enter and a double click activate, Cmd/Ctrl+] and [ (or a drag) move the tab later and earlier, Shift to the ends, the menu key asks for the tab's context menu |
 | `TileGrid` | Items | `craft_ui_widgets::tile_grid::grid` | A grid of tiles: one Tab stop, the selection rules of the collection contract, type-ahead on the tiles' names (with `type_ahead`), rename in place (F2, or a slow second click on the caption of the only selected tile), drag to reorder, files dropped from the OS, and the request for the app's context menu |
@@ -322,13 +324,16 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::press` | Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime converts egui's events once per pass and feeds them to a [`PressMachine`] |
 | `craft_behavior::quantity` | `quantity::Reader`: the one number and unit parser (18.3): locale digits, unit spellings, expressions and relative input |
 | `craft_behavior::role_rule` | `RoleRule`: the fields each AccessKit role requires (spec 12.3) |
+| `craft_behavior::row_order` | `RowOrder`: the keys of a long list in order, with what is known of each row's extent |
 | `craft_behavior::row_plan` | `RowPlan`: what a row of a list shows as plain data, from which both its extent and its painting come |
 | `craft_behavior::row_window` | `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it |
 | `craft_behavior::scroll` | Scroll positions and the range a scroll part shows |
 | `craft_behavior::selection` | Selection models: what a collection's selection holds and how a change applies to it |
 | `craft_behavior::sense` | The library's sense set, for a root or a part |
+| `craft_behavior::shared_store` | `Pages` and `SlotMap`: a list and a hash map whose clones share all that neither has changed since |
 | `craft_behavior::sizing` | `Proposal`, `Metrics` and `ControlMetrics`: what a measure call is asked and what a style gives it to add |
 | `craft_behavior::spatial_layout` | A reusable spatial row layout |
+| `craft_behavior::stable_hash` | A hash that is the same in every run, build and platform, for keys that are saved |
 | `craft_behavior::testing` | Helpers for the tests of code that builds on this crate |
 | `craft_behavior::typing` | `TypingRun<C>`: the draft, rejected text, commit, cancel, escape rule and limits of a text part (18.2) |
 | `craft_behavior::value` | The value core of chapter 10: the bound every value type meets, `Mixed`, edit events and the list a pass's events fold into |

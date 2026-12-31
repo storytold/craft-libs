@@ -8,12 +8,14 @@ use craft_behavior::{
     TextMeasure as _, TextSpec,
 };
 use craft_host::{InlineJobs, Jobs, ManualJobs};
-use craft_ui::fonts::{FontCandidates, OnDemandFaces};
+use craft_ui::fonts::{FontCandidates, OnDemandFaces, SystemFonts};
 use craft_ui::primitives::{ExtentBytes, ExtentStore, FontsMeasure, PlanRecipe, WorkerMeasure, set_measure_lanes};
 use craft_ui::testing::{Frames, trial};
-use egui::Ui;
+use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
+use egui::{FontData, Ui};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const VIEW: f32 = 400.0;
 
@@ -29,6 +31,13 @@ struct Chat {
     made: Made,
     /// The row whose plan panics the next time it is made.
     fault: Arc<AtomicBool>,
+    /// What `made` calls the first row.
+    first: usize,
+    /// The wakes that a trial counts, and how many there were when each row was made.
+    wakes: Arc<AtomicUsize>,
+    woken: Arc<Mutex<Vec<usize>>>,
+    /// How long it takes at least to make a plan.
+    takes: Duration,
 }
 
 struct Rows<'a>(&'a [Arc<RowPlan>]);
@@ -54,6 +63,12 @@ impl ItemSource<u64> for Rows<'_> {
 }
 
 impl Chat {
+    /// Each row is another one, so that no height is known from an earlier row.
+    fn distinct(rows: usize) -> Self {
+        let plan = |at: usize| Arc::new(RowPlan::new(vec![PlanBlock::Gap(1.0), PlanBlock::Text(TextSpec::new(format!("Row {at}")))]));
+        Chat { plans: (0..rows).map(plan).collect(), ..Chat::new(0) }
+    }
+
     fn new(rows: usize) -> Self {
         let texts = texts();
         let plan = |at: usize| {
@@ -67,6 +82,10 @@ impl Chat {
             width: 300.0,
             made: Made::default(),
             fault: Arc::default(),
+            first: 0,
+            wakes: Arc::default(),
+            woken: Arc::default(),
+            takes: Duration::ZERO,
         }
     }
 
@@ -80,8 +99,11 @@ impl Chat {
         self.window.painted(&arranged);
         self.worker.hand_out(ui, &mut self.window, &rows, &mut measure, &|at| {
             let (made, fault, plan) = (Arc::clone(&self.made), Arc::clone(&self.fault), Arc::clone(&self.plans[at]));
+            let (wakes, woken, row, takes) = (Arc::clone(&self.wakes), Arc::clone(&self.woken), self.first + at, self.takes);
             PlanRecipe::Make(Box::new(move || {
-                made.lock().expect("no panic held it").push(at);
+                std::thread::sleep(takes);
+                made.lock().expect("no panic held it").push(row);
+                woken.lock().expect("no panic held it").push(wakes.load(Ordering::Relaxed));
                 assert!(!fault.swap(false, Ordering::Relaxed), "a fault in the app's plan");
                 plan
             }))
@@ -196,6 +218,109 @@ fn only_rows_near_the_view_wake_the_window() {
     jobs.run_all();
     let count = wakes.load(Ordering::Relaxed);
     assert!(count > 0 && count < 40, "{count} wakes for 1,200 rows, of which some twenty are near the view");
+}
+
+/// The first rows near the view wake the window while the jobs go on, and rows far from it only once they run out, for the
+/// list to hand out more.
+#[trial]
+fn rows_far_from_the_view_do_not_wake_the_window_until_they_run_out() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut app = app(&jobs);
+    set_measure_lanes(&app.frames.ctx, 1);
+    let mut chat = Chat::distinct(1200);
+    let wakes = Arc::clone(&chat.wakes);
+    app.frames.ctx.set_request_repaint_callback(move |_| {
+        wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    app.frames.idle(1, |ui| chat.pass(ui));
+    // How often the window was woken before each row was made, in one round of the jobs, and after it.
+    let round = |chat: &Chat| {
+        chat.wakes.store(0, Ordering::Relaxed);
+        chat.woken.lock().expect("no panic held it").clear();
+        jobs.run_all();
+        (chat.woken.lock().expect("no panic held it").clone(), chat.wakes.load(Ordering::Relaxed))
+    };
+    let (near, _) = round(&chat);
+    assert!(near[0] == 0 && near[near.len() / 2] > 0, "{near:?}");
+    app.frames.idle(1, |ui| chat.pass(ui));
+    // egui asks for a second pass after each that was asked for, and tells of no other request until then.
+    app.frames.idle(1, |_| {});
+    let (far, after) = round(&chat);
+    assert!(far.len() > 100 && far.iter().all(|wakes| *wakes == 0), "{far:?}");
+    assert_eq!(after, 1);
+}
+
+/// A job that has rows of several lists measures those near the view of any before the rest of another.
+#[trial]
+fn rows_in_view_of_one_list_come_before_the_rest_of_another() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut app = app(&jobs);
+    set_measure_lanes(&app.frames.ctx, 1);
+    let mut old = Chat::distinct(1200);
+    app.frames.idle(1, |ui| old.pass(ui));
+    jobs.run_all();
+    old.made();
+    let mut new = Chat { first: 10_000, made: Arc::clone(&old.made), ..Chat::distinct(100) };
+    app.frames.idle(1, |ui| {
+        old.pass(ui);
+        new.pass(ui);
+    });
+    jobs.run_all();
+    let made = old.made();
+    assert!(made.iter().any(|row| *row < 10_000) && made[0] >= 10_000, "{made:?}");
+}
+
+/// A provider that finds a font for Arabic once it was installed.
+struct Learns(Arc<AtomicBool>);
+
+impl FontProvider for Learns {
+    fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+        let family = egui::InsertFontFamily { family: request.family.clone(), priority: egui::FontPriority::Lowest };
+        let data = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
+        let has_it = self.0.load(Ordering::Relaxed) && request.cluster.chars().any(|c| ('\u{600}'..'\u{700}').contains(&c));
+        has_it.then(|| FontInsert::new("late-arabic", FontData::from_static(data), vec![family]))
+    }
+
+    fn fingerprint(&self) -> Option<u64> {
+        Some(1 + u64::from(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+/// A font that a provider found between the pass and the job is not in the window's texts, so no height from it is used.
+#[trial]
+fn heights_with_fonts_that_the_window_has_not_are_refused() {
+    let jobs = Arc::new(ManualJobs::new());
+    let is_there = Arc::new(AtomicBool::new(false));
+    let setup = Setup { fallback: Fallback::Missing, ..PLAIN };
+    let fonts = stack(setup).system_fonts(SystemFonts::AfterCraft).system_provider(Arc::new(Learns(Arc::clone(&is_there))));
+    let mut app = App::with_jobs(Frames::new(), setup, &fonts, Arc::clone(&jobs) as Arc<dyn Jobs>);
+    let mut chat = Chat::new(120);
+    // The window has looked for every character.
+    app.pass(|measure, _| chat.plans.iter().for_each(|plan| drop(plan.extent(chat.width, measure, &mut PlanMemo::default()))));
+    app.frames.idle(1, |ui| chat.pass(ui));
+    is_there.store(true, Ordering::Relaxed);
+    jobs.run_all();
+    assert_eq!(chat.made().len(), 120);
+    is_there.store(false, Ordering::Relaxed);
+    for _ in 0..200 {
+        app.frames.idle(1, |ui| chat.pass(ui));
+        jobs.run_all();
+    }
+    assert!(!chat.worker.is_measuring());
+    chat.assert_exact(&mut app);
+}
+
+/// On the window's thread a pass measures no more once its time is over: here each row takes all of it.
+#[trial]
+fn a_pass_that_has_no_time_left_measures_no_more() {
+    let mut app = app(&Arc::new(ManualJobs::new()));
+    set_measure_lanes(&app.frames.ctx, 0);
+    let mut chat = Chat::new(30);
+    chat.takes = Duration::from_millis(10);
+    for _ in 0..4 {
+        app.frames.idle(1, |ui| chat.pass(ui));
+        assert_eq!(chat.made().len(), 1);
+    }
 }
 
 /// A plan that panics takes no other row with it, and the row itself is measured in the window's pass.
