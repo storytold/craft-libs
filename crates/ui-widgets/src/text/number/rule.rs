@@ -347,6 +347,17 @@ fn is_plain(text: &str) -> bool {
     !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
 }
 
+/// Whether `text` has a product sign that [`is_plain`] lets through: `×`, `÷`, or an `x` or `X` with a number after
+/// it. Any other `x` is part of a unit (`4px`, `4px²`).
+fn has_product_sign(text: &str) -> bool {
+    text.contains(['×', '÷'])
+        || text.split(['x', 'X']).skip(1).any(|after| {
+            let after = after.trim_start();
+            let after = after.strip_prefix(['.', ',', '\u{66b}']).unwrap_or(after);
+            after.starts_with(|c| craft_i18n::decimal_digit(c).is_some())
+        })
+}
+
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
 /// the inline look defers them, which apply on commit only, and unless the field applies on commit
@@ -358,6 +369,7 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) commit_typed: bool,
+    pub(super) live_expressions: bool,
     pub(super) defer_plain: bool,
     /// Typed text applies on commit only (`NumberField::applies_on_commit`).
     pub(super) on_commit: bool,
@@ -409,6 +421,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             commit_typed: self.commit_typed,
+            live_expressions: self.live_expressions,
             defer_plain: self.defer_plain,
             on_commit: self.on_commit,
             stepped: self.stepped.clone(),
@@ -608,7 +621,24 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.read_draft(text, self.in_shown_units(start))?;
+        let shown_start = self.in_shown_units(start);
+        let misread = self.inner.misreads(self.unwritten(text), &shown_start);
+        // The fallback is in shown units: it is read unrounded, so the f32 check below follows the scale.
+        let (read, mut note) =
+            if misread { self.inner.parse_unrounded(self.unwritten(text), shown_start)? } else { self.read_draft(text, shown_start)? };
+        // The value that stands in for text that is no number is the field's own: it is neither held to the range,
+        // rounded or refused as a typed number would be, so the commit has no alert and holds nothing back.
+        if misread && let Some(fallback) = read {
+            let mut stored = fallback / self.scale;
+            if self.round_trip_f32 {
+                let rounded = stored as f32;
+                if !rounded.is_finite() {
+                    return Err(NotAValue);
+                }
+                stored = f64::from(rounded);
+            }
+            return Ok((V::of_number(stored), ParseNote::default()));
+        }
         match read {
             Some(typed) => {
                 let number = if self.check_unrounded_range() { f64::from(typed as f32) } else { typed };
@@ -645,9 +675,19 @@ impl<V: NumberValue> Codec for Ruled<V> {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
-        let plain = match text.trim_start().strip_prefix('+') {
+        let trimmed = text.trim_start();
+        let plain = match trimmed.strip_prefix('+') {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
+        };
+        let live = if !self.live_expressions {
+            is_plain(plain)
+        } else if trimmed.starts_with('+') {
+            // The custom reader sees the original sign and may add the expression to the starting value.
+            // Keep plain signed values like +4px, but also recognize the reader's other product operators.
+            is_plain(plain) && !has_product_sign(plain)
+        } else {
+            !trimmed.starts_with(['*', '/', '×', '÷']) && !trimmed.contains(':')
         };
         // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`). A
         // strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.
@@ -656,12 +696,18 @@ impl<V: NumberValue> Codec for Ruled<V> {
             && !self.on_commit
             && !self.mixed
             && !text.trim().is_empty()
-            && is_plain(plain)
+            && live
             && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
+            // Text that is no number commits as the field's fallback, but a draft shown invalid proposes nothing.
+            && !self.inner.misreads(text, &None)
     }
 
     fn is_blank(&self, text: &str) -> bool {
         self.unwritten(text).trim().is_empty()
+    }
+
+    fn misreads(&self, text: &str, start: &V) -> bool {
+        self.name_of(text).is_none() && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.

@@ -1,6 +1,6 @@
 //! Where a shown layer goes: its anchor, the region and screen it stays in, and the room its body has.
 
-use super::host::{Layer, LayerMemory, memory_slot};
+use super::host::{Layer, LayerMemory, OffAvoided, memory_slot};
 use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
@@ -24,7 +24,7 @@ pub(crate) fn resolve_anchor(
     own_to_screen: egui::emath::TSTransform,
 ) -> Rect {
     if let Some(first) = &overlay.opener {
-        let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+        let (opener, opening) = first.active(ctx, id, stored_opening(ctx, id, overlay, exiting));
         let to_screen = areas::layer_to_screen(ctx, opener.layer);
         return match opener_anchor(opener, opening, &overlay.place) {
             Anchor::Rect(rect) | Anchor::Corner(rect, _) => to_screen * rect,
@@ -52,9 +52,9 @@ fn parent_rect(ctx: &Context) -> Option<Rect> {
 
 /// The overlay with the place's anchor that of the opener that opened it, for the anchors the host reads from the
 /// place (`Pointer`, `Corner`, `Parent`).
-pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
+pub(super) fn opened_overlay(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
     let first = overlay.opener.as_ref()?;
-    let (opener, opening) = first.active(ctx, stored);
+    let (opener, opening) = first.active(ctx, id, stored);
     let mut resolved = overlay.clone();
     if let Place::Anchored { anchor, .. } = &mut resolved.place {
         *anchor = opener_anchor(opener, opening, &overlay.place);
@@ -67,7 +67,7 @@ pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Op
 /// the control that opened it. No other overlay
 /// covers its anchor: a tooltip or a popover at the pointer stays off it, unless its place asks for it
 /// ([`Place::covering_anchor`]). `stored` is the opening the layer decided.
-pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> bool {
+pub(super) fn layer_covers_anchor(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> bool {
     if matches!(overlay.place, Place::Anchored { covers: true, .. }) {
         return true;
     }
@@ -76,7 +76,7 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
     }
     let (anchor, requested) = match &overlay.opener {
         Some(first) => {
-            let (opener, opening) = first.active(ctx, stored);
+            let (opener, opening) = first.active(ctx, id, stored);
             (opener_anchor(opener, opening, &overlay.place), opener.anchor.is_none() && matches!(opening, Opening::At(_)))
         }
         None => match &overlay.place {
@@ -258,8 +258,8 @@ pub(crate) fn measuring_room(
 ) -> Option<egui::Vec2> {
     let memory = shown_memory(ctx, id, overlay, exiting).unwrap_or_default();
     let stored = memory.opening;
-    let covers = layer_covers_anchor(ctx, overlay, stored);
-    let opened = opened_overlay(ctx, overlay, stored);
+    let covers = layer_covers_anchor(ctx, id, overlay, stored);
+    let opened = opened_overlay(ctx, id, overlay, stored);
     let overlay = opened.as_ref().map_or(overlay, |(overlay, _)| overlay);
     if !matches!(overlay.place, Place::Anchored { .. }) {
         return None;
@@ -367,7 +367,8 @@ const TOUCHING: f32 = 0.01;
 
 /// The room of a layer without a measured size in the place `placed` it took for `request`, where `room` is left: the size
 /// its body takes in it is the one the layer is placed by next pass. A body that filled the room beside the anchor and
-/// covers the rect the layer avoids is laid out again in the room off that rect (`off_avoided`).
+/// covers the rect the layer avoids is laid out again in the room off that rect (`off_avoided`). One that takes more than
+/// that room has no use for it and gets its whole room back.
 fn unmeasured_room(
     ctx: &Context,
     request: &PlaceRequest,
@@ -377,19 +378,38 @@ fn unmeasured_room(
     memory: &mut LayerMemory,
 ) -> egui::Vec2 {
     if placed.anchor != request.anchor {
+        // It is laid out in the room there now, which is larger than the offered one once the rect takes less.
+        memory.off_avoided = memory.off_avoided.and_then(|offer| match offer.least {
+            Some(_) => Some(offer),
+            None => off_avoided().map(|room| OffAvoided { room, ..offer }),
+        });
         // A body that fits here keeps the room it takes.
         return rounded_along(placed.side, room).max(request.size.min(room));
     }
-    if memory.off_avoided.is_none() {
-        let fills = along(placed.side, request.size) >= along(placed.side, room) - ROUNDED;
-        let covers = request.avoid.is_some_and(|avoid| avoid.intersect(placed.rect).size().min_elem() > TOUCHING);
-        if !fills || !covers || off_avoided().is_none() {
-            return room;
-        }
-        memory.off_avoided = Some(request.anchor);
-        repaint::request_next_frame(ctx, pass::current_viewport(ctx));
-    }
-    off_avoided().unwrap_or(room)
+    let covers = request.avoid.is_some_and(|avoid| avoid.intersect(placed.rect).size().min_elem() > TOUCHING);
+    let taken = along(placed.side, request.size);
+    let Some(off) = off_avoided() else {
+        // The body gets its whole room this pass, so the length it takes next is not its least in an offered one. A least
+        // length it already showed still holds.
+        memory.off_avoided = memory.off_avoided.filter(|offer| offer.least.is_some());
+        return room;
+    };
+    let holds = |length: f32| length <= along(placed.side, off) + ROUNDED;
+    let same = |offered: egui::Vec2| (offered - off).abs().max_elem() <= TOUCHING;
+    let offered = match memory.off_avoided {
+        // The body was laid out in a room of another size: what it takes in this one is not known yet.
+        Some(OffAvoided { least: None, room: before, .. }) if !same(before) => None,
+        // The body was laid out in the offered room last pass, so what it takes now is its least.
+        Some(OffAvoided { least: None, .. }) if covers && !holds(taken) => Some(taken),
+        Some(OffAvoided { least: None, .. }) => return off,
+        // A body whose least length the room does not hold is not asked again, so it does not alternate.
+        Some(OffAvoided { least: Some(least), .. }) if !holds(least) => return room,
+        _ if taken < along(placed.side, room) - ROUNDED || !covers => return room,
+        _ => None,
+    };
+    memory.off_avoided = Some(OffAvoided { anchor: request.anchor, room: off, least: offered });
+    repaint::request_next_frame(ctx, pass::current_viewport(ctx));
+    if offered.is_some() { room } else { off }
 }
 
 /// Where the layer goes and the room its body has there.
@@ -414,7 +434,7 @@ pub(super) struct Placed {
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
 /// side. A body that fills that room and covers the rect it avoids is offered the room off the rect from then on, while
-/// its anchor stays where it is ([`LayerMemory::off_avoided`]).
+/// its anchor stays where it is, unless its least size is larger than that room ([`LayerMemory::off_avoided`]).
 pub(super) fn placement(
     ctx: &Context,
     layer: &Layer<'_>,
@@ -430,12 +450,12 @@ pub(super) fn placement(
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
             memory.forget_top();
-            memory.off_avoided = memory.off_avoided.filter(|at| *at == anchor);
+            memory.off_avoided = memory.off_avoided.filter(|offer| offer.anchor == anchor);
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let content = |anchor: Rect| content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
             let off_avoided = || room_off_avoided(layer.overlay, anchor, content(anchor), content);
             let Some(size) = size else {
-                let off = memory.off_avoided.and_then(|_| off_avoided());
+                let off = memory.off_avoided.filter(|offer| offer.least.is_none()).and_then(|_| off_avoided());
                 let room = off.unwrap_or_else(|| content(anchor));
                 return Placed { at: anchor.left_bottom().clamp(kept.min, kept.max), side: None, asked: None, room };
             };

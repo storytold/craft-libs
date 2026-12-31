@@ -6,6 +6,9 @@ use crate::WindowsRoute;
 use crate::sheets::Repeat;
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 
+/// The end of the receipt of a job with grayscale pages that the driver prints in color mode.
+pub(crate) const COLOR_MODE_KEPT: &str = " in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed";
+
 /// How an error names page `index` (counted from 0) of the file sent to Windows: the number, from
 /// 1, of the page in the caller's document of `pages` pages, and the text that goes before the
 /// message. The text names the copy when craft-print arranged the copies in the file (`repeat`),

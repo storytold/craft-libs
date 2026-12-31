@@ -27,7 +27,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::pointer;
@@ -37,9 +37,9 @@ use egui::{Pos2, Rect, Response};
 use kurbo::ParamCurve as _;
 
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
-pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
 use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
+pub(crate) use mark::{halo_side, paint_mark};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
@@ -125,7 +125,8 @@ pub enum BezierTool {
     AutoAddDelete,
     /// The Curvature Pen on finished paths: an anchor drags with the curve reflowing ([`PathEdit::MoveCurvature`]);
     /// a segment gets a smooth anchor that drags the same way ([`PathEdit::InsertCurvature`]); a double-click on an
-    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]). Empty canvas is left to the pen draft.
+    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]), and so does a click with ⌥ alone, whose drag
+    /// moves the anchor as a corner. Empty canvas is left to the pen draft.
     /// Arrows move the selected anchors, Enter toggles the picked one.
     Curvature,
 }
@@ -280,7 +281,8 @@ enum Target {
     /// anchor, grabbed at `from`, as Direct Selection does, and a click converts it.
     ConvertHidden { path: u64, knot: KnotRef, from: Point },
     /// The Curvature tool's drag of one anchor, grabbed at `from`.
-    CurvatureMove { path: u64, knot: KnotRef, from: Point },
+    /// `corner`: ⌥ alone was held at the press, so a click toggles the anchor and a drag makes it a corner.
+    CurvatureMove { path: u64, knot: KnotRef, from: Point, corner: bool },
     /// The Curvature tool's insert into `segment` at `t`, dragged from `from`, the point of the curve at `t`.
     CurvatureInsert { path: u64, segment: KnotRef, t: f64, from: Point },
     /// Add Anchor's insert (also Auto Add/Delete's) into `segment` at `t`, dragged from `from`, the point of the curve
@@ -296,7 +298,7 @@ enum Target {
     /// copies): a click picks the anchor's whole subpath, a drag does nothing.
     /// Reported on the click's release, so a drag selects nothing.
     Pick { path: u64, knot: KnotRef },
-    /// The second click of a double-click on an anchor: a toggle on release, never a drag.
+    /// The second click of a double-click on an anchor, without ⌥ alone: a toggle on release, never a drag.
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
@@ -1128,10 +1130,11 @@ impl<'a> BezierOverlay<'a> {
             }
             (BezierTool::Curvature, BezierHit::Anchor { path, knot }) => {
                 self.report.select = Some(self.selecting(path, vec![knot], None));
-                if start.clicks == 2 {
+                let corner = mods == Mods::ALT;
+                if start.clicks == 2 && !corner {
                     Target::Toggle { path, knot }
                 } else {
-                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor) }
+                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor), corner }
                 }
             }
             (BezierTool::Curvature, BezierHit::Segment { path, segment, t }) => {
@@ -1299,8 +1302,8 @@ impl<'a> BezierOverlay<'a> {
             &Target::Convert { path, knot, alone, carried } => {
                 PathEdit::Convert { path, knot, by: carried.by, out: Some(snapped(view.to_object(pointer))), alone }
             }
-            &Target::CurvatureMove { path, knot, from } => {
-                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from }
+            &Target::CurvatureMove { path, knot, from, corner } => {
+                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from, corner }
             }
             &Target::CurvatureInsert { path, segment, t, from } => {
                 PathEdit::InsertCurvature { path, segment, t, by: snapped(from + locked(delta)) - from }
@@ -1693,6 +1696,10 @@ impl<'a> BezierOverlay<'a> {
                 self.set_always(cx, &held.start, PathEdit::convert(path, knot, None, false))
             }
             Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),
+            // A press past the slop is no click, also when its release came before its drag could start.
+            Target::CurvatureMove { path, knot, corner: true, .. } if click => {
+                self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot });
+            }
             Target::CurvatureInsert { path, segment, t, .. } => {
                 self.set(cx, &held.start, PathEdit::InsertCurvature { path, segment, t, by: Vec2::ZERO });
                 self.report.select = Some(self.inserted(path, segment));
@@ -1785,7 +1792,7 @@ impl<'a> BezierOverlay<'a> {
                     {
                         let anchors = self.selection.anchors.clone();
                         let edit = if self.tool == BezierTool::Curvature {
-                            PathEdit::MoveCurvature { path, anchors, by }
+                            PathEdit::MoveCurvature { path, anchors, by, corner: false }
                         } else {
                             PathEdit::MoveAnchors { path, anchors, by }
                         };
@@ -2044,7 +2051,10 @@ impl Component for BezierOverlay<'_> {
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
-            let part = if press { part.sense(PRESS) } else { part };
+            // A click on a handle's end changes nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag; a click on an anchor or a segment selects or edits it.
+            let hold = if matches!(item.kind, Kind::Handle(_)) { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let part = if press { part.sense(PRESS | hold) } else { part };
             // A press goes to the parts of the pass before it, so this one is declared before ⌥ is down: ⌥ and the button
             // can arrive in one pass. The open press on it goes on when ⌥ is let go.
             let part = if alt && !(held.is_some() && self.subpath_pass) { part.primary_modifiers(Mods::ALT) } else { part };
@@ -2140,17 +2150,18 @@ impl Component for BezierOverlay<'_> {
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
         let handle_style = options.map_or(HandleStyle::Solid, |options| options.handles);
-        let mut anchor_look = style.anchor.clone();
+        let (mut anchor_look, mut control_look) = (style.anchor.clone(), style.control.clone());
         if let Some(side) = options.and_then(|options| options.anchor_size) {
-            anchor_look.side = side;
+            (anchor_look.side, control_look.side) = (side, side);
         }
-        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
-        let mut control_look = style.control.clone();
-        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A large handle end is a dot as wide as the anchor under the pointer.
+        if handle_style == HandleStyle::Large {
+            control_look.side = style.close.side;
+        }
         // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
         // colour with no outline, and takes the anchor's hover and pressed fills.
         let hollow = handle_style == HandleStyle::Hollow;
-        let handle_fill = &style.anchor.fill;
+        let handle_fill = &style.control.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -2160,10 +2171,10 @@ impl Component for BezierOverlay<'_> {
             fill,
             color: path.color,
         };
-        // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
+        // The path's thickness is a document width; without one the lines take the style's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |shape: &PaintShape, segment: bool, color: Option<Srgba>| {
-            let named = if segment { StrokeWidth::Thick } else { StrokeWidth::Medium };
+            let named = DataWidth::points(if segment { style.segment_width } else { style.line_width });
             match (color, thickness) {
                 (color, Some(thickness)) => {
                     let ink = color.map_or(DataColor::new(style.line.egui()), |color| DataColor::new(color.into()));

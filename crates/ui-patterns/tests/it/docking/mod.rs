@@ -9,6 +9,7 @@ pub(crate) mod render;
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
 pub(crate) mod delete_workspace_focus;
+pub(crate) mod flyout_collapse;
 pub(crate) mod flyout_content;
 pub(crate) mod flyout_float;
 pub(crate) mod flyout_focus;
@@ -22,7 +23,9 @@ pub(crate) mod tab_menu;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_areas;
 pub(crate) mod drop_lines;
+pub(crate) mod drop_marks;
 pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
@@ -58,6 +61,7 @@ pub(crate) mod workspace_dialogs;
 pub(crate) mod native;
 pub(crate) mod native_drag;
 pub(crate) mod native_float;
+pub(crate) mod native_stack;
 pub(crate) mod panes;
 pub(crate) mod tool_window_keys;
 

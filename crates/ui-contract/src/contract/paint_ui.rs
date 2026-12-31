@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -86,11 +88,12 @@ impl PaintUi<'_> {
     /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
+        let run = &*run.as_written();
         if !self.selections.contains(&part) {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run, false);
+        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);
@@ -98,7 +101,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
+        layout.galley = crate::primitives::text::note_painted(self.ui.ctx(), std::sync::Arc::clone(&layout.galley), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -244,9 +247,13 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
-        self.note_shown(rect);
         let env = Env::of(self.ui);
-        let mut child = child;
+        // A change can make the child inert, so it runs before the check. It runs once: `child_with` finds it done.
+        let mut child = super::changed(child, &env);
+        if label::drops_inert(&env, id, &child) {
+            return self.child_with(id, rect, child, None, None);
+        }
+        self.note_shown(rect);
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
@@ -369,6 +376,7 @@ impl PaintUi<'_> {
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
         self.note_shown(rect);
+        let child = super::changed(child, self.env);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
@@ -461,9 +469,11 @@ impl PaintUi<'_> {
             sized = self.env.derive_local(|scoped| scoped.size = size);
             &sized
         };
+        let face = super::changed(face, env);
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,

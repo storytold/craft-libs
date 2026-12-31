@@ -2,7 +2,9 @@ use crate::GlyphDrawMode;
 use crate::context::Context;
 use crate::device::{Device, TextShow};
 use crate::font::Glyph;
-use crate::interpret::path::get_paint;
+use crate::interpret::path::{
+    get_paint, in_fill_stroke_group, needs_fill_stroke_group, paints_nothing, with_fill_stroke_group,
+};
 use crate::interpret::state::TextStateFont;
 use hayro_syntax::object;
 use hayro_syntax::page::Resources;
@@ -15,7 +17,7 @@ pub(crate) fn show_text_string<'a>(
     text: &object::String<'_>,
 ) {
     device.begin_text_show(text_show(ctx));
-    show_text_run(ctx, |ctx, pass| show_string_pass(ctx, device, resources, text, pass));
+    show_text_run(ctx, device, |ctx, device, pass| show_string_pass(ctx, device, resources, text, pass));
     device.end_text_show();
 }
 
@@ -26,7 +28,7 @@ pub(crate) fn show_text_array<'a>(
     text: &object::Array<'_>,
 ) {
     device.begin_text_show(text_show(ctx));
-    show_text_run(ctx, |ctx, pass| {
+    show_text_run(ctx, device, |ctx, device, pass| {
         for item in text.iter::<object::Object<'_>>() {
             match item {
                 object::Object::Number(number) => ctx.get_mut().text_state.apply_adjustment(number.as_f32()),
@@ -67,6 +69,7 @@ fn text_show(ctx: &Context<'_>) -> TextShow {
 
 #[derive(Clone, Copy)]
 enum TextPass {
+    /// Everything that the rendering mode paints, one glyph after the other.
     All,
     Fill,
     Stroke,
@@ -75,20 +78,79 @@ enum TextPass {
 /// Fill the entire text-showing operation before stroking it, including all strings in TJ.
 /// Replaying the source avoids an input-sized vector of positioned glyphs. Only the text
 /// matrix advances while reading these operands; clipping paths from the first pass remain.
-fn show_text_run<'a>(ctx: &mut Context<'a>, mut draw: impl FnMut(&mut Context<'a>, TextPass)) {
-    if matches!(
-        ctx.get().text_state.render_mode,
+///
+/// Craft patch (text operators): for a device that takes the group
+/// (`Device::groups_text_fill_and_stroke`), what the operator fills and strokes composites as a
+/// knockout group where that shows (ISO 32000-2 §11.7.4.4). With text knockout on, the group
+/// holds all glyphs, and a pass that paints nothing runs outside it. With it off, each glyph
+/// composites with the ones before it (§9.3.8) and gets a group only when both paints mark the page.
+fn show_text_run<'a, D: Device<'a>>(
+    ctx: &mut Context<'a>,
+    device: &mut D,
+    mut draw: impl FnMut(&mut Context<'a>, &mut D, TextPass),
+) {
+    let state = ctx.get();
+    if !matches!(
+        state.text_state.render_mode,
         TextRenderingMode::FillStroke | TextRenderingMode::FillAndStrokeAndClip
     ) {
-        let start = ctx.get().text_state.text_matrix;
-        draw(ctx, TextPass::Fill);
-        let end = ctx.get().text_state.text_matrix;
-        ctx.get_mut().text_state.text_matrix = start;
-        draw(ctx, TextPass::Stroke);
-        ctx.get_mut().text_state.text_matrix = end;
-    } else {
-        draw(ctx, TextPass::All);
+        draw(ctx, device, TextPass::All);
+        return;
     }
+
+    let text_knockout = state.graphics_state.text_knockout;
+    // A Type 3 glyph is drawn once, whatever the mode (`show_glyph`).
+    let strokes = state.text_state.font.as_ref().is_some_and(|font| !font.is_type3());
+    if !(strokes && device.groups_text_fill_and_stroke()) {
+        fill_then_stroke(ctx, device, draw);
+        return;
+    }
+
+    let needs_group = needs_fill_stroke_group(ctx, device);
+    let empty_fill = needs_group && paints_nothing(ctx, false);
+    let empty_stroke = needs_group && paints_nothing(ctx, true);
+    if !text_knockout
+        && (device.in_knockout_group() || (needs_group && !empty_fill && !empty_stroke))
+    {
+        // The elements of an enclosing knockout group replace each other, so there the order alone
+        // keeps the fill and the stroke of a glyph together.
+        draw(ctx, device, TextPass::All);
+    } else if !text_knockout || !needs_group || (empty_fill && empty_stroke) {
+        fill_then_stroke(ctx, device, draw);
+    } else if empty_fill {
+        let start = ctx.get().text_state.text_matrix;
+        draw(ctx, device, TextPass::Fill);
+        in_fill_stroke_group(ctx, device, |ctx, device| replay_stroke(ctx, device, start, draw));
+    } else if empty_stroke {
+        let start = ctx.get().text_state.text_matrix;
+        in_fill_stroke_group(ctx, device, |ctx, device| draw(ctx, device, TextPass::Fill));
+        replay_stroke(ctx, device, start, draw);
+    } else {
+        in_fill_stroke_group(ctx, device, |ctx, device| fill_then_stroke(ctx, device, draw));
+    }
+}
+
+/// Fills all glyphs of a text-showing operation, and then strokes them all.
+fn fill_then_stroke<'a, D: Device<'a>>(
+    ctx: &mut Context<'a>,
+    device: &mut D,
+    mut draw: impl FnMut(&mut Context<'a>, &mut D, TextPass),
+) {
+    let start = ctx.get().text_state.text_matrix;
+    draw(ctx, device, TextPass::Fill);
+    replay_stroke(ctx, device, start, draw);
+}
+
+fn replay_stroke<'a, D: Device<'a>>(
+    ctx: &mut Context<'a>,
+    device: &mut D,
+    start: Affine,
+    draw: impl FnOnce(&mut Context<'a>, &mut D, TextPass),
+) {
+    let end = ctx.get().text_state.text_matrix;
+    ctx.get_mut().text_state.text_matrix = start;
+    draw(ctx, device, TextPass::Stroke);
+    ctx.get_mut().text_state.text_matrix = end;
 }
 
 fn show_string_pass<'a>(
@@ -158,6 +220,7 @@ fn show_glyph<'a>(
 
     device.set_soft_mask(ctx.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(ctx.get().graphics_state.blend_mode);
+    device.set_alpha_is_shape(ctx.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     crate::interpret::path::set_overprint(ctx, device);
     let stroke_props = ctx.stroke_props();
@@ -193,21 +256,26 @@ fn show_glyph<'a>(
                 &GlyphDrawMode::Stroke(stroke_props),
             );
         }
-        TextRenderingMode::FillStroke => {
-            device.draw_glyph(
-                glyph,
-                ctx.get().ctm,
-                glyph_transform,
-                &get_paint(ctx, false),
-                &GlyphDrawMode::Fill,
-            );
-            device.draw_glyph(
-                glyph,
-                ctx.get().ctm,
-                glyph_transform,
-                &get_paint(ctx, true),
-                &GlyphDrawMode::Stroke(stroke_props),
-            );
+        TextRenderingMode::FillStroke | TextRenderingMode::FillAndStrokeAndClip => {
+            if matches!(render_mode, TextRenderingMode::FillAndStrokeAndClip) {
+                clip_glyph(ctx, glyph, glyph_transform);
+            }
+            with_fill_stroke_group(ctx, device, |ctx, device| {
+                device.draw_glyph(
+                    glyph,
+                    ctx.get().ctm,
+                    glyph_transform,
+                    &get_paint(ctx, false),
+                    &GlyphDrawMode::Fill,
+                );
+                device.draw_glyph(
+                    glyph,
+                    ctx.get().ctm,
+                    glyph_transform,
+                    &get_paint(ctx, true),
+                    &GlyphDrawMode::Stroke(stroke_props),
+                );
+            });
         }
         TextRenderingMode::Invisible => {
             // Still call draw_glyph for invisible text, so that it can
@@ -245,23 +313,6 @@ fn show_glyph<'a>(
         }
         TextRenderingMode::StrokeAndClip => {
             clip_glyph(ctx, glyph, glyph_transform);
-            device.draw_glyph(
-                glyph,
-                ctx.get().ctm,
-                glyph_transform,
-                &get_paint(ctx, true),
-                &GlyphDrawMode::Stroke(stroke_props),
-            );
-        }
-        TextRenderingMode::FillAndStrokeAndClip => {
-            clip_glyph(ctx, glyph, glyph_transform);
-            device.draw_glyph(
-                glyph,
-                ctx.get().ctm,
-                glyph_transform,
-                &get_paint(ctx, false),
-                &GlyphDrawMode::Fill,
-            );
             device.draw_glyph(
                 glyph,
                 ctx.get().ctm,

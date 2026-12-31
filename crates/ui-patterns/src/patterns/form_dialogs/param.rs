@@ -788,6 +788,8 @@ pub(crate) struct RowOptions {
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
+    unreadable_as: Option<f64>,
+    clamp_quietly: bool,
     /// A drag on a plain number row's label scrubs its value ([`Param::scrub_by_label`]).
     scrub_by_label: bool,
     clamp_display: bool,
@@ -1627,6 +1629,26 @@ impl Param {
         self
     }
 
+    /// Text a plain number row cannot read as a number, empty text included, shows the field invalid while it is typed
+    /// and is `value` once the field is left or OK or Enter answers the dialog, which it does not hold back
+    /// (`NumberField::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.` and `,` still type;
+    /// a number with the one the locale does not write is unreadable, also before three digits. `value` is committed
+    /// as it is, also when it lies outside the row's bounds or is not whole: no range hold or alert applies to it.
+    #[must_use]
+    pub fn unreadable_as(mut self, value: f64) -> Self {
+        self.options.get_or_insert_default().unreadable_as = Some(value);
+        self
+    }
+
+    /// A number typed past a plain number row's bounds is held to them without the range alert, so the Enter that
+    /// commits it also answers the dialog, also in a [`whole_only`](Self::whole_only) row. A fraction that such a row
+    /// rounds is still reported, and the Enter that commits it still waits for the alert.
+    #[must_use]
+    pub fn clamp_quietly(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_quietly = true;
+        self
+    }
+
     /// A drag on a plain number row's label scrubs its value by the row's step, as a range row with a popup slider does.
     #[must_use]
     pub fn scrub_by_label(mut self) -> Self {
@@ -1912,10 +1934,18 @@ impl Param {
     }
 
     /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
-    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
-    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
-    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
-    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    /// the focus to the row's control (a radio group's selected option, as Tab arrives), and a Bool row's check box
+    /// also toggles (a mixed one becomes checked). The key is an ASCII letter or digit; any other character gives the
+    /// row no key and no underline. The row's caption, or a check box's text, underlines the first character that
+    /// types the letter while Alt is held, in a radio row's heading too (the default, inline and under-caption
+    /// layouts), except a caption hidden with [`hide_caption`](Param::hide_caption) or a radio row with no name:
+    /// those show no underline, and the key still works. A stacked slider row underlines its own caption. Rows that share a letter
+    /// take the press in turn: it reaches the first row with the letter after the focused row, else the first with
+    /// it. In a tabbed dialog the shared rows and the shown tab's rows take the turns together, in the order shown; the
+    /// rows of separate [`ParamRows`](super::ParamRows) groups an app shows itself do not, so it keeps their letters
+    /// apart. A hidden, disabled, read-only or locked row (under an unticked section head), a row of a read-only form or
+    /// of a form outside the top modal dialog, and a row with no control to focus take none, and show and report no
+    /// key. On macOS, where Option types characters, the row has none.
     #[must_use]
     pub fn access_key(mut self, letter: char) -> Self {
         self.options.get_or_insert_default().access_key = Some((letter, None));
@@ -2312,6 +2342,8 @@ impl Param {
 
     /// Pairs this field with the next one in its section, wrapping when they cannot fit together.
     /// If only one is visible, it keeps the content width it takes in a pair.
+    /// In a form whose captions share a column, a check box that leads the pair starts in the control column, and one
+    /// after another row stands right after it.
     #[must_use]
     pub fn beside_next(mut self) -> Self {
         self.options.get_or_insert_default().beside_next = true;
@@ -2468,6 +2500,31 @@ impl Param {
         !self.option().not_remembered
     }
 
+    /// The numbers a number row takes, in words for a refusal ("a whole number from 1 to 9"), within the bounds
+    /// [`accepts`](Self::accepts) checks; `None` for a row that holds no single number.
+    pub(crate) fn numbers_taken(&self) -> Option<String> {
+        fn within<T: std::fmt::Display>(what: &str, min: Option<T>, max: Option<T>) -> String {
+            match (min, max) {
+                (Some(min), Some(max)) => format!("{what} from {min} to {max}"),
+                (Some(min), None) => format!("{what} of at least {min}"),
+                (None, Some(max)) => format!("{what} of at most {max}"),
+                (None, None) => what.to_owned(),
+            }
+        }
+        Some(match &self.kind {
+            ParamKind::Range { min, max, .. } => {
+                let typed = self.options.as_deref().and_then(|options| options.numeric_range.as_ref());
+                let (min, max) = typed.map_or((*min, *max), |range| (*range.start(), *range.end()));
+                within("a number", Some(min), Some(max))
+            }
+            ParamKind::Angle { min, max, .. } | ParamKind::OptionalNumber { min, max, .. } => within("a number", Some(*min), Some(*max)),
+            ParamKind::Number { min, max, .. } => within("a number", *min, *max),
+            ParamKind::Int { min, max, .. } => within("a whole number", *min, *max),
+            ParamKind::Channel { names, .. } => within("a whole number", Some(0), Some(names.len().checked_sub(1)?)),
+            _ => return None,
+        })
+    }
+
     /// Whether `value` is one the field `key` of this row can hold: the row's own value, the unit id of a row with
     /// units, a Files row's companions, or a custom row's companion.
     pub fn accepts(&self, key: &str, value: &FieldValue) -> bool {
@@ -2508,7 +2565,8 @@ impl Param {
 
     /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
     /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
-    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text. A number row
+    /// with [`Param::unreadable_as`] also remembers that value when it lies outside the row's bounds.
     pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
         if self.key == key
             && self.browse.is_some()
@@ -2516,6 +2574,13 @@ impl Param {
             && matches!(self.kind, ParamKind::Text { .. })
         {
             return self.kind.fits(value);
+        }
+        // The value an unreadable entry commits as is the row's own, outside its bounds too: it is remembered as it is.
+        if self.key == key
+            && matches!(self.kind, ParamKind::Number { .. })
+            && matches!((self.option().unreadable_value(), value), (Some(fallback), FieldValue::Number(number)) if *number == fallback)
+        {
+            return self.option_allowed(value);
         }
         self.accepts(key, value)
     }
@@ -2618,6 +2683,14 @@ impl RowOptions {
 
     pub(crate) fn refuse_letters(&self) -> bool {
         self.refuse_letters
+    }
+
+    pub(crate) fn unreadable_value(&self) -> Option<f64> {
+        self.unreadable_as
+    }
+
+    pub(crate) fn clamps_quietly(&self) -> bool {
+        self.clamp_quietly
     }
 
     pub(crate) fn scrub_by_label(&self) -> bool {

@@ -250,6 +250,17 @@ fn an_anchor_one_path_lacks_is_added_to_match() {
 }
 
 #[test]
+fn following_an_insertion_keeps_it_exactly_on_the_upright_edge() {
+    let a = single(SubPath::polyline(&[pt(0.2, 10.0), pt(5.0, 10.0)], false));
+    let b = single(SubPath::polyline(&[pt(0.1, 0.7), pt(0.1, 90.3)], false));
+    let plan = MergePlan::Ends { a: EndSide::Anchor { subpath: 0, anchor: 0 }, b: EndSide::Insert { subpath: 0, segment: 0, t: 0.2 } };
+    let (a, b) = apply_merge(&a, &b, &plan, Follow::Second).unwrap();
+    let inserted = b.subpaths[0].anchors[1];
+    assert_eq!(inserted.p.x, 0.1);
+    assert_eq!(a.subpaths[0].anchors[0].p, inserted.p);
+}
+
+#[test]
 fn a_smooth_end_whose_handles_part_turns_into_a_corner() {
     let a = single(SubPath::new(
         vec![Anchor::smooth(pt(0.0, 0.0), pt(30.0, 10.0)), Anchor::with_handles(pt(100.0, 0.0), pt(70.0, 10.0), pt(100.0, 0.0))],

@@ -3,13 +3,14 @@ use crate::{
     account::SessionCheck,
     clock::CancelToken,
     confirm::UnconfirmedSignIn,
+    craft_id::{SignInWay, sign_in::BrowserReturn},
     error::{Error, ErrorKind},
-    http::{Fail, Reply},
+    http::{Fail, Reply, server_time},
     service::Core,
     session::{Session, StillOpen, Unsaved},
 };
 use craft_suite_account::Secret;
-use jiff::{Timestamp, fmt::rfc2822::DateTimeParser};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -86,12 +87,24 @@ impl From<EndReason> for SignInEnded {
 /// session exists yet.
 pub struct PendingSignIn {
     core: Arc<Core>,
-    device_token: Secret,
     link: Secret,
-    code: String,
-    interval: Duration,
     /// On the core's clock.
     ends: Duration,
+    step: Step,
+}
+
+/// What the wait is for.
+enum Step {
+    /// The website's answer about this request.
+    Website(Challenge),
+    /// The browser itself, with an answer of Craft ID.
+    CraftId(Box<BrowserReturn>),
+}
+
+struct Challenge {
+    device_token: Secret,
+    code: String,
+    interval: Duration,
 }
 
 impl fmt::Debug for PendingSignIn {
@@ -102,6 +115,20 @@ impl fmt::Debug for PendingSignIn {
 
 impl PendingSignIn {
     pub(crate) fn start(core: &Arc<Core>) -> Result<Self, Error> {
+        match core.sign_in {
+            SignInWay::Website => Self::start_website(core),
+            SignInWay::CraftId => Self::start_craft_id(core),
+        }
+    }
+
+    fn start_craft_id(core: &Arc<Core>) -> Result<Self, Error> {
+        let craft_id = core.http.craft_id().map_err(|fail| fail.error)?;
+        let (step, link) = BrowserReturn::start(craft_id, &core.http)?;
+        let ends = core.clock.now().saturating_add(LONGEST);
+        Ok(Self { core: Arc::clone(core), link, ends, step: Step::CraftId(Box::new(step)) })
+    }
+
+    fn start_website(core: &Arc<Core>) -> Result<Self, Error> {
         // The server made the request at some time after this, so an answer that took long to arrive
         // does not move the end past the server's.
         let (asked, asked_at) = (core.clock.now(), Timestamp::now());
@@ -118,26 +145,44 @@ impl PendingSignIn {
             return Err(Fail::unexpected().error);
         };
         let interval = reply.body.get("poll_interval_seconds").and_then(Value::as_u64);
-        Ok(Self {
+        let challenge = Challenge {
             device_token: Secret::new(device_token),
-            link: Secret::new(link),
             code: code.to_owned(),
             interval: interval.map_or(MIN_PAUSE, Duration::from_secs).clamp(MIN_PAUSE, MAX_ASKED_PAUSE),
+        };
+        Ok(Self {
+            link: Secret::new(link),
             ends: asked.saturating_add(lifetime(&reply, asked_at)),
             core: Arc::clone(core),
+            step: Step::Website(challenge),
         })
     }
 
-    /// The approval page to open in the browser. Anyone who has it can approve the sign-in with
-    /// their own account, so do not show or log it.
+    /// Which way this sign-in goes.
+    pub fn way(&self) -> SignInWay {
+        match self.step {
+            Step::Website(_) => SignInWay::Website,
+            Step::CraftId(_) => SignInWay::CraftId,
+        }
+    }
+
+    /// The page to open in the browser. Anyone who has it can approve the sign-in with their own
+    /// account, so do not show or log it. The page of [`SignInWay::CraftId`] works in a browser on
+    /// this computer only.
     pub fn link(&self) -> &Secret {
         &self.link
     }
 
-    /// The code to compare with the one in the browser, as `BCDF-GHJK`.
+    /// The code to compare with the one in the browser, as `BCDF-GHJK`. It is empty for
+    /// [`SignInWay::CraftId`], which has none: the browser comes back to this computer itself.
     pub fn code(&self) -> String {
-        let (start, end) = self.code.split_at(CODE_LEN / 2);
-        format!("{start}-{end}")
+        match &self.step {
+            Step::Website(challenge) => {
+                let (start, end) = challenge.code.split_at(CODE_LEN / 2);
+                format!("{start}-{end}")
+            }
+            Step::CraftId(_) => String::new(),
+        }
     }
 
     /// How long the request can still be approved.
@@ -145,7 +190,9 @@ impl PendingSignIn {
         self.ends.saturating_sub(self.core.clock.now())
     }
 
-    /// Asks the server until the person decides in the browser. Blocks. An interrupted connection
+    /// Waits until the person decides in the browser. Blocks.
+    ///
+    /// For [`SignInWay::Website`] it asks the server again and again. An interrupted connection
     /// is asked again, always about this same request. A cancel stops the questions; when an
     /// answer already on its way brings a session, that session is ended. When the last answer was
     /// lost, it may have held a session. The server repeats it until the request ends, so a cancel
@@ -156,10 +203,29 @@ impl PendingSignIn {
     /// once, let this finish in the background, and speak up only when
     /// [`SignInEnded::still_open`] or [`SignInEnded::maybe_open`] is set.
     ///
+    /// For [`SignInWay::CraftId`] it listens on this computer for the browser's return, and then asks
+    /// Craft ID for the session. That question is sent once, because its code works once. A cancel
+    /// before the browser is back ends the wait at once. After that, a session that arrives is ended.
+    ///
     /// # Errors
     /// Every end other than an approved account.
     pub fn wait(self, cancel: &CancelToken, on_change: &mut dyn FnMut(WaitState)) -> Result<UnconfirmedSignIn, SignInEnded> {
-        let mut pace = Pace::new(self.interval, on_change);
+        match &self.step {
+            Step::Website(challenge) => self.wait_for_approval(challenge, cancel, on_change),
+            Step::CraftId(browser) => {
+                let unsaved = browser.wait(&self.core, cancel, self.ends)?;
+                identify(&self.core, unsaved, cancel, Pace::new(MIN_PAUSE, on_change))
+            }
+        }
+    }
+
+    fn wait_for_approval(
+        &self,
+        challenge: &Challenge,
+        cancel: &CancelToken,
+        on_change: &mut dyn FnMut(WaitState),
+    ) -> Result<UnconfirmedSignIn, SignInEnded> {
+        let mut pace = Pace::new(challenge.interval, on_change);
         let mut answer_lost = false;
         let stopped = |reason| if cancel.is_cancelled() { EndReason::Cancelled } else { reason };
         let mut first = true;
@@ -171,12 +237,12 @@ impl PendingSignIn {
             let pause = if late { Duration::ZERO } else { next_pause(left, pace.pause) };
             self.core.clock.pause(pause, Some(cancel));
             if cancel.is_cancelled() {
-                return Err(if answer_lost { self.collect() } else { EndReason::Cancelled.into() });
+                return Err(if answer_lost { self.collect(challenge) } else { EndReason::Cancelled.into() });
             }
             if self.time_left().is_zero() {
                 return Err(SignInEnded::unsure(EndReason::Expired, answer_lost));
             }
-            let (reason, maybe_open) = match self.ask() {
+            let (reason, maybe_open) = match self.ask(challenge) {
                 Ok(Answer::Waiting) => {
                     answer_lost = false;
                     pace.answered();
@@ -184,7 +250,7 @@ impl PendingSignIn {
                 }
                 Ok(Answer::Session(session)) => {
                     let unsaved = Unsaved::new(Arc::clone(&self.core), session);
-                    return self.identify(unsaved, cancel, pace);
+                    return identify(&self.core, unsaved, cancel, pace);
                 }
                 // A session under a state this version does not know is not trusted or left open.
                 Ok(Answer::Stray(session)) => {
@@ -206,8 +272,8 @@ impl PendingSignIn {
     }
 
     /// Fetches the session a lost answer may have held, and ends it.
-    fn collect(&self) -> SignInEnded {
-        let asked = self.core.retry(|| self.ask().map_err(|fail| fail.error));
+    fn collect(&self, challenge: &Challenge) -> SignInEnded {
+        let asked = self.core.retry(|| self.ask(challenge).map_err(|fail| fail.error));
         match asked {
             Ok(Answer::Session(session) | Answer::Stray(session)) => {
                 let unsaved = Unsaved::new(Arc::clone(&self.core), session);
@@ -218,43 +284,43 @@ impl PendingSignIn {
         }
     }
 
-    fn ask(&self) -> Result<Answer, Fail> {
-        let body = json!({ "device_token": self.device_token.expose() });
+    fn ask(&self, challenge: &Challenge) -> Result<Answer, Fail> {
+        let body = json!({ "device_token": challenge.device_token.expose() });
         let reply = self.core.http.post("/v1/login_challenges/poll", &body, None)?;
         Ok(Answer::read(&reply.body))
     }
+}
 
-    /// Finds out whose session it is, so the person can be asked before it is saved.
-    fn identify(&self, unsaved: Unsaved, cancel: &CancelToken, mut pace: Pace<'_>) -> Result<UnconfirmedSignIn, SignInEnded> {
-        pace.pause = self.interval;
-        // The session is out, so the end of the request no longer matters.
-        let give_up = self.core.clock.now().saturating_add(LOOKUP);
-        loop {
-            let checked = match unsaved.session() {
-                Some(session) if !cancel.is_cancelled() => self.core.check(session),
-                _ => return Err(end(unsaved, EndReason::Cancelled)),
-            };
-            let reason = match checked {
-                _ if cancel.is_cancelled() => EndReason::Cancelled,
-                Ok(SessionCheck::SignedIn(account)) => {
-                    // The app's own code runs here and can cancel.
-                    pace.answered();
-                    if !cancel.is_cancelled() {
-                        return Ok(UnconfirmedSignIn { unsaved, account });
-                    }
-                    EndReason::Cancelled
+/// Finds out whose session it is, so the person can be asked before it is saved.
+fn identify(core: &Core, unsaved: Unsaved, cancel: &CancelToken, mut pace: Pace<'_>) -> Result<UnconfirmedSignIn, SignInEnded> {
+    pace.pause = pace.usual;
+    // The session is out, so the end of the request no longer matters.
+    let give_up = core.clock.now().saturating_add(LOOKUP);
+    loop {
+        let checked = match unsaved.session() {
+            Some(session) if !cancel.is_cancelled() => core.check(session),
+            _ => return Err(end(unsaved, EndReason::Cancelled)),
+        };
+        let reason = match checked {
+            _ if cancel.is_cancelled() => EndReason::Cancelled,
+            Ok(SessionCheck::SignedIn(account)) => {
+                // The app's own code runs here and can cancel.
+                pace.answered();
+                if !cancel.is_cancelled() {
+                    return Ok(UnconfirmedSignIn { unsaved, account });
                 }
-                Ok(_) => EndReason::Failed(Error::new(ErrorKind::Auth, "ArtCraft did not accept the new sign-in")),
-                Err(fail) if fail.again && self.core.clock.now() < give_up => {
-                    pace.interrupted(&fail);
-                    let left = give_up.saturating_sub(self.core.clock.now());
-                    self.core.clock.pause(pace.pause.min(left), Some(cancel));
-                    continue;
-                }
-                Err(fail) => EndReason::Failed(fail.error),
-            };
-            return Err(end(unsaved, reason));
-        }
+                EndReason::Cancelled
+            }
+            Ok(_) => EndReason::Failed(Error::new(ErrorKind::Auth, "ArtCraft did not accept the new sign-in")),
+            Err(fail) if fail.again && core.clock.now() < give_up => {
+                pace.interrupted(&fail);
+                let left = give_up.saturating_sub(core.clock.now());
+                core.clock.pause(pace.pause.min(left), Some(cancel));
+                continue;
+            }
+            Err(fail) => EndReason::Failed(fail.error),
+        };
+        return Err(end(unsaved, reason));
     }
 }
 
@@ -264,7 +330,7 @@ fn next_pause(left: Duration, usual: Duration) -> Duration {
     usual.min(if last.is_zero() { left } else { last })
 }
 
-fn end(unsaved: Unsaved, reason: EndReason) -> SignInEnded {
+pub(crate) fn end(unsaved: Unsaved, reason: EndReason) -> SignInEnded {
     SignInEnded { reason, still_open: unsaved.end().err(), maybe_open: false }
 }
 
@@ -284,7 +350,7 @@ impl Answer {
         let text = |field: &str| body.get(field).and_then(Value::as_str);
         let status = text("status");
         if let Some(value) = text("maybe_signed_session") {
-            return match (status, Session::read(value)) {
+            return match (status, Session::website(value)) {
                 (Some("redeemed"), Some(session)) => Self::Session(session),
                 (_, Some(session)) => Self::Stray(session),
                 (_, None) => Self::OutOfReach(Fail::unexpected().error),
@@ -353,7 +419,7 @@ fn is_approval_link(link: &str, local: bool) -> bool {
 /// computer asked.
 fn lifetime(reply: &Reply, asked_at: Timestamp) -> Duration {
     let ends = reply.body.get("expires_at").and_then(Value::as_str).and_then(|t| t.parse::<Timestamp>().ok());
-    let now = reply.date.as_deref().and_then(|t| DateTimeParser::new().parse_timestamp(t).ok()).unwrap_or(asked_at);
+    let now = server_time(reply.date.as_deref()).unwrap_or(asked_at);
     ends.and_then(|ends| Duration::try_from(ends.duration_since(now)).ok()).filter(|left| !left.is_zero() && *left <= LONGEST).unwrap_or(LONGEST)
 }
 

@@ -2,9 +2,10 @@
 //! a host loaded. The resolved tokens carry these, so they sit beside the tokens; the catalog builds and reads the
 //! packs (`primitives::svg_set`).
 
+use super::{AddedDrawing, AddedIcons};
 use crate::primitives::IconSet;
-use craft_theme::IconPackId;
 use craft_theme::icon_pack::IconPackDef;
+use craft_theme::{IconPackId, Mode};
 use std::sync::{Arc, OnceLock};
 
 /// A library icon pack as SVG icons draw from it, built from its definition ([`IconPack::new`]); each drawing is
@@ -107,8 +108,8 @@ impl IconPacks {
     }
 }
 
-/// What SVG icons draw from under one theme: the icon set, and the library pack the theme names, whose drawings come
-/// first.
+/// What SVG icons draw from under one theme: the icon set, the library pack the theme names, whose drawings come
+/// first, and the icons the app added while it runs.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Icons {
@@ -116,4 +117,32 @@ pub struct Icons {
     pub set: IconSet,
     /// The library pack drawn over the set.
     pub pack: Option<Arc<IconPack>>,
+    /// The icons the app added, with the mode that picks their drawings; `None` when it added none.
+    pub(crate) added: Option<(Arc<AddedIcons>, Mode)>,
+    /// The app's own icons in place of shared ones.
+    pub(crate) own: OwnLists,
+}
+
+impl Icons {
+    /// The drawing of the added icon called `name` in the theme's mode.
+    pub(crate) fn added_drawing(&self, name: &str) -> Option<&Arc<AddedDrawing>> {
+        let (added, mode) = self.added.as_ref()?;
+        added.drawing(name, *mode)
+    }
+}
+
+/// The lists of an app's own icons that apply in a place. For a shared icon the lists of `scopes` go before the icons the
+/// theme names, and those of `app` after them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OwnLists {
+    /// The lists for the whole app (`Looks::own_icons`), in the order it gave them. A later one goes first.
+    pub(crate) app: Arc<[&'static super::OwnIcons]>,
+    /// The lists of the scopes around the place, outermost first.
+    pub(crate) scopes: Vec<&'static super::OwnIcons>,
+}
+
+impl OwnLists {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.app.is_empty() && self.scopes.is_empty()
+    }
 }

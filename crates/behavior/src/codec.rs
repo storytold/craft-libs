@@ -67,6 +67,13 @@ pub trait Codec {
         text.trim().is_empty()
     }
 
+    /// Whether `text` holds no value of its own and [`parse`](Self::parse) gives a set one for it: a text part shows
+    /// such a draft invalid, though it commits and holds nothing back. `start` is the value the edit started from, the
+    /// one [`parse`](Self::parse) reads relative text against. The default never does.
+    fn misreads(&self, _text: &str, _start: &Self::Value) -> bool {
+        false
+    }
+
     /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
     /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
     fn rewrites(&self, _text: &str) -> bool {
@@ -144,6 +151,10 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).is_blank(text)
     }
 
+    fn misreads(&self, text: &str, start: &Self::Value) -> bool {
+        (**self).misreads(text, start)
+    }
+
     fn rewrites(&self, text: &str) -> bool {
         (**self).rewrites(text)
     }
@@ -209,6 +220,9 @@ impl Codec for PlainText {
 /// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
+/// A caller's second reader, which also gets the value relative input applies to ([`NumberCodec::or_parse_from`]).
+type Fallback = Arc<dyn Fn(&str, Option<f64>) -> Option<f64> + Send + Sync>;
+
 /// An optional number: empty text is `None` (or the value set with [`NumberCodec::empty_as`]); anything else reads
 /// through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
@@ -220,7 +234,7 @@ pub struct NumberCodec {
     truncate_display: Option<usize>,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
-    custom: Option<Custom>,
+    custom: Option<Fallback>,
     /// An authoritative reader for the complete, trimmed, non-empty input.
     primary: Option<Custom>,
     /// Typing rules of a zoom field ([`NumberCodec::zoom_typing`]).
@@ -235,6 +249,8 @@ pub struct NumberCodec {
     plus: bool,
     /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
     empty: Option<f64>,
+    /// The value text the codec cannot read stands for ([`NumberCodec::unreadable_as`]).
+    unreadable: Option<f64>,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
     numeric_only: bool,
     /// Letters are refused on insertion; digits, the locale decimal mark and `+ - * /` are kept ([`NumberCodec::refuse_letters`]).
@@ -242,6 +258,9 @@ pub struct NumberCodec {
     /// With `refuse_letters`, the characters of the reader's unit spellings and spaces are kept too
     /// ([`NumberCodec::refuse_letters_but_units`]).
     keep_unit_text: bool,
+    /// With `refuse_letters`, both `.` and `,` are kept, whichever the reader writes
+    /// ([`NumberCodec::refuse_letters_but_marks`]).
+    keep_marks: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
@@ -268,6 +287,7 @@ impl fmt::Debug for NumberCodec {
             .field("numeric_only", &self.numeric_only)
             .field("refuse_letters", &self.refuse_letters)
             .field("keep_unit_text", &self.keep_unit_text)
+            .field("keep_marks", &self.keep_marks)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
@@ -276,6 +296,7 @@ impl fmt::Debug for NumberCodec {
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
+            .field("unreadable", &self.unreadable)
             .finish()
     }
 }
@@ -305,8 +326,10 @@ impl PartialEq for NumberCodec {
             && self.numeric_only == other.numeric_only
             && self.refuse_letters == other.refuse_letters
             && self.keep_unit_text == other.keep_unit_text
+            && self.keep_marks == other.keep_marks
             && self.plus == other.plus
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
+            && self.unreadable.map(f64::to_bits) == other.unreadable.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
             && self.strict == other.strict
@@ -382,9 +405,11 @@ impl NumberCodec {
             round_trip_f32: false,
             plus: false,
             empty: None,
+            unreadable: None,
             numeric_only: false,
             refuse_letters: false,
             keep_unit_text: false,
+            keep_marks: false,
             absolute_plus: false,
             whole_percent: false,
             strict: false,
@@ -499,6 +524,16 @@ impl NumberCodec {
         self
     }
 
+    /// [`refuse_letters`](Self::refuse_letters) for a field that answers text it cannot read: `.` and `,` are both
+    /// kept, so the mark the reader does not write can still be typed ("4.6" under a decimal comma) and the reader
+    /// decides what it is, a group mark or no number. Parsing is unchanged.
+    #[must_use]
+    pub fn refuse_letters_but_marks(mut self) -> Self {
+        self.refuse_letters = true;
+        self.keep_marks = true;
+        self
+    }
+
     /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
     /// and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to
     /// three. A drag number's decimals, which show the step it moves by and any finer value it holds.
@@ -586,7 +621,16 @@ impl NumberCodec {
 
     /// The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the
     /// field's context ("Auto") can stand for numbers.
-    pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+    pub fn or_parse(self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+        self.or_parse_from(move |text, _| parse(text))
+    }
+
+    /// [`or_parse`](Self::or_parse) for a second reader that reads relative input: `parse` also gets the value the
+    /// edit started from, as the reader got it. That is `None` where there is no such value, and for a leading `+` that
+    /// the codec reads as a sign ([`explicit_plus`](Self::explicit_plus), [`absolute_plus`](Self::absolute_plus),
+    /// [`leading_plus_absolute`](Self::leading_plus_absolute), set on the codec or on its reader). A codec holds one
+    /// second reader: this one replaces an `or_parse` reader, and the other way round.
+    pub fn or_parse_from(mut self, parse: impl Fn(&str, Option<f64>) -> Option<f64> + Send + Sync + 'static) -> Self {
         self.custom = Some(Arc::new(parse));
         self
     }
@@ -605,8 +649,26 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec reading text that is no number as `value`: a word, a lone sign, a decimal with a mark a strict
+    /// codec refuses, and empty text unless [`empty_as`](Self::empty_as) gives it a value. The text commits, and
+    /// [`Codec::misreads`] is true of it, so a field shows it invalid while it is typed. A value that is not finite is
+    /// ignored. As with `empty_as`, a field whose value has no blank or shows mixed values rejects empty text itself.
+    pub fn unreadable_as(mut self, value: f64) -> Self {
+        self.unreadable = value.is_finite().then_some(value);
+        self
+    }
+
     /// Parse the input and its note before converting the result to `f32`.
     pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let read = self.read_own(text, start);
+        match self.unreadable {
+            Some(value) if !is_number(&read) => Ok((Some(value), ParseNote::default())),
+            _ => read,
+        }
+    }
+
+    /// The reading of `text` before [`unreadable_as`](Self::unreadable_as) stands in for one that is no number.
+    fn read_own(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             Ok((self.empty, ParseNote::default()))
@@ -619,9 +681,9 @@ impl NumberCodec {
     }
 
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
-    /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
-    /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
-    /// the character filter are unchanged.
+    /// reader's expressions/relative input, zoom parsing, `or_parse` and `or_parse_from`: `None` or a non-finite result
+    /// rejects the input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value).
+    /// Formatting and the character filter are unchanged.
     ///
     /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
     pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
@@ -657,7 +719,9 @@ impl NumberCodec {
         {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        let start = if absolute_plus { None } else { start };
+        // The reader's own `leading_plus_absolute` makes the plus a sign too, which a second reader cannot see.
+        let signed = absolute_plus || (self.reader.leading_plus_is_absolute() && trimmed.starts_with('+'));
+        let start = if signed { None } else { start };
         let read = if self.strict {
             match self.reader.read_tagged_strict(trimmed, start) {
                 Ok(read) => Ok(read),
@@ -682,7 +746,7 @@ impl NumberCodec {
                     _ => None,
                 };
                 let malformed = self.strict && alternate_mark.is_some_and(|mark| trimmed.contains(mark)) && numeric_start;
-                let custom = self.custom.as_ref().filter(|_| !malformed).and_then(|parse| parse(trimmed));
+                let custom = self.custom.as_ref().filter(|_| !malformed).and_then(|parse| parse(trimmed, start));
                 if let Some(number) = custom {
                     return Ok((Some(number), ParseNote::default()));
                 }
@@ -823,6 +887,11 @@ impl NumberCodec {
         self.decimals
     }
 
+    /// Whether [`Self::parse_with`] supplies the entire grammar, independent of the edit's start value.
+    pub fn has_primary_reader(&self) -> bool {
+        self.primary.is_some()
+    }
+
     /// The reader the codec parses with.
     pub fn reader(&self) -> &Reader {
         &self.reader
@@ -839,6 +908,11 @@ impl Default for NumberCodec {
     fn default() -> Self {
         NumberCodec::new(Reader::new(), 3)
     }
+}
+
+/// Whether a reading is a number the text itself holds, not no value or the leading part of text that is none.
+fn is_number(read: &Result<(Option<f64>, ParseNote), NotAValue>) -> bool {
+    matches!(read, Ok((Some(_), note)) if !note.wrong_decimal)
 }
 
 impl Codec for NumberCodec {
@@ -908,6 +982,11 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
+    /// Relative text ("*2") reads from the edit's start value, as the parse does: with none it is no number here.
+    fn misreads(&self, text: &str, start: &Option<f64>) -> bool {
+        self.unreadable.is_some() && !is_number(&self.read_own(text, *start))
+    }
+
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
     /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
@@ -919,6 +998,7 @@ impl Codec for NumberCodec {
             return crate::quantity::digit(c).is_some()
                 || matches!(c, '+' | '-' | '*' | '/')
                 || c == self.reader.decimal_separator()
+                || (self.keep_marks && matches!(c, '.' | ','))
                 || (self.keep_unit_text && (c == ' ' || self.reader.spells_unit_with(c)));
         }
         !self.zoom
