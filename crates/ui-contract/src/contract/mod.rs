@@ -1105,9 +1105,11 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     ///
     /// With one, the items step builds the rows in and near the view only and looks at no others, however many there are. It
     /// takes the height of a row from the source ([`ItemSource::extent`], [`ItemSource::measure_extent`]) or from the
-    /// window's work, never from the row it built. While a row in view has no height, it shows the last frame for a moment
-    /// and then a [placeholder](Self::paint_placeholder) in place of the row, and the collection is busy to assistive
-    /// technology.
+    /// window's work. A row in view that has none from there is measured in the frame by the item the step builds for it, so a
+    /// new width and a row that is being written show at once. Two kinds of row still wait for the window's work: one that
+    /// is [slow](ItemSource::is_slow) and not on screen yet, and one with a detail body. While one in view waits, the step
+    /// shows the last frame for at most eight frames and 0.12 s, and then a [placeholder](Self::paint_placeholder) in place
+    /// of the row, and the collection is busy to assistive technology.
     ///
     /// The layout must place rows by given heights ([`ItemLayout::of_extents`], as
     /// [`ExtentLayout`](craft_behavior::ExtentLayout) does) and the collection must scroll its own rows; otherwise the window

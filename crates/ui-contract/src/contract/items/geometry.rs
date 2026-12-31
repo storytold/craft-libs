@@ -186,14 +186,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             layout.visible(offset, size, &mut shown);
             (shown.clone(), shown)
         });
-        let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
         // An item of a closed group has no rect: it is never built.
-        for at in keep.into_iter().flatten().filter_map(|key| self.index_of(key)).filter(|&at| layout.shown(at)) {
+        for at in self.kept_alive().filter(|&at| layout.shown(at)) {
             if !order.contains(&at) {
                 order.push(at);
             }
         }
         (shown, order)
+    }
+
+    /// The positions of the rows that are built wherever the view is.
+    pub(super) fn kept_alive(&self) -> impl Iterator<Item = usize> + '_ {
+        let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
+        keep.into_iter().flatten().filter_map(|key| self.index_of(key))
     }
 
     /// The rows since the last section row up to and including `at` (0 for a section row), continuing from `last`, the

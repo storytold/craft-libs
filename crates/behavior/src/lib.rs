@@ -133,7 +133,7 @@ pub use row_plan::{
     BlockExtent, ContentHash, FacesNow, FixedPart, FlowItem, KeyMismatch, KeyedExtent, MeasureId, MeasureParts, NestedBlocks, PlanBlock, PlanExtent,
     PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan, TextSpec, TextWrap,
 };
-pub use row_window::{Arranged, Placeholder, RowWindow, RowWork, Showing};
+pub use row_window::{Arranged, Placeholder, RowWindow, RowWork, Showing, WorkRow};
 pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,

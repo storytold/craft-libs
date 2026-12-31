@@ -73,12 +73,10 @@ pub fn measure_rows<K: Clone + Eq + Hash, M: Into<MeasuredExtent>>(
     mut measure: impl FnMut(usize, &ExtentKey) -> M,
 ) -> usize {
     let Some(work) = window.take_work(source, most) else { return 0 };
-    for key in &work.keys {
-        if let Some(at) = window.list().index_of(key) {
-            window.answer(&work, key, source.content(at), measure(at, &work.extent_key));
-        }
+    for row in &work.rows {
+        window.answer(&work, row, measure(row.at, &work.extent_key));
     }
-    work.keys.len()
+    work.rows.len()
 }
 
 /// The rows a collection painted, for [`moved_rows`]: each with its top edge from the view's top edge and its height, from

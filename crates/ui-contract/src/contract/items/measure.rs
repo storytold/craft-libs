@@ -538,19 +538,24 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The facts `known_row` reads: the selection, lead and renaming row as step 4 read them (`at_read`), or as the
-    /// pass leaves them.
+    /// pass leaves them. With a window they are of the rows it builds only.
     pub(super) fn known(&self, comp: &C, at_read: bool) -> Known<C::Key> {
+        self.known_among(comp, at_read, self.window.is_some().then(|| self.built_rows()).as_deref())
+    }
+
+    /// As `known`, of the rows at `rows` only, or of all.
+    pub(super) fn known_among(&self, comp: &C, at_read: bool, rows: Option<&[usize]>) -> Known<C::Key> {
         let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>()).cloned().unwrap_or_default();
-        if at_read {
-            Known {
-                placed: self.selection_at_read.placed(&*self.source),
-                lead: self.lead_at_read.clone(),
-                renaming: self.renaming_at_read.clone(),
-                current,
-            }
+        let (selection, lead, renaming) = if at_read {
+            (&self.selection_at_read, &self.lead_at_read, &self.renaming_at_read)
         } else {
-            Known { placed: self.selection.placed(&*self.source), lead: self.lead.key.clone(), renaming: self.renaming.key.clone(), current }
-        }
+            (&self.selection, &self.lead.key, &self.renaming.key)
+        };
+        let placed = match rows {
+            Some(rows) => selection.placed_among(&*self.source, rows),
+            None => selection.placed(&*self.source),
+        };
+        Known { placed, lead: lead.clone(), renaming: renaming.clone(), current }
     }
 }
 

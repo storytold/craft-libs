@@ -25,14 +25,36 @@ struct Rows {
     edits: RefCell<HashMap<u64, u32>>,
     /// Whether the source measures rows itself when it is asked in a frame.
     in_frame: bool,
+    /// Whether a frame has no time for any row.
+    slow: bool,
     keyed: bool,
+    /// The heights the source keeps itself, each with the faces of the key it was measured by.
+    kept: Option<RefCell<HashMap<u64, (MeasuredExtent, FacesNow)>>>,
+    /// The questions asked of the source.
     reads: Cell<usize>,
     measures: Cell<usize>,
 }
 
 impl Rows {
     fn new(rows: u64) -> Self {
-        Self { keys: (0..rows).collect(), edits: RefCell::default(), in_frame: false, keyed: true, reads: Cell::new(0), measures: Cell::new(0) }
+        Self {
+            keys: (0..rows).collect(),
+            edits: RefCell::default(),
+            in_frame: false,
+            slow: false,
+            keyed: true,
+            kept: None,
+            reads: Cell::new(0),
+            measures: Cell::new(0),
+        }
+    }
+
+    fn count(&self) {
+        self.reads.set(self.reads.get() + 1);
+    }
+
+    fn write(&self, key: u64) {
+        *self.edits.borrow_mut().entry(key).or_default() += 1;
     }
 
     fn in_frame(self) -> Self {
@@ -65,17 +87,33 @@ impl DisplayOrder<u64> for Rows {
     }
 
     fn key(&self, at: usize) -> u64 {
-        self.reads.set(self.reads.get() + 1);
+        self.count();
         self.keys[at]
+    }
+
+    /// As one that keeps an index does.
+    fn index_of(&self, key: &u64) -> Option<usize> {
+        self.count();
+        self.keys.iter().position(|row| row == key)
     }
 }
 
 impl ItemSource<u64> for Rows {
-    fn extent(&self, _: usize, _: &ExtentKey) -> RowExtent {
-        RowExtent::Pending { guess: 60.0 }
+    fn extent(&self, at: usize, key: &ExtentKey) -> RowExtent {
+        self.count();
+        let kept = self.kept.as_ref().and_then(|kept| kept.borrow().get(&self.keys[at]).copied());
+        match kept.filter(|(extent, faces)| faces.keep(extent.reliance, &key.faces)) {
+            Some((extent, _)) => RowExtent::Exact(extent),
+            None => RowExtent::Pending { guess: 60.0 },
+        }
+    }
+
+    fn is_slow(&self, _: usize) -> bool {
+        self.slow
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
+        self.count();
         let key = self.keys[at];
         self.keyed.then(|| ContentHash(u128::from(key) << 32 | u128::from(self.edits(key))))
     }
@@ -95,9 +133,8 @@ fn window() -> RowWindow<u64> {
 /// Gives a height to the next `most` rows that are asked for, as a worker does.
 fn work(window: &mut RowWindow<u64>, rows: &Rows, most: usize) {
     let work = window.take_work(rows, most).unwrap();
-    for key in &work.keys {
-        let at = rows.keys.iter().position(|row| row == key).unwrap();
-        window.answer(&work, key, rows.content(at), rows.measured(*key, &work.extent_key));
+    for row in &work.rows {
+        window.answer(&work, row, rows.measured(row.key, &work.extent_key));
     }
 }
 
@@ -196,16 +233,59 @@ fn a_row_that_is_written_anew_grows_in_the_frame_that_can_measure_it() {
 }
 
 #[test]
-fn a_frame_measures_no_more_rows_than_it_may_however_often_it_is_arranged() {
+fn a_frame_measures_all_rows_in_view_and_no_more_beside_them_than_it_may() {
     let rows = Rows::new(500).in_frame();
-    let mut window = window().budget(2);
+    let near = || RowWindow::new(ListWindow::new(f64::from(VIEW), Overscan::new(0.0, 1_000.0)));
+    let first = near().budget(0).arrange(&rows, wide(400.0), VIEW, 0.0);
+    assert_eq!(first.showing, Showing::Rows);
+    let in_view = rows.measures.replace(0);
+    assert!(in_view >= seen(&first, &rows).len());
+
+    let mut window = near().budget(2);
     for call in 1..=3 {
-        let arranged = window.arrange(&rows, wide(400.0), VIEW, 0.0);
-        assert_eq!(rows.measures.get(), 2, "after call {call}");
-        assert_eq!(arranged.wake, Some(0.0), "the rest comes with the next frame");
+        window.arrange(&rows, wide(400.0), VIEW, 0.0);
+        assert_eq!(rows.measures.get(), in_view + 2, "after call {call}");
     }
     window.arrange(&rows, wide(400.0), VIEW, FRAME);
-    assert_eq!(rows.measures.get(), 4);
+    assert_eq!(rows.measures.get(), in_view + 4);
+}
+
+/// A view of rows a point high has more of them than a frame has time for. It goes on with them in the next, and asks for it.
+#[test]
+fn a_view_of_very_many_rows_is_measured_over_some_frames() {
+    struct Thin(Cell<usize>);
+    impl DisplayOrder<u64> for Thin {
+        fn len(&self) -> usize {
+            5_000
+        }
+        fn key(&self, at: usize) -> u64 {
+            at as u64
+        }
+    }
+    impl ItemSource<u64> for Thin {
+        fn extent(&self, _: usize, _: &ExtentKey) -> RowExtent {
+            RowExtent::Pending { guess: 1.0 }
+        }
+        fn measure_extent(&self, _: usize, _: &ExtentKey) -> Option<MeasuredExtent> {
+            self.0.set(self.0.get() + 1);
+            Some(1.0.into())
+        }
+    }
+    let (rows, mut window) = (Thin(Cell::new(0)), window());
+    let mut frames = 0;
+    loop {
+        rows.0.set(0);
+        let now = LATER * f64::from(frames);
+        let arranged = window.arrange(&rows, wide(400.0), VIEW, now);
+        window.painted(&arranged);
+        assert!(rows.0.get() < 400, "{} measured in a frame", rows.0.get());
+        frames += 1;
+        if arranged.showing == Showing::Rows {
+            break;
+        }
+        assert_eq!(arranged.wake, Some(now), "the rest comes with the next frame");
+    }
+    assert!(frames > 1);
 }
 
 #[test]
@@ -234,8 +314,7 @@ fn an_answer_for_another_width_is_kept_for_that_width_only() {
     window.arrange(&rows, wide(400.0), VIEW, 0.0);
     let asked = window.take_work(&rows, 100).unwrap();
     window.arrange(&rows, wide(300.0), VIEW, FRAME);
-    let answers: Vec<MeasureResult> =
-        asked.keys.iter().map(|key| window.answer(&asked, key, rows.content(*key as usize), rows.height(*key, 400.0))).collect();
+    let answers: Vec<MeasureResult> = asked.rows.iter().map(|row| window.answer(&asked, row, rows.height(row.key, 400.0))).collect();
     assert!(answers.iter().all(|answer| *answer == MeasureResult::Stale));
     assert_ne!(window.arrange(&rows, wide(300.0), VIEW, 2.0 * FRAME).showing, Showing::Rows);
     assert_eq!(window.arrange(&rows, wide(400.0), VIEW, 3.0 * FRAME).showing, Showing::Rows);
@@ -255,10 +334,10 @@ fn a_face_that_comes_measures_only_the_rows_again_that_wait_for_one() {
     };
     let all = |window: &mut RowWindow<u64>| {
         let work = window.take_work(&rows, 1_000).unwrap();
-        for key in &work.keys {
-            assert_eq!(window.answer(&work, key, rows.content(*key as usize), rows.measured(*key, &work.extent_key)), MeasureResult::Set);
+        for row in &work.rows {
+            assert_eq!(window.answer(&work, row, rows.measured(row.key, &work.extent_key)), MeasureResult::Set);
         }
-        work.keys
+        work.rows.into_iter().map(|row| row.key).collect::<Vec<u64>>()
     };
     paint(&mut window, 1, 0.0);
     assert_eq!(all(&mut window).len(), 300);
@@ -289,13 +368,13 @@ fn an_answer_from_before_a_face_came_counts_only_where_the_face_changes_nothing(
     window.arrange(&rows, with(1), VIEW, 0.0);
     let work = window.take_work(&rows, 1_000).unwrap();
     window.arrange(&rows, with(2), VIEW, FRAME);
-    for key in &work.keys {
-        let answer = window.answer(&work, key, rows.content(*key as usize), rows.measured(*key, &work.extent_key));
-        assert_eq!(answer, if waits(*key) { MeasureResult::Stale } else { MeasureResult::Set }, "row {key}");
+    for row in &work.rows {
+        let answer = window.answer(&work, row, rows.measured(row.key, &work.extent_key));
+        assert_eq!(answer, if waits(row.key) { MeasureResult::Stale } else { MeasureResult::Set }, "row {}", row.key);
     }
-    let again = window.take_work(&rows, 1_000).unwrap().keys;
+    let again = window.take_work(&rows, 1_000).unwrap().rows;
     assert_eq!(again.len(), 8);
-    assert!(again.iter().all(|key| waits(*key)), "{again:?}");
+    assert!(again.iter().all(|row| waits(row.key)), "{again:?}");
 }
 
 #[test]
@@ -315,8 +394,9 @@ fn a_source_that_changed_without_a_word_is_shown_as_it_is_and_what_was_in_view_s
     let at = rows.keys.iter().position(|key| *key == kept.0).unwrap();
     rows.keys.swap(at + 1, at + 2);
     let after = ready(&mut window, &rows, 400.0, 3.0 * LATER);
-    let listed: Vec<u64> = (0..window.list().len()).map(|at| *window.list().key_at(at).unwrap()).collect();
-    assert_eq!(listed, rows.keys);
+    // The keys of rows far from the view may not be read yet.
+    assert_eq!(window.list().len(), rows.keys.len());
+    assert!((0..rows.keys.len()).all(|at| window.list().key_at(at).is_none_or(|key| *key == rows.keys[at])));
     assert_eq!(seen(&after, &rows).iter().find(|row| row.0 == kept.0).unwrap().1, kept.1);
     rows.keys.truncate(2);
     assert_eq!(seen(&ready(&mut window, &rows, 400.0, 4.0 * LATER), &rows).len(), 2);
@@ -372,14 +452,253 @@ fn a_press_finds_the_row_that_was_painted_there() {
     }
 }
 
-/// What a frame reads of the source does not grow with the source, in the frame after any change that the list was told of.
+/// A source that keeps the heights itself forgets those that rest on a face when one comes. The rows are measured again,
+/// although they show what they showed before.
+#[test]
+fn a_height_the_source_takes_back_is_measured_again() {
+    let rows = Rows { kept: Some(RefCell::default()), ..Rows::new(300) };
+    let mut window = window();
+    let with = |face: u64| wide(400.0).faces(FacesNow::new(0, 0, face));
+    let settle = |window: &mut RowWindow<u64>, face: u64, now: f64| {
+        for _ in 0..50 {
+            let arranged = window.arrange(&rows, with(face), VIEW, now);
+            assert!(window.painted(&arranged));
+            if arranged.showing == Showing::Rows {
+                return seen(&arranged, &rows);
+            }
+            let work = window.take_work(&rows, 20).unwrap();
+            // The heights go to the source, and only the source has them.
+            let kept = rows.kept.as_ref().unwrap();
+            kept.borrow_mut().extend(work.rows.iter().map(|row| (row.key, (rows.measured(row.key, &with(face)), with(face).faces))));
+            window.list_mut().forget_work();
+        }
+        panic!("the rows never came");
+    };
+    let before = settle(&mut window, 1, 0.0);
+    let after = settle(&mut window, 30, LATER);
+    assert!(before.iter().any(|row| waits(row.0)));
+    for (key, _, height) in after {
+        assert_eq!(height, rows.height(key, 400.0) + if waits(key) { 30.0 } else { 0.0 }, "row {key}");
+    }
+}
+
+/// While the width changes with every frame, and while a row is written with every frame, each frame shows the rows as they
+/// are. The worker is always a frame late.
+#[test]
+fn a_frame_shows_a_new_width_and_a_new_text_at_once() {
+    let rows = Rows::new(500).in_frame();
+    let mut window = window();
+    window.list_mut().follow_end();
+    ready(&mut window, &rows, 400.0, 0.0);
+    let last = *rows.keys.last().unwrap();
+    let mut late = window.take_work(&rows, 20).unwrap();
+    for step in 1..=150 {
+        let width = 400.0 + (step % 75) as f32 * 4.0;
+        rows.write(last);
+        let shown = frame(&mut window, &rows, width, f64::from(step) * FRAME);
+        assert_eq!((shown.showing, shown.width), (Showing::Rows, width), "step {step}");
+        let shown = seen(&shown, &rows);
+        assert_eq!(shown.last().unwrap(), &(last, f64::from(VIEW - rows.height(last, width)), rows.height(last, width)));
+        assert!(shown.iter().all(|row| row.2 == rows.height(row.0, width)));
+        for row in &late.rows {
+            window.answer(&late, row, rows.measured(row.key, &late.extent_key));
+        }
+        late = window.take_work(&rows, 20).unwrap();
+    }
+}
+
+/// Rows that nobody measures give way to placeholders after a few frames, also where the person moved nothing, by the clock
+/// and by the number of frames. A slow row that is on screen is measured in the frame.
+#[test]
+fn a_frame_is_held_for_a_few_frames_only() {
+    for step in [FRAME, 0.0001] {
+        let rows = Rows::new(500);
+        let mut window = window();
+        ready(&mut window, &rows, 400.0, 0.0);
+        let mut held = 0;
+        for at in 0..100 {
+            let shown = frame(&mut window, &rows, 300.0 - at as f32, LATER + f64::from(at) * step);
+            if shown.showing == Showing::Held {
+                assert_eq!(held, at, "once there are placeholders no older frame comes back");
+                assert!(shown.wake.is_some());
+                held += 1;
+            }
+        }
+        assert!((1..=10).contains(&held), "{held} frames");
+    }
+
+    let rows = Rows { slow: true, ..Rows::new(500).in_frame() };
+    let mut window = window();
+    assert_eq!(frame(&mut window, &rows, 400.0, 0.0).showing, Showing::Placeholders);
+    assert_eq!(rows.measures.get(), 0, "a frame has no time for them");
+    let before = seen(&ready(&mut window, &rows, 400.0, FRAME), &rows);
+    rows.write(before[0].0);
+    let after = frame(&mut window, &rows, 400.0, LATER);
+    assert_eq!(after.showing, Showing::Rows);
+    assert!(seen(&after, &rows)[0].2 > before[0].2);
+}
+
+/// The rows of the last frame are held where they were, also when they changed places or came apart since.
+#[test]
+fn rows_that_change_places_are_held_without_a_row_over_another() {
+    let mut rows = Rows::new(300);
+    let mut window = window();
+    ready(&mut window, &rows, 400.0, 0.0);
+    window.list_mut().scroll_by(5_000.0);
+    let before = seen(&ready(&mut window, &rows, 400.0, LATER), &rows);
+    let at = rows.keys.iter().position(|key| *key == before[1].0).unwrap();
+    rows.keys.swap(at, at + 1);
+    rows.keys.splice(at + 2..at + 2, 1_000..1_003);
+    let held = frame(&mut window, &rows, 400.0, 2.0 * LATER);
+    assert_eq!(held.showing, Showing::Held);
+    let shown = seen(&held, &rows);
+    // One of the two that changed places waits, with its room empty; the others are where they were.
+    let placed: Vec<_> = shown.iter().filter(|row| row.2 > 0.0 && row.0 < 1_000 && before.contains(row)).collect();
+    assert_eq!(placed.len(), before.len() - 1, "{shown:?} of {before:?}");
+    assert!(held.rows.is_sorted());
+}
+
+/// A height that a frame measured is there when the width comes back.
+#[test]
+fn a_height_measured_in_a_frame_is_remembered() {
+    let rows = Rows::new(300).in_frame();
+    let mut window = window().budget(0);
+    frame(&mut window, &rows, 400.0, 0.0);
+    frame(&mut window, &rows, 300.0, LATER);
+    rows.measures.set(0);
+    assert_eq!(frame(&mut window, &rows, 400.0, 2.0 * LATER).showing, Showing::Rows);
+    assert_eq!(rows.measures.get(), 0);
+}
+
+/// An answer is of what the row showed when the work was taken.
+#[test]
+fn an_answer_for_an_older_text_does_not_count_for_the_new_one() {
+    let rows = Rows::new(4);
+    let mut window = window();
+    frame(&mut window, &rows, 400.0, 0.0);
+    let work = window.take_work(&rows, 10).unwrap();
+    let heights: Vec<f32> = work.rows.iter().map(|row| rows.height(row.key, 400.0)).collect();
+    rows.write(2);
+    for (row, height) in work.rows.iter().zip(heights) {
+        window.answer(&work, row, height);
+    }
+    let shown = ready(&mut window, &rows, 400.0, FRAME);
+    assert!(seen(&shown, &rows).iter().all(|row| row.2 == rows.height(row.0, 400.0)));
+    // All is measured, and nothing is given out again and again.
+    assert!(window.take_work(&rows, 10).unwrap().rows.is_empty());
+}
+
+/// A list of more rows than are read at once goes to a row it never read: revealed, restored before the first frame, and
+/// with the key of a row that is not there.
+#[test]
+fn a_row_that_was_never_read_is_found_through_the_source() {
+    let rows = Rows::new(20_000).in_frame();
+    let mut window = window();
+    frame(&mut window, &rows, 400.0, 0.0);
+    assert!(window.list_mut().reveal(&12_345, craft_behavior::RevealAlign::Start));
+    let shown = seen(&frame(&mut window, &rows, 400.0, FRAME), &rows);
+    assert_eq!((shown[0].0, shown[0].1), (12_345, 0.0));
+    window.list_mut().reveal(&99_999, craft_behavior::RevealAlign::Start);
+    assert!(same_places(&seen(&frame(&mut window, &rows, 400.0, 2.0 * FRAME), &rows), &shown), "no such row");
+    let saved = window.list().position().unwrap();
+
+    let mut again = RowWindow::new(ListWindow::new(f64::from(VIEW), Overscan::default()).end_anchored());
+    again.restore(&saved);
+    assert!(same_places(&seen(&frame(&mut again, &rows, 400.0, 0.0), &rows), &shown));
+}
+
+/// Any changes of a long list that nobody tells of, with scrolling: a frame shows the rows of the source at their heights, one
+/// after the other, and the row that covered most of the view stays. In the end all rows have the heights they should.
+#[test]
+fn a_long_list_that_is_read_as_it_is_needed_shows_what_the_source_has() {
+    for seed in 1..=60_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        let mut rows = Rows::new(600 + random(2_000) as u64).in_frame();
+        let mut window = window();
+        let mut shown = frame(&mut window, &rows, 400.0, 0.0);
+        let mut next = 1_000_000_u64;
+        for step in 1..80 {
+            let before = seen(&shown, &rows);
+            let mut moved = false;
+            let came: Vec<u64> = (0..random(6) as u64).map(|nth| next + nth).collect();
+            next += 100;
+            let at = random(rows.keys.len());
+            match random(9) {
+                0 => rows.keys.extend(came),
+                1 => drop(rows.keys.splice(0..0, came)),
+                2 => drop(rows.keys.splice(at..at, came)),
+                3 => drop(rows.keys.splice(at..(at + random(5)).min(rows.keys.len()), came)),
+                4 => rows.write(rows.keys[at]),
+                5 => {
+                    // Two changes at once, and rows that change places.
+                    let other = random(rows.keys.len());
+                    rows.keys.swap(at, other);
+                    rows.keys.extend(came);
+                }
+                6 => {
+                    window.press_thumb();
+                    window.drag_thumb(random(100) as f64 / 100.0 - 0.5);
+                    window.release_thumb(false);
+                    moved = true;
+                }
+                7 => {
+                    window.list_mut().scroll_by(random(30_000) as f64 - 15_000.0);
+                    moved = true;
+                }
+                _ => {
+                    work(&mut window, &rows, random(200));
+                }
+            }
+            shown = frame(&mut window, &rows, 400.0, f64::from(step));
+            assert_eq!(shown.showing, Showing::Rows, "seed {seed}, step {step}");
+            let after = seen(&shown, &rows);
+            assert!(after.iter().all(|row| row.2 == rows.measured(row.0, &wide(400.0)).extent), "seed {seed}, step {step}: {after:?}");
+            assert!(after.windows(2).all(|pair| (pair[0].1 + f64::from(pair[0].2) - pair[1].1).abs() < 1e-3));
+            assert!(after[0].1 <= 0.0 && after.last().is_some_and(|row| row.1 + f64::from(row.2) >= f64::from(VIEW)));
+            for (key, at) in after.iter().zip(&shown.rows) {
+                assert_eq!(window.list().index_of(&key.0), rows.index_of(&key.0), "seed {seed}, step {step}, position {at}");
+            }
+            let is_at_an_end = window.list().at_end() || window.list().offset() <= 0.0 || before[0].0 == rows.keys[0];
+            if !moved && !is_at_an_end {
+                let stays = before.iter().find(|row| row.1 >= 0.0 && rows.keys.contains(&row.0));
+                if let Some(row) = stays.filter(|_| before.iter().all(|row| rows.keys.contains(&row.0) && rows.edits(row.0) == 0)) {
+                    let now = after.iter().find(|now| now.0 == row.0);
+                    // Rows that came between two in view push one side away, so any of those that were in view may stay.
+                    let any = before.iter().any(|row| after.iter().any(|now| now.0 == row.0 && (now.1 - row.1).abs() < 1e-3));
+                    assert!(any, "seed {seed}, step {step}: {row:?} became {now:?}: {before:?} to {after:?}");
+                }
+            }
+        }
+        while !window.take_work(&rows, 5_000).is_some_and(|work| {
+            work.rows.iter().for_each(|row| {
+                window.answer(&work, row, rows.measured(row.key, &wide(400.0)));
+            });
+            work.rows.is_empty()
+        }) {}
+        let total: f64 = rows.keys.iter().map(|key| f64::from(rows.measured(*key, &wide(400.0)).extent)).sum();
+        let far = (window.list().total() - total).abs();
+        // A row that was written, or replaced twice over, out of view is found when the view comes there.
+        assert!(far <= 72.0 * 80.0, "seed {seed}: {far} points of {total}");
+    }
+}
+
+/// What a frame reads of the source does not grow with the source, in the first frame and in the frame after any common
+/// change, told or not.
 #[test]
 fn a_frame_reads_the_rows_near_the_view_only() {
     let counted = |len: u64| -> Vec<usize> {
         let mut rows = Rows::new(len).in_frame();
         let mut window = window().budget(1_000);
-        ready(&mut window, &rows, 400.0, 0.0);
         let mut counts = Vec::new();
+        frame(&mut window, &rows, 400.0, 0.0);
+        counts.push(rows.reads.get());
+        ready(&mut window, &rows, 400.0, 0.0);
         let mut count = |window: &mut RowWindow<u64>, rows: &Rows, width: f32| {
             rows.reads.set(0);
             let now = LATER * (counts.len() + 1) as f64;
@@ -396,6 +715,19 @@ fn a_frame_reads_the_rows_near_the_view_only() {
         count(&mut window, &rows, 400.0);
         window.list_mut().follow_end();
         count(&mut window, &rows, 400.0);
+        count(&mut window, &rows, 310.0);
+        // Not told.
+        rows.keys.extend(len + 1..len + 4);
+        count(&mut window, &rows, 310.0);
+        rows.write(len + 3);
+        count(&mut window, &rows, 310.0);
+        *rows.keys.last_mut().unwrap() = 900_000_000;
+        count(&mut window, &rows, 310.0);
+        rows.keys.splice(0..0, 800_000_000..800_000_040);
+        count(&mut window, &rows, 310.0);
+        rows.keys.splice(3..3, 700_000_000..700_001_000);
+        count(&mut window, &rows, 310.0);
+        rows.keys.truncate(len as usize / 2);
         count(&mut window, &rows, 310.0);
         counts
     };

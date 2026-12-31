@@ -66,9 +66,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   room for a placeholder (`Collection::paint_placeholder`, by default a bubble with a slow wave of light, still where motion
   is reduced), and the collection is busy to assistive technology meanwhile. What is in view moves only by the person's
   scrolling. The scroll bar, the wheel, the keys, reveals, drags, the marquee and the selection work as in other collections.
-- `RowWindow` joins a `ListWindow` to its source. A worker takes rows to measure with `take_work`, those nearest to the view
-  first, and gives heights back with `answer`. `ItemSource::extent`, `content` and `measure_extent` say what the source
-  knows of a row. Heights are remembered for the widths used last, so a width that comes back measures nothing.
+- `RowWindow` joins a `ListWindow` to its source. Rows in view are measured in the frame, by the source
+  (`ItemSource::measure_extent`) or by their items, so a new width and a row that is being written show at once. A worker
+  measures the others ahead of the scroll: it takes rows with `take_work`, those nearest to the view first, and gives
+  heights back with `answer`. A source can leave a row that is too slow for a frame to it (`is_slow`). Heights are
+  remembered for the widths used last, so a width that comes back measures nothing.
+- The key of a row is read when the row comes near the view, so a list of any length opens at once. Rows that are added at
+  either end, removed in one place or rewritten need no word from the app.
+- `SelectionModel::placed_among` and `selects_any` answer for the rows a view builds without placing a whole selection.
 - `Collection::extent_key` names what rows are laid out by. When only the faces at hand change, `RowWindow` measures the rows
   again that wait for a face, and no others (`MeasuredExtent`, `ListWindow::mark_provisional_pending`).
 - A collection without a window is as before. Its scroll extent is held in `f64`, so the end of a very long one is exact.

@@ -25,10 +25,30 @@ pub(crate) struct RowState {
     pub(crate) provisional: bool,
 }
 
+/// Rows next to each other given to a [`RowOrder`]: one with its key, or as many as `run` says whose keys are not known yet.
+pub(crate) struct Given<K> {
+    pub(crate) key: Option<K>,
+    pub(crate) state: RowState,
+    pub(crate) run: usize,
+}
+
+impl<K> Given<K> {
+    pub(crate) fn row(key: K, state: RowState) -> Self {
+        Self { key: Some(key), state, run: 1 }
+    }
+
+    /// `run` rows, at least one, that nobody asked for their keys.
+    pub(crate) fn unread(run: usize, since: u64) -> Self {
+        Self { key: None, state: RowState { stamp: None, asked: false, counted: false, since, provisional: false }, run }
+    }
+}
+
 /// How many rows a tree holds, and how many of them are of a kind the list looks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Tally {
     rows: usize,
+    /// Those with a key.
+    read: usize,
     pending: usize,
     /// Pending and given out.
     asked: usize,
@@ -45,22 +65,30 @@ pub(crate) enum Among {
     Wanted,
     /// Those not measured and given out.
     Asked,
+    /// Those whose keys are known.
+    Read,
+    /// Those whose keys are not.
+    Unread,
 }
 
 impl Tally {
-    fn of(state: RowState) -> Self {
+    /// `run` rows of this state, or one with a key.
+    fn of(state: RowState, run: usize, is_read: bool) -> Self {
         let pending = state.stamp.is_none();
+        let where_so = |so: bool| if so { run } else { 0 };
         Self {
-            rows: 1,
-            pending: usize::from(pending),
-            asked: usize::from(pending && state.asked),
-            provisional: usize::from(!pending && state.provisional),
+            rows: run,
+            read: where_so(is_read),
+            pending: where_so(pending),
+            asked: where_so(pending && state.asked),
+            provisional: where_so(!pending && state.provisional),
         }
     }
 
     fn plus(self, other: Self) -> Self {
         Self {
             rows: self.rows + other.rows,
+            read: self.read + other.read,
             pending: self.pending + other.pending,
             asked: self.asked + other.asked,
             provisional: self.provisional + other.provisional,
@@ -72,6 +100,8 @@ impl Tally {
             Among::Pending => self.pending,
             Among::Wanted => self.pending - self.asked,
             Among::Asked => self.asked,
+            Among::Read => self.read,
+            Among::Unread => self.rows - self.read,
         }
     }
 }
@@ -79,6 +109,9 @@ impl Tally {
 #[derive(Clone, Copy, Debug)]
 struct Node {
     state: RowState,
+    /// The rows it stands for: more than one only where their keys are not known.
+    run: usize,
+    is_read: bool,
     priority: u64,
     /// The parent; the next unused node for one no row uses.
     up: usize,
@@ -98,6 +131,11 @@ struct Marked {
 }
 
 impl Node {
+    /// The rows of the node itself.
+    fn own(&self) -> Tally {
+        Tally::of(self.state, self.run, self.is_read)
+    }
+
     /// The node once rows were marked as `marked` says.
     fn at(self, marked: Marked) -> Self {
         if self.marked == marked {
@@ -107,7 +145,7 @@ impl Node {
         let pending = |since| RowState { stamp: None, asked: false, since, ..state };
         let (state, tally) = if self.marked.all != marked.all {
             // No row is left for the other mark.
-            (pending(marked.all), Tally { rows: tally.rows, pending: tally.rows, asked: 0, provisional: 0 })
+            (pending(marked.all), Tally { pending: tally.rows, asked: 0, provisional: 0, ..tally })
         } else {
             let is_marked = state.provisional && state.stamp.is_some();
             let tally = Tally { pending: tally.pending + tally.provisional, provisional: 0, ..tally };
@@ -146,6 +184,9 @@ impl Clone for WorkCount {
 /// A binary tree over the positions, each node with its parent, so a key's position is found from its node upward: an
 /// array, or a map from key to position, would renumber every row after an insert. A node lies above those of lesser
 /// priority, and the priorities are as good as random (a treap), which keeps the tree balanced without rules for it.
+///
+/// Rows whose keys nobody asked for yet are one node however many they are, so a list of any length is made in one step. The
+/// node is cut where one of them is read.
 #[derive(Clone, Debug)]
 pub(crate) struct RowOrder<K> {
     nodes: Pages<Node>,
@@ -198,17 +239,22 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
             self.work.step();
             let parent = self.node(up)?;
             if parent.right == node {
-                at += self.tally(parent.left).rows + 1;
+                at += self.tally(parent.left).rows + parent.run;
             }
             node = up;
         }
         Some(at)
     }
 
-    /// The key and state of the row at `at`.
+    /// The key and state of the row at `at`; `None` also where its key is not known.
     pub(crate) fn row(&self, at: usize) -> Option<(&K, RowState)> {
         let node = self.node_at(at)?;
         Some((self.keys.get(node)?.as_ref()?, self.node(node)?.state))
+    }
+
+    /// The state of the row at `at`, whether or not its key is known.
+    pub(crate) fn state_at(&self, at: usize) -> Option<RowState> {
+        self.node(self.node_at(at)?).map(|node| node.state)
     }
 
     pub(crate) fn state(&self, key: &K) -> Option<RowState> {
@@ -267,9 +313,12 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
             let left = self.tally(held.left);
             if at <= left.rows {
                 node = held.left;
+            } else if at < left.rows + held.run {
+                let own = Tally::of(held.state, at - left.rows, held.is_read);
+                return count + left.plus(own).among(among);
             } else {
-                at -= left.rows + 1;
-                count += left.plus(Tally::of(held.state)).among(among);
+                at -= left.rows + held.run;
+                count += left.plus(held.own()).among(among);
                 node = held.right;
             }
         }
@@ -282,14 +331,15 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
         while let Some(held) = self.node(node) {
             self.work.step();
             let left = self.tally(held.left);
-            let with_own = left.among(among) + Tally::of(held.state).among(among);
+            let with_own = left.among(among) + held.own().among(among);
             if nth < left.among(among) {
                 node = held.left;
             } else if nth < with_own {
-                return Some(at + left.rows);
+                // The rows of a node are all of a kind or none is.
+                return Some(at + left.rows + nth - left.among(among));
             } else {
                 nth -= with_own;
-                at += left.rows + 1;
+                at += left.rows + held.run;
                 node = held.right;
             }
         }
@@ -297,7 +347,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     }
 
     /// Replaces the rows at `range`, which lies in the list, with `rows`, whose keys the other rows do not have.
-    pub(crate) fn splice(&mut self, range: Range<usize>, rows: Vec<(K, RowState)>) {
+    pub(crate) fn splice(&mut self, range: Range<usize>, rows: impl IntoIterator<Item = Given<K>>) {
         let (kept, after) = self.split(self.root, range.end);
         let (before, gone) = self.split(kept, range.start);
         self.release(gone);
@@ -321,10 +371,10 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
             let left = self.tally(held.left).rows;
             if at < left {
                 node = held.left;
-            } else if at == left {
+            } else if at < left + held.run {
                 return Some(node);
             } else {
-                at -= left + 1;
+                at -= left + held.run;
                 node = held.right;
             }
         }
@@ -335,7 +385,7 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
         let Some((left, right)) = self.node(node).map(|held| (held.left, held.right)) else { return };
         let under = self.tally(left).plus(self.tally(right));
         if let Some(held) = self.node_mut(node) {
-            held.tally = under.plus(Tally::of(held.state));
+            held.tally = under.plus(held.own());
         }
     }
 
@@ -356,10 +406,10 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
 
     /// The tree over new nodes for `rows`, in order, each linked once: `open` holds the last node of each level, whose
     /// right side is not known yet, with its left child.
-    fn tree(&mut self, rows: Vec<(K, RowState)>) -> usize {
+    fn tree(&mut self, rows: impl IntoIterator<Item = Given<K>>) -> usize {
         let mut open: Vec<(usize, u64, usize)> = Vec::new();
-        for (key, state) in rows {
-            let (node, priority) = self.add(key, state);
+        for given in rows {
+            let (node, priority) = self.add(given);
             let mut under = NONE;
             while let Some((last, _, left)) = open.pop_if(|last| last.1 < priority) {
                 self.link(last, left, under);
@@ -376,15 +426,18 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     }
 
     /// A new node and its priority.
-    fn add(&mut self, key: K, state: RowState) -> (usize, u64) {
+    fn add(&mut self, given: Given<K>) -> (usize, u64) {
+        let Given { key, state, run } = given;
         self.made += 1;
         // The finisher of SplitMix64: neighbouring numbers give priorities that have nothing to do with each other.
         let mut priority = self.made.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         priority = (priority ^ (priority >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         priority = (priority ^ (priority >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         priority ^= priority >> 31;
-        let node = Node { state, priority, up: NONE, left: NONE, right: NONE, tally: Tally::of(state), marked: self.marked };
-        let key_hash = hash(&key);
+        let is_read = key.is_some();
+        let tally = Tally::of(state, run, is_read);
+        let node = Node { state, run, is_read, priority, up: NONE, left: NONE, right: NONE, tally, marked: self.marked };
+        let key_hash = key.as_ref().map(hash);
         let at = match self.node(self.free).map(|unused| unused.up) {
             Some(next) => {
                 let at = std::mem::replace(&mut self.free, next);
@@ -392,17 +445,19 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
                     *unused = node;
                 }
                 if let Some(unused) = self.keys.get_mut(at) {
-                    *unused = Some(key);
+                    *unused = key;
                 }
                 at
             }
             None => {
                 self.nodes.push(node);
-                self.keys.push(Some(key));
+                self.keys.push(key);
                 self.nodes.len() - 1
             }
         };
-        self.by_key.insert(key_hash, at);
+        if let Some(key_hash) = key_hash {
+            self.by_key.insert(key_hash, at);
+        }
         (at, priority)
     }
 
@@ -450,8 +505,16 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
             let (first, second) = self.split(held.left, at);
             self.link(node, second, held.right);
             (first, node)
+        } else if at < before + held.run {
+            let kept = at - before;
+            let (rest, _) = self.add(Given { key: None, state: held.state, run: held.run - kept });
+            if let Some(cut) = self.node_mut(node) {
+                cut.run = kept;
+            }
+            self.link(node, held.left, NONE);
+            (node, self.merge(rest, held.right))
         } else {
-            let (first, second) = self.split(held.right, at - before - 1);
+            let (first, second) = self.split(held.right, at - before - held.run);
             self.link(node, held.left, first);
             (node, second)
         }
