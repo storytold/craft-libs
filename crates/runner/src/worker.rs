@@ -120,7 +120,7 @@ pub(crate) struct Worker {
     /// Canceled installations whose runner has not heard of it, since the connection was lost. They go on there without
     /// a connection.
     unheard: Vec<(InstanceRecord, JobRef)>,
-    /// When their runners were last told.
+    /// When their runners were last told, `None` when one of them still has to be told at once.
     canceled_at: Option<Instant>,
     /// The longest wait between two tries to tell them: [`CANCEL_RETRY`].
     cancel_retry: Duration,
@@ -133,33 +133,43 @@ impl Worker {
         Self { options, commands, session: None, sessions: 0, active, unheard, canceled_at: None, cancel_retry: CANCEL_RETRY }
     }
 
-    /// Work until the app has dropped its [`crate::Runner`] and its pictures, and no job is left.
+    /// Work until the app has dropped its [`crate::Runner`] and its pictures, no job is left, and each canceled
+    /// installation has ended or its runner has heard of it.
     pub(crate) fn run(mut self) {
         loop {
-            if self.active.is_empty() && self.unheard.is_empty() {
-                let Ok(command) = self.commands.recv() else { return };
-                self.handle(command);
-            } else if self.active.is_empty() {
-                match self.commands.recv_timeout(self.cancel_retry) {
+            if let Some(wait) = self.wait_from(Instant::now()) {
+                match self.commands.recv_timeout(wait) {
                     Ok(command) => self.handle(command),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
                 }
             } else {
-                match self.commands.recv_timeout(self.options.progress_interval) {
-                    Ok(command) => self.handle(command),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(self.options.progress_interval),
-                }
+                let Ok(command) = self.commands.recv() else { return };
+                self.handle(command);
             }
-            for active in std::mem::take(&mut self.active) {
-                if let Some(active) = self.advance(active) {
-                    self.active.push(active);
-                }
+            self.look_after_jobs();
+        }
+    }
+
+    /// The longest wait for a command from `now` on, until a job is asked for its progress or the runners of canceled
+    /// installations are told again. `None` when the worker has neither.
+    fn wait_from(&self, now: Instant) -> Option<Duration> {
+        let progress = (!self.active.is_empty()).then_some(self.options.progress_interval);
+        let until_retry = || self.canceled_at.map_or(Duration::ZERO, |tried| (tried + self.cancel_retry).saturating_duration_since(now));
+        let retry = (!self.unheard.is_empty()).then(until_retry);
+        progress.into_iter().chain(retry).min()
+    }
+
+    /// Ask once how each job is doing, and then tell the runners of canceled installations when it is time: once for all
+    /// of them, since each can take [`CANCEL_TIMEOUT`].
+    fn look_after_jobs(&mut self) {
+        for active in std::mem::take(&mut self.active) {
+            if let Some(active) = self.advance(active) {
+                self.active.push(active);
             }
-            if self.canceled_at.is_none_or(|tried| tried.elapsed() >= self.cancel_retry) {
-                self.cancel_unheard();
-            }
+        }
+        if self.canceled_at.is_none_or(|tried| tried.elapsed() >= self.cancel_retry) {
+            self.cancel_unheard();
         }
     }
 
@@ -467,7 +477,7 @@ impl Worker {
     }
 
     /// End a job that the app has canceled. A runner ends a picture job itself where the connection is lost, but not an
-    /// installation.
+    /// installation, which [`Worker::look_after_jobs`] tells it of.
     fn cancel_active(&mut self, active: Active, is_connected: bool) {
         if is_connected {
             self.release_job(&active.id);
@@ -477,7 +487,7 @@ impl Worker {
         }
         if matches!(active.work, Work::Install(_)) {
             self.unheard.push((active.runner, active.id));
-            self.cancel_unheard();
+            self.canceled_at = None;
         }
     }
 
@@ -487,10 +497,12 @@ impl Worker {
         if self.unheard.is_empty() {
             return;
         }
-        let Ok(running) = self.runtime().and_then(|runtime| scan(&runtime)) else { return };
-        let mut unheard = std::mem::take(&mut self.unheard);
-        unheard.retain(|(runner, id)| running.iter().any(|record| record.instance == runner.instance) && !self.hears_cancel(runner, id));
-        self.unheard = unheard;
+        // Where the records cannot be read, the next try waits as long as after an answer that did not come.
+        if let Ok(running) = self.runtime().and_then(|runtime| scan(&runtime)) {
+            let mut unheard = std::mem::take(&mut self.unheard);
+            unheard.retain(|(runner, id)| running.iter().any(|record| record.instance == runner.instance) && !self.hears_cancel(runner, id));
+            self.unheard = unheard;
+        }
         self.canceled_at = Some(Instant::now());
     }
 
@@ -587,11 +599,17 @@ mod tests {
     fn install_on(stand_in: &crate::testing::StandInRunner) -> (Worker, crate::Job<()>) {
         stand_in.hold(None);
         let mut worker = Worker::new(stand_in.options(), mpsc::channel().1);
+        let job = install(&mut worker);
+        assert_eq!(worker.active.len(), 1);
+        (worker, job)
+    }
+
+    /// Starts an installation of the first model.
+    fn install(worker: &mut Worker) -> crate::Job<()> {
         let Ok(list) = worker.connect(false).and_then(|_| worker.call::<ModelList>(method::MODEL_LIST, &json!({}))) else { panic!("no models") };
         let (job, promise) = crate::job::job(None);
         worker.handle(Command::Install { model: list.models[0].id.clone(), promise });
-        assert_eq!(worker.active.len(), 1);
-        (worker, job)
+        job
     }
 
     fn cancels(stand_in: &crate::testing::StandInRunner) -> usize {
@@ -603,8 +621,8 @@ mod tests {
         let (stand_in, mut worker, job) = installing();
         worker.session = None;
         job.cancel();
-        let active = worker.active.remove(0);
-        assert!(worker.advance(active).is_none());
+        worker.look_after_jobs();
+        assert!(worker.active.is_empty());
         assert_eq!((cancels(&stand_in), worker.unheard.len()), (1, 0));
         assert_eq!(job.take(), Some(Err(RunnerError::Canceled)));
     }
@@ -619,8 +637,8 @@ mod tests {
         let record = scan(&worker.runtime().unwrap()).unwrap().into_iter().find(|record| record.app == "second").unwrap();
         worker.open(record).unwrap();
         job.cancel();
-        let active = worker.active.remove(0);
-        assert!(worker.advance(active).is_none());
+        worker.look_after_jobs();
+        assert!(worker.active.is_empty());
         assert_eq!((cancels(&first), cancels(&second), worker.unheard.len()), (1, 0, 0));
         assert_eq!(worker.session.as_ref().map(|session| session.record.app.as_str()), Some("second"));
         drop((first, second));
@@ -630,13 +648,19 @@ mod tests {
     /// The app asks for nothing after the cancel, and the runner answers again later.
     #[test]
     fn an_idle_worker_tells_the_runner_of_a_canceled_installation_once_it_answers() {
-        tells_the_runner_later(|_| None);
+        tells_the_runner_later(false, |_| None);
+    }
+
+    /// The app has dropped its [`crate::Runner`], and the worker still tries until the runner answers.
+    #[test]
+    fn a_worker_that_the_app_has_left_tells_the_runner_of_a_canceled_installation_once_it_answers() {
+        tells_the_runner_later(true, |_| None);
     }
 
     /// Another job that goes on does not hold the cancel up.
     #[test]
     fn a_busy_worker_tells_the_runner_of_a_canceled_installation_once_it_answers() {
-        tells_the_runner_later(|worker| {
+        tells_the_runner_later(false, |worker| {
             let other = crate::testing::StandInRunner::start().unwrap();
             let (busy, job) = install_on(&other);
             worker.session = busy.session;
@@ -646,14 +670,14 @@ mod tests {
     }
 
     /// Cancels an installation whose runner does not answer, gives the worker what `busy` does, and runs it once the runner
-    /// answers again.
-    fn tells_the_runner_later(busy: impl FnOnce(&mut Worker) -> Option<(crate::testing::StandInRunner, crate::Job<()>)>) {
+    /// answers again. `app_left`: the app gives no more commands by then.
+    fn tells_the_runner_later(app_left: bool, busy: impl FnOnce(&mut Worker) -> Option<(crate::testing::StandInRunner, crate::Job<()>)>) {
         let (stand_in, mut worker, job) = installing();
         let limit = std::mem::take(&mut worker.options.answer_timeout);
         stand_in.pause();
         job.cancel();
-        let active = worker.active.remove(0);
-        assert!(worker.advance(active).is_none());
+        worker.look_after_jobs();
+        assert!(worker.active.is_empty());
         assert_eq!(worker.unheard.len(), 1);
         assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1), "the request was sent");
         stand_in.resume();
@@ -662,6 +686,7 @@ mod tests {
         let other = busy(&mut worker);
         let (commands, inbox) = mpsc::channel();
         worker.commands = inbox;
+        let commands = (!app_left).then_some(commands);
         let running = std::thread::spawn(move || worker.run());
         assert!(stand_in.wait_for_call(method::JOB_CANCEL, 2), "the runner was asked again");
         // The job of the other runner ends with it.
@@ -672,6 +697,53 @@ mod tests {
         running.join().unwrap();
     }
 
+    /// A command that comes in between does not start the wait for the next try again, and a job's progress does not end
+    /// later than the try is due.
+    #[test]
+    fn the_next_try_to_cancel_an_installation_is_due_a_fixed_time_after_the_last_one() {
+        let (_stand_in, mut worker, _job) = installing();
+        worker.options.progress_interval = Duration::from_secs(4);
+        worker.cancel_retry = Duration::from_secs(10);
+        let tried = Instant::now();
+        let after = |seconds: u64| tried + Duration::from_secs(seconds);
+        assert_eq!(worker.wait_from(tried), Some(Duration::from_secs(4)), "the job's progress alone");
+        let active = worker.active.remove(0);
+        assert_eq!(worker.wait_from(tried), None, "nothing to look after");
+        worker.unheard.push((active.runner.clone(), active.id.clone()));
+        assert_eq!(worker.wait_from(tried), Some(Duration::ZERO), "a cancel that was not tried yet");
+        worker.canceled_at = Some(tried);
+        assert_eq!([0, 9, 10, 11].map(|seconds| worker.wait_from(after(seconds))), [10, 1, 0, 0].map(|left| Some(Duration::from_secs(left))));
+        worker.active.push(active);
+        assert_eq!([0, 9].map(|seconds| worker.wait_from(after(seconds))), [4, 1].map(|left| Some(Duration::from_secs(left))));
+    }
+
+    /// Each try can take [`CANCEL_TIMEOUT`], so installations that are canceled together get one each.
+    #[test]
+    fn installations_that_are_canceled_together_are_tried_once_each() {
+        let (_stand_in, mut worker, first) = installing();
+        let jobs = [first, install(&mut worker), install(&mut worker)];
+        // In place of their runner, which still runs, a server that ends each connection at once.
+        let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = server.local_addr().unwrap();
+        for active in &mut worker.active {
+            active.runner.endpoint = craft_ipc::Endpoint::Tcp { port: address.port() };
+        }
+        let is_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tries = std::thread::spawn({
+            let is_done = is_done.clone();
+            move || server.incoming().take_while(|_| !is_done.load(std::sync::atomic::Ordering::SeqCst)).count()
+        });
+        worker.session = None;
+        for job in &jobs {
+            job.cancel();
+        }
+        worker.look_after_jobs();
+        assert_eq!((worker.active.len(), worker.unheard.len()), (0, 3), "no runner has heard of them");
+        is_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(std::net::TcpStream::connect(address).unwrap());
+        assert_eq!(tries.join().unwrap(), 3);
+    }
+
     #[test]
     fn a_canceled_installation_waits_for_its_runner_to_answer_or_to_end() {
         for ends in [false, true] {
@@ -679,8 +751,8 @@ mod tests {
             let limit = std::mem::take(&mut worker.options.answer_timeout);
             stand_in.pause();
             job.cancel();
-            let active = worker.active.remove(0);
-            assert!(worker.advance(active).is_none());
+            worker.look_after_jobs();
+            assert!(worker.active.is_empty());
             assert_eq!(worker.unheard.len(), 1, "the runner did not answer");
             assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1), "the request was sent");
             stand_in.resume();

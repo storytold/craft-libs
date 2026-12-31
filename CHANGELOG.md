@@ -28,8 +28,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `craft-agent` keeps a conversation that is saved while an older one gets its name back.
 - `craft-runner` tells the runner of an installation that the app canceled while the connection was lost, once the same
-  runner answers again. Before, the installation went on. A job that is canceled no longer ends with the error of its
-  worker.
+  runner answers again, also when the app has dropped its `Runner` by then. Before, the installation went on. A job that
+  is canceled no longer ends with the error of its worker.
 - Renaming several pages in `craft-pages` leaves out a picked row that the app has removed.
 - The font preview of `craft-font-manager` downloads the rules for a text with the Mongolian vowel separator (U+180E),
   which picks the form of the letters beside it. Before, it drew the text with the glyphs of the sample alone.
