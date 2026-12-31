@@ -2,7 +2,7 @@
 
 use super::common;
 
-use common::{config_path, open_in, open_keyed, read_config, write_config};
+use common::{Theme, config_path, open_in, open_keyed, read_config, write_config};
 use craft_settings::{ReadOnlyReason, SettingsError, Source};
 
 #[test]
@@ -21,6 +21,111 @@ fn syntax_error_moves_the_file_aside_and_uses_defaults() {
     store.flush().unwrap();
     assert!(moved.exists(), "the damaged copy is never deleted");
     assert!(read_config(tmp.path()).starts_with("schema_version = 2\n"));
+}
+
+fn write_bak(dir: &std::path::Path, text: &str) {
+    std::fs::write(craft_settings::recovery::backup_path(&config_path(dir)), text).unwrap();
+}
+
+fn read_bak(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(craft_settings::recovery::backup_path(&config_path(dir))).unwrap()
+}
+
+const GOOD_BACKUP: &str = "schema_version = 2\n# my note\n[general]\nlanguage = \"de\"\n";
+
+#[test]
+fn a_blank_or_cut_off_file_is_restored_from_its_backup() {
+    // The last one is cut off inside a character.
+    let configs: [(&[u8], bool); 4] =
+        [(b"", false), (b" \n", false), (b"schema_version = 2\n[general]\nlanguage = \"d", true), (b"[general]\nlanguage = \"\xC3", true)];
+    for (config, moved) in configs {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(config_path(tmp.path()), config).unwrap();
+        write_bak(tmp.path(), GOOD_BACKUP);
+
+        let (mut store, report) = open_in(tmp.path());
+        assert_eq!(store.get().general.language, "de", "{config:?}");
+        assert!(report.has_problems(), "{config:?}");
+        assert_eq!(report.restored_from.as_deref(), Some(craft_settings::recovery::backup_path(&config_path(tmp.path())).as_path()));
+        assert_eq!(report.broken_moved_to.is_some(), moved, "{report:?}");
+        if let Some(kept) = &report.broken_moved_to {
+            assert_eq!(std::fs::read(kept).unwrap(), config);
+        }
+        assert_eq!(read_bak(tmp.path()), GOOD_BACKUP, "restoring leaves the backup alone");
+
+        // The values are on disk again without a save by the app.
+        let (reopened, report) = open_in(tmp.path());
+        assert!(!report.has_problems(), "{report:?}");
+        assert_eq!(reopened.get().general.language, "de");
+
+        // Later saves refresh the backup from a file that holds the restored values.
+        store.update(|p| p.general.autosave_minutes = 9);
+        store.flush().unwrap();
+        for text in [read_config(tmp.path()), read_bak(tmp.path())] {
+            assert!(text.contains("# my note") && text.contains("language = \"de\""), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_blank_file_is_restored_from_an_older_backup_with_a_bad_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = "schema_version = 1\n[appearance]\ndark = true\n[general]\nlanguage = 5\n";
+    write_config(tmp.path(), "");
+    write_bak(tmp.path(), backup);
+
+    let (store, report) = open_in(tmp.path());
+    assert_eq!(store.get().appearance.theme, Theme::Dark);
+    assert_eq!(report.migrated_from, Some(1));
+    assert!(report.section_errors.iter().any(|error| error.section == "general.language"), "{report:?}");
+    let text = read_config(tmp.path());
+    assert!(text.starts_with("schema_version = 2\n") && text.contains("theme = \"dark\""), "{text}");
+    assert_eq!(read_bak(tmp.path()), backup);
+}
+
+#[test]
+fn a_blank_file_without_a_good_backup_opens_with_defaults() {
+    for backup in [None, Some(""), Some("[general")] {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), "");
+        if let Some(text) = backup {
+            write_bak(tmp.path(), text);
+        }
+        let (mut store, report) = open_in(tmp.path());
+        assert!(report.restored_from.is_none(), "{report:?}");
+        assert_eq!(store.get().general.language, "en");
+        store.update(|p| p.general.language = "fr".into());
+        store.flush().unwrap();
+        assert!(read_config(tmp.path()).contains("language = \"fr\""));
+    }
+}
+
+#[test]
+fn a_backup_that_cannot_be_used_makes_the_store_read_only_and_stays() {
+    let newer = "schema_version = 9\n[general]\nlanguage = \"de\"\n";
+    let failing = "schema_version = 0\n[general]\nlanguage = \"de\"\n";
+    for (backup, language) in [(newer, "de"), (failing, "en")] {
+        for config in ["", "[general"] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_config(tmp.path(), config);
+            write_bak(tmp.path(), backup);
+            let (mut store, report) = open_in(tmp.path());
+            assert!(report.read_only.is_some(), "{report:?}");
+            assert_eq!(store.get().general.language, language);
+            store.update(|p| p.general.language = "fr".into());
+            assert!(matches!(store.flush(), Err(SettingsError::ReadOnly(_))));
+            assert_eq!(read_config(tmp.path()), config, "the damaged file is not moved");
+            assert_eq!(read_bak(tmp.path()), backup);
+        }
+    }
+
+    // A folder in the backup's place fails to read as a file does without permission.
+    let tmp = tempfile::tempdir().unwrap();
+    write_config(tmp.path(), "");
+    std::fs::create_dir(craft_settings::recovery::backup_path(&config_path(tmp.path()))).unwrap();
+    let (_, report) = open_in(tmp.path());
+    let why = report.read_only.expect("read-only").to_string();
+    assert!(why.contains("backup"), "{why}");
 }
 
 /// Pads `config.toml` past the read limit; the file is sparse where the file system allows it.
