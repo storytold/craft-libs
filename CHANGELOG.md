@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
+
+- In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
+  layout change brings under a still pointer takes the wheel only after the pointer moves or presses. Until then the
+  wheel goes on scrolling the panel. Before, the first turn after a pause of 0.3 seconds changed the control's value. A
+  focused control takes the wheel as before.
+- A wheel gesture that changes a number field without the keyboard focus announces the field's name and final value to
+  assistive technology once, when the gesture ends. Before, nothing was announced.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer

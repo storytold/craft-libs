@@ -458,6 +458,100 @@ fn proportional_field_wheel_preserves_fractional_turns_and_each_events_shift_sta
     assert_eq!(value.get(), mixed);
 }
 
+/// The wheel over a field without the focus announces the value it left once, when its gesture ends; a focused field's
+/// value is read from its own node.
+#[trial]
+fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::{Message, WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::access::NodeKey;
+    use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
+    use craft_ui::text::StepArrows;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        /// The field names itself.
+        Named,
+        /// The field has no name of its own and sits in a labeled row.
+        InRow,
+        Focused,
+        /// The binding refuses every value over 50.
+        Refused,
+        StepButton,
+    }
+    for case in [Case::Named, Case::InRow, Case::Focused, Case::Refused, Case::StepButton] {
+        let (value, field) = (Cell::new(50.0_f64), Cell::new((egui::Id::NULL, Rect::NOTHING)));
+        let mut show = |ui: &mut Ui| {
+            let mut now = value.get();
+            with_env(
+                ui,
+                |env| env.wheel = Some(WheelScope::Free),
+                |ui| {
+                    let mut number = |ui: &mut Ui, name: &'static str| {
+                        let binding = Bind::bound(&mut now).check_with(case == Case::Refused, |&refused, &value| {
+                            if refused && value > 50.0 { Validity::Refuse(Message::new("Too fast")) } else { Validity::Ok }
+                        });
+                        let mut number = NumberField::named(name, binding).range(0.0..=100.0).step(1.0).unit("rpm");
+                        if case == Case::StepButton {
+                            number = number.step_arrows(StepArrows::Leading);
+                        }
+                        let out = number.show(ui);
+                        field.set((out.edit.response.id, out.edit.response.rect));
+                    };
+                    if case == Case::InRow {
+                        Field::new("Speed").show(ui, |ui, _| number(ui, ""));
+                    } else {
+                        number(ui, "Speed");
+                    }
+                },
+            );
+            value.set(now);
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        if case == Case::Focused {
+            request(&frames.ctx, FocusTarget::Id(field.get().0));
+        }
+        frames.frame(vec![moved(field.get().1.center())], &mut show);
+        frames.idle(2, &mut show);
+        take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            frames.frame(vec![wheel_lines(1.0)], &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        assert_eq!(said, Vec::<String>::new(), "{case:?}: nothing while the gesture runs");
+        if case == Case::StepButton {
+            let node = NodeKey::of(field.get().0).into();
+            let up = part_rect_of_node(&frames.ctx, node, NumberField::STEP_UP).expect("the up step button").center();
+            frames.frame(vec![moved(up)], &mut show);
+            frames.frame(vec![press(up)], &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+            assert_eq!(said, ["Speed 52 rpm"], "the press ends and announces the wheel run immediately");
+            frames.frame(vec![release(up)], &mut show);
+        } else {
+            // The pass that ends the first gesture starts the next one.
+            frames.advance(craft_behavior::GESTURE_GAP * 2.0);
+            frames.frame(vec![wheel_lines(1.0)], &mut show);
+        }
+        said.extend(take_output(&frames.ctx).announcements);
+        frames.advance(craft_behavior::GESTURE_GAP * 2.0);
+        for _ in 0..3 {
+            frames.frame(Vec::new(), &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        let (left, expected): (f64, &[&str]) = match case {
+            Case::Named | Case::InRow => (53.0, &["Speed 52 rpm", "Speed 53 rpm"]),
+            Case::Focused => (53.0, &[]),
+            Case::Refused => (50.0, &[]),
+            Case::StepButton => (53.0, &["Speed 52 rpm"]),
+        };
+        assert_eq!(value.get(), left, "{case:?}: the value the gesture left");
+        assert_eq!(said, expected, "{case:?}: after the gesture");
+    }
+}
+
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
 #[trial]
 fn horizontal_arrows_move_the_caret_and_leave_the_value() {

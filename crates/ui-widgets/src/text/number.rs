@@ -13,9 +13,11 @@ use super::words::TextWords;
 use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Meta as _, Numeric, OverlayUi,
-    Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Meta as _, Numeric,
+    OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip,
+    Validity, WordSetCx as _, announce,
 };
+use crate::form::slider_field::parts_name;
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
@@ -25,8 +27,8 @@ use crate::style::{ComponentStyle, Span, StyleColor, StyleCx, SurfaceLook, TextI
 use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
-    Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
+    Codec, ColumnKey, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
+    PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -796,6 +798,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// The wheel run that ended in this pass while the field had no focus: `finish` announces its value.
+    wheel_ended: Option<GestureId>,
     /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
     step_ran: bool,
     /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
@@ -964,6 +968,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
+            wheel_ended: None,
             step_ran: false,
             slid: false,
             arrow_dragged: false,
@@ -1731,6 +1736,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.stepped = true;
         self.step_ran = true;
         if cx.in_wheel_run() {
+            self.note_wheel_end(cx);
             cx.commit();
         }
         let rule = self.rule();
@@ -1767,6 +1773,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 && matches!(self.offset_precision, OffsetPrecision::Shown))
     }
 
+    /// Announces the field's name and `value` as the field shows it at rest, with its unit: a screen reader reads the
+    /// value changes of the focused control alone.
+    fn announce_value(&self, cx: &Cx<'_, Self>, value: &V) {
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        let ruled = self.ruled(&cx.env, false, names);
+        let name = cx.env.resolve(&parts_name(cx.label(), cx.field_label())).as_str().to_owned();
+        let unit = self.shown_unit(&cx.env.units(), Some(value)).map(|unit| cx.env.resolve(&unit).as_str().to_owned());
+        let parts = [Some(name), Some(self.rest_text(value, &ruled, &cx.env)), unit];
+        let said: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
+        announce(&cx.response.ctx, said.join(" "), Politeness::Polite);
+    }
+
+    fn note_wheel_end(&mut self, cx: &Cx<'_, Self>) {
+        // Keep the earlier run if a second one begins and commits in this pass (its events fold into a Set).
+        if self.wheel_ended.is_none() && !cx.is_focused() {
+            self.wheel_ended = cx.wheel_run_id();
+        }
+    }
+
     fn wheel_move(&mut self, cx: &mut Cx<'_, Self>, rule: &Rule, fine_shows: bool, refused: bool) {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
@@ -1775,6 +1800,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.proportional_wheel && wheel_rule == WheelRule::Scaled && !self.whole_steps && !self.whole_only && self.stepper.is_none();
         let wheel = if wheel_rule == WheelRule::Scaled && !refused && !proportional { cx.take_value_wheel() } else { cx.take_wheel() };
         if let Some(wheel) = wheel {
+            // `wheel_run` commits the running run on both phases: a new gesture can start in the pass the last one ends.
+            if matches!(wheel.phase, WheelPhase::Start | WheelPhase::End) {
+                self.note_wheel_end(cx);
+            }
             // A focused field that applies on commit steps a pending draft as its keys do: from the draft, in the text.
             // A draft that reads as no number (all of it deleted) steps from the value, still in the text.
             let drafting = self.applies_on_commit && (self.drafted.is_some() || self.has_pending(cx));
@@ -2517,6 +2546,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.stepped = true;
             self.step_ran = false;
             if cx.in_wheel_run() {
+                self.note_wheel_end(cx);
                 cx.commit();
             }
             let next = if self.whole_scalar_values { next.round() } else { next };
@@ -2644,6 +2674,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .and_then(|note| note.held)
             .map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
+        // The binding's check has run: a value it refused canceled the run, and one it fixed is the commit's.
+        if let Some(ended) = self.wheel_ended
+            && let Some(after) = edit.events.iter().find_map(|event| match event {
+                EditEvent::Commit { id, after, .. } if *id == ended => Some(after),
+                _ => None,
+            })
+        {
+            self.announce_value(&cx, after);
+        }
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that

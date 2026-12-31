@@ -676,7 +676,12 @@ impl<C: Component> Cx<'_, C> {
 
     /// Whether the running gesture is a wheel run.
     pub fn in_wheel_run(&self) -> bool {
+        self.wheel_run_id().is_some()
+    }
+
+    /// The edit gesture ID of the running wheel run, if any.
+    pub fn wheel_run_id(&self) -> Option<GestureId> {
         let slot = self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id));
-        slot.is_running() && slot.wheel
+        (slot.is_running() && slot.wheel).then_some(slot.id)
     }
 }
