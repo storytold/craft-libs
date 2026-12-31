@@ -69,8 +69,8 @@ OTHER_SYSTEMS = {
         ("clippy --features clipboard-system", "craft-platform"),
         ("clippy --all-targets --all-features", "craft-atomic craft-cloud-local craft-control craft-dwg craft-font-catalog "
                                                 "craft-font-store craft-gpu craft-ipc craft-machine craft-media craft-memory "
-                                                "craft-native-crash craft-platform craft-scanner craft-tablet craft-testkit "
-                                                "craft-theme-store craft-update craft-wayland craft-window"),
+                                                "craft-native-crash craft-owner-only craft-platform craft-scanner craft-tablet "
+                                                "craft-testkit craft-theme-store craft-update craft-wayland craft-window"),
     ),
     WINDOWS: (
         ("clippy --all-targets --all-features", "craft-atomic craft-automation craft-browse craft-cloud-local craft-control "
