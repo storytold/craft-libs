@@ -76,10 +76,12 @@ pub enum ThemeFont {
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct StyleFont {
+    #[serde(deserialize_with = "manifest::named")]
     pub theme_role: ThemeFont,
     #[serde(default = "regular_weight")]
     pub weight: u16,
     /// An exact typeface for a page style using a weight other than regular or bold.
+    #[serde(default, deserialize_with = "manifest::present")]
     pub face_name: Option<String>,
 }
 
@@ -92,8 +94,11 @@ fn regular_weight() -> u16 {
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct FontSource {
+    #[serde(default, deserialize_with = "manifest::present")]
     pub publisher_url: Option<String>,
+    #[serde(default, deserialize_with = "manifest::present")]
     pub install_notes: Option<String>,
+    #[serde(default, deserialize_with = "manifest::present")]
     pub fallback: Option<String>,
 }
 

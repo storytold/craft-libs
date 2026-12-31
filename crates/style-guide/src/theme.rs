@@ -32,7 +32,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
     if !root.is("a:theme") {
         return Err("the package does not point to a DrawingML theme".into());
     }
-    let elements = drawing_child(&root, "themeElements").ok_or("the theme has no themeElements")?;
+    let elements = drawing_child(&mut root, "themeElements").ok_or("the theme has no themeElements")?;
     let colors = drawing_child(elements, "clrScheme").ok_or("the theme has no color scheme")?;
     let mut definitions = BTreeMap::new();
     for slot in SchemeSlot::THEME {
@@ -59,16 +59,20 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
 }
 
 // Validate the same first child as the shared reader, including its namespace.
-fn drawing_child<'a>(parent: &'a El, name: &str) -> Option<&'a El> {
-    parent.child(Local(name)).filter(|child| child.name.starts_with("a:"))
+fn drawing_child<'a>(parent: &'a mut El, name: &str) -> Option<&'a mut El> {
+    parent.child_mut(Local(name)).filter(|child| child.name.starts_with("a:"))
 }
 
-fn palette_color(slot: &El) -> Option<ColorRef> {
-    let mut children = slot.elements();
+fn palette_color(slot: &mut El) -> Option<ColorRef> {
+    let mut children = slot.elements_mut();
     let element = children.next()?;
     if children.next().is_some() {
         return None;
     }
+    // Palette attributes are unqualified. The tolerant document reader falls back to
+    // matching local names, so remove extension attributes before both validation
+    // and decoding (including read_theme's record of system colors).
+    element.attrs.retain(|(name, _)| !name.contains(':'));
     let val = element.attr("val");
     let unit = |name| read::pct(element, name).is_some_and(|n| (0.0..=1.0).contains(&n));
     let valid = match element.name.as_str() {
@@ -91,11 +95,12 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
     }
     // The general reader bounds its work and tolerates lossy numbers. A guide must
     // not promise a palette that would be truncated or silently clamped.
-    for (index, modifier) in element.elements().enumerate() {
+    for (index, modifier) in element.elements_mut().enumerate() {
         if index >= read::MAX_COLOR_TRANSFORMS {
             return None;
         }
         let name = modifier.name.strip_prefix("a:")?;
+        modifier.attrs.retain(|(name, _)| !name.contains(':'));
         if ColorTransform::from_xml(name, None)?.value().is_some() {
             read::checked_color_transform_amount(modifier)?;
         }

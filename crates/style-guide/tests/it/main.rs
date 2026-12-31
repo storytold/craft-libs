@@ -121,6 +121,29 @@ fn arrays_cannot_stand_in_for_manifest_objects() {
 }
 
 #[test]
+fn font_roles_and_theme_slots_require_json_strings_before_opening_the_theme() {
+    for (pointer, value) in [("/styles/title/font/themeRole", json!({"major": null})), ("/styles/title/color/slot", json!({"accent1": null}))] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        *manifest.pointer_mut(pointer).unwrap() = value;
+        let result = load(manifest.to_string().as_bytes(), |_| -> io::Result<io::Empty> { panic!("opened a theme for an object at {pointer}") });
+        assert!(matches!(result, Err(Error::Manifest(_))), "{pointer}: {result:?}");
+    }
+}
+
+#[test]
+fn optional_fields_can_be_omitted_but_cannot_be_null() {
+    for pointer in
+        ["/styles/title/page", "/fontSources/major", "/fontSources/major/fallback", "/styles/title/color/lumMod", "/styles/title/font/faceName"]
+    {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        manifest.pointer_mut(parent).unwrap()[key] = json!(null);
+        let result = load(manifest.to_string().as_bytes(), |_| -> io::Result<io::Empty> { panic!("opened a theme for null at {pointer}") });
+        assert!(matches!(result, Err(Error::Manifest(_))), "{pointer}: {result:?}");
+    }
+}
+
+#[test]
 fn an_unsupported_version_is_reported_before_v1_fields_are_required() {
     let result = load(&br#"{"schemaVersion":2,"futureFormat":true}"#[..], |_| -> io::Result<io::Empty> {
         panic!("an unsupported manifest must not open a companion")
@@ -193,6 +216,20 @@ fn system_colors_need_a_known_value_or_a_valid_last_color() {
     assert!(get(r#"<a:sysClr val="infoBk"/>"#).is_err());
     assert_eq!(get(r#"<a:sysClr val="infoBk" lastClr="FFCCAA"/>"#).unwrap(), Rgba::rgb(255, 204, 170));
     assert_eq!(get(r#"<a:sysClr val="window"/>"#).unwrap(), Rgba::rgb(255, 255, 255));
+}
+
+#[test]
+fn foreign_attributes_cannot_supply_palette_values() {
+    let get = |xml: &str| guide_with_accent(xml).map(|g| g.theme.colors.get(SchemeSlot::Accent1));
+    let window = get(r#"<a:sysClr val="window"/>"#).unwrap();
+    assert_eq!(get(r#"<a:sysClr val="window" xmlns:x="urn:other" x:lastClr="FF0000"/>"#).unwrap(), window);
+    for xml in [
+        r#"<a:srgbClr val="106090"><a:alpha xmlns:x="urn:other" x:val="0"/></a:srgbClr>"#,
+        r#"<a:scrgbClr xmlns:x="urn:other" x:r="100%" g="0" b="0"/>"#,
+        r#"<a:hslClr xmlns:x="urn:other" x:hue="0" sat="0" lum="0"/>"#,
+    ] {
+        assert!(matches!(get(xml), Err(Error::Theme { .. })), "{xml}");
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use craft_drawingml::color::{ColorTransform, SchemeSlot};
 use craft_drawingml::style::ColorRef;
 use serde::Deserialize;
-use serde::de::{Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::de::{Deserializer, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 
 use crate::{Error, FontSource, Medium, Style, StyleFont, ThemeFont};
 
@@ -31,7 +31,17 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 }
 
 fn optional_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error> {
-    Ok(Option::<Object<T>>::deserialize(input)?.map(|Object(value)| value))
+    Object::<T>::deserialize(input).map(|Object(value)| Some(value))
+}
+
+// Missing optional fields use serde's default. A present field must have its declared type.
+pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+// Serde also accepts a single-key object for a unit variant. Guide names are strings.
+pub(super) fn named<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(input)?.into_deserializer())
 }
 
 #[derive(Deserialize)]
@@ -106,8 +116,11 @@ struct Role {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThemeColor {
+    #[serde(deserialize_with = "named")]
     slot: SchemeSlot,
+    #[serde(default, deserialize_with = "present")]
     lum_mod: Option<i32>,
+    #[serde(default, deserialize_with = "present")]
     lum_off: Option<i32>,
 }
 

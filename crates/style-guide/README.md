@@ -22,6 +22,8 @@ also define custom roles. Applications decide how to map those roles to elements
 
 - Write each style role, its `font`, `color`, `page` and `slide` settings, and each font source
   as JSON objects with named fields. Each role must be unique.
+- Use JSON strings for `font.themeRole` and `color.slot`, such as `"major"` and `"accent1"`.
+  Omit optional settings you do not use. Known fields reject explicit `null` values.
 - Page and slide sizes are independent, positive point
   values that must remain finite and positive at single precision.
 - A font role is `major` or `minor`. The default weight is 400. For page styles, weights other
