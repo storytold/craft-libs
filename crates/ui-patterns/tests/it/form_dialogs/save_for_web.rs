@@ -135,8 +135,10 @@ fn a_palette_colour_answered_just_before_a_confirmation_reaches_the_host() {
     }
     fixture.frame(Vec::new());
     assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
-    let shift = (ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]]);
-    assert_eq!(table_events(&host), vec![shift], "the host can take the edit before the dialog closes");
+    fixture.settle();
+    let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the held confirmation finishes");
+    let edits: Vec<_> = result.table_events.into_iter().map(|event| (event.edit, event.colors)).collect();
+    assert_eq!(edits, [(ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]])], "the result has the edit");
 }
 
 #[trial]

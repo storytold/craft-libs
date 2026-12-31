@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A confirmation that arrives before the dialog applied a colour the app answered now waits one pass
   (`HeldOk::Waiting`), so the confirmed settings include that matte. It used to return the old one. A colour answered
-  for a Color Table entry reaches `take_table_events` before the dialog closes; it used to be dropped.
+  for a Color Table entry comes with the result (`SaveForWebResult::table_events`); it used to be dropped.
 
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
