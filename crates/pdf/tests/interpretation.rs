@@ -8,6 +8,11 @@
 #[path = "interpretation/vertical_forms.rs"]
 mod vertical_forms;
 
+// A code its CMap leaves unmapped takes its whole length.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/unmapped_codes.rs"]
+mod unmapped_codes;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {
