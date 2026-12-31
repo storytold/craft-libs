@@ -43,6 +43,8 @@ pub struct OsRequests {
 /// Starts the sources of OS open requests that need no setup by the caller, feeding `sender`: on macOS with feature
 /// `apple-events`, the open-documents and quit Apple events (call on the main thread before the event loop starts);
 /// elsewhere none, and the launch's file arguments are the caller's to send with [`IntakeSender::open`].
+/// The macOS listener also takes over GetURL and discards those links. Apps with their own URL
+/// schemes should handle both files and links together instead of installing this listener.
 pub fn listen(sender: IntakeSender) -> OsRequests {
     #[cfg(all(target_os = "macos", feature = "apple-events"))]
     return OsRequests { _events: apple_events::install(sender) };
