@@ -216,12 +216,14 @@ struct InventoryBuilder {
     scan_remaining: [usize; MAX_JPEG_DEPTH + 1],
     retained: usize,
     limit: usize,
+    /// How many more bytes compressed metadata may decode to, whether or not they are kept.
+    decode_remaining: usize,
 }
 
 impl InventoryBuilder {
     fn new(input_len: usize) -> Self {
         let limit = input_len.saturating_mul(3).saturating_add(MAX_EXTRA_METADATA_BYTES);
-        Self { inventory: MetadataInventory::default(), scan_remaining: [input_len; MAX_JPEG_DEPTH + 1], retained: 0, limit }
+        Self { inventory: MetadataInventory::default(), scan_remaining: [input_len; MAX_JPEG_DEPTH + 1], retained: 0, limit, decode_remaining: limit }
     }
 
     // A track table or TIFF directory can point at the same bytes repeatedly.
@@ -244,8 +246,14 @@ impl InventoryBuilder {
         self.add_exif_at(tiff, depth, None)
     }
 
-    fn remaining(&self) -> usize {
-        self.limit.saturating_sub(self.retained)
+    /// The most bytes the next compressed block may decode to.
+    fn decode_limit(&self) -> usize {
+        self.decode_remaining.min(self.limit.saturating_sub(self.retained))
+    }
+
+    /// Count a decoded block in full, as padding that is dropped later takes work too.
+    fn charge_decoded(&mut self, bytes: usize) {
+        self.decode_remaining = self.decode_remaining.saturating_sub(bytes);
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), InventoryError> {
@@ -855,7 +863,7 @@ fn png_text_inventory(kind: &[u8], data: &[u8], builder: &mut InventoryBuilder) 
     let nul = nul.ok_or_else(|| InventoryError::Incomplete("PNG text chunk has no keyword separator".into()))?;
     let (keyword, value) = (&data[..nul], &data[nul + 1..]);
     if keyword == b"XML:com.adobe.xmp" {
-        let text = png_text_value(kind, value, builder.remaining())?;
+        let text = png_text_value(kind, value, builder)?;
         return builder.add_standalone_xmp(&text);
     }
     let Some((_, name)) = keyword.split_at_checked(PROFILE.len()).filter(|(prefix, _)| prefix.eq_ignore_ascii_case(PROFILE)) else {
@@ -865,8 +873,8 @@ fn png_text_inventory(kind: &[u8], data: &[u8], builder: &mut InventoryBuilder) 
     if matches!(name.as_slice(), b"icc" | b"icm") {
         return Ok(());
     }
-    let profile = png_raw_profile(&png_text_value(kind, value, builder.remaining())?)
-        .ok_or_else(|| InventoryError::Unreadable("malformed PNG raw profile".into()))?;
+    let profile =
+        png_raw_profile(&png_text_value(kind, value, builder)?).ok_or_else(|| InventoryError::Unreadable("malformed PNG raw profile".into()))?;
     let xmp = profile.strip_prefix(XMP_SIG);
     match name.as_slice() {
         b"iptc" if profile.first() == Some(&0x1c) => builder.add_iptc(&profile),
@@ -893,7 +901,7 @@ fn png_raw_profile(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The value of a PNG text chunk, after its keyword.
-fn png_text_value(kind: &[u8], value: &[u8], remaining: usize) -> Result<String, InventoryError> {
+fn png_text_value(kind: &[u8], value: &[u8], builder: &mut InventoryBuilder) -> Result<String, InventoryError> {
     let (compressed, text) = match (kind, value) {
         (b"tEXt", text) => (false, text),
         (b"zTXt", [0, text @ ..]) => (true, text),
@@ -906,8 +914,9 @@ fn png_text_value(kind: &[u8], value: &[u8], remaining: usize) -> Result<String,
     };
     let inflated;
     let text = if compressed {
-        inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(text, MAX_PNG_TEXT_BYTES.min(remaining))
+        inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(text, MAX_PNG_TEXT_BYTES.min(builder.decode_limit()))
             .map_err(|_| InventoryError::Unreadable("invalid or oversized compressed PNG text".into()))?;
+        builder.charge_decoded(inflated.len());
         inflated.as_slice()
     } else {
         text
@@ -1000,6 +1009,7 @@ fn raf_raw_block(bytes: &[u8], builder: &mut InventoryBuilder) -> Result<(), Inv
         return Ok(());
     }
     let parsed = complete_tiff(block)?;
+    let mut inspected = None;
     for ifd in parsed.all_ifds() {
         // The block also holds the sensor data, so it is not kept as an Exif block.
         if ifd.exif.is_some() || ifd.gps.is_some() {
@@ -1008,6 +1018,12 @@ fn raf_raw_block(bytes: &[u8], builder: &mut InventoryBuilder) -> Result<(), Inv
         builder.tiff_tags(ifd, parsed.order, None)?;
         if let Some(entry) = ifd.get(RAW_IFD) {
             let at = entry.value.get_u64(0).filter(|_| entry.count() == 1).ok_or_else(|| incomplete("has an invalid directory pointer"))?;
+            // Each read has a value budget of its own, so one directory is read, and only once.
+            match inspected.replace(at) {
+                None => {}
+                Some(previous) if previous == at => continue,
+                Some(_) => return Err(incomplete("has several sensor directories")),
+            }
             let raw = craft_tiff::inventory_ifd(block, at, parsed.order, 0, &craft_tiff::ParseOptions::default())
                 .map_err(|error| incomplete(&format!("directory: {error}")))?;
             builder.tiff_tags(&raw, parsed.order, None)?;
@@ -1016,22 +1032,30 @@ fn raf_raw_block(bytes: &[u8], builder: &mut InventoryBuilder) -> Result<(), Inv
     Ok(())
 }
 
-fn cr3_preview_jpeg(body: &[u8]) -> Result<&[u8], InventoryError> {
-    if body.len() < 16 {
-        return Err(InventoryError::Unreadable("truncated CR3 preview header".into()));
+/// A CR3 `PRVW` or `THMB` box: where its payload starts in the file, and the payload.
+struct Cr3Preview<'a> {
+    at: usize,
+    thumbnail: bool,
+    body: &'a [u8],
+}
+
+/// The JPEG of a preview box, which follows 16 header bytes. The two kinds keep its length in
+/// different places. A thumbnail in another codec is refused, as it does not start like a JPEG.
+fn cr3_preview_jpeg<'a>(preview: &Cr3Preview<'a>) -> Result<&'a [u8], InventoryError> {
+    let length_at = if preview.thumbnail { 8 } else { 12 };
+    let (header, rest) = preview.body.split_at_checked(16).ok_or_else(|| InventoryError::Unreadable("truncated CR3 preview header".into()))?;
+    let length = header.get(length_at..length_at + 4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    match rest.split_at_checked(length) {
+        Some((jpeg, padding)) if length > 0 && padding.iter().all(|&byte| byte == 0) => Ok(jpeg),
+        _ => Err(InventoryError::Unreadable("CR3 preview JPEG length does not match its box".into())),
     }
-    let len = u32::from_be_bytes([body[12], body[13], body[14], body[15]]) as usize;
-    if len == 0 || 16usize.checked_add(len) != Some(body.len()) {
-        return Err(InventoryError::Unreadable("CR3 preview JPEG length does not match its box".into()));
-    }
-    body.get(16..).ok_or_else(|| InventoryError::Unreadable("truncated CR3 preview JPEG".into()))
 }
 
 /// Add the `PRVW`/`THMB` boxes in `bytes[from..to]` (a range outside the media data) that the box
 /// walk did not reach. The RAW preview reader finds them by their tag, whichever box holds them:
 /// cameras keep `PRVW` in a vendor `uuid` box whose body starts with other fields.
-fn cr3_unwalked_previews<'a>(bytes: &'a [u8], from: usize, to: usize, previews: &mut Vec<(usize, &'a [u8])>) -> Result<(), InventoryError> {
-    let walked: std::collections::BTreeSet<usize> = previews.iter().map(|&(at, _)| at).collect();
+fn cr3_unwalked_previews<'a>(bytes: &'a [u8], from: usize, to: usize, previews: &mut Vec<Cr3Preview<'a>>) -> Result<(), InventoryError> {
+    let walked: std::collections::BTreeSet<usize> = previews.iter().map(|preview| preview.at).collect();
     let region = bytes.get(from..to).unwrap_or_default();
     // size, tag, 12 header bytes, JPEG length, then the JPEG's start marker
     for (i, head) in region.windows(26).enumerate() {
@@ -1041,7 +1065,7 @@ fn cr3_unwalked_previews<'a>(bytes: &'a [u8], from: usize, to: usize, previews: 
         let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let body = size.checked_sub(8).and_then(|len| region.get(i + 8..)?.get(..len));
         let body = body.ok_or_else(|| InventoryError::Incomplete("CR3 preview box extends past its container".into()))?;
-        previews.push((from + i + 8, body));
+        previews.push(Cr3Preview { at: from + i + 8, thumbnail: &head[4..8] == b"THMB", body });
     }
     Ok(())
 }
@@ -1119,8 +1143,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let mut xmp_raw: Vec<(usize, &[u8])> = Vec::new();
     let mut cmt: [Option<&[u8]>; 4] = [None; 4];
     let mut cmt_at = [0usize; 4];
-    // Each preview box's payload, with where it starts in the file.
-    let mut previews: Vec<(usize, &[u8])> = Vec::new();
+    let mut previews: Vec<Cr3Preview> = Vec::new();
     let mut trak_boxes: Vec<crate::cr3::BoxRef> = Vec::new();
     for block in &top {
         if &block.kind == b"uuid" && block.uuid == Some(XMP_UUID) {
@@ -1129,7 +1152,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         }
         if matches!(&block.kind, b"PRVW" | b"THMB") {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 PRVW box".into()))?;
-            previews.push((block.body, payload));
+            previews.push(Cr3Preview { at: block.body, thumbnail: &block.kind == b"THMB", body: payload });
         }
         if &block.kind != b"moov" {
             continue;
@@ -1167,7 +1190,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                         cmt[slot] = Some(payload);
                         cmt_at[slot] = item.body;
                     }
-                    b"THMB" | b"PRVW" => previews.push((item.body, payload)),
+                    b"THMB" | b"PRVW" => previews.push(Cr3Preview { at: item.body, thumbnail: &item.kind == b"THMB", body: payload }),
                     _ => {}
                 }
             }
@@ -1187,7 +1210,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         return Err(InventoryError::Incomplete("CR3 Exif metadata is missing its IFD0 block".into()));
     }
     let merged = if cmt[0].is_some() {
-        let cr3 = Cr3 { cmt, thumbnail: previews.first().map(|&(_, body)| body), xmp: xmp_raw.first().map(|&(_, raw)| raw), tracks: Vec::new() };
+        let cr3 = Cr3 { cmt, thumbnail: previews.first().map(|preview| preview.body), xmp: xmp_raw.first().map(|&(_, raw)| raw), tracks: Vec::new() };
         Some(merged_exif(&cr3).ok_or_else(|| InventoryError::Incomplete("CR3 Exif metadata could not be merged".into()))?)
     } else {
         None
@@ -1200,10 +1223,10 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let mut blocks: Vec<(usize, Cr3Block)> = Vec::new();
     blocks.extend(xmp_raw.into_iter().map(|(at, raw)| (at, Cr3Block::Xmp(raw))));
     blocks.extend(cmt_at.into_iter().zip(cmt).filter_map(|(at, block)| Some((at, Cr3Block::Exif(block?)))));
-    for (at, preview) in previews {
-        let jpeg = cr3_preview_jpeg(preview)?;
+    for preview in previews {
+        let jpeg = cr3_preview_jpeg(&preview)?;
         builder.charge_scan(0, jpeg.len())?;
-        blocks.push((at, Cr3Block::Jpeg("CR3 preview", jpeg)));
+        blocks.push((preview.at, Cr3Block::Jpeg("CR3 preview", jpeg)));
     }
     for trak in &trak_boxes {
         let track = crate::cr3::trak_samples(bytes, trak, &mut budget)
@@ -1269,9 +1292,10 @@ fn jxl_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilder
                     continue;
                 }
                 let stream = payload.get(4..).ok_or_else(|| InventoryError::Unreadable("truncated JPEG XL brob box".into()))?;
-                let limit = MAX_BROB.min(builder.remaining());
+                let limit = MAX_BROB.min(builder.decode_limit());
                 let data =
                     unbrotli_limit(stream, limit).ok_or_else(|| InventoryError::Unreadable("invalid or oversized JPEG XL brotli metadata".into()))?;
+                builder.charge_decoded(data.len());
                 if kind == b"Exif" {
                     builder.add_decoded_exif(jxl_exif(&data)?, depth)?;
                 } else {
@@ -1787,6 +1811,73 @@ mod tests {
     }
 
     #[test]
+    fn repeated_raf_raw_directories_are_read_once() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let packet = xmp("");
+        let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+        let read = |block: &[u8]| {
+            let mut file = b"FUJIFILMCCD-RAW 0201FF000000TEST".to_vec();
+            file.resize(120, 0);
+            for (at, value) in [(84, 120), (88, jpeg.len()), (100, 120 + jpeg.len()), (104, block.len())] {
+                file[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
+            }
+            inventory(&[&file[..], &jpeg, block].concat())
+        };
+        let write = |at: u32| {
+            let mut first = IfdBuilder::new();
+            first.set_child(0xf000, IfdBuilder::new().with(tags::XMP, Value::Byte(packet.clone().into_bytes())));
+            let second = IfdBuilder::new().with(0xf000, Value::Long(vec![at]));
+            TiffWriter::new(ByteOrder::Little, false).write(&[first, second]).unwrap()
+        };
+        let at = craft_tiff::Tiff::parse(&write(8)).unwrap().ifds[0].u64(0xf000).unwrap();
+        assert_eq!(read(&write(at as u32)).unwrap().xmp.len(), 1);
+        assert!(matches!(read(&write(8)), Err(InventoryError::Incomplete(_))));
+    }
+
+    #[test]
+    fn decoded_bytes_that_are_not_kept_use_the_decode_budget() {
+        use std::io::Write;
+        let packet = xmp("");
+        let padded = [packet.as_bytes(), &[0; 4096]].concat();
+        let mut brob = b"xml ".to_vec();
+        brotli::CompressorWriter::new(&mut brob, 4096, 9, 22).write_all(&padded).unwrap();
+        let brob = [&((brob.len() + 8) as u32).to_be_bytes()[..], b"brob", &brob].concat();
+        let blank = format!("\n8bim\n0\n{}", " ".repeat(4096));
+        let profile = [&b"Raw profile type 8bim\0\0"[..], &miniz_oxide::deflate::compress_to_vec_zlib(blank.as_bytes(), 9)].concat();
+        for (count, fits) in [(2, true), (3, false)] {
+            let mut builder = InventoryBuilder::new(0);
+            builder.decode_remaining = 2 * padded.len();
+            let jxl = [&b"\0\0\0\x0cJXL \r\n\x87\n"[..], &brob.repeat(count)].concat();
+            assert_eq!(jxl_inventory_into(&jxl, 0, &mut builder).is_err(), !fits, "{count} brob boxes");
+            let mut builder = InventoryBuilder::new(0);
+            builder.decode_remaining = 2 * blank.len();
+            let last = (0..count).map(|_| png_text_inventory(b"zTXt", &profile, &mut builder)).last().unwrap();
+            assert_eq!(last.is_err(), !fits, "{count} raw profiles");
+        }
+    }
+
+    #[test]
+    fn apple_maker_notes_are_inspected() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let read = |next: u32| {
+            // Offsets in the note count from its start: the text begins after the directory.
+            let mut note = b"Apple iOS\0\0\x01MM\0\x02".to_vec();
+            note.extend(b"\0\x01\0\x09\0\0\0\x01\0\0\0\x0e");
+            note.extend(b"\0\x11\0\x02\0\0\0\x08\0\0\0\x2c");
+            note.extend(next.to_be_bytes());
+            note.extend(b"content\0");
+            let mut root = IfdBuilder::new().with(tags::MAKE, Value::Ascii("Apple".into()));
+            root.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::MAKER_NOTE, Value::Undefined(note)));
+            let tiff = TiffWriter::new(ByteOrder::Big, false).write(&[root]).unwrap();
+            let app1 = seg(0xe1, &[&b"Exif\0\0"[..], &tiff].concat());
+            (inventory(&[&[0xff, 0xd8][..], &app1, &[0xff, 0xd9]].concat()), tiff)
+        };
+        let (inv, tiff) = read(0);
+        assert_eq!(inv.unwrap().exif, [tiff]);
+        assert!(matches!(read(14).0, Err(InventoryError::Incomplete(_))));
+    }
+
+    #[test]
     fn cr3_xmp_boxes_below_the_top_level_are_not_skipped() {
         let packet = xmp("");
         let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
@@ -1922,14 +2013,22 @@ mod tests {
         let inv = inventory(&cr3).unwrap();
         assert!(inv.xmp.iter().any(|entry| entry.packet == packet), "PRVW JPEG metadata is inventoried");
 
+        // THMB holds the length four bytes earlier: version, width, height, length, 1, 0, JPEG.
+        let thumbnail = |jpeg: &[u8]| [&[0, 0, 0, 0, 0, 160, 0, 120][..], &(jpeg.len() as u32).to_be_bytes(), &[0, 1, 0, 0], jpeg].concat();
+        let preview_body = thumbnail(&preview_jpeg);
         let top = [bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"THMB", &preview_body)].concat();
         assert!(inventory(&top).unwrap().xmp.iter().any(|entry| entry.packet == packet));
 
-        // THMB body uses the same 16-byte header.
         let canon = [&CANON_UUID[..], &bx(b"THMB", &preview_body)].concat();
         let cr3 = [bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"moov", &bx(b"uuid", &canon))].concat();
         let inv = inventory(&cr3).unwrap();
         assert!(inv.xmp.iter().any(|entry| entry.packet == packet), "THMB JPEG metadata is inventoried");
+        // Another codec, a wrong length and unexplained bytes after the JPEG are refused; padding is not.
+        let read = |body: &[u8]| inventory(&[bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"THMB", body)].concat());
+        read(&[&preview_body[..], &[0; 3]].concat()).unwrap();
+        for body in [thumbnail(b"hvcC"), [&preview_body[..], b"x"].concat(), preview_body[..preview_body.len() - 1].to_vec()] {
+            assert!(read(&body).is_err());
+        }
 
         // A CTMD track sample with an Exif TIFF block reaches the inventory.
         use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
@@ -1965,10 +2064,13 @@ mod tests {
     fn cr3_previews_in_any_box_outside_media_data_are_inventoried() {
         let packet = xmp("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='Rome'");
         let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
-        let preview = |jpeg: &[u8]| [&[0; 12][..], &(jpeg.len() as u32).to_be_bytes(), jpeg].concat();
         let ftyp = bx(b"ftyp", b"crx \0\0\0\0crx ");
         let jpeg = simple_jpeg(&packet);
         for kind in [b"THMB", b"PRVW"] {
+            let preview = |jpeg: &[u8]| {
+                let (before, after) = if kind == b"THMB" { (8, 4) } else { (12, 0) };
+                [&vec![0; before][..], &(jpeg.len() as u32).to_be_bytes(), &vec![0; after], jpeg].concat()
+            };
             // A leading field, as some vendor uuid boxes have, means the body is not a plain box list.
             for prefix in [&[][..], &[0, 0, 0, 0, 0, 0, 0, 1]] {
                 let uuid = |jpeg: &[u8]| bx(b"uuid", &[&[0x85; 16][..], prefix, &bx(kind, &preview(jpeg))].concat());

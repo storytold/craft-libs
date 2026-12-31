@@ -146,6 +146,11 @@ fn parse_note(data: &[u8], offset: u64, len: u64, order: ByteOrder, make: &str, 
             return sony;
         }
     }
+    // Offsets count from the note's start. `MakerNoteKind` has no entry for this layout, and readers take
+    // `Plain` for camera fields it does not have, so only the exhaustive walk opens it.
+    if strict && note.starts_with(b"Apple iOS\0") {
+        return try_parse(MakerNoteKind::Plain, offset + 14, offset, order_at(12)?);
+    }
     let _ = make;
     try_parse(MakerNoteKind::Plain, offset, 0, order)
 }
