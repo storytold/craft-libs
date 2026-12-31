@@ -390,7 +390,7 @@ pub struct ColorPanelOutput {
     /// The Add to Swatches button under the Color Wheel was pressed: the app adds the colour of this well to the
     /// swatches.
     pub add_to_swatches: Option<PanelTarget>,
-    /// The output of the proxy wells (the swap and default buttons, the clicks), for the host to read.
+    /// The output of the proxy wells (the swap, default and preset buttons, the clicks), for the host to read.
     pub pair: Option<SwatchPairOutput>,
     /// The edit of the Tint row.
     pub tint: Option<EditEvent<f32>>,
@@ -482,7 +482,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 /// - Wells: the foreground and background (`SwatchPair`); `ForegroundBackground` keeps the foreground in front and
 ///   frames the edited one, `FillStroke` draws the edited one in front; a click on the other well makes
 ///   it the edited one ([`ColorPanelState::background`]); a click on the edited one asks for the picker. The swap and default buttons
-///   are the pair's.
+///   of `FillStroke`, and the optional [`preset_button`](ColorPanel::preset_button), are the pair's, and their presses are
+///   in [`ColorPanelOutput::pair`].
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
 ///   Wheel is `ColorWheel`; the slider modes are the channel rows of that model (Grayscale is [`GrayModel`], CMYK is
 ///   [`CmykModel`] through the converter, Web Color is RGB with sliders that snap to web colours). Slider values show
@@ -510,6 +511,7 @@ pub struct ColorPanel<'a> {
     layout: ColorPanelLayout,
     wells: Option<([PairWell; 2], Bind<'a, Well>)>,
     buttons: Option<[Label; 2]>,
+    preset_button: Option<(Label, [Option<Srgba>; 2])>,
     default_colors: [Option<Srgba>; 2],
     edited: Option<Option<PickedColor>>,
     shown: Option<ColorPanelShown>,
@@ -539,6 +541,7 @@ fn recent_setup<P: Send + Sync + 'static>(map: impl Fn(usize) -> Option<P> + Sen
 struct Inputs<'a> {
     wells: Option<&'a [PairWell; 2]>,
     buttons: Option<&'a [Label; 2]>,
+    preset_button: Option<&'a (Label, [Option<Srgba>; 2])>,
     default_colors: [Option<Srgba>; 2],
     edited: Option<&'a Option<PickedColor>>,
     shown: &'a ColorPanelShown,
@@ -563,6 +566,7 @@ impl<'a> ColorPanel<'a> {
             layout: ColorPanelLayout::default(),
             wells: None,
             buttons: None,
+            preset_button: None,
             default_colors: [Some(Srgba::WHITE), Some(Srgba::BLACK)],
             edited: None,
             shown: None,
@@ -632,6 +636,15 @@ impl<'a> ColorPanel<'a> {
     /// shows, the fill in front; a missing colour draws a No Color mark. A white fill and a black stroke by default.
     pub fn default_colors(mut self, fill_stroke: [Option<Srgba>; 2]) -> Self {
         self.default_colors = fill_stroke;
+        self
+    }
+
+    /// Adds a second small button named `label` after the [`ColorPanelLayout::FillStroke`] layout's default button, for
+    /// a fixed fill and stroke beside the document's own defaults ([`SwatchPair::preset_button`]). Its glyph shows
+    /// `fill_stroke`, the fill in front. A press is `preset` in [`ColorPanelOutput::pair`]. There is no such button by
+    /// default, and none in the other layout.
+    pub fn preset_button(mut self, label: impl Into<Label>, fill_stroke: [Option<Srgba>; 2]) -> Self {
+        self.preset_button = Some((label.into(), fill_stroke));
         self
     }
 
@@ -721,6 +734,7 @@ impl<'a> ColorPanel<'a> {
             layout,
             wells,
             buttons,
+            preset_button,
             default_colors,
             edited,
             shown: rows,
@@ -769,6 +783,7 @@ impl<'a> ColorPanel<'a> {
                 inputs: Inputs {
                     wells: wells.as_ref(),
                     buttons: buttons.as_ref(),
+                    preset_button: preset_button.as_ref(),
                     default_colors,
                     edited: edited.as_ref(),
                     shown: rows.as_ref().unwrap_or(&default_rows),
@@ -1206,7 +1221,7 @@ impl Body<'_> {
     /// The foreground and background wells (the host's wells when it gave them): a click on the other well edits it, a
     /// click on the edited one asks for the picker. `ForegroundBackground` keeps the foreground in front and frames the
     /// edited chip; `FillStroke` draws the edited well in front and adds the pair's swap and default buttons, named by
-    /// the host's [`ColorPanel::buttons`] when it gave them.
+    /// the host's [`ColorPanel::buttons`] when it gave them, and the host's [`ColorPanel::preset_button`].
     fn wells(&mut self, ui: &mut Ui) {
         let was = self.active;
         let mut active = was;
@@ -1219,7 +1234,11 @@ impl Body<'_> {
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);
-                pair.swap_button(swap).default_button(default).default_button_colors(self.inputs.default_colors)
+                let pair = pair.swap_button(swap).default_button(default).default_button_colors(self.inputs.default_colors);
+                match self.inputs.preset_button {
+                    Some((name, colors)) => pair.preset_button(name.clone(), *colors),
+                    None => pair,
+                }
             }
         };
         let pair = pair.show(ui);

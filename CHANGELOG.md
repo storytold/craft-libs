@@ -73,6 +73,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   so it no longer waits for its time limit when the server has closed the connection.
 - `craft_win32::pipe::is_open` tells an empty pipe from one whose other end has closed.
 
+### craft-color-ui: a swatch pair can have a second small button
+
+- `SwatchPair::preset_button(label, colors)` adds a button after the Default one, for a fixed pair of colors beside the
+  document's own defaults, such as a white fill and a black stroke. Its glyph shows the colors, and
+  `SwatchPairOutput::preset` reports a press. A pair has no such button by default. In a pair with a Default or Swap
+  button the wells keep their place when it is added.
+- `ColorPanel::preset_button` shows the same button in the `FillStroke` layout.
+- Where the row over the wells is too narrow for its buttons, they share its width. Before, a Default and a Swap button
+  that an app had enlarged past half the pair's width overlapped.
+
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 
 - In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
