@@ -188,6 +188,22 @@ fn a_rail_the_dock_shows_itself_keeps_the_height_of_its_split() {
     assert!((canvas.get().top() - ROOM.y / 2.0).abs() < ROOM.y / 10.0, "the canvas starts halfway down: {:?}", canvas.get());
 }
 
+/// A rail above its neighbor in a narrow column has more rows than columns: it keeps the height of its split, which is
+/// less than its tools need, and its grip stays on top.
+#[trial]
+fn an_upright_rail_above_its_neighbor_keeps_its_height_and_its_grip_on_top() {
+    let column = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL], 0), Node::tabs(vec![OTHER], 0));
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(80.0), column, Node::tabs(vec![CANVAS], 0));
+    let (mut fixture, _, _) = area(root, (TOOLS, Hosted::InTree), Direction::Ltr, None);
+    let grip = DockSizes::of(fixture.ctx()).grip;
+    let (rail, _) = rail_and_first(&fixture);
+    assert!((rail.bottom() - ROOM.y / 2.0).abs() < ROOM.y / 10.0, "the rail ends halfway down: {rail:?}");
+    assert!(rail.top() >= grip, "the grip is above the tools: {rail:?}");
+    fixture.drag_hold_at(Pos2::new(rail.center().x, grip / 2.0), Vec2::new(200.0, 0.0));
+    let unit = drag::active::<GroupDrag<usize>>(fixture.ctx()).map(|drag| drag.unit.clone());
+    assert_eq!(unit, Some(DragUnit::Group(RAIL)), "the strip on top drags the rail");
+}
+
 /// A rail sharing a tab group keeps the height saved for the split, even while the rail is active.
 #[trial]
 fn a_rail_sharing_a_tab_group_keeps_the_height_of_its_split() {

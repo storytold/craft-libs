@@ -216,8 +216,13 @@ impl<P> Default for Frames<'_, P> {
     }
 }
 
+/// Whether `least` and `most` are heights a rail can take: finite, between zero and [`SizeLimits::BOUND`], in order.
+pub(super) fn valid_heights([least, most]: &[f32; 2]) -> bool {
+    0.0 <= *least && least <= most && *most <= SizeLimits::BOUND
+}
+
 /// The groups of `root` that hold one panel and lie above or below their neighbor in the tree, each with the whole width
-/// of the split it is in. A tool rail among them is as tall as its content ([`FrameRules::rail_heights`]).
+/// of the split it is in. A tool rail among them may take its height from [`FrameRules::rail_heights`].
 pub fn stacked_leaves<P>(root: &Node<P>) -> Vec<(&Node<P>, &P)> {
     fn walk<'n, P>(node: &'n Node<P>, stacked: bool, out: &mut Vec<(&'n Node<P>, &'n P)>) {
         match node {
@@ -451,8 +456,8 @@ impl<'r, 'a, P> Sizer<'r, 'a, P> {
             stacked_leaves(root)
                 .into_iter()
                 .filter_map(|(node, panel)| {
-                    let [least, most] = heights(panel)?;
-                    (0.0 <= least && least <= most && most <= SizeLimits::BOUND).then_some((node, [least, most]))
+                    let heights = heights(panel).filter(valid_heights)?;
+                    Some((node, heights))
                 })
                 .collect()
         });

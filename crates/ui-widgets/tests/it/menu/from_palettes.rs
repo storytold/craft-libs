@@ -202,6 +202,41 @@ impl Palette {
     }
 }
 
+/// Where the platform places no windows, a palette's menu opens inside the palette. A popup region of the main window,
+/// which lies below the palette's own height, does not keep the menu out of it.
+#[trial]
+fn a_menu_inside_a_palette_ignores_the_popup_region_of_the_main_window() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 120.0));
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(place), ..ViewportInfo::default() });
+    let below = Rect::from_min_max(Pos2::new(0.0, 300.0), MAIN.to_pos2());
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            let contained = |scope: &mut Overrides| {
+                scope.values.set(PopupRegion::new(Some(below)));
+            };
+            let menu = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                let add = Button::new("Add").show(ui);
+                Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Group").show(ui);
+                });
+            };
+            with_env(ui, contained, |ui| Floating::palette().show(ui, menu));
+        })
+    };
+    let palette = (0..4).find_map(|_| Palette::window_of(&frame(), "Add")).expect("the palette shows its button");
+    windows.focus(palette);
+    let add = Palette::at(&frame(), palette, "Add");
+    for event in [moved(add), press(add), release(add)] {
+        windows.send(palette, vec![event]);
+        frame();
+    }
+    let out = (0..PAST_THE_WAIT).map(|_| frame()).last().expect("frames ran");
+    let row = Palette::text(&out, palette, "Group").expect("the menu shows in the palette");
+    assert!(place.contains_rect(row), "the menu's row is inside the palette: {row:?}");
+}
+
 /// A submenu that opens from a palette's menu and has more rows than fit under its row is as tall as the room around the
 /// palette and stands inside it, though the window of the menu it opens from is short and may set a popup region.
 #[trial]

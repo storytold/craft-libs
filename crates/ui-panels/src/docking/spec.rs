@@ -184,7 +184,8 @@ impl DockGrid {
     }
 
     /// Whether the cells of a tool rail `width` wide fill fewer rows than the width has columns: the rail lies flat, as
-    /// a bar above or below its neighbor does, and its grip goes to the start of its row. False for a grid of content.
+    /// a bar above or below its neighbor does, and its grip goes to the start of its row. False for a grid of content, for
+    /// a rail grid not yet [`resolved`](Self::resolved) and for a width that is not finite.
     pub fn lies_flat(self, width: f32) -> bool {
         let (first, step) = self.first_step();
         if !self.rail || !self.valid() || !width.is_finite() {
@@ -427,16 +428,17 @@ impl PanelSpec {
 
     /// The least and the most height of the panel where it is a tool rail alone in a group of the docked tree that lies
     /// above or below its neighbor ([`FrameRules::rail_heights`](super::tree::FrameRules::rail_heights)): the measured
-    /// ones, else a row of its buttons at `sizes`. `None` for a rail the host leaves to the dock's own group, and for any
-    /// other panel.
+    /// ones, else a row of its buttons at `sizes`. `None` for a rail the host leaves to the dock's own group, for heights
+    /// [`FrameRules::rail_heights`](super::tree::FrameRules::rail_heights) does not take, and for any other panel.
     pub fn rail_heights(&self, sizes: &DockSizes) -> Option<[f32; 2]> {
         let grid = self.rail_grid(sizes)?;
-        match self.rail_row {
+        let heights = match self.rail_row {
             // A rail pads its buttons the same on every side, so one row is as tall as one column is wide.
             RailRow::Unmeasured => Some([grid.width(1); 2]),
             RailRow::Heights(heights) => Some(heights),
             RailRow::Group => None,
-        }
+        };
+        heights.filter(super::tree::valid_heights)
     }
 
     /// The panel's grid at `sizes` where it is a tool rail; `None` for any other panel.
