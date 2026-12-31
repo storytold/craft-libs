@@ -208,17 +208,81 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
 }
 
+/// Whether a stacking key keeps `rows` in the group that holds them: the tree keeps them off the top level, or only
+/// there.
+fn stays_in_group<T: LayerTree>(tree: &T, rows: &[LayerRowKey<T::Id>]) -> bool {
+    only_on_top(tree, rows) || !tree.top_level_takes(rows)
+}
+
+/// The layer and the place a stacking key's move `mv` means in a flattened view, named by a listed layer of the group
+/// the moved layers share. A gap between the rows of two groups is in the moved layers' own group. Layers that stay in
+/// their group ([`stays_in_group`]) go on past the rows of other groups to the next gap beside a layer of their own; past
+/// the last such gap they stop there. `None` when no gap on their way is beside one, when the moved layers are of several
+/// groups, and when the list names another group for the place than the one it lists them in.
+fn key_place<T: LayerTree>(tree: &T, mv: &ReorderMove<LayerRowKey<T::Id>>, order: &[LayerRowKey<T::Id>]) -> Option<(T::Id, LayerPosition)> {
+    let holder = tree.parent(mv.keys.first()?.layer());
+    if !mv.keys.iter().all(|key| key.is_layer() && tree.parent(key.layer()) == holder) {
+        return None;
+    }
+    let stays = stays_in_group(tree, &mv.keys);
+    let listed = std::iter::successors(holder.clone(), |group| tree.parent(group)).map(LayerRowKey::Layer).find(|group| order.contains(group));
+    if !stays && mv.parent != listed {
+        return None;
+    }
+    let (remaining, to) = landing(order, mv);
+    let own = |id: &T::Id| tree.parent(id) == holder;
+    let place = |gap: usize| {
+        let below = remaining.get(gap);
+        if let Some(LayerRowKey::Layer(next)) = below
+            && own(next)
+        {
+            return Some((next.clone(), LayerPosition::Before));
+        }
+        let above = remaining.get(gap.checked_sub(1)?)?.layer();
+        let up_from = |id: &T::Id| std::iter::successors(Some(id.clone()), |id| tree.parent(id));
+        // The layer of the group that ends above the gap: the row there or the listed layer that holds it. A gap among
+        // the rows in that layer, its effects and Smart Filter rows included, is in it.
+        let ends = up_from(above).find(|id| own(id)).filter(|id| remaining.contains(&&LayerRowKey::Layer(id.clone())))?;
+        let inside = below.is_some_and(|key| up_from(key.layer()).any(|id| id == ends));
+        (!inside).then_some((ends, LayerPosition::After))
+    };
+    if let Some(at) = place(to) {
+        return Some(at);
+    }
+    if !stays {
+        return None;
+    }
+    // The gaps the first and the last moved row leave.
+    let left = |row: usize| order[..row].iter().filter(|key| !mv.keys.contains(key)).count();
+    let first = left(order.iter().position(|key| mv.keys.contains(key))?);
+    let last = left(order.iter().rposition(|key| mv.keys.contains(key))?);
+    if to > last {
+        (to + 1..=remaining.len()).find_map(&place).or_else(|| (last + 1..to).rev().find_map(&place))
+    } else if to < first {
+        (0..to).rev().find_map(&place).or_else(|| (to + 1..first).find_map(&place))
+    } else {
+        None
+    }
+}
+
 /// The layer drop the list's move `mv` means: [`layer_drop`], or for a copy that no other row can name a place for,
-/// [`copy_beside_itself`]. `gap` is the position in `order` of the gap the list landed the drag in. The host's rule is
-/// applied to the layer destination either names; effects and Smart Filter moves keep their existing acceptance rules.
+/// [`copy_beside_itself`]. `gap` is the position in `order` of the gap the list landed the drag in. In a flattened view
+/// (`relaxed`) a stacking key's move (`by_key`) lands in the moved layers' own group where it can ([`key_place`]). The
+/// host's rule is applied to the layer destination either names; effects and Smart Filter moves keep their existing
+/// acceptance rules.
 pub(super) fn accepted_layer_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
     gap: usize,
-    relaxed: bool,
+    (relaxed, by_key): (bool, bool),
 ) -> Option<LayerDrop<T::Id>> {
+    let kept = || (relaxed && by_key).then(|| key_place(tree, mv, order)).flatten();
     let drop = copy_beside_itself(tree, mv, order, gap)
+        .or_else(|| {
+            let (target, position) = kept()?;
+            Some(LayerMove::new(mv.keys.iter().map(|key| key.layer().clone()).collect(), target, position, mv.copy))
+        })
         .map(LayerDrop::Layers)
         .or_else(|| layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed))?;
     match &drop {
@@ -296,8 +360,8 @@ pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &La
 }
 
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
-/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order`, `gap` and `relaxed`), in the
-/// group it lands in.
+/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order`, `gap`, `relaxed` and `by_key`),
+/// in the group it lands in.
 /// A move `by_key` leaves rows the tree keeps off the top level in the group that holds them, also where a filter lists
 /// them without it.
 pub(super) fn accepts_drop<T: LayerTree>(
@@ -308,7 +372,7 @@ pub(super) fn accepts_drop<T: LayerTree>(
     (relaxed, by_key): (bool, bool),
     mods: Mods,
 ) -> bool {
-    match accepted_layer_drop(tree, mv, order, gap, relaxed) {
+    match accepted_layer_drop(tree, mv, order, gap, (relaxed, by_key)) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target),
@@ -418,17 +482,15 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 /// The tip of the clip cursors' arrow in their 24-unit icon box.
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
-/// The reorder event of the list as the panel reports it: one `Set` per drop.
-pub(super) fn drop_event<T: LayerTree>(
-    tree: &T,
-    edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
-    order: &[LayerRowKey<T::Id>],
-    gap: usize,
-    relaxed: bool,
-) -> Option<LayersEvent<T::Id>> {
+/// The reorder event of the list as the panel reports it: one `Set` per drop. `drop_of` is the drop a move of the list
+/// means ([`accepted_layer_drop`]).
+pub(super) fn drop_event<K>(
+    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
+    drop_of: &dyn Fn(&ReorderMove<LayerRowKey<K>>) -> Option<LayerDrop<K>>,
+) -> Option<LayersEvent<K>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = accepted_layer_drop(tree, &after, order, gap, relaxed)?;
+            let drop = drop_of(&after)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,

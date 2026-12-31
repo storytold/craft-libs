@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
+
+- `ColorWheel` with `WheelInner::Square`: the square takes a press on its knob in a corner, where the hue ring took it
+  before and turned the hue. `ColorWheelOutput::part` names the part that a press, a key or an assistive action edits,
+  and `WheelGeometry::square_reach` is the outline that a press on the square takes.
+- Layers panel: while a filter lists rows without their groups, a stacking key moves a row past the next listed row of
+  its own group. The key did nothing, or moved the row into the next group, when a row of another group came after that
+  place. A row that stays in its group goes past listed rows of the groups in between, and Cmd/Ctrl+Shift takes it to
+  the top or the bottom of the listed rows of its own group.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give

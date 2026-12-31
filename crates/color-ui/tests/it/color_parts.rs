@@ -170,6 +170,7 @@ struct WheelRig {
     values: Rc<Cell<ModelValues>>,
     picked: Rc<Cell<Option<usize>>>,
     held: Rc<Cell<Option<usize>>>,
+    part: Rc<Cell<Option<WheelPart>>>,
 }
 
 impl WheelRig {
@@ -178,7 +179,8 @@ impl WheelRig {
         let names = ["Warm", "Green", "Cool"].map(|name| craft_ui::runtime::env::Label::from(name.to_owned())).to_vec();
         let values = Rc::new(Cell::new(ModelValues::new("hsb", &[200.0, 50.0, 50.0])));
         let (picked, held) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
-        let (v, p, h) = (values.clone(), picked.clone(), held.clone());
+        let part = Rc::new(Cell::new(None));
+        let (v, p, h, used) = (values.clone(), picked.clone(), held.clone(), part.clone());
         let mut fixture = Fixture::new(move |ui| {
             let out =
                 ColorWheel::new("Color wheel", Bind::given(v.get())).inner(inner).markers(&colors[..markers]).marker_names(names.clone()).show(ui);
@@ -191,10 +193,13 @@ impl WheelRig {
             if out.held.is_some() {
                 h.set(out.held);
             }
+            if out.part.is_some() {
+                used.set(out.part);
+            }
         });
         fixture.room(vec2(320.0, 320.0));
         fixture.settle();
-        WheelRig { fixture, values, picked, held }
+        WheelRig { fixture, values, picked, held, part }
     }
 
     fn hue(&self) -> f32 {
@@ -372,6 +377,70 @@ fn a_square_wheel_hands_the_inner_press_to_the_square_and_its_markers_pick() {
         free.fixture.drag_at(from, to - from);
         free.fixture.idle(2);
         assert!((free.hue() - 25.0).abs() <= 1.0, "{inner:?}: without Shift the hue follows the pointer: {}", free.hue());
+    }
+}
+
+/// A press on the square's knob in each corner of the square, where the ring's grab reaches, sets saturation and
+/// brightness and leaves the hue, and a drag from there moves the knob; the ring beyond the corner still turns the hue.
+#[trial]
+fn a_square_wheel_keeps_a_press_on_its_knob_in_a_corner_off_the_ring() {
+    for (saturation, brightness) in [(0.0, 100.0), (100.0, 100.0), (0.0, 0.0), (100.0, 0.0)] {
+        let shown = format!("the knob at {saturation}, {brightness}");
+        let mut rig = WheelRig::new(WheelInner::Square, 0);
+        rig.values.set(ModelValues::new("hsb", &[120.0, saturation, brightness]));
+        rig.fixture.settle();
+        let square = rig.fixture.by_label("Saturation and brightness").expect("the square").rect;
+        let corner =
+            pos2(if saturation > 0.0 { square.right() } else { square.left() }, if brightness > 0.0 { square.top() } else { square.bottom() });
+        let inward = (square.center() - corner).normalized();
+        let from = corner + inward * 2.0;
+
+        // Inside the corner, and on the part of the knob that shows past it.
+        for at in [from, corner - inward] {
+            rig.part.set(None);
+            rig.fixture.drag_hold_at(at, egui::Vec2::ZERO);
+            let [hue, s, b, _] = rig.values.get().values;
+            assert_eq!((hue, rig.part.get()), (120.0, Some(WheelPart::Triangle)), "{shown}: the press at {at:?} leaves the hue");
+            assert!((s - saturation).abs() <= 5.0 && (b - brightness).abs() <= 5.0, "{shown}: it picks near the corner: {s}, {b}");
+            rig.fixture.release_at(at);
+            rig.fixture.idle(2);
+        }
+
+        rig.fixture.drag_at(from, square.center() - from);
+        rig.fixture.idle(2);
+        let [hue, s, b, _] = rig.values.get().values;
+        assert_eq!(hue, 120.0, "{shown}: the drag leaves the hue");
+        assert!((s - 50.0).abs() <= 2.0 && (b - 50.0).abs() <= 2.0, "{shown}: the drag moves the knob to the middle: {s}, {b}");
+
+        let wheel = rig.fixture.by_label("Color wheel").expect("the wheel").rect;
+        let out = (corner - wheel.center()).normalized() * (wheel.size().min_elem() / 2.0 - 8.0);
+        rig.fixture.click_at(wheel.center() + out);
+        rig.fixture.idle(2);
+        let expected = hue_at(wheel.center(), wheel.center() + out).expect("a hue");
+        assert!((rig.hue() - expected).abs() <= 1.0, "{shown}: the ring beyond the corner turns the hue: {}", rig.hue());
+        assert_eq!(rig.part.get(), Some(WheelPart::Ring), "{shown}");
+    }
+}
+
+/// The wheel names the part a key and an assistive action edit, also when the action sets the hue it already shows.
+#[trial]
+fn a_wheel_names_the_part_that_made_the_edit() {
+    for inner in [WheelInner::Triangle, WheelInner::Square] {
+        let mut rig = WheelRig::new(inner, 0);
+        assert_eq!(rig.part.get(), None, "{inner:?}: no part before an edit");
+        let ring = rig.fixture.by_label("Hue").expect("the ring");
+        rig.fixture.access(AccessActionKind::SetValue(200.0), &ring);
+        rig.fixture.idle(2);
+        assert_eq!((rig.hue(), rig.part.take()), (200.0, Some(WheelPart::Ring)), "{inner:?}: the hue already shown");
+        for (name, part) in [("Saturation and brightness", WheelPart::Triangle), ("Hue", WheelPart::Ring)] {
+            let target = rig.fixture.by_label(name).expect(name);
+            rig.fixture.access(AccessActionKind::Focus, &target);
+            rig.fixture.idle(2);
+            assert_eq!(rig.part.take(), None, "{inner:?}: focus on {name} edits nothing");
+            rig.fixture.key(Key::ArrowUp, Modifiers::NONE);
+            rig.fixture.idle(2);
+            assert_eq!(rig.part.take(), Some(part), "{inner:?}: a key on {name}");
+        }
     }
 }
 
