@@ -70,6 +70,8 @@ pub(crate) struct LabelIn<'a> {
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
     let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status).tooltip(input.tooltip.cloned());
     label.is_link = input.side.press == super::props::LabelPress::Link;
+    label.enabled = input.enabled;
+    label.paints_text = input.side.kind == LabelKind::Text;
     let resolved = |text| env.view().resolve(text).as_str().to_owned();
     let info = input.side.info.as_ref().map(|info| crate::contract::tooltip::resolve_spec(&env.view(), info.spec(), input.enabled));
     let described: Vec<String> = input.side.detail.as_ref().map(resolved).into_iter().chain(info).chain(input.help.map(resolved)).collect();
@@ -150,7 +152,13 @@ pub(crate) fn decide_leaf<C: Show>(ui: &mut Ui, env: &Env, at: &LeafLabel<'_>, c
     let proposal = if at.egui_cell { craft_behavior::Proposal::Ideal } else { craft_behavior::Proposal::Min };
     let control_min = crate::contract::run::measure_under(child, &*ui, Some(at.id), proposal, Some(at.under)).x;
     let facts = LeafFacts { control_min, in_column, claims: C::LABELLED_AFTER };
-    decide_step(ui, env, &leaf_input(env, at, at.row, facts, trailing))
+    let mut decided = decide_step(ui, env, &leaf_input(env, at, at.row, facts, trailing));
+    // A claimed label is part of its control's hit target, so the control shows its own tooltip there.
+    if !C::LABELLED_AFTER && !at.under.enabled {
+        let tooltip = child.common(crate::contract::Internal::new()).tooltip.as_ref();
+        decided.reason = tooltip.filter(|tooltip| tooltip.spec().disabled_text.is_some()).cloned();
+    }
+    decided
 }
 
 /// Shows the label of a leaf child's step `decided` for `at`, moved down by `down`, with the `trailing` content inside
@@ -224,6 +232,8 @@ pub(crate) struct Decided {
     leaf: Option<DecidedLeaf>,
     /// What the step read of its control.
     facts: LeafFacts,
+    /// The tooltip of a disabled leaf child that says why it is disabled: the label shows it too.
+    reason: Option<Tooltip>,
 }
 
 struct DecidedLeaf {
@@ -273,7 +283,7 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
             caption: 0.0,
             column: column.map(|column| (crate::layout::LABELS, column)),
         };
-        return Decided { placed, leaf: None, facts };
+        return Decided { placed, leaf: None, facts, reason: None };
     }
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = crate::contract::changed(LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot), env);
@@ -322,7 +332,7 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
         let middle = placed.label.top() + leaf.first_line.get() / 2.0;
         placed.trailing = Rect::from_min_size(egui::pos2(cell.min.x, middle - input.trailing.y / 2.0), input.trailing);
     }
-    Decided { placed, leaf: Some(DecidedLeaf { leaf, kids, installed, reset }), facts }
+    Decided { placed, leaf: Some(DecidedLeaf { leaf, kids, installed, reset }), facts, reason: None }
 }
 
 /// Shows the label step `decided` for `input`: the label and the `trailing` content inside it, and opens the label
@@ -331,7 +341,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let ctx = ui.ctx().clone();
     let rtl = env.direction.is_rtl();
     let label_id = sub(input.scope, "label");
-    let Decided { placed, leaf, .. } = decided;
+    let Decided { placed, leaf, reason, .. } = decided;
     let Some(DecidedLeaf { leaf, mut kids, installed, reset }) = leaf else {
         scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(field_label(env, input, label_id, Rect::NOTHING).shown(false)));
         scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
@@ -348,7 +358,10 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     if cut {
         kids.set_clip_rect(Rect::NOTHING);
     }
-    let shown = show_strip_row(&mut kids, strip_view, row, |kids| Props::id(leaf, label_id).show_at(kids, placed.label));
+    let tooltip = input.tooltip.cloned().or(reason);
+    let shown = scope::with_caption_tip(&ctx, (input.scope, input.enabled), tooltip, || {
+        show_strip_row(&mut kids, strip_view, row, |kids| Props::id(leaf, label_id).show_at(kids, placed.label))
+    });
     Env::restore(&ctx, installed);
     if let Some(fact) = reset.filter(|_| shown.double_click || shown.dot_click) {
         keys::route_whole_reset(&ctx, fact.control);

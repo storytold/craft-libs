@@ -162,6 +162,66 @@ fn a_control_in_a_field_reports_the_fields_tooltip_as_its_hint() {
     assert_eq!(shown, [TIP], "a rest on a control that takes no press shows the field's tooltip once");
 }
 
+/// A dimmed control in a field with a tooltip shows the field's reason, in place of its own label too. One that says more
+/// than its label keeps its own text, and so does a dimmed control whose field can be used.
+#[trial]
+fn a_dimmed_control_shows_its_fields_reason_unless_it_says_more() {
+    const REASON: &str = "Pick a layer first";
+    const OWN: &str = "Opens the list";
+    let shown = |field_enabled: bool, own: Option<&'static str>| {
+        texts_added_by_hover(move |ui| {
+            let field = Field::new("Layer").tooltip(TooltipSpec::new("The layer to change").disabled_text(REASON)).enabled(field_enabled);
+            let shown = field.show(ui, |ui, _| {
+                let mark = Mark { common: Common::new() }.label("Browse").enabled(false);
+                let mark = match own {
+                    Some(tip) => mark.tooltip(tip.to_owned()),
+                    None => mark,
+                };
+                mark.show(ui).rect
+            });
+            shown.inner.unwrap_or(Rect::NOTHING)
+        })
+    };
+    assert_eq!(shown(false, None), [REASON], "a dimmed field's reason precedes the control's label");
+    assert_eq!(shown(false, Some(OWN)), [OWN], "a tooltip of the control's own stays");
+    assert!(!shown(true, None).contains(&REASON.to_owned()), "a field that can be used gives no reason");
+
+    let mut fixture = Fixture::new(|ui| {
+        let field = Field::new("Layer").tooltip(TooltipSpec::new("The layer to change").disabled_text(REASON)).enabled(false);
+        field.show(ui, |ui, _| Mark { common: Common::new() }.automation_key("inside").show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = *tree.find_key("inside").first().expect("the control is reported");
+    assert!(tree.description_of(node).is_some_and(|text| text.contains(REASON)), "the control describes itself by the reason");
+}
+
+/// A field's caption shows the field's tooltip, unless it has one of its own.
+#[trial]
+fn a_fields_caption_shows_the_fields_tooltip_unless_it_has_its_own() {
+    const TIP: &str = "How far the layer moves";
+    const OWN: &str = "Measured from the page's edge";
+    let shown = |own: Option<&'static str>| {
+        texts_added_by_hover(move |ui| {
+            let side = own.map_or_else(SideLabel::new, |own| SideLabel::new().tooltip(own));
+            Field::new("Offset").side(side).tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui));
+            // The caption sits at the start of the row.
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(8.0, 24.0))
+        })
+    };
+    assert_eq!(shown(None), [TIP]);
+    assert_eq!(shown(Some(OWN)), [OWN]);
+
+    let long = "Offset from the nearest edge of the page";
+    let cut = texts_added_by_hover(move |ui| {
+        ui.allocate_ui(Vec2::new(72.0, 60.0), |ui| {
+            Field::new(long).tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui));
+        });
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(8.0, 24.0))
+    });
+    assert_eq!(cut, [long], "a cut caption shows its whole text");
+}
+
 /// A label the layout cut shows its full text as the tooltip of a rest on it.
 #[trial]
 fn an_elided_label_shows_its_full_text_as_its_tooltip() {

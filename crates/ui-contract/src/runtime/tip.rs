@@ -114,6 +114,19 @@ impl Tooltip {
     pub fn spec(&self) -> &TooltipSpec {
         &self.0
     }
+
+    /// This tooltip for a control that adds no Tab stop of its own while it is disabled, as the second control of a group
+    /// whose first one carries [`disabled_text`](TooltipSpec::disabled_text): with `enabled` false that text is the
+    /// tooltip's own, so it shows under the pointer and the tooltip does not keep the disabled control in the Tab order.
+    /// Unchanged with `enabled` true, or without a disabled text.
+    #[must_use]
+    pub fn without_stop(&self, enabled: bool) -> Tooltip {
+        let mut spec = self.spec().clone();
+        if !enabled && let Some(reason) = spec.disabled_text.take() {
+            spec.text = reason;
+        }
+        spec.into()
+    }
 }
 
 /// The text the tooltip mechanism resolves this pass for the hovered part (part tip, else member tip, else command
