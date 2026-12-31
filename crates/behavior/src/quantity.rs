@@ -62,6 +62,7 @@ pub struct Reader {
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
     leading_plus_absolute: bool,
+    accept_decimal_point: bool,
 }
 
 /// Why a strict decimal entry could not be read.
@@ -80,7 +81,7 @@ pub enum StrictReadError {
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false, accept_decimal_point: false }
     }
 }
 
@@ -110,6 +111,14 @@ impl Reader {
     #[must_use]
     pub fn bare(mut self, factor: f64) -> Self {
         self.bare = factor;
+        self
+    }
+
+    /// In a decimal-comma locale, also read a single point as a decimal mark. A comma or
+    /// multiple points leave the usual grouping rules in place. Formatting is unchanged.
+    #[must_use]
+    pub fn accept_decimal_point(mut self) -> Self {
+        self.accept_decimal_point = true;
         self
     }
 
@@ -172,7 +181,15 @@ impl Reader {
     /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number, a quotient whose
     /// units cancel or an untagged unit).
     pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
-        let chars = self.squeeze(text)?;
+        let mut chars = self.squeeze(text)?;
+        if self.accept_decimal_point
+            && self.decimal == ','
+            && !chars.contains(&',')
+            && let Some(at) = chars.iter().position(|&c| c == '.')
+            && !chars[at + 1..].contains(&'.')
+        {
+            chars[at] = ',';
+        }
         let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
         let value = match (chars.first(), start) {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
