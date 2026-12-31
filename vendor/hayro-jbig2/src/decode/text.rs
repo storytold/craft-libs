@@ -90,7 +90,7 @@ pub(crate) fn decode_with(
     // work bounds them; a count of 10,000 refused dense scans (storytold/pdfcraft#10667).
     let mut strip_t = ctx.read_strip_delta_t(strip_size)?.checked_neg().ok_or(OverflowError::PlacementCoordinate)?;
     let mut first_s: i32 = 0;
-    let mut instance_count = 0;
+    let mut instance_count = 0_u32;
 
     while instance_count < header.num_instances {
         let delta_t = ctx.read_strip_delta_t(strip_size)?;
@@ -184,7 +184,9 @@ pub(crate) fn decode_with(
                 current_s = current_s.checked_add(symbol_height - 1).ok_or(OverflowError::PlacementCoordinate)?;
             }
 
-            instance_count += 1;
+            // Craft patch: a region may declare `u32::MAX` instances, and one more is read before the
+            // check above refuses it.
+            instance_count = instance_count.checked_add(1).ok_or(SymbolError::TooManySymbols)?;
         }
     }
 

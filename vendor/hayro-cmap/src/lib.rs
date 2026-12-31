@@ -435,16 +435,8 @@ impl CMap {
         // whether the entry exists in the first place. However, from my experiments
         // Acrobat mostly seems to ignore this, so we do that as well.
 
-        let cid_ranges = self.cid_ranges.get(byte_len)?;
-        let notdef_ranges = self.notdef_ranges.get(byte_len)?;
-
-        if let Some(entry) = find_in_ranges(cid_ranges, code) {
-            let offset = code.checked_sub(entry.range.start)?;
-            return entry.cid_start.checked_add(offset);
-        } else if let Some(entry) = find_in_ranges(notdef_ranges, code) {
-            // For `.notdef` ranges, all codes map to the same `.notdef` CID, so
-            // no adding of the offset here.
-            return Some(entry.cid_start);
+        if let Some(cid) = self.lookup_cid_ranges(code, byte_len) {
+            return cid;
         }
 
         // See pdfjs_bug920426, it uses bf chars for encoding the characters
@@ -462,7 +454,8 @@ impl CMap {
             None => self.bf_code_has_length(code, byte_len),
         };
         if length_fits
-            && let Some(BfString::Char(lookup)) = self.lookup_bf_string_inner(code, false)
+            && let Some(BfString::Char(lookup)) =
+                self.lookup_bf_string_inner(code, &[byte_len, 0, 1, 2, 3, 4], false)
         {
             return Some(lookup as u32);
         }
@@ -473,22 +466,51 @@ impl CMap {
             .and_then(|b| b.lookup_cid_code(code, byte_len))
     }
 
-    /// Craft patch (unmapped codes): how many bytes the code at the start of `bytes` has by the
-    /// codespace ranges alone, or `None` when it lies in none of them.
-    pub fn codespace_len(&self, bytes: &[u8]) -> Option<usize> {
-        let mut code = 0_u32;
-        (1_u8..=4).zip(bytes).find_map(|(len, byte)| {
-            code = (code << 8) | u32::from(*byte);
-            (self.codespace_allows(code, len, 0) == Some(true)).then_some(usize::from(len))
-        })
+    /// Craft patch (unmapped codes): look up `code` at `byte_len` in the CID and `.notdef`
+    /// ranges of this CMap and its bases. Ignores bf entries at every level.
+    pub fn lookup_cid_code_in_ranges(&self, code: u32, byte_len: u8) -> Option<Cid> {
+        match self.lookup_cid_ranges(code, byte_len) {
+            Some(cid) => cid,
+            None => self
+                .base
+                .as_ref()
+                .and_then(|b| b.lookup_cid_code_in_ranges(code, byte_len)),
+        }
+    }
+
+    // Craft patch (unmapped codes): look up ranges at this level. `None` allows fallback.
+    // `Some(None)` stops lookup for an invalid length or an overflowing CID.
+    fn lookup_cid_ranges(&self, code: u32, byte_len: u8) -> Option<Option<Cid>> {
+        let (Some(cid_ranges), Some(notdef_ranges)) =
+            (self.cid_ranges.get(byte_len), self.notdef_ranges.get(byte_len))
+        else {
+            return Some(None);
+        };
+
+        if let Some(entry) = find_in_ranges(cid_ranges, code) {
+            let cid = code
+                .checked_sub(entry.range.start)
+                .and_then(|offset| entry.cid_start.checked_add(offset));
+            return Some(cid);
+        }
+
+        // For `.notdef` ranges, all codes map to the same `.notdef` CID.
+        find_in_ranges(notdef_ranges, code).map(|entry| Some(entry.cid_start))
+    }
+
+    /// Craft patch (unmapped codes): whether a code of `byte_len` bytes lies in a codespace range,
+    /// with or without a CID. `false` for a `CMap` without codespace ranges.
+    pub fn in_codespace(&self, code: u32, byte_len: u8) -> bool {
+        self.codespace_allows(code, byte_len, 0) == Some(true)
     }
 
     /// PdfCraft patch (4): whether this level's bf entry for `code` was written with `byte_len`
     /// bytes (`<00fe>` is a two-byte code, not the one-byte `<fe>`), or doesn't record its length.
     /// Used where no codespace range gives the code its length.
     fn bf_code_has_length(&self, code: u32, byte_len: u8) -> bool {
-        find_in_ranges(&self.bf_entries, code)
-            .is_some_and(|entry| entry.code_len == 0 || entry.code_len == byte_len)
+        self.bf_entry(code, byte_len)
+            .or_else(|| self.bf_entry(code, 0))
+            .is_some()
     }
 
     /// PdfCraft patch (4): whether a code of `byte_len` bytes lies in a codespace range of that
@@ -523,11 +545,31 @@ impl CMap {
     ///
     /// Returns `None` if no mapping is available.
     pub fn lookup_bf_string(&self, code: u32) -> Option<BfString> {
-        self.lookup_bf_string_inner(code, true)
+        self.lookup_bf_string_inner(code, &[0, 1, 2, 3, 4], true)
     }
 
-    fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
-        if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
+    /// Craft patch (unmapped codes): [`lookup_bf_string`](Self::lookup_bf_string) for a code of
+    /// `byte_len` bytes, by the entries written with that many bytes or whose length isn't recorded.
+    pub fn lookup_bf_string_of_len(&self, code: u32, byte_len: u8) -> Option<BfString> {
+        self.lookup_bf_string_inner(code, &[byte_len, 0], true)
+    }
+
+    /// Craft patch (unmapped codes): this level's bf entry for `code` among those of `byte_len`
+    /// bytes (0: not recorded). The entries are sorted by their length, then by their code.
+    fn bf_entry(&self, code: u32, byte_len: u8) -> Option<&BfRange> {
+        let start = self.bf_entries.partition_point(|e| e.code_len < byte_len);
+        let end = self.bf_entries.partition_point(|e| e.code_len <= byte_len);
+        find_in_ranges(&self.bf_entries[start..end], code)
+    }
+
+    /// The string of the first of `byte_lens` that has an entry for `code`.
+    fn lookup_bf_string_inner(
+        &self,
+        code: u32,
+        byte_lens: &[u8],
+        recurse: bool,
+    ) -> Option<BfString> {
+        if let Some(entry) = byte_lens.iter().find_map(|len| self.bf_entry(code, *len)) {
             let offset = u16::try_from(code - entry.range.start).ok()?;
 
             fn decode_utf16(units: &[u16]) -> Option<BfString> {
@@ -552,7 +594,9 @@ impl CMap {
         }
 
         if recurse {
-            self.base.as_ref()?.lookup_bf_string(code)
+            self.base
+                .as_ref()?
+                .lookup_bf_string_inner(code, byte_lens, true)
         } else {
             None
         }

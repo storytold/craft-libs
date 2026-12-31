@@ -177,8 +177,8 @@ fn show_string_pass<'a>(
     let mut cur_idx = 0;
 
     while cur_idx < bytes.len() {
-        let (code, adv) = font.read_code(bytes, cur_idx);
-        cur_idx += adv;
+        let code = font.read_code(bytes, cur_idx);
+        cur_idx += usize::from(code.len);
 
         if show_glyphs {
             let (glyph, glyph_transform) = font.get_glyph(
@@ -191,7 +191,7 @@ fn show_string_pass<'a>(
             show_glyph(ctx, device, &glyph, glyph_transform, pass);
         }
 
-        ctx.get_mut().text_state.apply_code_advance(code, adv);
+        ctx.get_mut().text_state.apply_code_advance(code);
     }
 }
 

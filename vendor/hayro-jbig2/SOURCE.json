@@ -104,7 +104,7 @@
       "path": "src/decode/text.rs",
       "source_sha256": "01863cdcd48ab68b5230948d12212a815d293c7c9d5382a140772088bfb1c405",
       "source_git_blob": "bbc2ac55c7d7d5b8aebffbecfe93fda8b88526e8",
-      "sha256": "a1e02925e3992a126475d406c12d177cff08fdc5fe615532308346326bccf73c"
+      "sha256": "cb3ab44f336f03f601763b1aeed88418c79b865b7259803c07533ba38dacf6d7"
     },
     {
       "path": "src/error.rs",
