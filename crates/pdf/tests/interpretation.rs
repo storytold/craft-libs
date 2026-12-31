@@ -8,6 +8,11 @@
 #[path = "interpretation/vertical_forms.rs"]
 mod vertical_forms;
 
+// The text of an embedded Type 0 font without a usable `/ToUnicode`, from the font's own `cmap`.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/embedded_font_text.rs"]
+mod embedded_font_text;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {
