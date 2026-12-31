@@ -2964,8 +2964,8 @@ mod native {
         None
     }
 
-    /// The current dimension and text styles' names from their handles: a DWG stores the
-    /// handles, and the reader leaves the names at "Standard", so a drawing reopened from DWG
+    /// The current dimension, text and multiline styles' names from their handles: a DWG stores
+    /// the handles, and the reader leaves the names at "Standard", so a drawing reopened from DWG
     /// lost its current dimension style (#1051).
     fn current_style_names(doc: &mut acadrust::CadDocument) {
         let h = doc.header.current_dimstyle_handle;
@@ -2975,6 +2975,10 @@ mod native {
         let h = doc.header.current_text_style_handle;
         if let Some(n) = doc.text_styles.iter().find(|ts| ts.handle == h && !h.is_null()).map(|ts| ts.name.clone()) {
             doc.header.current_text_style_name = n;
+        }
+        let h = doc.header.current_multiline_style_handle;
+        if let Some(acadrust::objects::ObjectType::MLineStyle(s)) = doc.objects.get(&h) {
+            doc.header.multiline_style = s.name.clone();
         }
     }
 
@@ -2995,6 +2999,20 @@ mod native {
         let name = doc.header.current_text_style_name.clone();
         if let Some(h) = doc.text_styles.iter().find(|ts| ts.name.eq_ignore_ascii_case(&name)).map(|ts| ts.handle) {
             doc.header.current_text_style_handle = h;
+        }
+    }
+
+    /// The current multiline style (`$CMLSTYLE`) by its name, the same way as
+    /// [`current_dimstyle`]: the handle read with the DXF is Standard's, so the drawing reopened
+    /// from DWG with Standard current.
+    fn current_multiline_style(doc: &mut acadrust::CadDocument) {
+        let name = &doc.header.multiline_style;
+        let found = doc.objects.iter().find_map(|(handle, object)| match object {
+            acadrust::objects::ObjectType::MLineStyle(s) if s.name.eq_ignore_ascii_case(name) => Some(*handle),
+            _ => None,
+        });
+        if let Some(h) = found {
+            doc.header.current_multiline_style_handle = h;
         }
     }
 
@@ -3574,6 +3592,7 @@ mod native {
             current_dimstyle(&mut doc);
             add_variable_dictionary(&mut doc);
             current_text_style(&mut doc);
+            current_multiline_style(&mut doc);
             table_style_text_styles(&mut doc);
             current_layer(&mut doc);
             Ok::<_, String>(unwritten)
@@ -5817,6 +5836,33 @@ mod tests {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
         assert!(!is_dwg(b"  0\r\nSECTION"));
         assert_eq!(version(b"AC1018xxxx").as_deref(), Some("AC1018"));
+    }
+
+    /// A DXF's current multiline style (`$CMLSTYLE`) comes back from the oldest and the newest
+    /// DWG: the DXF names it, a DWG stores its handle. A name the drawing has no style for gives
+    /// Standard.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn current_multiline_style_survives_dxf_to_dwg_to_dxf() {
+        use acadrust::objects::{MLineStyle, ObjectType};
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1015\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        let handle = acadrust::Handle::new(0x500);
+        let owner = doc.header.acad_mlinestyle_dict_handle;
+        let mut style = MLineStyle::standard();
+        (style.handle, style.owner, style.name) = (handle, owner, "THREE".to_string());
+        doc.objects.insert(handle, ObjectType::MLineStyle(style));
+        let Some(ObjectType::Dictionary(styles)) = doc.objects.get_mut(&owner) else { panic!("no multiline style dictionary") };
+        styles.add_entry("THREE", handle);
+        for (named, current) in [("THREE", "THREE"), ("three", "THREE"), ("Gone", "Standard")] {
+            doc.header.multiline_style = named.to_string();
+            let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+            for version in ["AC1012", "AC1032"] {
+                let out = dwg_to_dxf(&dxf_to_dwg_as(&dxf, version).unwrap()).unwrap();
+                let back = acadrust::DxfReader::from_reader(std::io::Cursor::new(out)).unwrap().read().unwrap();
+                assert_eq!(back.header.multiline_style, current, "{version}, $CMLSTYLE {named}");
+            }
+        }
     }
 
     /// A DXF with ROMANS as `$TEXTSTYLE` gives a DWG whose current text style is ROMANS, not

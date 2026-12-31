@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg: a DWG keeps the current multiline style
+
+- The current multiline style (`$CMLSTYLE`) is carried in both directions between DXF and DWG, at every DWG version
+  the crate writes. Before, a DWG saved from a DXF reopened with `Standard` current.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
