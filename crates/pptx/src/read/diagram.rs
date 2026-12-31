@@ -38,28 +38,34 @@ pub struct Room {
     looks: Cell<usize>,
     copied: Cell<usize>,
     text: Cell<usize>,
+    cut: Cell<bool>,
 }
 
 impl Default for Room {
     fn default() -> Self {
-        Room { looks: Cell::new(MAX_LOOKED_AT), copied: Cell::new(MAX_COPIED), text: Cell::new(MAX_SHOWN) }
+        Room { looks: Cell::new(MAX_LOOKED_AT), copied: Cell::new(MAX_COPIED), text: Cell::new(MAX_SHOWN), cut: Cell::new(false) }
     }
 }
 
 impl Room {
+    /// Has something been left out for want of room?
+    pub fn cut(&self) -> bool {
+        self.cut.get()
+    }
     /// Take from `left` what `count` needs; when it needs more, nothing is left after it.
-    fn take(left: &Cell<usize>, count: impl FnOnce(usize) -> Option<usize>) -> bool {
+    fn take(&self, left: &Cell<usize>, count: impl FnOnce(usize) -> Option<usize>) -> bool {
         let rest = count(left.get());
         left.set(rest.unwrap_or(0));
+        self.cut.set(self.cut.get() || rest.is_none());
         rest.is_some()
     }
     /// Is there room to copy `e` into a drawing?
     fn copy(&self, e: &El) -> bool {
-        Room::take(&self.copied, |left| weigh(e, left))
+        self.take(&self.copied, |left| weigh(e, left))
     }
     /// Is there room to show the text in `e`?
     pub fn show(&self, e: &El) -> bool {
-        Room::take(&self.text, |left| spell(e, left))
+        self.take(&self.text, |left| spell(e, left))
     }
 }
 
@@ -525,7 +531,7 @@ impl<'a> Layout<'a> {
             return None;
         }
         for e in body.elements() {
-            if !Room::take(&self.room.looks, |left| left.checked_sub(1)) {
+            if !self.room.take(&self.room.looks, |left| left.checked_sub(1)) {
                 return None;
             }
             let found = match e.local() {

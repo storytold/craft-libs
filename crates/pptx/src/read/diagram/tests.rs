@@ -233,3 +233,19 @@ fn copies_of_one_text_are_limited() {
     assert_eq!(shown(), 1, "2 MB in all, a little of it for the elements");
     assert_eq!(shown(), 0, "for all the diagrams together");
 }
+
+#[test]
+fn copies_of_one_background_are_limited() {
+    let lo = layout(&format!(r#"<dgm:alg type="lin"/><dgm:shape/>{BOX}"#));
+    let mut d = data(&["A"], &ROW[..2]);
+    d.push(parse(&format!(r#"<dgm:bg {D}><a:pattFill prst="{}"/></dgm:bg>"#, "x".repeat(10 << 20))));
+    let room = Room::default();
+    let shapes = || {
+        let (out, level) = tree(&d, &lo, None, None, (100.0, 100.0), &room);
+        assert_eq!(out.elements().count(), level.len());
+        level.len()
+    };
+    assert_eq!((0..3).map(|_| shapes()).collect::<Vec<_>>(), [2, 2, 2]);
+    assert!(!room.cut());
+    assert_eq!((shapes(), room.cut()), (0, true));
+}
