@@ -501,6 +501,8 @@ impl CMap {
     /// Craft patch (unmapped codes): whether a code of `byte_len` bytes lies in a codespace range,
     /// with or without a CID. A CMap without its own ranges uses those of its base.
     /// Returns `false` if no CMap in the chain has ranges or if the code does not fit.
+    /// The predefined CMaps created by [`Self::identity_h`] and [`Self::identity_v`]
+    /// record no codespace ranges, so this returns `false` for them.
     pub fn in_codespace(&self, code: u32, byte_len: u8) -> bool {
         (1..=4).contains(&byte_len)
             && code.checked_shr(u32::from(byte_len) * 8).unwrap_or(0) == 0
@@ -552,8 +554,12 @@ impl CMap {
     }
 
     /// Craft patch (unmapped codes): [`lookup_bf_string`](Self::lookup_bf_string) for a code of
-    /// `byte_len` bytes, by the entries written with that many bytes or whose length isn't recorded.
+    /// `byte_len` bytes (1 to 4), by the entries written with that many bytes or whose length
+    /// isn't recorded. Returns `None` for any other length.
     pub fn lookup_bf_string_of_len(&self, code: u32, byte_len: u8) -> Option<BfString> {
+        if !(1..=4).contains(&byte_len) {
+            return None;
+        }
         self.lookup_bf_string_inner(code, &[byte_len, 0], true)
     }
 
@@ -1273,6 +1279,33 @@ endbfchar
         assert_eq!(cmap.lookup_cid_code(0x0020, 2), Some(0x20));
         // ToUnicode-style lookups are unchanged.
         assert_eq!(cmap.lookup_bf_string(0x20), Some(BfString::Char(' ')));
+    }
+
+    #[test]
+    fn codespace_and_bf_lookup_respect_byte_length() {
+        let cmap = parse_without_codespace(
+            br#"
+2 begincodespacerange
+<40> <7F>
+<00000000> <000000FF>
+endcodespacerange
+1 beginbfchar
+<41> <0058>
+endbfchar
+"#,
+        );
+        assert!(cmap.in_codespace(0x41, 1));
+        assert!(cmap.in_codespace(0x41, 4));
+        assert!(!cmap.in_codespace(0x41, 2));
+        assert!(!cmap.in_codespace(0x141, 1));
+        assert!(!cmap.in_codespace(0x41, 5));
+        assert_eq!(
+            cmap.lookup_bf_string_of_len(0x41, 1),
+            Some(BfString::Char('X'))
+        );
+        for byte_len in [0, 2, 3, 4, 5] {
+            assert_eq!(cmap.lookup_bf_string_of_len(0x41, byte_len), None);
+        }
     }
 
     /// PdfCraft patch (4) test: mixed codespaces give each code its own length,

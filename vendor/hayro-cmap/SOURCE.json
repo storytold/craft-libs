@@ -86,7 +86,7 @@
       "path": "src/lib.rs",
       "source_sha256": "d666b3d8e4d37fc06c299a60ab9748ae17badcea271ff2cf864dcee76e27648c",
       "source_git_blob": "fb42ff37ec9ccece66d33d1888bd25963cbf1171",
-      "sha256": "2004fa0b731495ebbf6ce5f08e539ac622c1d512675e66bd63191faa9c36c084"
+      "sha256": "a45f232ee8632ed4f91176e04640221c7e341b773b8aeb1f30d66dedd971b4dd"
     },
     {
       "path": "src/parse.rs",
