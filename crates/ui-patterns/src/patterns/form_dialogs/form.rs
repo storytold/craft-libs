@@ -230,7 +230,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     ok_enabled: bool,
     ok_reason: Option<Label>,
     alt_resets: bool,
-    /// Whether a Reset button follows the extra buttons (`reset_button`).
+    /// Whether the footer includes an explicit Reset button (`reset_button`).
     reset_button: bool,
     initial_focus: Initial,
     outer_gesture: bool,
@@ -414,9 +414,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// Whether the footer has a Reset button; the default is false. It is always enabled and does what Alt's Reset does:
     /// it sets the value of [`reset_with`](FormDialog::reset_with) (the opening value without it), runs
-    /// [`on_reset`](FormDialog::on_reset) and keeps the dialog open. It stands after the extra buttons of its role
-    /// (`DialogRole::Other`), and its automation key is `reset_button`, which no extra button may use. A form without OK
-    /// ([`FormButtons::Close`]) shows none.
+    /// [`on_reset`](FormDialog::on_reset) and keeps the dialog open. Its placement follows
+    /// [`ResetFooter::reset_button`], and its automation key is `reset_button`, which no extra button may use.
+    /// A form without OK ([`FormButtons::Close`]) shows no Reset button.
     pub fn reset_button(mut self, on: bool) -> Self {
         self.reset_button = on;
         self

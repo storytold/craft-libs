@@ -287,8 +287,9 @@ pub struct ParamDialogOutput {
     /// ([`Param::alert_when_empty`]), in this pass: the row has its value back and the dialog stays open. The host shows
     /// the invalid-entry alert ([`Alert::invalid_entry`]).
     pub emptied: Option<RangeAlert>,
-    /// The values after the pass when they differ from the binding's or the dialog opened in this pass: a `values`
-    /// binding that does not write through applies them, the opening snapshot included.
+    /// The values after a pass that changes them, opens the dialog, or picks either Reset button. A Reset pick
+    /// includes the restored values even when they equal the binding's current values. A `values` binding that
+    /// does not write through applies these values.
     pub values: Option<DialogFields>,
     /// Whether the Preview check box is on: the host renders the preview while it is. Holding the box to compare
     /// leaves it as it was until the release.
@@ -420,7 +421,7 @@ pub struct ParamDialog<'a> {
     /// Whether holding Alt turns the second button into Reset; the default is true.
     #[prop]
     alt_resets: bool,
-    /// Whether a Reset button follows the extra buttons ([`FormDialog::reset_button`]). A read-only dialog shows none.
+    /// Whether the footer shows a Reset button ([`FormDialog::reset_button`]). A read-only dialog shows none.
     #[prop]
     reset_button: bool,
     /// Whether the dialog holds one outer gesture over its fields, from open to close.
@@ -1531,7 +1532,7 @@ pub struct ResetFooter {
     holding: bool,
     /// The start places of the accepting and the second button (`places`).
     places: Option<(u8, u8)>,
-    /// Whether a Reset button follows the extras (`reset_button`).
+    /// Whether the footer includes an explicit Reset button (`reset_button`).
     reset_button: bool,
 }
 
@@ -1562,8 +1563,12 @@ impl ResetFooter {
         }
     }
 
-    /// Whether [`install`](ResetFooter::install) also gives the dialog a Reset button after the extras, shown whatever is
-    /// held. It is always enabled, runs the same `restore` as Alt's Reset and keeps the dialog open.
+    /// Whether [`install`](ResetFooter::install) adds an explicit Reset button. It is always enabled, runs the same
+    /// `restore` as the Alt replacement, and keeps the dialog open.
+    ///
+    /// Its pick index follows the extras. In display order it follows other buttons of the same role, except that
+    /// [`FooterButton::last`] places a button after it in a side column. In rows ordered by start place, Reset uses
+    /// `u8::MAX` and ties follow platform role order. For example, OK at the same place follows Reset on macOS and Linux.
     #[must_use]
     pub fn reset_button(mut self, on: bool) -> Self {
         self.reset_button = on;
@@ -1633,8 +1638,8 @@ impl ResetFooter {
         }
     }
 
-    /// Sets the Reset button's enabled state to `changed` in `buttons` as `buttons` made them; the rule for
-    /// `Dialog::settle_buttons`, for a dialog whose rows decide `changed` in the same pass.
+    /// Sets the enabled state of the Alt replacement for Cancel to `changed`. This lets `Dialog::settle_buttons`
+    /// apply edits reported by the body in the same pass. The explicit Reset button stays enabled.
     pub fn settle(&self, buttons: &mut [FooterButton], changed: bool) {
         if let (true, Some(second)) = (self.resetting, buttons.get_mut(1)) {
             second.set_enabled(changed);
@@ -1651,7 +1656,7 @@ impl ResetFooter {
         let settle = self.clone();
         let extra = self.extra.iter().cloned().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button });
         let reset = self.reset_button.then(|| {
-            // An extra may have the key `reset`. The place counts where every other button has one: Reset stands last there.
+            // The explicit Reset has its own key and uses the largest start place in a placed row.
             let button = FooterButton::new(self.reset.clone(), DialogRole::Other).key("reset_button").start_place(u8::MAX);
             button.tagged(reset_button_tag()).stays_open(true)
         });
@@ -1699,8 +1704,8 @@ impl ResetFooter {
             })
     }
 
-    /// What the footer of an [installed](ResetFooter::install) dialog reads in the same pass: whether the values
-    /// differ from the opening ones (Reset is enabled then) and whether OK can be pressed.
+    /// Reports the body's edit state and OK availability to the [installed](ResetFooter::install) footer in the
+    /// same pass. The `changed` flag enables the Alt replacement for Cancel. The explicit Reset stays enabled.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
         *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
         Dialog::report_changed(cx, changed);
