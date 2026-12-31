@@ -304,6 +304,12 @@ impl<C: Component> Cx<'_, C> {
         std::mem::take(&mut self.core.editor_inputs).into_iter().map(|(_, input)| input)
     }
 
+    /// Passes an Escape the editor has no use for on to the scope around the component, in the same pass: a dialog
+    /// around the editor closes on it. Call it in `update` for an [`EditorInput::Cancel`] the editor read.
+    pub fn pass_on_cancel(&mut self) {
+        self.core.intents.pass_on(craft_behavior::Intent::Cancel);
+    }
+
     /// The editor part's inputs of this pass, each with its order key (`(event_place, sub_order)`) among the pass's
     /// events, in arrival order. Call it in `update` in place of [`editor_input`](Self::editor_input) when
     /// interleaving app-scope commands fired in the same pass.

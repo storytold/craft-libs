@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-table: Escape in a sheet closes the dialog around it
+
+- `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes
+  the key only while a cell is edited, an edge or a range is dragged, a copied range is marked or End mode is on.
+- `Cx::pass_on_cancel` lets a component with an editor part pass on an Escape that its editor has no use for.
+
 ### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
 
 - A tool rail (`DockGrid::rail`) that the host shows alone in a group above or below its neighbor lies flat when its
