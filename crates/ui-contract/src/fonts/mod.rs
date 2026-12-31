@@ -16,6 +16,7 @@ pub use system::ui_face::{SYSTEM_UI_OPTICAL_SIZE, SYSTEM_UI_REGULAR, SYSTEM_UI_S
 
 mod coverage;
 mod language;
+mod loaded;
 mod packed;
 mod served;
 mod stack;
@@ -23,6 +24,7 @@ mod stack;
 pub use coverage::{Missing, Sample, assert_covers, assert_covers_with_system, missing_glyphs};
 pub use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont, ServedFace};
 pub use language::{I18nScripts, LanguageScripts};
+pub use loaded::{LoadedFace, LoadedFaces, loaded_faces};
 pub use served::loader::{FetchDone, FetchWake, FontFetcher};
 pub use served::loading;
 pub use stack::{CjkRows, Emoji, Family, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, UiFonts};

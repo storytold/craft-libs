@@ -12,6 +12,7 @@ mod face;
 mod faces;
 pub(crate) mod flag_mark;
 mod focus_ring;
+pub(crate) mod fonts_measure;
 #[doc(hidden)]
 pub mod glyph;
 mod handle;
@@ -21,6 +22,7 @@ mod ime_surface;
 mod kit;
 mod marker;
 mod paint_slot;
+mod plan_text;
 pub(crate) mod pointer_art;
 mod record;
 mod reset_mark;
@@ -48,6 +50,7 @@ pub use face::FacePaint;
 pub use faces::FacesCx;
 pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
+pub use fonts_measure::FontsMeasure;
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
 #[cfg(feature = "suite")]
@@ -62,6 +65,7 @@ pub use kit::{
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;
+pub use plan_text::SpanPaint;
 pub use pointer_art::{DrawingCursorLook, painted_image};
 pub use reset_mark::ResetMark;
 pub use rule::{RectSide, Rule, RuleKind};

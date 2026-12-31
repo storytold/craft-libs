@@ -38,6 +38,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opens again needs to measure nothing.
 - `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
 
+### craft-ui-contract: rows are measured with the fonts and the layout that paint them
+
+- `primitives::FontsMeasure` is the `TextMeasure` of a context: a text of a `RowPlan` is painted at the size and with the
+  line ends it was measured at. A worker with a context of its own, set up as the window's is, measures the same, and the
+  identity of the measure says whether it is.
+- `TextRun::of_plan` is the one way from a `TextSpec` to a run. A painter gives each stretch its look as a `SpanPaint`,
+  which has no field that changes a size.
+- `fonts::loaded_faces` lists the faces of the interface's families in the order they stand in for each other, also those
+  found while text was laid out, with a revision that goes up when the list changes.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

@@ -9,6 +9,7 @@ pub(crate) mod idle;
 pub(crate) mod input_cap;
 pub(crate) mod line_bounds;
 pub(crate) mod memo;
+pub(crate) mod plan;
 pub(crate) mod resting;
 pub(crate) mod restore_on_escape;
 pub(crate) mod selected_access;

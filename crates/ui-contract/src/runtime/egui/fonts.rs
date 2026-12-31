@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egui::epaint::ClippedShape;
-use egui::epaint::text::{Fonts, TextOptions};
+use egui::epaint::text::{FontCacheRevision, Fonts, TextOptions};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontPriority, FontProvider, FullOutput, InsertFontFamily};
 use egui::{Plugin, Ui, ViewportId};
 
@@ -321,6 +321,42 @@ pub(crate) fn has_family(ctx: &Context, font: &FontRef) -> bool {
 /// Whether egui's definitions hold the face called `name`.
 pub(crate) fn has_face(ctx: &Context, name: &str) -> bool {
     ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(name))
+}
+
+/// The fonts egui lays text out with, and how many faces its providers have found for characters: the faces of every family
+/// are the same while neither changes.
+pub(crate) type FontsAt = (FontCacheRevision, usize);
+
+/// What the context lays text out with now. The fonts then stay as they are until the pass ends, but for the faces found.
+pub(crate) fn fonts_at(ctx: &Context) -> FontsAt {
+    ctx.fonts_mut(|fonts| (fonts.cache_revision_and_mark_used(), fonts.discovered_fonts().len()))
+}
+
+/// The faces of `family` in the order they stand in for each other: those of the definitions, those the context's providers
+/// have for it from the start, and those the providers have found for a character.
+pub(crate) fn chain(ctx: &Context, family: &FontRef) -> Vec<(String, FontData)> {
+    let family = family.family();
+    let (configured, found) = ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        let names = definitions.families.get(&family).into_iter().flatten();
+        let configured: Vec<_> = names.filter_map(|name| Some((name.clone(), (**definitions.font_data.get(name)?).clone()))).collect();
+        let found = fonts.discovered_fonts().iter().filter(|insert| insert.families.iter().any(|of| of.family == family));
+        (configured, found.map(|insert| (insert.name.clone(), insert.data.clone())).collect::<Vec<_>>())
+    });
+    let providers = memory::with::<Providers, _>(ctx, |providers| providers.kept.clone());
+    let provided = providers.iter().flat_map(|provider| provider.fonts_for_family(&family)).map(|insert| (insert.name, insert.data));
+    let mut faces: Vec<(String, FontData)> = Vec::new();
+    for (name, data) in configured.into_iter().chain(provided).chain(found) {
+        if !faces.iter().any(|(known, _)| *known == name) {
+            faces.push((name, data));
+        }
+    }
+    faces
+}
+
+/// How the context places letters: whether their outlines are fitted to the pixels, and whether one can start between two.
+pub(crate) fn glyph_placing(ctx: &Context) -> (bool, bool) {
+    ctx.fonts(|fonts| (fonts.options().font_hinting, fonts.options().subpixel_binning))
 }
 
 /// The first of `chars` that the proportional family has no glyph for.

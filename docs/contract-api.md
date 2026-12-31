@@ -4086,6 +4086,10 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::FocusRing`: `pub struct FocusRing`. The focus ring painter.
   - `pub fn visible(flags: Flags) -> bool`. Whether a part with `flags` shows its ring: only when it is the focused component or its active part, with focus visible.
   - `pub fn shapes(look: &FocusLook, kind: FocusKind, shape: &PaintShape, pixels_per_point: f32) -> Vec<Shape>`. The shapes of the ring around `shape`, grown by `look.offset`.
+- `craft_ui::primitives::FontsMeasure`: `pub struct FontsMeasure`. A [`TextMeasure`] with the fonts of a context.
+  - `pub fn of(ui: &Ui) -> Self`. A measure for text shown in `ui`.
+  - `pub fn new(ctx: &Context, tokens: Arc<UiTokens>, direction: Direction) -> Self`. A measure with the fonts of `ctx`, in the type sizes of `tokens` and the interface direction `direction`.
+  - `pub fn line_breaker(mut self, name: impl Into<String>) -> Self`. Names the line breaker the app gave the context (`Context::set_line_breaker`), with its version and that of its dictionaries.
 - `craft_ui::primitives::Glyph`: `pub trait Glyph: Any + MemoProps + Sync`. A value glyph: an icon drawn from a value.
   - `fn directional(&self) -> bool`. Whether the glyph has a reading direction (an arrow) and so flips under right-to-left.
   - `fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, mirrored: bool)`. Paints the glyph into `rect` in `color`, with the strokes of `tokens`. `mirrored` is set when a directional glyph is painted under right-to-left: the glyph draws itself flipped.
@@ -4232,6 +4236,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn underline(mut self) -> Self`. Underlined: a link, or the mnemonic letter of a menu title.
   - `pub fn strikethrough(mut self) -> Self`. Struck through: text that stands for something removed or done.
   - `pub fn strong(mut self) -> Self`. The role's semibold face: a short mark that stands out among the row's other text, such as a layer's `fx`.
+- `craft_ui::primitives::SpanPaint`: `pub struct SpanPaint { pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub link: bool, pub flag: Option<Tone> }`. How a stretch of a [`TextSpec`] is painted, where that changes no size: what a painter makes of a [`TextSpan::paint`].
 - `craft_ui::primitives::StateLayer`: `pub struct StateLayer`. The state layer painter.
   - `pub fn shapes(kind: StateLayerKind, color: StyleColor, rect: Rect, radius: CornerRadius, width: f32) -> Vec<Shape>`. The shape of `color` over `rect`; an outline is `width` wide.
 - `craft_ui::primitives::StateLayerKind`: `pub enum StateLayerKind { Fill, Outline }`. How a state layer paints its colour.

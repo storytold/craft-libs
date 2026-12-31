@@ -12,7 +12,7 @@ description = "The integration tests of craft-ui-contract, whose sources are in 
 # craft-ui-contract at opt-level 2 (.config/cargo-ci.toml), at which this test binary takes 905 s of processor time and
 # 8.7 GB of memory to compile, against 202 s and 6.2 GB at opt-level 0.
 [package.metadata.craft]
-reads = ["crates/font-subset/tests/data/orbitron/Orbitron[wght].ttf", "crates/ui-contract"]
+reads = ["crates/font-subset/tests/data/orbitron/Orbitron[wght].ttf", "crates/font-subset/tests/data/sarabun/Sarabun-Regular.ttf", "crates/ui-contract"]
 # The icon-id test reads the sources of every crate under `crates/`.
 reads-every-member = true
 
