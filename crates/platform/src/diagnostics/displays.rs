@@ -59,16 +59,23 @@ pub(super) fn merged(system: Option<Vec<DisplayFacts>>, app: &[DisplayFacts]) ->
     Some(list)
 }
 
-/// A factor as whole percent; `None` for one that is no size.
+/// A factor as a whole percent.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn percent(scale: f64) -> Option<u32> {
-    (scale.is_finite() && scale > 0.0).then(|| (scale * 100.0).round() as u32)
+    rounded_positive(scale * 100.0)
 }
 
-/// A rate in hertz as thousandths; `None` for 0, which a system gives when it does not know the rate.
+/// A rate in hertz as thousandths.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn millihertz(hertz: f64) -> Option<u32> {
-    (hertz.is_finite() && hertz > 0.0).then(|| (hertz * 1000.0).round() as u32)
+    rounded_positive(hertz * 1000.0)
+}
+
+/// Rounds to a positive integer that fits in a `u32`.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn rounded_positive(value: f64) -> Option<u32> {
+    let rounded = value.round();
+    (1.0..=f64::from(u32::MAX)).contains(&rounded).then_some(rounded as u32)
 }
 
 /// The refresh rate of an X11 mode from its pixel clock and its total size. An interlaced mode draws half of the lines
@@ -91,15 +98,21 @@ pub(super) fn flipped([x, y, width, height]: [f64; 4], primary_height: f64) -> [
 #[cfg(target_os = "macos")]
 pub(super) fn read(limit: Duration, main_thread: &Slot) -> Option<Vec<DisplayFacts>> {
     use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID};
-    let displays = craft_appkit::display::active_displays(64)?.into_iter().map(|id| {
-        let bounds = CGDisplayBounds(id);
-        let area = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height].map(|value| value.round() as i32);
-        let mode = CGDisplayCopyDisplayMode(id);
-        let mode = mode.as_deref();
-        let pixels = [CGDisplayMode::pixel_width(mode), CGDisplayMode::pixel_height(mode)].map(|value| u32::try_from(value).unwrap_or(0));
-        let refresh_millihertz = millihertz(CGDisplayMode::refresh_rate(mode));
-        DisplayFacts { refresh_millihertz, primary: Some(id == CGMainDisplayID()), ..DisplayFacts::new(area, pixels) }
-    });
+    let displays: Vec<_> = craft_appkit::display::active_displays(64)?
+        .into_iter()
+        .filter_map(|id| {
+            let mode = CGDisplayCopyDisplayMode(id)?;
+            let mode = Some(&*mode);
+            let bounds = CGDisplayBounds(id);
+            let area = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height].map(|value| value.round() as i32);
+            let pixels = [CGDisplayMode::pixel_width(mode), CGDisplayMode::pixel_height(mode)].map(|value| u32::try_from(value).unwrap_or(0));
+            let refresh_millihertz = millihertz(CGDisplayMode::refresh_rate(mode));
+            Some(DisplayFacts { refresh_millihertz, primary: Some(id == CGMainDisplayID()), ..DisplayFacts::new(area, pixels) })
+        })
+        .collect();
+    if displays.is_empty() {
+        return None;
+    }
     let (tx, screens) = std::sync::mpsc::channel();
     // One request waits at most: a main thread that is stuck does not find a queue of them when it goes on.
     if let Some(busy) = main_thread.take() {
@@ -109,7 +122,7 @@ pub(super) fn read(limit: Duration, main_thread: &Slot) -> Option<Vec<DisplayFac
             let _ = tx.send(answer);
         });
     }
-    merged(Some(displays.collect()), &screens.recv_timeout(limit).unwrap_or_default())
+    merged(Some(displays), &screens.recv_timeout(limit).unwrap_or_default())
 }
 
 /// What AppKit tells about the screens. Empty off the main thread.
@@ -164,17 +177,10 @@ pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayF
         return None;
     }
     let (connection, index) = x11rb::connect(None).ok()?;
-    let root = connection.setup().roots.get(index)?.root;
-    let monitors = connection.randr_get_monitors(root, true).ok()?.reply().ok()?.monitors;
-    let resources = connection.randr_get_screen_resources_current(root).ok().and_then(|cookie| cookie.reply().ok());
-    let refresh = |output: u32| {
-        let resources = resources.as_ref()?;
-        let crtc = connection.randr_get_output_info(output, resources.config_timestamp).ok()?.reply().ok()?.crtc;
-        let mode = connection.randr_get_crtc_info(crtc, resources.config_timestamp).ok()?.reply().ok()?.mode;
-        let mode = resources.modes.iter().find(|listed| listed.id == mode)?;
-        let flag = |flag: ModeFlag| mode.mode_flags.contains(flag);
-        mode_rate(mode.dot_clock, [mode.htotal, mode.vtotal], flag(ModeFlag::INTERLACE), flag(ModeFlag::DOUBLE_SCAN))
-    };
+    let screen = connection.setup().roots.get(index)?;
+    let root = screen.root;
+    let monitors =
+        connection.randr_get_monitors(root, true).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| reply.monitors).unwrap_or_default();
     let numbers = |name: &[u8], offset: u32, length: u32| -> Option<Vec<i32>> {
         let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
         let reply = connection.get_property(false, root, atom, AtomEnum::CARDINAL, offset, length).ok()?.reply().ok()?;
@@ -186,6 +192,23 @@ pub(super) fn read(_limit: Duration, _main_thread: &Slot) -> Option<Vec<DisplayF
         let current = numbers(b"_NET_CURRENT_DESKTOP", 0, 1)?.first().copied()?;
         let offset = u32::try_from(current).ok()?.checked_mul(4)?;
         <[i32; 4]>::try_from(numbers(b"_NET_WORKAREA", offset, 4)?).ok()
+    };
+    if monitors.is_empty() {
+        let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
+        return Some(vec![DisplayFacts {
+            usable_area: work_area(),
+            primary: Some(true),
+            ..DisplayFacts::new([0, 0, width.into(), height.into()], [width.into(), height.into()])
+        }]);
+    }
+    let resources = connection.randr_get_screen_resources_current(root).ok().and_then(|cookie| cookie.reply().ok());
+    let refresh = |output: u32| {
+        let resources = resources.as_ref()?;
+        let crtc = connection.randr_get_output_info(output, resources.config_timestamp).ok()?.reply().ok()?.crtc;
+        let mode = connection.randr_get_crtc_info(crtc, resources.config_timestamp).ok()?.reply().ok()?.mode;
+        let mode = resources.modes.iter().find(|listed| listed.id == mode)?;
+        let flag = |flag: ModeFlag| mode.mode_flags.contains(flag);
+        mode_rate(mode.dot_clock, [mode.htotal, mode.vtotal], flag(ModeFlag::INTERLACE), flag(ModeFlag::DOUBLE_SCAN))
     };
     let single = monitors.len() == 1;
     let facts = monitors.iter().map(|monitor| DisplayFacts {

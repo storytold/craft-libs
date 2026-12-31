@@ -146,8 +146,8 @@ fn distribution(os_release: &str) -> PackageKind {
     }
 }
 
-/// The sharing, sockets, devices and folders that `/.flatpak-info` lets this Flatpak use. A folder outside the
-/// well-known ones is only `other folder`, and one inside a well-known folder is `part of` it, so no name of a folder is told.
+/// The sharing, sockets, devices and folder permissions in `/.flatpak-info`.
+/// Reports private paths as `other folder` or `part of` a known folder. Exclusions start with `not`.
 pub(super) fn flatpak_permissions(info: &str) -> Vec<String> {
     const KNOWN: [&str; 17] = [
         "network",
@@ -178,7 +178,7 @@ pub(super) fn flatpak_permissions(info: &str) -> Vec<String> {
         {
             for value in values.split(';').map(str::trim).filter(|value| !value.is_empty()) {
                 let name = match key {
-                    "filesystems" => folder_permission(value),
+                    "filesystems" => Some(folder_permission(value)),
                     "shared" | "sockets" | "devices" => KNOWN.contains(&value).then(|| value.to_owned()),
                     _ => None,
                 };
@@ -193,8 +193,8 @@ pub(super) fn flatpak_permissions(info: &str) -> Vec<String> {
     list
 }
 
-/// One entry of `filesystems` without a folder name of the user. `None` for an entry that takes a permission away.
-fn folder_permission(value: &str) -> Option<String> {
+/// A folder permission with private paths hidden and `!` written as `not`.
+fn folder_permission(value: &str) -> String {
     const FOLDERS: [&str; 16] = [
         "host",
         "host-os",
@@ -213,9 +213,7 @@ fn folder_permission(value: &str) -> Option<String> {
         "xdg-data",
         "xdg-run",
     ];
-    if value.starts_with('!') {
-        return None;
-    }
+    let (prefix, value) = value.strip_prefix('!').map_or(("", value), |folder| ("not ", folder));
     let (folder, access) = match value.rsplit_once(':') {
         Some((folder, access @ ("ro" | "rw" | "create"))) => (folder, Some(access)),
         _ => (value, None),
@@ -227,13 +225,13 @@ fn folder_permission(value: &str) -> Option<String> {
         Some(known) => format!("part of {known}"),
         None => "other folder".to_owned(),
     };
-    Some(match access {
-        Some(access) => format!("{name} ({access})"),
-        None => name,
-    })
+    match access {
+        Some(access) => format!("{prefix}{name} ({access})"),
+        None => format!("{prefix}{name}"),
+    }
 }
 
-/// The printing programs that no folder of `PATH` has.
+/// Finds missing printing programs by searching only the absolute folders in `PATH`.
 pub(super) fn missing_programs(probe: &dyn Probe) -> Vec<&'static str> {
     let path = probe.var("PATH").unwrap_or_default();
     let has = |program: &str| path.split(':').any(|dir| dir.starts_with('/') && probe.is_program(&format!("{dir}/{program}")));

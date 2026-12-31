@@ -1,9 +1,9 @@
 //! What the facts are read from: variables, small system files and the place of the executable. Tests give made-up ones.
 
-use std::io::Read as _;
+use std::io::Read;
 use std::path::Path;
 
-/// The most bytes read of one system file.
+/// The largest system file accepted, in bytes.
 const MAX_FILE: u64 = 1 << 20;
 
 /// The system whose rules apply.
@@ -50,9 +50,7 @@ impl Probe for Here {
     }
 
     fn read(&self, path: &str) -> Option<String> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path).ok()?.take(MAX_FILE).read_to_end(&mut bytes).ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        read_limited(std::fs::File::open(path).ok()?, MAX_FILE)
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -74,6 +72,13 @@ impl Probe for Here {
     fn exe(&self) -> Option<String> {
         std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned())
     }
+}
+
+/// Reads the full text if it fits within `limit` bytes.
+pub(super) fn read_limited(reader: impl Read, limit: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    reader.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Whether `path` is the folder `dir` or inside it. Both use `/`.

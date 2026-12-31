@@ -38,8 +38,8 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct AppFacts {
-    /// The displays from the app's window library. They fill what the system's own list lacks, and stand in for it where
-    /// there is none (a Wayland session).
+    /// The displays from the app's window library. They fill gaps in the system's list.
+    /// They stand in when the system has no list (as on Wayland) or takes too long to answer.
     pub displays: Vec<DisplayFacts>,
     /// The kind of package, when the app has a mark of its own for it. The reader then does not look for it.
     pub package: Option<PackageKind>,
@@ -64,10 +64,10 @@ pub struct SystemFacts {
     /// The kind of package that this copy of the app came in.
     #[serde(skip_serializing_if = "Fact::is_unknown")]
     pub package: Fact<PackageKind>,
-    /// What the Flatpak sandbox lets the app use, without names of folders.
+    /// Flatpak permissions and folder exclusions, with private paths hidden.
     #[serde(skip_serializing_if = "Fact::is_unknown")]
     pub sandbox_permissions: Fact<Vec<String>>,
-    /// The printing programs that are not installed, or that the sandbox does not have (Linux).
+    /// The printing programs missing from the absolute folders in `PATH` (Linux).
     #[serde(skip_serializing_if = "Fact::is_unknown")]
     pub missing_programs: Fact<Vec<&'static str>>,
     /// The maker and model of the computer, or the model identifier of a Mac.
@@ -79,7 +79,7 @@ pub struct SystemFacts {
     /// The container that the app runs in (Linux).
     #[serde(skip_serializing_if = "Fact::is_unknown")]
     pub container: Fact<Container>,
-    /// The displays.
+    /// The displays. Uses the app's list when the system has no list or takes too long to answer.
     #[serde(skip_serializing_if = "Fact::is_unknown")]
     pub displays: Fact<Vec<DisplayFacts>>,
     /// The desktop (Linux).

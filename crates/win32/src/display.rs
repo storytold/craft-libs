@@ -85,14 +85,25 @@ pub struct Screen {
     pub hdr: Option<bool>,
 }
 
-/// The displays with their work areas, the primary one first. A display that goes away while the list is made is left out.
+/// The displays with their work areas, the primary one first.
+/// Skips mirroring drivers and displays that go away during enumeration.
 pub fn screens() -> Vec<Screen> {
     use winsafe::prelude::Handle as _;
+    let mut mirrored = Vec::new();
+    for adapter in w::EnumDisplayDevices(None, None) {
+        let Ok(adapter) = adapter else { break };
+        if adapter.StateFlags.has(co::DISPLAY_DEVICE::MIRRORING_DRIVER) {
+            mirrored.push(adapter.DeviceName());
+        }
+    }
     let hdr = hdr_states();
     let mut list = Vec::new();
     let listed = w::HDC::NULL.EnumDisplayMonitors(None, |monitor, _, _| {
         if let Ok(info) = monitor.GetMonitorInfo() {
             let device = info.szDevice();
+            if mirrored.iter().any(|adapter| adapter.eq_ignore_ascii_case(&device)) {
+                return true;
+            }
             let sides = |r: w::RECT| [r.left, r.top, r.right.saturating_sub(r.left), r.bottom.saturating_sub(r.top)];
             list.push(Screen {
                 area: sides(info.rcMonitor),
@@ -143,8 +154,6 @@ fn hdr_states() -> Vec<(String, Option<bool>)> {
 fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
     /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
     const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
-    /// `DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR`.
-    const HDR: i32 = 2;
     let mut color = AdvancedColorInfo2 {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
             r#type: GET_ADVANCED_COLOR_INFO_2,
@@ -156,7 +165,15 @@ fn active_mode_is_hdr(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
     };
     // SAFETY: the header starts a writable packet and gives its complete size; an older Windows refuses the type.
     let result = unsafe { DisplayConfigGetDeviceInfo((&raw mut color).cast()) };
-    (result == ERROR_SUCCESS as i32).then_some(color.active_mode == HDR)
+    (result == ERROR_SUCCESS as i32).then(|| color_mode_is_hdr(color.active_mode)).flatten()
+}
+
+fn color_mode_is_hdr(mode: i32) -> Option<bool> {
+    match mode {
+        0 | 1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
 }
 
 /// The answer of Windows 10 1703 and later.
@@ -416,6 +433,11 @@ fn device_context_profile(device: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hdr_mode_reports_hdr() {
+        assert_eq!([0, 1, 2, 3, -1].map(color_mode_is_hdr), [Some(false), Some(false), Some(true), None, None]);
+    }
 
     #[test]
     fn the_friendly_name_follows_the_gdi_source_with_child_and_unnamed_fallbacks() {

@@ -158,8 +158,8 @@ pub(super) fn portal() -> Option<PortalVersions> {
         let interface = format!("org.freedesktop.portal.{interface}");
         match property(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", &interface, "version") {
             Ok(version) => Answer::Version(version),
-            Err(zbus::Error::InputOutput(_)) => Answer::Lost,
-            Err(_) => Answer::Missing,
+            Err(zbus::Error::MethodError(name, _, _)) => portal_error(name.as_str()),
+            Err(_) => Answer::Lost,
         }
     })
 }
@@ -175,8 +175,19 @@ pub(super) enum Answer {
     Version(u32),
     /// The portal, or this interface of it, is not there.
     Missing,
-    /// The bus gave no answer.
+    /// The bus gave no usable answer.
     Lost,
+}
+
+/// Classifies a D-Bus error from reading a portal version.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn portal_error(name: &str) -> Answer {
+    match name.strip_prefix("org.freedesktop.DBus.Error.") {
+        Some("ServiceUnknown" | "NameHasNoOwner" | "UnknownObject" | "UnknownInterface" | "UnknownMethod" | "UnknownProperty" | "InvalidArgs") => {
+            Answer::Missing
+        }
+        _ => Answer::Lost,
+    }
 }
 
 /// Asks for each interface that the apps use. The first question without an answer ends the list as unknown.

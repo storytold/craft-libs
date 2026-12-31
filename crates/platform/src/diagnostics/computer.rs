@@ -187,8 +187,7 @@ pub(super) fn os_build() -> Option<String> {
 pub(super) fn translated() -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        // An Intel Mac does not have the value.
-        Some(craft_appkit::sysctl::number(c"sysctl.proc_translated").is_some_and(|translated| translated == 1))
+        translated_flag(craft_appkit::sysctl::number(c"sysctl.proc_translated"))
     }
     #[cfg(windows)]
     {
@@ -197,5 +196,15 @@ pub(super) fn translated() -> Option<bool> {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
+    }
+}
+
+/// Decodes the macOS translation flag. Intel Macs have no flag.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn translated_flag(value: Option<i32>) -> Option<bool> {
+    match value {
+        Some(1) => Some(true),
+        Some(0) | None => Some(false),
+        Some(_) => None,
     }
 }

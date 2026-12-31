@@ -12,7 +12,7 @@ use serde::Serialize;
 pub enum Place {
     /// A drive of this computer.
     Local,
-    /// A removable drive. On macOS every volume under `/Volumes` counts as one.
+    /// A removable drive. On macOS every local volume under `/Volumes` counts as one.
     Removable,
     /// A network share, or a folder that the host shares with a virtual machine.
     Network,
@@ -41,7 +41,7 @@ pub struct FolderFacts {
     /// The space that the user can still fill, in MiB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_mib: Option<u64>,
-    /// Whether the content is not on this computer yet (Windows and macOS).
+    /// Whether the requested content is not on this computer yet (Windows and macOS).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_downloaded: Option<bool>,
     /// Whether the system denied even a look at the file or folder.
@@ -51,7 +51,7 @@ pub struct FolderFacts {
 /// The volume that holds a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Volume {
-    pub(super) place: Place,
+    pub(super) place: Option<Place>,
     pub(super) file_system: Option<&'static str>,
     pub(super) read_only: Option<bool>,
     pub(super) free_bytes: Option<u64>,
@@ -60,6 +60,8 @@ pub(super) struct Volume {
 /// The facts about `path`, or about the nearest folder above it that exists. This can wait for as long as a network share or a
 /// drive needs.
 pub(super) fn read(path: &Path) -> Option<FolderFacts> {
+    #[cfg(windows)]
+    let _quiet = craft_win32::volume::NoPrompts::for_current_thread();
     let path = std::path::absolute(path).ok()?;
     let mut existing = path.as_path();
     // Any other error, such as that of a share that is gone, belongs to the volume that has the path.
@@ -70,8 +72,9 @@ pub(super) fn read(path: &Path) -> Option<FolderFacts> {
         }
     };
     let access_denied = metadata.as_ref().is_err_and(|error| error.kind() == ErrorKind::PermissionDenied);
+    let not_downloaded = metadata.as_ref().ok().filter(|_| existing == path.as_path()).and_then(not_downloaded);
     let real: PathBuf = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-    folder_facts(volume(&real), &real, existing, metadata.as_ref().ok().and_then(not_downloaded), access_denied)
+    folder_facts(volume(&real), &real, existing, not_downloaded, access_denied)
 }
 
 /// The facts from the volume and from the names of the path, as it is given and with its links followed. `None` when nothing is
@@ -86,7 +89,7 @@ pub(super) fn folder_facts(
     if volume.is_none() && !access_denied {
         return None;
     }
-    let place = match volume.map(|volume| volume.place) {
+    let place = match volume.and_then(|volume| volume.place) {
         None | Some(Place::Local | Place::Removable) if in_cloud_folder(real) || in_cloud_folder(existing) => Some(Place::Cloud),
         place => place,
     };
@@ -113,7 +116,7 @@ pub(super) fn in_cloud_folder(path: &Path) -> bool {
 }
 
 /// The name for a report and the place of the file system type `kind`; the name is `other` for an unknown one.
-pub(super) fn file_system(kind: &str) -> (&'static str, Place) {
+pub(super) fn file_system(kind: &str) -> (&'static str, Option<Place>) {
     const LOCAL: [&str; 24] = [
         "ext2", "ext3", "ext4", "btrfs", "xfs", "zfs", "f2fs", "bcachefs", "vfat", "msdos", "fat", "fat32", "exfat", "ntfs", "ntfs3", "fuseblk",
         "refs", "apfs", "hfs", "hfsplus", "overlay", "squashfs", "iso9660", "udf",
@@ -144,10 +147,7 @@ pub(super) fn file_system(kind: &str) -> (&'static str, Place) {
     let kind = kind.to_lowercase();
     let lists: [(&[&'static str], Place); 5] =
         [(&LOCAL, Place::Local), (&NETWORK, Place::Network), (&CLOUD, Place::Cloud), (&MEMORY, Place::Memory), (&["fuse.portal"], Place::Portal)];
-    lists
-        .into_iter()
-        .find_map(|(names, place)| names.iter().find(|name| **name == kind).map(|name| (*name, place)))
-        .unwrap_or(("other", Place::Local))
+    lists.into_iter().find_map(|(names, place)| names.iter().find(|name| **name == kind).map(|name| (*name, Some(place)))).unwrap_or(("other", None))
 }
 
 /// The mount of `path` in the text of `/proc/self/mountinfo`, with the device's number. `None` without a mount that holds it.
@@ -166,8 +166,8 @@ pub(super) fn linux_mount(mountinfo: &str, path: &str) -> Option<(Volume, String
         found = next;
     }
     let (file_system, place) = file_system(found.kind);
-    let removable = place == Place::Local && ["/media", "/run/media"].iter().any(|dir| super::probe::under(&found.point, dir));
-    let place = if removable { Place::Removable } else { place };
+    let removable = place == Some(Place::Local) && ["/media", "/run/media"].iter().any(|dir| super::probe::under(&found.point, dir));
+    let place = if removable { Some(Place::Removable) } else { place };
     Some((Volume { place, file_system: Some(file_system), read_only: Some(found.read_only), free_bytes: None }, found.device.to_owned()))
 }
 
@@ -210,8 +210,8 @@ fn volume(path: &Path) -> Option<Volume> {
     let (mut volume, device) = linux_mount(&Here.read("/proc/self/mountinfo")?, &path.to_string_lossy())?;
     // A partition has no `removable` file; the drive in the folder above it has.
     let flag = ["removable", "../removable"].iter().find_map(|name| Here.read(&format!("/sys/dev/block/{device}/{name}")));
-    if volume.place == Place::Local && flag.is_some_and(|flag| flag.trim() == "1") {
-        volume.place = Place::Removable;
+    if volume.place == Some(Place::Local) && flag.is_some_and(|flag| flag.trim() == "1") {
+        volume.place = Some(Place::Removable);
     }
     volume.free_bytes = rustix::fs::statvfs(path).ok().map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize));
     Some(volume)
@@ -226,8 +226,9 @@ fn volume(path: &Path) -> Option<Volume> {
     let kind: Vec<u8> = stat.f_fstypename.iter().map(|&byte| byte as u8).take_while(|&byte| byte != 0).collect();
     let (file_system, place) = file_system(&String::from_utf8_lossy(&kind));
     let place = match place {
-        Place::Local if stat.f_flags & LOCAL == 0 => Place::Network,
-        Place::Local if path.starts_with("/Volumes") => Place::Removable,
+        None | Some(Place::Local) if stat.f_flags & LOCAL == 0 => Some(Place::Network),
+        None | Some(Place::Local) if path.starts_with("/Volumes") => Some(Place::Removable),
+        None => Some(Place::Local),
         place => place,
     };
     Some(Volume {
@@ -243,10 +244,11 @@ fn volume(path: &Path) -> Option<Volume> {
     use craft_win32::volume::{Drive, of_path};
     let found = of_path(&path.to_string_lossy())?;
     let place = match found.drive {
-        Drive::Network => Place::Network,
-        Drive::Removable => Place::Removable,
-        Drive::Memory => Place::Memory,
-        Drive::Fixed | Drive::Unknown => Place::Local,
+        Drive::Network => Some(Place::Network),
+        Drive::Removable => Some(Place::Removable),
+        Drive::Memory => Some(Place::Memory),
+        Drive::Fixed => Some(Place::Local),
+        Drive::Unknown => None,
     };
     let file_system = found.file_system.map(|kind| file_system(&kind).0);
     Some(Volume { place, file_system, read_only: found.read_only, free_bytes: found.free_bytes })

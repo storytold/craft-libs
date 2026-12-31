@@ -35,7 +35,7 @@ pub struct Volume {
 /// The volume that holds `path`, which is absolute: the one that is mounted in the nearest folder, a drive or a network
 /// share. `None` when Windows cannot tell the volume's root.
 pub fn of_path(path: &str) -> Option<Volume> {
-    let _quiet = NoPrompts::new();
+    let _quiet = NoPrompts::for_current_thread();
     let root = without_verbatim(&w::GetVolumePathName(path).ok()?);
     let mut volume = of_root(&root);
     if volume.drive == Drive::Unknown && root.starts_with(r"\\") && !root.starts_with(r"\\?\") {
@@ -45,23 +45,26 @@ pub fn of_path(path: &str) -> Option<Volume> {
     Some(volume)
 }
 
-/// While it lives, a drive without a disc makes a call of this thread fail instead of showing a prompt to insert one.
-struct NoPrompts(Option<u32>);
+/// Suppresses critical error prompts, such as requests to insert a disc.
+/// Keep the guard on the thread that created it. Dropping it restores that thread's error mode.
+#[must_use]
+pub struct NoPrompts(Option<u32>, std::marker::PhantomData<*mut ()>);
 
 impl NoPrompts {
-    fn new() -> Self {
+    /// Suppresses prompts on the calling thread until the guard is dropped.
+    pub fn for_current_thread() -> Self {
         // SAFETY: the call takes no pointer.
         let before = unsafe { GetThreadErrorMode() };
         // SAFETY: a null pointer means that the previous mode is not wanted.
         let set = unsafe { SetThreadErrorMode(before | SEM_FAILCRITICALERRORS, std::ptr::null_mut()) } != 0;
-        Self(set.then_some(before))
+        Self(set.then_some(before), std::marker::PhantomData)
     }
 }
 
 impl Drop for NoPrompts {
     fn drop(&mut self) {
         if let Some(before) = self.0 {
-            // SAFETY: as in `new`; the mode is the one the thread had.
+            // SAFETY: a null pointer means that the previous mode is not wanted.
             unsafe { SetThreadErrorMode(before, std::ptr::null_mut()) };
         }
     }

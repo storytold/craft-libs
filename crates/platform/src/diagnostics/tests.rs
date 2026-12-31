@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::computer::{Firmware, container, virtual_machine};
-use super::desktop::{Answer, desktop, portal_versions, session};
+use super::computer::{Firmware, container, translated_flag, virtual_machine};
+use super::desktop::{Answer, desktop, portal_error, portal_versions, session};
 use super::displays::{flipped, merged, millihertz, mode_rate, percent};
 use super::fact::Slot;
 use super::folder::{Volume, file_system, folder_facts, linux_mount};
 use super::package::{flatpak_permissions, kind, missing_programs};
-use super::probe::{Os, Probe, short_line};
+use super::probe::{Os, Probe, read_limited, short_line};
 use super::*;
 
 /// Long enough for a thread that has an answer to give it, also on a busy computer.
@@ -98,6 +98,15 @@ fn the_longest_time_limit_is_usable() {
     assert_eq!(reader.folder_with(|| Some(local_folder())), Fact::Known(local_folder()));
 }
 
+#[test]
+fn a_taken_slot_stays_busy_until_the_guard_is_dropped() {
+    let slot = Slot::default();
+    let busy = slot.take().unwrap();
+    assert!(slot.take().is_none());
+    drop(busy);
+    assert!(slot.take().is_some());
+}
+
 /// A question that stays open leaves the other facts alone, and one that panics frees its place.
 #[test]
 fn a_stuck_or_failed_question_does_not_hold_up_the_others() {
@@ -109,6 +118,8 @@ fn a_stuck_or_failed_question_does_not_hold_up_the_others() {
         assert_eq!(facts.package, Fact::NotChecked);
         assert!(facts.system.known().is_some_and(|system| !system.os.is_empty()));
     }
+    let app = AppFacts { package: Some(PackageKind::Portable), ..AppFacts::default() };
+    assert_eq!(reader.with_limit(Duration::ZERO).system(&app).package, Fact::Known(PackageKind::Portable));
     drop(stuck);
 
     let slot = Slot::default();
@@ -176,7 +187,8 @@ fn the_package_kind_follows_the_place_of_the_executable() {
 #[test]
 fn flatpak_permissions_hide_the_folders_of_the_user() {
     let info = "[Application]\nname=org.example.Draw\n[Context]\nshared=network;ipc;\nsockets=x11;wayland;made-up;\ndevices=dri;\n\
-                filesystems=xdg-documents/Secret Client:ro;/home/ada/Work;home;!host;~/Private;/mnt/two;\n[Instance]\napp-path=/home/ada/x\n";
+                filesystems=xdg-documents/Secret Client:ro;/home/ada/Work;home;!host;!xdg-documents/Secret Client;!/home/ada/Work;~/Private;/mnt/two;\n\
+                [Instance]\napp-path=/home/ada/x\n";
     let permissions = flatpak_permissions(info);
     let expected = [
         "shared: network",
@@ -187,6 +199,9 @@ fn flatpak_permissions_hide_the_folders_of_the_user() {
         "filesystems: part of xdg-documents (ro)",
         "filesystems: other folder",
         "filesystems: home",
+        "filesystems: not host",
+        "filesystems: not part of xdg-documents",
+        "filesystems: not other folder",
         "filesystems: part of home",
     ];
     assert_eq!(permissions, expected);
@@ -197,6 +212,17 @@ fn printing_programs_are_looked_for_in_absolute_folders_of_the_path() {
     let files = &[("/usr/bin/lp", "program"), ("bin/lpstat", "program"), ("/usr/bin/lpoptions", "a file that does not run")];
     let made = Made { vars: &[("PATH", "bin::/usr/bin")], files, ..Made::default() };
     assert_eq!(missing_programs(&made), ["lpstat", "lpoptions"]);
+}
+
+#[test]
+fn a_system_file_over_the_limit_is_left_out() {
+    assert_eq!(read_limited(&b"abc"[..], 3).as_deref(), Some("abc"));
+    assert_eq!(read_limited(&b"abcd"[..], 3), None);
+}
+
+#[test]
+fn the_mac_translation_flag_distinguishes_unknown_from_false() {
+    assert_eq!([None, Some(0), Some(1), Some(2), Some(-1)].map(translated_flag), [Some(false), Some(false), Some(true), None, None]);
 }
 
 fn firmware(vendor: &str, name: &str, version: &str) -> Firmware {
@@ -272,6 +298,12 @@ fn the_usable_area_of_a_screen_is_inside_it_with_y_down() {
     assert_eq!(flipped([0.0, 982.0, 1920.0, 1080.0], 982.0)[1], -1080);
     assert_eq!((millihertz(59.94), millihertz(0.0), millihertz(f64::NAN)), (Some(59_940), None, None));
     assert_eq!((percent(1.25), percent(0.0)), (Some(125), None));
+    for (convert, units) in [(percent as fn(f64) -> Option<u32>, 100.0), (millihertz, 1000.0)] {
+        let max = f64::from(u32::MAX);
+        assert_eq!(convert(0.4 / units), None);
+        assert_eq!(convert(max / units), Some(u32::MAX));
+        assert_eq!(convert((max + 1.0) / units), None);
+    }
 }
 
 #[test]
@@ -328,6 +360,16 @@ fn a_portal_lists_the_interfaces_it_has() {
 }
 
 #[test]
+fn only_absence_errors_mean_the_portal_version_is_missing() {
+    for error in ["ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod", "UnknownProperty", "InvalidArgs"] {
+        assert!(matches!(portal_error(&format!("org.freedesktop.DBus.Error.{error}")), Answer::Missing), "{error}");
+    }
+    for error in ["org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.NoReply", "org.example.Error.UnknownProperty"] {
+        assert!(matches!(portal_error(error), Answer::Lost), "{error}");
+    }
+}
+
+#[test]
 fn a_linux_folder_belongs_to_the_innermost_and_last_mount() {
     let mounts = "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n\
                   40 22 0:35 / /home/ada/Studio\\040Files rw shared:2 - nfs4 server:/art rw\n\
@@ -338,16 +380,17 @@ fn a_linux_folder_belongs_to_the_innermost_and_last_mount() {
                   45 43 0:61 / /data rw - fuse.ada-private x rw\n\
                   46 45 0:63 / /data/new rw - tmpfs tmpfs rw\n";
     let mount = |path| linux_mount(mounts, path).map(|(volume, device)| (volume.place, volume.file_system, volume.read_only, device)).unwrap();
-    assert_eq!(mount("/home/ada/a.svg"), (Place::Local, Some("ext4"), Some(false), "8:2".to_owned()));
-    assert_eq!(mount("/home/ada/Studio Files/a").0, Place::Network);
-    assert_eq!(mount("/home/ada/Studio Files 2/a").0, Place::Local);
-    assert_eq!(mount("/run/media/ada/STICK/a"), (Place::Removable, Some("vfat"), Some(true), "8:17".to_owned()));
-    assert_eq!(mount("/run/user/1000/doc/1a2b/a.svg").0, Place::Portal);
+    assert_eq!(mount("/home/ada/a.svg"), (Some(Place::Local), Some("ext4"), Some(false), "8:2".to_owned()));
+    assert_eq!(mount("/home/ada/Studio Files/a").0, Some(Place::Network));
+    assert_eq!(mount("/home/ada/Studio Files 2/a").0, Some(Place::Local));
+    assert_eq!(mount("/run/media/ada/STICK/a"), (Some(Place::Removable), Some("vfat"), Some(true), "8:17".to_owned()));
+    assert_eq!(mount("/run/user/1000/doc/1a2b/a.svg").0, Some(Place::Portal));
     // The later mount covers the earlier one, and its own name is not told.
-    assert_eq!(mount("/data/a").1, Some("other"));
+    let (place, file_system, _, _) = mount("/data/a");
+    assert_eq!((place, file_system), (None, Some("other")));
     // It hides the mounts below the folder that were there before, and has its own.
     assert_eq!(mount("/data/sub/a").1, Some("other"));
-    assert_eq!(mount("/data/new/a").0, Place::Memory);
+    assert_eq!(mount("/data/new/a").0, Some(Place::Memory));
     assert_eq!(linux_mount("", "/a"), None);
 }
 
@@ -366,7 +409,7 @@ fn a_folder_keeps_access_denial_when_its_volume_is_unknown() {
 
 #[test]
 fn a_cloud_folder_is_known_by_its_usual_name() {
-    let local = Volume { place: Place::Local, file_system: Some("ext4"), read_only: Some(false), free_bytes: Some(1 << 20) };
+    let local = Volume { place: Some(Place::Local), file_system: Some("ext4"), read_only: Some(false), free_bytes: Some(1 << 20) };
     let plain = Path::new("/home/ada/drawings/a");
     let place = |real, existing| folder_facts(Some(local), real, existing, None, false).and_then(|facts| facts.place);
     for path in [
@@ -381,8 +424,14 @@ fn a_cloud_folder_is_known_by_its_usual_name() {
     for path in ["/home/ada/Dropboxes/a", "/home/ada/Library/a", "/home/ada/drawings/a"] {
         assert_eq!(place(Path::new(path), plain), Some(Place::Local), "{path}");
     }
-    assert_eq!(file_system("NTFS"), ("ntfs", Place::Local));
-    assert_eq!(file_system("fuse.rclone").1, Place::Cloud);
+    let cloud = Path::new("/home/ada/Dropbox");
+    for place in [None, Some(Place::Removable), Some(Place::Network)] {
+        let volume = Volume { place, ..local };
+        let facts = folder_facts(Some(volume), cloud, cloud, None, false).unwrap();
+        assert_eq!(facts.place, if place == Some(Place::Network) { place } else { Some(Place::Cloud) });
+    }
+    assert_eq!(file_system("NTFS"), ("ntfs", Some(Place::Local)));
+    assert_eq!(file_system("fuse.rclone").1, Some(Place::Cloud));
 }
 
 /// The running system: a new file in a folder that exists gets the facts of the folder, and the facts hold no part of the path.
@@ -394,6 +443,7 @@ fn a_real_folder_answers_without_its_name() {
     let facts = reader.folder(&folder.path().join("missing").join("secret-client.svg"));
     let known = facts.known().unwrap();
     assert_eq!(known.read_only, Some(false));
+    assert_eq!(known.not_downloaded, None);
     assert!(known.free_mib.is_some() && !known.access_denied, "{known:?}");
     let json = serde_json::to_string(&facts).unwrap();
     assert!(!json.contains("craft-facts") && !json.contains("secret"), "{json}");
