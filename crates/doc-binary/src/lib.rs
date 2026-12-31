@@ -87,7 +87,9 @@ const MAX_WORK: u64 = 64 << 20;
 /// What the [`MAX_WORK`] budget pays for, and leaves out once it is spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cost {
-    /// A piece's Prm grpprl: past the budget the piece keeps its CHPX formatting only.
+    /// A piece's Prm grpprl: past the budget the piece keeps its CHPX formatting only. Also the
+    /// unreadable pieces skipped on the way to a paragraph's mark ([`para_style_ahead`]): past it
+    /// the paragraph's toggles are read without its style.
     Formatting,
     /// A hyperlink target copied into a run of its result: past it the text is kept, unlinked.
     LinkTarget,
