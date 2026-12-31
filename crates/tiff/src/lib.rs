@@ -474,6 +474,11 @@ impl Tiff {
     pub fn parse_for_inventory(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
         reader::parse_directories(data, opts, true)
     }
+    /// Like [`Self::parse_for_inventory`], for a block whose writer can leave out the next-directory
+    /// field of its only directory, as Canon's timed metadata does.
+    pub fn parse_unlinked_for_inventory(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+        reader::parse_unlinked(data, opts)
+    }
     /// Header check only: returns the byte order and BigTIFF flag.
     pub fn sniff(data: &[u8]) -> Option<(ByteOrder, bool)> {
         reader::header(data).ok().map(|(o, b, _)| (o, b))

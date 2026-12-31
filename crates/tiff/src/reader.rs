@@ -214,6 +214,27 @@ pub(crate) fn parse_directories(data: &[u8], opts: &ParseOptions, inventory: boo
     Ok((Tiff { order, bigtiff: big, ifds }, ctx.complete))
 }
 
+/// [`parse_directories`] for an inventory, for writers that leave the next-directory field out of a
+/// block's only directory (Canon's timed metadata). The field is taken as left out only when its place
+/// is past the block's end or belongs to a value; otherwise it is a link like any other.
+pub(crate) fn parse_unlinked(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+    let (order, big, first) = header_with(data, opts.accept_raw_magic)?;
+    let dir = directory_entries(data, first, order, big, opts.max_entries)?;
+    let end = dir.table.saturating_add(dir.read.saturating_mul(dir.entry_size));
+    let left_out = !big
+        && reads_every_entry(dir.declared, dir.read)
+        && (end == data.len()
+            || dir.positions().filter_map(|at| entry_span(data, at, order, big, 0)).any(|span| span.len > 4 && span.start == end as u64));
+    if !left_out {
+        return parse_directories(data, opts, true);
+    }
+    let mut ctx = Ctx::new(data, order, big, opts);
+    ctx.inventory = true;
+    ctx.unlinked = Some(first);
+    let (ifd, _) = ctx.ifd(first, 0, 0)?;
+    Ok((Tiff { order, bigtiff: big, ifds: vec![ifd] }, ctx.complete))
+}
+
 /// Parse one IFD at absolute `offset` whose value offsets (and child IFD pointers) are relative to
 /// `base` (absolute position = `base + stored offset`). Returns the IFD and the absolute offset of the
 /// next IFD (0 when there is none). Used for maker notes, which often use their own offset base.
@@ -254,6 +275,8 @@ struct Ctx<'a> {
     /// False once an IFD, entry, pointer target or chain link could not be fully inspected.
     complete: bool,
     inventory: bool,
+    /// The directory without a next-directory field.
+    unlinked: Option<u64>,
 }
 
 /// What parsing one IFD and its children used up: a copy of it is charged the same.
@@ -286,6 +309,7 @@ impl<'a> Ctx<'a> {
             entries_total: 0,
             complete: true,
             inventory: false,
+            unlinked: None,
         }
     }
 
@@ -364,7 +388,9 @@ impl<'a> Ctx<'a> {
         entries.dedup_by_key(|e| e.tag);
         // the next-IFD pointer follows the last entry, read only when every declared entry was (checked: a BigTIFF
         // count can be anything up to u64::MAX)
-        let next = if reads_every_entry(dir.declared, dir.read) {
+        let next = if self.unlinked == Some(offset) {
+            0
+        } else if reads_every_entry(dir.declared, dir.read) {
             match dir.read.checked_mul(dir.entry_size).and_then(|n| n.checked_add(dir.table)).and_then(|p| self.read_off(p)) {
                 Some(0) => 0,
                 None => {

@@ -270,8 +270,17 @@ impl InventoryBuilder {
         self.add_exif_at(tiff, 0, None)
     }
 
-    fn add_exif_at(&mut self, tiff: &[u8], depth: usize, mut jpeg_refs: Option<&mut Vec<String>>) -> Result<(), InventoryError> {
-        let parsed = complete_tiff(tiff)?;
+    fn add_exif_at(&mut self, tiff: &[u8], depth: usize, jpeg_refs: Option<&mut Vec<String>>) -> Result<(), InventoryError> {
+        self.add_parsed_exif(tiff, &complete_tiff(tiff)?, depth, jpeg_refs)
+    }
+
+    fn add_parsed_exif(
+        &mut self,
+        tiff: &[u8],
+        parsed: &craft_tiff::Tiff,
+        depth: usize,
+        mut jpeg_refs: Option<&mut Vec<String>>,
+    ) -> Result<(), InventoryError> {
         self.charge(tiff.len())?;
         self.inventory.exif.push(tiff.to_vec());
         if self.inventory.embedded.exif.is_none() {
@@ -295,8 +304,11 @@ impl InventoryBuilder {
             }
             inspected_note = Some(span);
             let make = parsed.find(craft_tiff::tags::MAKE).and_then(|e| e.value.as_str()).unwrap_or_default();
-            let (note, preview) = craft_tiff::makernote::inventory_makernote(tiff, entry.offset, entry.count() as u64, parsed.order, &make)
-                .ok_or_else(|| InventoryError::Incomplete("cannot inspect maker-note previews".into()))?;
+            let Some((note, preview)) = craft_tiff::makernote::inventory_makernote(tiff, entry.offset, entry.count() as u64, parsed.order, &make)
+            else {
+                unreadable_maker_note(&entry.value)?;
+                continue;
+            };
             use craft_tiff::makernote::MakerNoteKind;
             self.tiff_tags(&note.ifd, note.order, jpeg_refs.as_deref_mut())?;
             if matches!(note.kind, MakerNoteKind::Pentax | MakerNoteKind::PentaxAoc)
@@ -519,6 +531,25 @@ fn xmp_reference(text: &str, refs: &mut Vec<String>) -> Result<(), InventoryErro
         && !refs.iter().any(|known| known.eq_ignore_ascii_case(&guid))
     {
         refs.push(guid);
+    }
+    Ok(())
+}
+
+/// Accept a maker note whose directory cannot be read whole (an unknown vendor, or a layout without
+/// the next-directory field) when nothing in it looks like XMP, Exif or IPTC. The bytes stay in the
+/// Exif block, and `TiffPreviews::validate_ranges` still searches all of it for previews.
+fn unreadable_maker_note(value: &craft_tiff::Value) -> Result<(), InventoryError> {
+    // The notes of these vendors point at previews elsewhere in the file.
+    const WITH_PREVIEWS: [&[u8]; 5] = [b"Nikon\0", b"OLYMP", b"OM SYSTEM\0", b"PENTAX \0", b"AOC\0"];
+    const METADATA: [&[u8]; 5] = [b"<x:xmpmeta", b"<rdf:RDF", b"http://ns.adobe.com/", b"Exif\0\0", b"8BIM"];
+    let (craft_tiff::Value::Undefined(note) | craft_tiff::Value::Byte(note)) = value else {
+        return Err(InventoryError::Incomplete("cannot inspect maker-note previews".into()));
+    };
+    if WITH_PREVIEWS.iter().any(|header| note.starts_with(header)) {
+        return Err(InventoryError::Incomplete("cannot inspect maker-note previews".into()));
+    }
+    if (0..note.len()).any(|at| METADATA.iter().any(|mark| note[at..].starts_with(mark))) {
+        return Err(InventoryError::Incomplete("unreadable maker note holds metadata".into()));
     }
     Ok(())
 }
@@ -1224,8 +1255,9 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     blocks.extend(xmp_raw.into_iter().map(|(at, raw)| (at, Cr3Block::Xmp(raw))));
     blocks.extend(cmt_at.into_iter().zip(cmt).filter_map(|(at, block)| Some((at, Cr3Block::Exif(block?)))));
     for preview in previews {
+        // The whole box, before its padding is read: boxes found by their tag can overlap.
+        builder.charge_scan(0, preview.body.len())?;
         let jpeg = cr3_preview_jpeg(&preview)?;
-        builder.charge_scan(0, jpeg.len())?;
         blocks.push((preview.at, Cr3Block::Jpeg("CR3 preview", jpeg)));
     }
     for trak in &trak_boxes {
@@ -1258,8 +1290,13 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             })?,
             Cr3Block::Timed(sample) => {
                 for block in cr3_timed_exif_blocks(sample)? {
-                    validate_tiff_block(block, "CR3 timed Exif block")?;
-                    builder.add_exif(block)?;
+                    let malformed = |reason: &str| InventoryError::Incomplete(format!("CR3 timed Exif block {reason}"));
+                    let (parsed, complete) = craft_tiff::Tiff::parse_unlinked_for_inventory(block, &craft_tiff::ParseOptions::default())
+                        .map_err(|error| malformed(&format!("is malformed: {error}")))?;
+                    if !complete {
+                        return Err(malformed("is incomplete"));
+                    }
+                    builder.add_parsed_exif(block, &parsed, 0, None)?;
                 }
             }
         }
@@ -1874,7 +1911,87 @@ mod tests {
         };
         let (inv, tiff) = read(0);
         assert_eq!(inv.unwrap().exif, [tiff]);
-        assert!(matches!(read(14).0, Err(InventoryError::Incomplete(_))));
+        // A directory that cannot be read whole is searched like the note of an unknown vendor.
+        read(14).0.unwrap();
+    }
+
+    #[test]
+    fn unreadable_maker_notes_are_searched_for_metadata() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let read = |note: &[u8]| {
+            let mut root = IfdBuilder::new();
+            root.set_child(tags::EXIF_IFD, IfdBuilder::new().with(tags::MAKER_NOTE, Value::Undefined(note.to_vec())));
+            inventory(&TiffWriter::new(ByteOrder::Little, false).write(&[root]).unwrap())
+        };
+        let private = b"HDRP\x02 private vendor data".as_slice();
+        assert_eq!(read(private).unwrap().exif.len(), 1);
+        let packet = xmp("");
+        let resource = b"8BIM\x04\x04\0\0\0\0\0\x06\x1c\x02\x5a\x00\x01A";
+        for hidden in [packet.as_bytes(), b"Exif\0\0II*\0", resource, &simple_jpeg(&packet)] {
+            assert!(matches!(read(&[private, hidden].concat()), Err(InventoryError::Incomplete(_))));
+        }
+        // These vendors keep pointers to previews in the note, so a damaged one is not passed over.
+        for vendor in [b"Nikon\0\x02\x10\0\0".as_slice(), b"OLYMPUS\0II\x03\0", b"OM SYSTEM\0\0\0II", b"PENTAX \0II", b"AOC\0II"] {
+            assert!(matches!(read(&[vendor, b"damaged"].concat()), Err(InventoryError::Incomplete(_))));
+        }
+    }
+
+    #[test]
+    fn overlapping_cr3_preview_padding_is_charged_before_it_is_read() {
+        // Every header claims the same padding, up to the end of the file.
+        const COUNT: usize = 64;
+        let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+        let size = COUNT * 28 + 100_000;
+        let mut region = Vec::new();
+        for i in 0..COUNT {
+            region.extend(((size - i * 28) as u32).to_be_bytes());
+            region.extend(b"PRVW");
+            region.extend([0; 12]);
+            // The JPEG reaches past the headers that follow, so only padding is left after it.
+            region.extend(((COUNT - i - 1) as u32 * 28 + 4).to_be_bytes());
+            region.extend(jpeg);
+        }
+        region.resize(size, 0);
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let file = [bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"uuid", &[&[0x85; 16][..], &region].concat())].concat();
+        let Err(InventoryError::Incomplete(reason)) = inventory(&file) else { panic!("overlapping previews were accepted") };
+        assert!(reason.contains("exceed file size"), "refused by the budget: {reason}");
+    }
+
+    #[test]
+    fn timed_exif_without_a_next_directory_field_is_read() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let packet = xmp("");
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let read = |tiff: &[u8]| {
+            let item = [&((tiff.len() + 8) as u32).to_le_bytes()[..], &0x927cu32.to_le_bytes(), tiff].concat();
+            let sample = [&((item.len() + 12) as u32).to_le_bytes()[..], &[8, 0, 0, 0, 0, 0, 0, 0], &item].concat();
+            let ftyp = bx(b"ftyp", b"crx \0\0\0\0crx ");
+            let words = |words: &[u32]| words.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+            let stbl = [
+                bx(b"stsd", &[&words(&[0, 1])[..], &bx(b"CTMD", &[])].concat()),
+                bx(b"stsc", &words(&[0, 1, 1, 1, 1])),
+                bx(b"stsz", &words(&[0, 0, 1, sample.len() as u32])),
+                bx(b"stco", &words(&[0, 1, ftyp.len() as u32 + 8])),
+            ];
+            let trak = bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl.concat()))));
+            inventory(&[ftyp, bx(b"mdat", &sample), bx(b"moov", &trak)].concat())
+        };
+        // Cameras put the first value, or the end of the block, right after the last entry.
+        let mut unlinked = b"II*\0\x08\0\0\0\x01\0\xbc\x02\x01\0".to_vec();
+        unlinked.extend((packet.len() as u32).to_le_bytes());
+        unlinked.extend(22u32.to_le_bytes());
+        unlinked.extend(packet.as_bytes());
+        assert_eq!(read(&unlinked).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
+        let inline = b"II*\0\x08\0\0\0\x01\0\x01\0\x03\0\x01\0\0\0\x07\0\0\0";
+        assert_eq!(read(inline).unwrap().exif, [inline.to_vec()]);
+        // A next field that no value covers is still a link to follow, or to refuse when it is broken.
+        let mut linked =
+            TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(tags::ISO_SPEED, Value::Short(vec![100]))]).unwrap();
+        let next = linked.len() - 4;
+        read(&linked).unwrap();
+        linked[next] = 0xff;
+        assert!(matches!(read(&linked), Err(InventoryError::Incomplete(_))));
     }
 
     #[test]
