@@ -426,6 +426,27 @@ fn on_disk(dir: &Path) -> Arc<SharedSettings<Web>> {
     Arc::new(SharedSettings::new(SettingsStore::open_with(options).0))
 }
 
+#[test]
+fn a_shared_section_write_reports_a_refusal_but_accepts_an_unchanged_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let shared = on_disk(dir);
+    let views: toml::Table = toml::from_str("zoom = 125").unwrap();
+    shared.try_write("views", views.clone()).unwrap();
+    assert!(shared.lock().is_dirty());
+    assert!(!config_path(dir).exists());
+    shared.lock().flush().unwrap();
+    assert_eq!(on_disk(dir).try_read("views").unwrap().as_ref(), Some(&views));
+
+    shared.try_write("views", views).unwrap();
+    assert!(!shared.lock().is_dirty());
+
+    let refused = shared.try_write("schema_version", toml::Table::new());
+    assert!(shared.read("schema_version").is_none());
+    assert!(!shared.lock().is_dirty());
+    assert!(matches!(&refused, Err(e) if e.kind() == io::ErrorKind::InvalidInput), "no table stored, but got {refused:?}");
+}
+
 fn replace_page(initial: &str, other: Option<&str>, expected: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

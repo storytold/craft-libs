@@ -87,7 +87,11 @@ impl<T: Settings + Send + 'static> craft_host::SectionStore for SharedSettings<T
     }
 
     fn write(&self, key: &str, table: toml::Table) {
-        let Ok(fresh) = section_table(key, &table) else { return };
+        let _ = self.try_write(key, table);
+    }
+
+    fn try_write(&self, key: &str, table: toml::Table) -> io::Result<()> {
+        let fresh = section_table(key, &table)?;
         let mut store = self.lock();
         // The table keeps the comments and layout of the section it replaces when nothing changed.
         let unchanged = store.doc.get(key).and_then(Item::as_table).is_some_and(|old| old.to_string() == fresh.to_string());
@@ -95,6 +99,7 @@ impl<T: Settings + Send + 'static> craft_host::SectionStore for SharedSettings<T
             store.doc[key] = Item::Table(fresh);
             store.mark_changed(Instant::now());
         }
+        Ok(())
     }
 
     fn try_write_if_unchanged(&self, key: &str, expected: Option<&toml::Table>, table: toml::Table) -> io::Result<bool> {
