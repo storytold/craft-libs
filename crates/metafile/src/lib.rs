@@ -36,6 +36,7 @@ mod emfplus;
 mod eof;
 mod frame;
 mod geom;
+mod limits;
 mod parts;
 pub mod pict;
 mod place;
@@ -43,6 +44,7 @@ mod plusclip;
 mod rop;
 mod size;
 mod text;
+mod tiff;
 mod units;
 mod wmf;
 
@@ -53,6 +55,7 @@ pub mod write;
 mod tests;
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -60,6 +63,7 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
+pub use limits::Limits;
 use parts::Input;
 pub use parts::PartReader;
 pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
@@ -68,7 +72,8 @@ pub use size::size;
 pub use text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
 pub use units::{EmfDevice, EmfPhysicalSize, UnitFacts, unit_facts};
 
-/// Items kept from one file. Past the cap the parse stops and keeps what it has.
+/// Items kept from each chunk of a file ([`Limits`]). Past the cap the parse stops and keeps what it
+/// has.
 pub(crate) const MAX_ITEMS: usize = 200_000;
 /// Object table slots (WMF handles, EMF object indices).
 pub(crate) const MAX_OBJECTS: usize = 4096;
@@ -76,9 +81,10 @@ pub(crate) const MAX_OBJECTS: usize = 4096;
 pub(crate) const MAX_PIXELS: usize = 40_000_000;
 /// DC save-stack depth.
 pub(crate) const MAX_STACK: usize = 1024;
-/// Operations in one open path bracket.
+/// Points in one record, and operations that each chunk of a file ([`Limits`]) adds to an open path
+/// bracket.
 pub(crate) const MAX_PATH_OPS: usize = 2_000_000;
-/// Bytes of path ops and pixels kept from one file (about 256 MB).
+/// Bytes of path ops and pixels kept from each chunk of a file ([`Limits`], about 256 MB).
 pub(crate) const MAX_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum metafile nesting depth (EMF+ metafile images and WMF-wrapped EMFs).
 pub(crate) const MAX_NESTED_DEPTH: u8 = 3;
@@ -284,34 +290,56 @@ pub(crate) struct Frame {
 
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
-    parse_input(Input::memory(bytes))
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse(bytes).unwrap_or(Err(Error::NoRecords))
 }
 
-/// [`parse`] for a file in memory or read in parts.
-pub(crate) fn parse_input(input: Input<'_>) -> Result<Picture, Error> {
-    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
-    budget::start(budget::MAX_WORK);
-    play(input, 0)
+/// [`Limits::parse`] for a file in memory or read in parts.
+pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
+    limits.run(|| play(input, 0, None).map(|played| played.picture))
+}
+
+/// A picture, with what the reader of the file around it also needs to know.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Played {
+    pub picture: Picture,
+    /// See [`canvas::Canvas::unread`].
+    pub unread: bool,
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
-pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
-    play(Input::memory(bytes), depth)
+pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Played, Error> {
+    limits::nested(|| play(Input::memory(bytes), depth, None))
 }
 
-fn play(input: Input<'_>, depth: u8) -> Result<Picture, Error> {
+/// Plays a file. `size` takes the place of the size an EMF states.
+fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
     let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
-        emf::parse(input, depth)?
+        let (cv, mut frame) = emf::parse(input, depth)?;
+        if size.is_some() {
+            let rect = frame.map(|f| f.rect).or_else(|| bbox(&cv.items).map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]));
+            frame = rect.map(|rect| Frame { rect, size });
+        }
+        (cv, frame)
     } else if wmf::is_wmf(b) {
         // A WMF converted from an EMF can carry the original in MFCOMMENT escapes; Office draws
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
-        // WMF produces no drawing items of its own.
+        // WMF produces no drawing items of its own, or when the conversion left out a picture that
+        // the copy still has and the copy is read to its end.
         let mut parsed = wmf::parse(input)?;
-        if parsed.cv.items.is_empty() {
+        let nothing_drawn = parsed.cv.items.is_empty();
+        // The size of a placeable WMF is in points, and that of any other is its window in logical
+        // units. The EMF fills it, so a caller scales both by the same unit. An EMF that states its
+        // own size in points keeps that in a placeable WMF.
+        let own_size = parsed.frame.as_ref().map(|f| f.size.unwrap_or((f.rect[2], f.rect[3])));
+        let own_size = own_size.filter(|&(w, h)| [w, h].into_iter().all(|v| f(v).is_some_and(|v| v > 0.0)));
+        let both_in_points = parsed.frame.as_ref().is_some_and(|f| f.size.is_some())
+            && parsed.embedded_emf.as_deref().is_some_and(|emf| emf::frame_from_header(Bytes(emf)).is_some());
+        if nothing_drawn || (own_size.is_some() && lost_a_blended_picture(&parsed)) {
             if parsed.embedded_emf_capped {
                 parsed.cv.truncated_inside = true;
             } else if let Some(emf_bytes) = parsed.embedded_emf.as_deref()
@@ -319,26 +347,66 @@ fn play(input: Input<'_>, depth: u8) -> Result<Picture, Error> {
             {
                 if depth >= MAX_NESTED_DEPTH {
                     parsed.cv.truncated_inside = true;
-                } else if let Ok(mut pic) = parse_nested(emf_bytes, depth + 1) {
-                    pic.skipped_records = pic.skipped_records.saturating_add(parsed.cv.skipped);
-                    pic.truncated |= parsed.cv.full() || parsed.cv.truncated_inside;
-                    pic.dropped_images = pic.dropped_images.saturating_add(parsed.cv.dropped_images);
-                    pic.ignored_clips = pic.ignored_clips.saturating_add(parsed.cv.ignored_clips);
-                    pic.unplayed_raster_ops = pic.unplayed_raster_ops.saturating_add(parsed.cv.unplayed_raster_ops);
-                    return Ok(pic);
+                } else {
+                    let size = own_size.filter(|_| !both_in_points);
+                    let read = || play(Input::memory(emf_bytes), depth + 1, size).ok();
+                    if !nothing_drawn {
+                        // Nothing of the WMF's drawing is shown, so what it left out is not reported.
+                        if let Some(played) = limits::optional(read).filter(|played| read_whole_with_bitmap(played, &parsed.cv)) {
+                            return Ok(played);
+                        }
+                    } else if let Some(mut played) = limits::nested(read) {
+                        let pic = &mut played.picture;
+                        pic.skipped_records = pic.skipped_records.saturating_add(parsed.cv.skipped);
+                        pic.truncated |= parsed.cv.full() || parsed.cv.truncated_inside;
+                        pic.dropped_images = pic.dropped_images.saturating_add(parsed.cv.dropped_images);
+                        pic.ignored_clips = pic.ignored_clips.saturating_add(parsed.cv.ignored_clips);
+                        pic.unplayed_raster_ops = pic.unplayed_raster_ops.saturating_add(parsed.cv.unplayed_raster_ops);
+                        played.unread |= parsed.cv.unread;
+                        return Ok(played);
+                    }
                 }
             }
         }
         (parsed.cv, parsed.frame)
     } else if pict::is_pict(input.head) {
-        return pict::parse_nested(input);
+        return pict::parse_nested(input).map(|picture| Played { picture, unread: false });
     } else {
         return Err(Error::NotMetafile);
     };
-    let (skipped, truncated) = (cv.skipped, cv.full() || cv.truncated_inside);
+    if limits::refused() {
+        // The file gives no picture, so none is built.
+        return Err(Error::NoRecords);
+    }
+    let (skipped, truncated, unread) = (cv.skipped, cv.full() || cv.truncated_inside, cv.unread);
     let (dropped_images, ignored_clips, unplayed_raster_ops) = (cv.dropped_images, cv.ignored_clips, cv.unplayed_raster_ops);
     let pic = build(cv.items, frame);
-    Ok(Picture { skipped_records: skipped, truncated, dropped_images, ignored_clips, unplayed_raster_ops, ..pic })
+    let picture = Picture { skipped_records: skipped, truncated, dropped_images, ignored_clips, unplayed_raster_ops, ..pic };
+    Ok(Played { picture, unread })
+}
+
+/// Whether the EMF a WMF was converted from has a picture that the WMF is missing. A WMF has no
+/// record for a picture with alpha (`EMR_ALPHABLEND`), and the conversion leaves it out: of the icon
+/// and caption that stand for a file embedded in a document, only the caption is then left. An EMF
+/// that stops before its end record may miss other drawing, so it does not count.
+fn lost_a_blended_picture(parsed: &wmf::ParsedWmf) -> bool {
+    !parsed.cv.items.iter().any(|item| matches!(item, Raw::Bitmap { .. }))
+        && parsed.cv.dropped_images == 0
+        && parsed.embedded_emf.as_deref().is_some_and(|emf| emf::is_whole_with_alpha_blend(Bytes(emf)))
+}
+
+/// Whether the EMF shows a bitmap, is complete, and has no dropped images, skipped records or records
+/// that were not read in full. It can report no more ignored clips or unplayed raster operations than
+/// the WMF.
+fn read_whole_with_bitmap(played: &Played, wmf: &canvas::Canvas) -> bool {
+    let pic = &played.picture;
+    !played.unread
+        && !pic.truncated
+        && pic.dropped_images == 0
+        && pic.skipped_records == 0
+        && pic.ignored_clips <= wmf.ignored_clips
+        && pic.unplayed_raster_ops <= wmf.unplayed_raster_ops
+        && pic.items.iter().any(|item| matches!(item, Item::Bitmap { .. }))
 }
 
 /// True when the bytes start like a WMF (placeable or plain header) or an EMF.
@@ -434,7 +502,7 @@ pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnM
             let (region, clips) = clip(region)?;
             Some(Item::Path { segs, fill, stroke, line: line.scaled(stroke_scale)?, even_odd, region, clips })
         }
-        Raw::Bitmap { rect: r, xf, img, region } => {
+        Raw::Bitmap { rect: r, xf, img, region, .. } => {
             let (x, y) = tf((r[0], r[1]));
             let rect = [f(x)?, f(y)?, f(r[2] * sx)?, f(r[3] * sy)?];
             let (e, g) = tf((xf[4], xf[5]));
@@ -589,9 +657,10 @@ fn bbox(raw: &[Raw]) -> Option<[f64; 4]> {
                     }
                 }
             }
-            Raw::Bitmap { rect, .. } => {
-                grow((rect[0], rect[1]));
-                grow((rect[0] + rect[2], rect[1] + rect[3]));
+            Raw::Bitmap { rect: [x, y, w, h], mapped_bounds, .. } => {
+                let [l, t, r, b] = mapped_bounds.unwrap_or([*x, *y, x + w, y + h]);
+                grow((l, t));
+                grow((r, b));
             }
             Raw::Text { text: t, .. } => grow((t.transform[4], t.transform[5])),
         }

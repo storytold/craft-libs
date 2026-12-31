@@ -20,7 +20,8 @@ pub struct Bounded {
 
 impl Bounded {
     /// Runs `job` on a worker thread and returns its result, or [`ClipboardError::TimedOut`] after `limit`, or at once
-    /// while an earlier read that timed out still runs.
+    /// while an earlier read that timed out still runs. A panic before the limit returns [`ClipboardError::Undecodable`].
+    /// Later reads still run after the worker catches a panic.
     pub fn run<T: Send + 'static>(
         &self,
         limit: Duration,
@@ -34,8 +35,9 @@ impl Bounded {
         let ended = Arc::new(AtomicBool::new(false));
         let (stuck, worker_ended) = (Arc::clone(&self.stuck), Arc::clone(&ended));
         let spawned = std::thread::Builder::new().name("clipboard-read".into()).spawn(move || {
-            let result = job();
-            let _ = send.send(result);
+            // The library's image decoder panics on some damaged files.
+            let result = crate::logs::crash::catch(job);
+            let _ = send.send(result.unwrap_or(Err(ClipboardError::Undecodable)));
             if worker_ended.swap(true, Ordering::AcqRel) {
                 stuck.fetch_sub(1, Ordering::AcqRel);
             }
@@ -102,6 +104,35 @@ mod tests {
         assert_eq!(bounded.run(Duration::MAX, || Ok(2)), Ok(2));
         release.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Ok(1));
+    }
+
+    #[test]
+    fn a_read_that_panics_is_an_error_and_the_next_one_runs() {
+        let bounded = Bounded::default();
+        let failed = bounded.run(Duration::MAX, || -> Result<u8, ClipboardError> { panic!("a decoder's panic") });
+        assert_eq!(failed, Err(ClipboardError::Undecodable));
+        assert_eq!(bounded.run(Duration::MAX, || Ok(1)), Ok(1));
+    }
+
+    #[test]
+    fn a_read_that_panics_after_the_limit_lets_later_reads_run() {
+        let bounded = Bounded::default();
+        let (release, held) = mpsc::channel::<()>();
+        let first = bounded.run::<u8>(Duration::ZERO, move || {
+            held.recv().unwrap();
+            panic!("a decoder's panic");
+        });
+        assert_eq!(first, Err(ClipboardError::TimedOut));
+
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let value = loop {
+            match bounded.run(Duration::from_secs(5), || Ok(1)) {
+                Err(ClipboardError::TimedOut) if Instant::now() < deadline => std::thread::yield_now(),
+                other => break other,
+            }
+        };
+        assert_eq!(value, Ok(1));
     }
 
     #[test]

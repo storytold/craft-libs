@@ -15,6 +15,7 @@ use crate::runtime::memory::{MemoryStage, SaveKey, sub};
 use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, SizeOwner, ViewportOpen, WindowSpec};
+use crate::style::BarRules;
 use craft_behavior::ScopeKind;
 use craft_behavior::overlay::MinWidth;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
@@ -182,6 +183,11 @@ impl Host for PaneHost {
                 let room = env.new_room();
                 Env::run_in(&mut ui, room.clone(), |ui| pass(ui, Some(ShowAt::Flow), Some(&room)));
                 crate::runtime::egui::alloc::advance_past(parent, ui.min_rect().intersect(rect));
+            } else if env.get::<BarRules>().0.is_some() {
+                let pane = env.derive(|scoped| {
+                    scoped.inherited_mut().values.set(BarRules::default());
+                });
+                Env::run_in(parent, pane.clone(), |ui| pass(ui, Some(ShowAt::Rect(rect)), Some(&pane)));
             } else {
                 pass(parent, Some(ShowAt::Rect(rect)), None);
             }
@@ -301,7 +307,7 @@ impl Host for LayerHost {
         if let Some(pos) = placement.pos {
             // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
             // opener's panel keeps the least width it had there.
-            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, None).0.on_panel) {
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, id, None).0.on_panel) {
                 overlay.min_width = MinWidth::Points(overlay::anchor_floor(&ctx, id, &overlay, self.exiting));
             }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
@@ -513,7 +519,8 @@ impl Host for ViewportHost {
             let real = !ui.is_sizing_pass();
             let scoped = focus != FocusPolicy::NONE && real;
             if scoped {
-                crate::runtime::focus::push_scope(&ctx, id, focus, None);
+                crate::runtime::focus::push_scope(&ctx, id, focus, window_rules.pane_title(&scoped_env));
+                window_rules.mark_pane(&ctx, id);
             }
             if real {
                 crate::runtime::overlay::begin_layer(&ctx, id, crate::runtime::egui::areas::Tier::Window, false, None);
@@ -543,6 +550,8 @@ impl Host for ViewportHost {
         });
         // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
         if !windows::take_close_request(&ctx, id) {
+            // The window's pass has read the drag's pointer and keys, so a drag that ended in it shows no mark.
+            windows::lift_drop_mark(&ctx, id);
             return;
         }
         if !attached && self.preferred && windows::fall_back_to_layer(&ctx, id) {

@@ -1,6 +1,7 @@
 //! `random/source`: random values made from the time, the process id or the keys of the standard library's
 //! `RandomState`, and random numbers whose error is dropped.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use proc_macro2::Span;
@@ -8,8 +9,9 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Stmt};
 
-use super::thread_spawn::{for_tests, leading_exprs};
-use super::{RANDOM_SOURCE, Words, finding, imports, is_jump, peel};
+use super::thread_spawn::leading_exprs;
+use super::{RANDOM_SOURCE, Words, finding, for_tests, imports, is_jump, peel};
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::rules::flatten_use;
 use crate::time_bounds::{item_attrs, stmt_attrs};
@@ -175,7 +177,7 @@ fn has_cfg(attrs: &[Attribute]) -> bool {
 
 /// Whether a macro gives its arguments as text or tokens, and does not run them.
 pub(super) fn quotes(mac: &Macro) -> bool {
-    mac.path.segments.last().is_some_and(|s| ["quote", "quote_spanned", "stringify"].iter().any(|name| s.ident == name))
+    mac.path.segments.last().is_some_and(|name| is_quoting(&name.ident))
 }
 
 /// Which argument of a macro is the text whose names it fills in.
@@ -281,11 +283,28 @@ fn bound(pat: &Pat) -> Vec<String> {
 /// Looks for the time and the process id in an expression.
 struct Reads<'a> {
     names: &'a Names,
-    locals: &'a [Local],
+    /// The locals around the expression, and at the end those that the expression binds itself.
+    locals: Cow<'a, [Local]>,
     found: bool,
 }
 
 impl Reads<'_> {
+    /// Binds the names of a pattern inside the expression, which hide the locals around it. They need no source: the walk
+    /// has seen the value that they get, so a time in it is found already.
+    fn hide(&mut self, pat: &Pat) {
+        let names = bound(pat).into_iter().map(|name| Local { name, clock: false, hasher: false, random_result: None });
+        self.locals.to_mut().extend(names);
+    }
+
+    /// Runs a walk whose locals end with it.
+    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
+        let outer = self.locals.len();
+        walk(self);
+        if self.locals.len() > outer {
+            self.locals.to_mut().truncate(outer);
+        }
+    }
+
     fn local(&mut self, name: &str) {
         self.found |= self.locals.iter().rfind(|local| local.name == name).is_some_and(|local| local.clock);
     }
@@ -300,9 +319,58 @@ impl<'ast> Visit<'ast> for Reads<'_> {
         }
     }
 
+    fn visit_block(&mut self, block: &'ast Block) {
+        self.nested(|reads| visit::visit_block(reads, block));
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        visit::visit_local(self, local);
+        // In another build the name stands for the earlier local.
+        if !has_cfg(&local.attrs) {
+            self.hide(&local.pat);
+        }
+    }
+
+    fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
+        visit::visit_expr_let(self, e);
+        self.hide(&e.pat);
+    }
+
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.nested(|reads| {
+            reads.visit_expr(&e.cond);
+            reads.visit_block(&e.then_branch);
+        });
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        self.nested(|reads| visit::visit_expr_while(reads, e));
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.nested(|reads| {
+            reads.hide(&e.pat);
+            reads.visit_block(&e.body);
+        });
+    }
+
+    fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
+        self.nested(|reads| {
+            e.inputs.iter().for_each(|input| reads.hide(input));
+            reads.visit_expr(&e.body);
+        });
+    }
+
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
         if !for_tests(&arm.attrs) {
-            visit::visit_arm(self, arm);
+            self.nested(|reads| {
+                reads.hide(&arm.pat);
+                visit::visit_arm(reads, arm);
+            });
         }
     }
 
@@ -313,7 +381,7 @@ impl<'ast> Visit<'ast> for Reads<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.found |= self.names.is_clock(call, self.locals);
+        self.found |= self.names.is_clock(call, &self.locals);
         visit::visit_expr_call(self, call);
     }
 
@@ -358,7 +426,7 @@ struct Values {
 
 impl Values {
     fn reads(&self, expr: &Expr) -> bool {
-        let mut reads = Reads { names: &self.names, locals: &self.locals, found: false };
+        let mut reads = Reads { names: &self.names, locals: Cow::Borrowed(&self.locals), found: false };
         reads.visit_expr(expr);
         reads.found
     }
@@ -556,7 +624,8 @@ impl Values {
 fn is_missing(value: &Expr) -> bool {
     match peel(value) {
         Expr::Call(_) => calls_variant(value, "Err"),
-        Expr::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "None"),
+        // `map_or_else(Err, Ok)` passes the error on.
+        Expr::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "None" || s.ident == "Err"),
         Expr::Closure(_) => closure_returns(value, is_missing),
         Expr::Block(body) => matches!(body.block.stmts.last(), Some(Stmt::Expr(last, None)) if is_missing(last)),
         _ => false,

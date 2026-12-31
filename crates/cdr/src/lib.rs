@@ -66,23 +66,36 @@ pub use preview::{Preview, PreviewFormat, preview};
 pub use write::{WRITTEN_VERSION, WriteError, write};
 
 /// Does `bytes` look like a `.cdr` drawing: a RIFF file, a ZIP package holding one, or a `WL` file
-/// of version 1 or 2 whose header offsets fit the file?
+/// of version 1 or 2 whose header offsets fit the file? A package with more members than the
+/// default [`Limits::members`] does not; [`is_cdr_within`] takes another number.
 pub fn is_cdr(bytes: &[u8]) -> bool {
-    is_drawing(bytes.into())
+    is_cdr_within(bytes, Limits::default())
+}
+
+/// [`is_cdr`], with the number of package members that `limits` allows. The other limits don't
+/// matter here.
+pub fn is_cdr_within(bytes: &[u8], limits: Limits) -> bool {
+    is_drawing(bytes.into(), limits)
 }
 
 /// [`is_cdr`] for a file that is read in ranges. It reads the first bytes and, for a ZIP archive,
 /// its directory and the headers of its members. A file longer than a byte slice can hold is
 /// refused.
 pub fn is_cdr_from(source: &dyn ReadAt) -> io::Result<bool> {
+    is_cdr_from_within(source, Limits::default())
+}
+
+/// [`is_cdr_from`], with the number of package members that `limits` allows, as [`is_cdr_within`]
+/// takes it.
+pub fn is_cdr_from_within(source: &dyn ReadAt, limits: Limits) -> io::Result<bool> {
     let Ok(len) = isize::try_from(source.len()) else { return Ok(false) };
     let file = File::new(source, len as usize);
-    let found = is_drawing(Bytes::File(&file));
+    let found = is_drawing(Bytes::File(&file), limits);
     file.into_error().map_or(Ok(found), Err)
 }
 
-fn is_drawing(bytes: Bytes) -> bool {
-    riff::is_cdr_riff(&bytes.head(riff::HEAD)) || package::is_package(bytes) || wl::is_wl(bytes)
+fn is_drawing(bytes: Bytes, limits: Limits) -> bool {
+    riff::is_cdr_riff(&bytes.head(riff::HEAD)) || package::is_package(bytes, limits.members) || wl::is_wl(bytes)
 }
 
 /// Does `bytes` start as a `.cmx` exchange file: a RIFF form (or its big-endian RIFX form) of type
@@ -102,8 +115,9 @@ pub enum Error {
     Version(u16),
     /// A container structure that doesn't parse.
     Damaged(&'static str),
-    /// Past one of the [`Limits`]; from [`write_cmx`], also past what a `.cmx` file holds, or an
-    /// outline width that is negative or NaN.
+    /// Past one of the [`Limits`], or past the memory there is for inflated bytes; from
+    /// [`write_cmx`], also past what a `.cmx` file holds, or an outline width that is negative or
+    /// NaN.
     Limit(&'static str),
     /// A file this reader doesn't open: an encrypted, ZIP64 or split package, or a RIFF file that
     /// names a version before 3; a big-endian `.cmx` file or one with 16-bit coordinates; a
@@ -130,8 +144,9 @@ impl std::error::Error for Error {}
 /// Why a file that is read in ranges can't be read.
 #[derive(Debug)]
 pub enum ReadError {
-    /// The bytes can't be read: the first error of [`ReadAt::read_at`], or
-    /// [`io::ErrorKind::OutOfMemory`] when there is no memory for the bytes of a range.
+    /// The read ended early: the first error of [`ReadAt::read_at`] or [`ReadAt::check_memory`], or
+    /// [`io::ErrorKind::OutOfMemory`] when there is no memory for the bytes of a range or for
+    /// inflated bytes.
     Source(io::Error),
     /// The file is not a drawing that the reader reads, is damaged, or is past a limit.
     File(Error),
@@ -227,7 +242,7 @@ fn read_drawing(bytes: Bytes, limits: Limits, extent: Extent) -> Result<Blended,
     let (input, streams) = if zip::is_zip(&bytes.head(4)) {
         let (root, streams) = package::open(bytes, &mut budget)?;
         stream = root;
-        (Bytes::Memory(&stream), streams)
+        (bytes.unpacked(&stream), streams)
     } else {
         (bytes, None)
     };

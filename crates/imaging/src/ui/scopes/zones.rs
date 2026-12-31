@@ -1,12 +1,14 @@
 //! Tone zones ([`ToneZone`], [`ZoneScale`], [`ZoneValues`], [`ToneZones`]): Camera Raw's and Lightroom's draggable
 //! ranges over the histogram.
 
+use super::clipping::ClipWarning;
 use super::words::ScopeWords;
+use crate::scopes::ChannelMask;
 use craft_behavior::Mixed;
 use craft_behavior::{AccessAction, CursorIcon, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, Name, Numeric, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Tooltip, TooltipSpec, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, Meta as _, Name, Numeric, PartsCx, Pointer as _,
+    Props as _, Remember as _, Role, Tooltip, TooltipSpec, WordSetCx as _,
 };
 use craft_ui::contract::{MeasureCx, PaintUi};
 use craft_ui::primitives::PaintShape;
@@ -139,15 +141,20 @@ impl ZoneValues {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ToneZonesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the zones are shown at the plot's rect, whatever the padding and the least size say")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The band over the zone the pointer or the focus is on.
-    band: StyleColor,
-    /// The height of the strip the clipping warnings keep.
+    pub band: StyleColor,
+    /// The height of the strip along the plot's top where a press takes no zone.
+    #[style(closed = "it is the height of the clipping warnings, which `ClipWarningStyle` sets")]
     strip: f32,
-    radius: CornerRadius,
+    /// The corners of the band: square.
+    pub radius: CornerRadius,
 }
 
 /// The zone the pointer pressed or the keys last moved to.
@@ -207,11 +214,14 @@ impl Component for ToneZones<'_> {
     type Output = EditResponse<ZoneValues>;
 
     fn style(cx: &StyleCx<'_>, _: ToneZonesStyleKey) -> ToneZonesStyle {
+        let warning = ClipWarning::new(Label::default(), Bind::kept(), ChannelMask::default());
+        let warning = cx.adjusted_style(ClipWarning::style(cx, warning.style_key()));
+        let padding = warning.metrics.padding;
         ToneZonesStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             band: cx.color(cx.tokens.color.text.normal.faded(BAND_ALPHA)),
-            strip: cx.control().icon,
+            strip: (warning.side + padding.top + padding.bottom).max(warning.metrics.min_size.y),
             radius: CornerRadius::ZERO,
         }
     }
@@ -230,7 +240,7 @@ impl Component for ToneZones<'_> {
         for (at, zone) in self.zones.iter().enumerate() {
             let tip = words.zone_tooltip.fill(&[("zone", zone.label(&words)), ("value", self.value_text(at))]);
             cx.part(ZONE.at(at as u64), self.zone_rect(rect, strip, zone))
-                .sense(Sense::DRAG | Sense::CLICK)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .tooltip(Tooltip::from(TooltipSpec::new(Label::from(tip))))
                 .pointer_only("the arrow keys step the focused zone and Page Up and Page Down move between zones");
@@ -340,7 +350,7 @@ impl Component for ToneZones<'_> {
         }
         for at in 0..zones.len() {
             let key = ZONE.at(at as u64);
-            if let Some(to) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite() && !running)
+            if let Some(to) = cx.intents().take_set_value_at(key).filter(|_| !running)
                 && let Some(values) = shown(cx, at, &|_: f32, _: &ZoneScale| to as f32)
             {
                 cx.set(values);

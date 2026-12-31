@@ -2,6 +2,8 @@
 //! bottom left corner of the shape's box in the drawing, and keep upright however the shape is
 //! turned.
 
+use std::sync::Arc;
+
 use crate::Warning;
 use crate::geometry::{corner_radii, turns};
 use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
@@ -60,8 +62,9 @@ pub(crate) fn start(size: TileSize, transforms: bool, g: &Geometry, m: &Matrix, 
 /// Places the tiles of the shapes in a linked group that lies in no other one, once the matrices
 /// of it and of the linked groups in it have placed the shapes (R95). Tiles start at the corner of
 /// the shape's box and keep their own size and direction (R89), so those matrices do not apply to
-/// them. Tiles without a place are left out.
-pub(crate) fn settle(objects: &mut [Object], warn: &mut Vec<Warning>) {
+/// them. Tiles without a place are left out, and `kept` takes the drawing of each vector pattern
+/// whose tiles have one.
+pub(crate) fn settle(objects: &mut [Object], warn: &mut Vec<Warning>, mut kept: impl FnMut(&Arc<Vec<Object>>)) {
     let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
     while let Some(o) = stack.pop() {
         let s = match o {
@@ -84,7 +87,10 @@ pub(crate) fn settle(objects: &mut [Object], warn: &mut Vec<Warning>) {
         }
         if let Some(t) = &mut s.vector_tiles {
             match start(t.size, t.transforms, &s.geometry, &s.matrix, warn).and_then(|tile| fit(tile, t.part, warn)) {
-                Some(matrix) => t.matrix = matrix,
+                Some(matrix) => {
+                    t.matrix = matrix;
+                    kept(&t.objects);
+                }
                 None => s.vector_tiles = None,
             }
         }

@@ -470,6 +470,22 @@ fn seen_ids_of_earlier_versions_are_kept_up_to_a_limit() {
     assert_eq!(kept(), 400, "and nothing else is kept beside it");
 }
 
+/// In a narrow window the check box and the link leave the button no room beside them, and it stays whole.
+#[trial]
+fn the_footer_keeps_its_button_whole_in_a_narrow_window() {
+    const DOT: &str = "Show a dot when there is something new";
+    let mut rig = rig(list(&["a", "b"]).release_notes(NOTES).expect("an https address"));
+    for (width, direction) in [(400.0, Direction::Ltr), (400.0, Direction::Rtl), (300.0, Direction::Ltr)] {
+        rig.fixture.window(vec2(width, 800.0)).direction(direction);
+        rig.settle();
+        let runs = rig.fixture.texts();
+        for label in ["Close", "Release Notes", DOT] {
+            let run = runs.iter().find(|run| run.text == label).unwrap_or_else(|| panic!("{label:?} shows"));
+            assert!(!run.elided && run.clip.expand(0.5).contains_rect(run.rect), "{label:?} is whole at {width} {direction:?}: {run:?}");
+        }
+    }
+}
+
 #[trial]
 fn the_list_mirrors_and_keeps_its_footer_in_a_small_window() {
     let many = list(&["a", "b", "c", "d", "e", "f"]).release_notes(NOTES).expect("an https address");

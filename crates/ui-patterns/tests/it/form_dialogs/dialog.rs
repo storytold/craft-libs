@@ -3,21 +3,22 @@
 //! labels and shown states, reopening under the same key, the
 //! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
+use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, set_param_field,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, ResetFooter, ResetPick, set_param_field,
 };
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
-use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::sections::{DialogFooterLook, DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::SliderScale;
@@ -1784,6 +1785,252 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// Editable parameter dialogs can opt into Reset and apply its reported values. Read-only and Close-only dialogs
+/// keep their closing buttons when Reset is requested.
+#[trial]
+fn the_reset_button_respects_footer_mode_and_reports_restored_values() {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 9.0)])));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let (button, restored) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (shown, reported, asked, emitted) = (values.clone(), actions.clone(), button.clone(), restored.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.borrow().clone();
+        let out = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::given(given))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", DialogRole::Other))])
+            .reset_button(asked.get())
+            .show(ui);
+        if let Some(values) = out.values {
+            emitted.set(values.number("radius"));
+            *shown.borrow_mut() = values;
+        }
+        reported.borrow_mut().extend(out.action);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Reset").is_none(), "no Reset button unless the dialog asks for it");
+    button.set(true);
+    fixture.idle(2);
+    assert_eq!(values.borrow().number("radius"), Some(9.0));
+
+    let reset = fixture.by_label("Reset").expect("the Reset button");
+    fixture.click(&reset).settle();
+    assert_eq!(values.borrow().number("radius"), Some(50.0), "Reset sets the reset_to value");
+    restored.set(None);
+    let reset = fixture.by_label("Reset").expect("Reset keeps the dialog open");
+    fixture.click(&reset).settle();
+    assert_eq!(restored.get(), Some(50.0), "Reset reports the restored value even when the binding already has it");
+    assert!(actions.borrow().is_empty(), "Reset reports no host action");
+    let copy = fixture.by_label("Copy").expect("Reset keeps the dialog open");
+    fixture.click(&copy).settle();
+    assert_eq!(*actions.borrow(), ["copy"], "the extra button keeps its id");
+
+    for (closing_label, expected) in [("OK", CloseReason::Activated), ("Close", CloseReason::Requested)] {
+        let closed = Rc::new(Cell::new(None));
+        let seen = closed.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let reason = if closing_label == "OK" {
+                ParamDialog::new("read-only", "Read-only blur", Param::parse_list(SPEC)).read_only(true).reset_button(true).show(ui).closed
+            } else {
+                FormDialog::<bool>::own("Close only").buttons(FormButtons::Close).reset_button(true).show(ui, |_, _, _| true).closed
+            };
+            if reason.is_some() {
+                seen.set(reason);
+            }
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Reset").is_none(), "the {closing_label}-only footer suppresses Reset");
+        let close = fixture.by_label(closing_label).expect("the closing button");
+        fixture.click(&close).settle();
+        assert_eq!(closed.get(), Some(expected));
+    }
+}
+
+/// The explicit Reset works while Alt is held. The Alt replacement is enabled when the body reports an edit.
+#[trial]
+fn the_explicit_reset_works_with_and_without_the_alt_replacement() {
+    for alt_resets in [false, true] {
+        let (draft, restores) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let (edited, cleared, counted) = (draft.clone(), draft.clone(), restores.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            FormDialog::<bool>::own("Body draft")
+                .automation_key("body_draft")
+                .alt_resets(alt_resets)
+                .reset_button(true)
+                .kept_edited(|_| edited.get())
+                .on_reset(|_| {
+                    cleared.set(false);
+                    counted.set(counted.get() + 1);
+                })
+                .show(ui, |_, _, _| true);
+        });
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let resets = |fixture: &Fixture| {
+            fixture.by_role(Role::BUTTON).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Reset")).collect::<Vec<_>>()
+        };
+        let buttons = resets(&fixture);
+        assert_eq!(buttons.len(), if alt_resets { 2 } else { 1 });
+        let explicit =
+            buttons.iter().find(|target| fixture.tree().key_of(target.node) == Some("body_draft.reset_button")).expect("the explicit Reset");
+        assert!(!fixture.tree().is_disabled_key(explicit.node));
+        if alt_resets {
+            let alt = buttons.iter().find(|target| target.node != explicit.node).expect("the Alt replacement");
+            assert!(fixture.tree().is_disabled_key(alt.node));
+            fixture.click(alt).settle();
+            assert_eq!(restores.get(), 0, "the disabled Alt replacement does not restore");
+        } else {
+            assert!(fixture.by_label("Cancel").is_some());
+        }
+        fixture.click(explicit).settle();
+        assert_eq!(restores.get(), 1, "the explicit Reset restores with Alt held and no edits");
+
+        draft.set(true);
+        fixture.idle(2);
+        let reset =
+            resets(&fixture).into_iter().find(|target| (target.node == explicit.node) != alt_resets).expect("the available Reset for a body edit");
+        assert!(!fixture.tree().is_disabled_key(reset.node));
+        fixture.click(&reset).settle();
+        assert_eq!(restores.get(), 2);
+        assert!(!draft.get(), "Reset clears the body draft with the bound value unchanged");
+        assert!(fixture.by_label("Body draft").is_some(), "Reset keeps the form open");
+    }
+}
+
+/// Display order follows the row's start places and platform tie order or the column's last-button rule.
+/// The extra and Reset keep their pick classifications in each layout.
+#[trial]
+fn the_reset_button_follows_footer_placement_and_keeps_its_pick() {
+    for (place, ok_place, os) in [
+        (ButtonPlace::Foot, 0, Os::Linux),
+        (ButtonPlace::Foot, u8::MAX, Os::Linux),
+        (ButtonPlace::Foot, u8::MAX, Os::Mac),
+        (ButtonPlace::Foot, u8::MAX, Os::Windows),
+        (ButtonPlace::Side, 0, Os::Linux),
+    ] {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let extra = FooterButton::new("Copy", DialogRole::Other).start_place(2).last();
+            let footer = ResetFooter::new(ui, None, false).extra([extra.clone()]).reset_button(true);
+            let out =
+                FormDialog::<bool>::own("Placement").button_place(place).button_places(ok_place, 1).extra_buttons([extra]).reset_button(true).show(
+                    ui,
+                    |ui, _, _| {
+                        ui.label("A body wide enough to show all four footer buttons in one row.");
+                        true
+                    },
+                );
+            seen.borrow_mut().extend(footer.pick(out.picked));
+        });
+        fixture.room(vec2(900.0, 600.0)).os(os).root_value(DialogFooterLook::End).settle();
+        let button = |label| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        let (ok, cancel, copy, reset) = (button("OK"), button("Cancel"), button("Copy"), button("Reset"));
+        if place == ButtonPlace::Side {
+            assert!(reset.rect.bottom() <= copy.rect.top(), "Copy is last in the side column");
+        } else {
+            assert!(cancel.rect.right() <= copy.rect.left() && copy.rect.right() <= reset.rect.left());
+            if ok_place == 0 {
+                assert!(ok.rect.right() <= cancel.rect.left());
+            } else if os == Os::Windows {
+                assert!(copy.rect.right() <= ok.rect.left() && ok.rect.right() <= reset.rect.left());
+            } else {
+                assert!(reset.rect.right() <= ok.rect.left(), "{os:?} puts OK after Reset at the same start place");
+            }
+        }
+        fixture.click(&copy).settle().click(&reset).settle();
+        assert_eq!(*picked.borrow(), [ResetPick::Extra(0), ResetPick::Reset]);
+    }
+}
+
+/// An unchanged form that shows Close keeps the Reset it was asked for beside it, and both keep their pick indexes. A
+/// reset to another value than the opening one is an edit, so OK and Cancel come back.
+#[trial]
+fn the_reset_button_stays_beside_close_in_an_unchanged_form() {
+    for resets in [false, true] {
+        let (value, picks, closed) = (Rc::new(Cell::new(true)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+        let (held, seen, ended) = (value.clone(), picks.clone(), closed.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut on = held.get();
+            let out = FormDialog::new("Properties", Bind::bound(&mut on))
+                .automation_key("properties")
+                .extra_buttons([FooterButton::new("Copy", DialogRole::Other)])
+                .reset_button(true)
+                .close_unchanged(true)
+                .reset_with(|_, _, _| false)
+                .show(ui, |_, _, _| true);
+            held.set(on);
+            seen.borrow_mut().extend(out.picked);
+            if out.closed.is_some() {
+                ended.set(out.closed);
+            }
+        });
+        fixture.settle();
+        let labels = |fixture: &Fixture| ["OK", "Cancel", "Copy", "Reset"].map(|label| fixture.by_label(label).is_some());
+        assert_eq!(labels(&fixture), [false, false, false, true], "unchanged: only Reset stays beside Close");
+        let close = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().key_of(target.node) == Some("properties.cancel"))
+            .expect("the footer's Close");
+        assert_eq!(fixture.tree().name_of(close.node), Some("Close"));
+        if resets {
+            let reset = fixture.by_label("Reset").expect("Reset beside Close");
+            fixture.click(&reset).settle();
+            assert!(!value.get(), "Reset sets its own value over the unchanged one");
+            assert_eq!(labels(&fixture), [true; 4], "the reset value differs from the opening one");
+            let reset = fixture.by_label("Reset").expect("Reset beside OK and Cancel");
+            fixture.click(&reset).settle();
+            assert_eq!(*picks.borrow(), [3, 3], "Reset has one pick index in both footers");
+            assert_eq!(closed.get(), None);
+        } else {
+            fixture.click(&close).settle();
+            assert_eq!(*picks.borrow(), [1], "Close answers as Cancel");
+            assert_eq!(closed.get(), Some(CloseReason::Requested));
+            assert!(value.get());
+        }
+    }
+}
+
+/// Both Reset buttons report the value the binding's check accepts, for a binding the form writes and for a given one: a
+/// replaced value is reported as the check leaves it, and a refused one is not reported.
+#[trial]
+fn a_reset_reports_the_value_the_check_accepts() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (alt, given) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (target, expected, left) in [(50, &[40][..], 40), (7, &[][..], 1), (20, &[20][..], 20)] {
+            let (value, reports) = (Rc::new(Cell::new(1_i32)), Rc::new(RefCell::new(Vec::new())));
+            let (held, seen) = (value.clone(), reports.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut number = held.get();
+                let bind = if given { Bind::given(number) } else { Bind::bound(&mut number) };
+                let bind = bind.check(|value| match *value {
+                    7 => Validity::Refuse(Message::new("Not seven")),
+                    over if over > 40 => Validity::Fix(40),
+                    _ => Validity::Ok,
+                });
+                let out =
+                    FormDialog::new("Checked", bind).reset_button(!alt).kept_edited(|_| true).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+                if let Some(reported) = out.value.filter(|_| given) {
+                    number = reported;
+                }
+                held.set(number);
+                seen.borrow_mut().extend(out.value);
+            });
+            fixture.settle();
+            if alt {
+                fixture.hold(Modifiers::ALT).idle(2);
+            }
+            reports.borrow_mut().clear();
+            let reset = fixture.by_label("Reset").expect("the Reset button");
+            fixture.click(&reset).settle();
+            assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
+            assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
+        }
+    }
+}
+
 /// A blur dialog that previews, over `canvas`, whose pane centres on clicks when `centres`.
 fn locating(canvas: egui::Id, centres: bool) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields| blur(fields).previews(true).canvas(canvas).click_centres(centres)
@@ -2743,13 +2990,28 @@ fn a_host_refusal_keeps_ok_off_until_a_value_changes() {
     assert!(fixture.by_label(REFUSED).is_none());
 }
 
+/// [`blur`] with each slider under its number field.
+fn stacked_blur(fields: &mut DialogFields) -> ParamDialog<'_> {
+    blur(fields).layout(ParamLayout::Stacked)
+}
+
 // A refusal of one field shows its reason under that field, before the next row, and holds OK off until the host
 // withdraws it.
 #[trial]
 fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
+    field_refusal(blur);
+}
+
+// The same in a dialog whose sliders stand under their number fields: the reason is under the slider.
+#[trial]
+fn a_field_refusal_shows_under_a_stacked_slider() {
+    field_refusal(stacked_blur);
+}
+
+fn field_refusal(build: fn(&mut DialogFields) -> ParamDialog<'_>) {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);
-    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), build));
     fixture.idle(6);
     let ok_off = |fixture: &Fixture| {
         let ok = fixture.by_label("OK").expect("the OK button");
@@ -2761,7 +3023,11 @@ fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
     let reason = fixture.by_label(REFUSED).expect("the reason shows");
     let radius = fixture.by_label("Radius").expect("the radius row");
     let smooth = fixture.by_label("Smooth").expect("the smooth row");
-    assert!(reason.rect.top() >= radius.rect.bottom() - 0.5, "the reason stands under the refused field: {:?} {:?}", reason.rect, radius.rect);
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the radius row's slider");
+    for control in [&radius, &slider] {
+        let (reason, control) = (reason.rect, control.rect);
+        assert!(reason.top() >= control.bottom() - 0.5, "the reason stands under the refused field: {reason:?} {control:?}");
+    }
     assert!(reason.rect.bottom() <= smooth.rect.top() + 0.5, "before the next row: {:?} {:?}", reason.rect, smooth.rect);
 
     on_dialog(&host, |dialog| dialog.refuse_field("radius", None));

@@ -1,10 +1,22 @@
 //! Filter Gallery's session: the effect-layer stack.
 
-use craft_ui::dialog::FieldRefusal;
-use craft_ui::patterns::form_dialogs::{DialogFields, set_param_field};
+use craft_ui::dialog::{FieldRefusal, read_json, whole_number};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, set_param_field};
 use serde_json::{Value, json};
 
 use super::catalog::FilterCatalog;
+
+/// Sets the grid rows of `params` in `fields` from `sent`, the parameter values as automation wrote them: an untagged
+/// read keeps cells written with a zero fraction (`4.0`) as another kind of list, which a grid row does not read. `None`
+/// when a grid is anything but whole numbers. A recorded grid of another length stays writable.
+fn read_grids(params: &[Param], sent: &Value, fields: &mut DialogFields) -> Option<()> {
+    for param in params.iter().filter(|param| matches!(param.kind, ParamKind::Grid { .. })) {
+        if let Some(cells) = sent.get(&param.key) {
+            fields.set(param.key.as_str(), FieldValue::Grid(read_json(cells).ok()?));
+        }
+    }
+    Some(())
+}
 
 /// The identity of an effect layer within its session: it stays with the layer through every change but a deletion, so
 /// a host can follow a layer across edits. The default is no session's id: a layer read from saved fields has it until
@@ -176,13 +188,17 @@ impl FilterGallerySession {
         value: &serde_json::Value,
     ) -> Result<Option<SessionField>, String> {
         let rejects = || FieldRefusal::Rejects(value).message(field);
-        let index = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok());
+        let index = whole_number::<usize>;
         let count = self.effects.len();
         let change = match field {
             "effects" => {
-                let effects: Vec<EffectLayer> = serde_json::from_value(value.clone()).map_err(|_| rejects())?;
-                if effects.is_empty() || effects.iter().any(|effect| catalog.filter(&effect.filter).is_none()) {
+                let mut effects: Vec<EffectLayer> = serde_json::from_value(value.clone()).map_err(|_| rejects())?;
+                if effects.is_empty() {
                     return Err(rejects());
+                }
+                for (index, effect) in effects.iter_mut().enumerate() {
+                    let filter = catalog.filter(&effect.filter).ok_or_else(rejects)?;
+                    read_grids(&filter.params, &value[index]["params"], &mut effect.fields).ok_or_else(rejects)?;
                 }
                 EffectChange::Replace { effects }
             }

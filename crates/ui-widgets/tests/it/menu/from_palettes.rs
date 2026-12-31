@@ -6,16 +6,18 @@ use std::sync::Arc;
 
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::overlay::PopupRegion;
+use craft_ui::contract::{BodyCx, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::{Overrides, with_env};
 use craft_ui::testing::pointer::{moved, press, release, wheel};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
-use egui::{Event, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
+use egui::{Event, Pos2, Rect, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
 
-use super::above_palettes::Floating;
+use super::above_palettes::{Floating, fills_corners};
 
 /// More frames than the app waits for a focus on its way between two of its windows.
 const PAST_THE_WAIT: usize = 40;
@@ -30,6 +32,12 @@ struct Palette {
     system: Arc<FakeSystem>,
     /// Whether the Hide row is enabled.
     hide_enabled: Cell<bool>,
+    /// How many rows Object's submenu has below Hide and Lock.
+    object_rows: usize,
+    /// How many rows Hide's submenu has after its first.
+    hide_rows: Cell<usize>,
+    /// Whether the palette sets a popup region around its menu.
+    menu_region: bool,
     /// The builder of the window [`Palette::dialog`], which the app opens with egui itself while this is set.
     dialog: RefCell<Option<ViewportBuilder>>,
     /// Whether the user switches to another app in each frame, after the main window's pass has asked the system whether the
@@ -46,12 +54,27 @@ impl Palette {
     /// The palette on `os` with Add and Object open, the system's focus in Object's window and the pointer off its rows.
     /// Returns Object's window too.
     fn with_object_open(os: Os) -> (Self, ViewportId) {
+        Self::with_object_of(os, 40, 40.0, false)
+    }
+
+    /// [`with_object_open`](Self::with_object_open) with `rows` rows below the submenus of Object, for the palette whose
+    /// window's top is at `top`. With `menu_region`, the palette sets a popup region of its own.
+    fn with_object_of(os: Os, rows: usize, top: f32, menu_region: bool) -> (Self, ViewportId) {
         let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
         let system = Arc::new(FakeSystem::new());
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
-        let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)));
+        let place = Some(Rect::from_min_size(Pos2::new(40.0, top), Vec2::new(200.0, 120.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let palette = Palette { windows, system, hide_enabled: Cell::new(true), dialog: RefCell::default(), leaves: Cell::new(false) };
+        let palette = Palette {
+            windows,
+            system,
+            hide_enabled: Cell::new(true),
+            object_rows: rows,
+            hide_rows: Cell::default(),
+            menu_region,
+            dialog: RefCell::default(),
+            leaves: Cell::new(false),
+        };
         palette.main_focused(false);
         let out = palette.run(4);
         let id = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
@@ -85,28 +108,56 @@ impl Palette {
         self.frame()
     }
 
+    fn with_menu_region(&self, ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+        if self.menu_region {
+            let region = Rect::from_min_size(Pos2::new(0.0, 8.0), Vec2::new(180.0, 100.0));
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(PopupRegion::new(Some(region)));
+                },
+                show,
+            );
+        } else {
+            show(ui);
+        }
+    }
+
     fn frame(&self) -> Out {
         self.windows.frame(vec![], vec![], |ui| {
             if self.leaves.get() {
                 self.system.set_app_active(Some(false));
             }
-            Floating::palette().show(ui, |ui, _| {
+            // An app shell keeps the popups of its body below its title bar and its options bar.
+            let below_bars = Rect::from_min_max(Pos2::new(0.0, 72.0), MAIN.to_pos2());
+            let contained = |scope: &mut Overrides| {
+                scope.values.set(PopupRegion::new(Some(below_bars)));
+            };
+            let menu = |ui: &mut Ui| {
                 let add = Button::new("Add").show(ui);
                 Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
                     Menu::submenu_row(ui, "Object", |ui, _| {
                         MenuItem::new("Group").show(ui);
-                        Menu::submenu_row_enabled(ui, "Hide", self.hide_enabled.get(), |ui, _| {
-                            MenuItem::new("Selection").show(ui);
+                        // Object opens in a new window, so set a region there too for the Hide submenu.
+                        self.with_menu_region(ui, |ui| {
+                            Menu::submenu_row_enabled(ui, "Hide", self.hide_enabled.get(), |ui, _| {
+                                MenuItem::new("Selection").show(ui);
+                                for at in 0..self.hide_rows.get() {
+                                    MenuItem::new(format!("Kind {at}")).show(ui);
+                                }
+                            });
                         });
                         Menu::submenu_row(ui, "Lock", |ui, _| {
                             MenuItem::new("Layers").show(ui);
                         });
-                        for at in 0..40 {
+                        for at in 0..self.object_rows {
                             MenuItem::new(format!("Row {at}")).show(ui);
                         }
                     });
                 });
-            });
+            };
+            let palette = |ui: &mut Ui, _: &mut BodyCx<'_>| self.with_menu_region(ui, menu);
+            with_env(ui, contained, |ui| Floating::palette().show(ui, palette));
             if let Some(builder) = &*self.dialog.borrow() {
                 ui.ctx().show_viewport_immediate(Self::dialog(), builder.clone(), |_, _| {});
             }
@@ -148,6 +199,77 @@ impl Palette {
     fn until_closed(&self, object: ViewportId, hide: ViewportId, events: Vec<Event>) -> Out {
         self.windows.send(object, events);
         (0..PAST_THE_WAIT).map(|_| self.frame()).find(|out| !Self::shows(out, hide)).expect("the submenu closes")
+    }
+}
+
+/// Where the platform places no windows, a palette's menu opens inside the palette. A popup region of the main window,
+/// which lies below the palette's own height, does not keep the menu out of it.
+#[trial]
+fn a_menu_inside_a_palette_ignores_the_popup_region_of_the_main_window() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 120.0));
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(place), ..ViewportInfo::default() });
+    let below = Rect::from_min_max(Pos2::new(0.0, 300.0), MAIN.to_pos2());
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            let contained = |scope: &mut Overrides| {
+                scope.values.set(PopupRegion::new(Some(below)));
+            };
+            let menu = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                let add = Button::new("Add").show(ui);
+                Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Group").show(ui);
+                });
+            };
+            with_env(ui, contained, |ui| Floating::palette().show(ui, menu));
+        })
+    };
+    let palette = (0..4).find_map(|_| Palette::window_of(&frame(), "Add")).expect("the palette shows its button");
+    windows.focus(palette);
+    let add = Palette::at(&frame(), palette, "Add");
+    for event in [moved(add), press(add), release(add)] {
+        windows.send(palette, vec![event]);
+        frame();
+    }
+    for _ in 0..PAST_THE_WAIT {
+        frame();
+    }
+    let out = frame();
+    let row = Palette::text(&out, palette, "Group").expect("the menu shows in the palette");
+    assert!(place.contains_rect(row), "the menu's row is inside the palette: {row:?}");
+}
+
+/// A submenu that opens from a palette's menu and has more rows than fit under its row is as tall as the room around the
+/// palette and stands inside it, though the window of the menu it opens from is short and may set a popup region.
+#[trial]
+fn a_long_submenu_of_a_palettes_menu_takes_the_height_of_the_screen() {
+    let rows =
+        |out: &Out, window: ViewportId| (0..60).filter_map(|at| Palette::text(out, window, &format!("Kind {at}"))).fold(Rect::NOTHING, Rect::union);
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for (top, region) in [(40.0, false), (440.0, false), (40.0, true), (440.0, true)] {
+            let (palette, object) = Palette::with_object_of(os, 6, top, region);
+            palette.hide_rows.set(60);
+            let hide = palette.open_hide(object);
+            let out = palette.run(PAST_THE_WAIT);
+            let shown = rows(&out, hide);
+            assert!(shown.height() > 0.8 * MAIN.y, "{os:?}, palette at {top}, region {region}: the rows take {shown:?}");
+            let window = palette.windows.facts(hide).inner_rect.expect("the submenu's window is placed");
+            assert!(
+                Rect::from_min_size(Pos2::ZERO, MAIN).contains_rect(window),
+                "{os:?}, palette at {top}, region {region}: the submenu is at {window:?}"
+            );
+        }
+    }
+}
+
+/// The window of a rounded menu opened in a palette is filled up to its corners on Windows, where an unpainted part of a
+/// window is black. Elsewhere the corners stay clear.
+#[trial]
+fn a_menu_of_a_palette_leaves_no_corner_of_its_window_unpainted_on_windows() {
+    for (os, filled) in [(Os::Windows, true), (Os::Linux, false), (Os::Mac, false)] {
+        let (palette, object) = Palette::with_object_open(os);
+        assert_eq!(fills_corners(&palette.windows, &palette.frame(), object), filled, "{os:?}");
     }
 }
 

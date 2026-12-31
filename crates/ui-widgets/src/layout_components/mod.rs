@@ -16,9 +16,12 @@ pub(crate) mod stories;
 /// The style of the layout components: no minimum size, and padding only at the start edge, one
 /// `space.pad.regular` per level of indent.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
 pub struct LayoutStyle {
+    /// Padding around the content and the least size. The gap has no effect: the children stand as far apart as the
+    /// component's `gap` says. The rows inside a `ToolRail` keep none: the dock sizes the rail's column.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl LayoutStyle {
@@ -95,6 +98,14 @@ macro_rules! layout_component {
             /// The padding tier around the children.
             pub fn pad(mut self, pad: Pad) -> Self {
                 self.props = self.props.pad(pad);
+                self
+            }
+
+            /// The padding around the children on each side along each axis in points, in place of a tier: for a
+            /// composite whose style gives it.
+            #[doc(hidden)]
+            pub fn pad_points(mut self, pad: egui::Vec2) -> Self {
+                self.props = self.props.pad_points(pad);
                 self
             }
 
@@ -321,7 +332,8 @@ impl<'a> Stack<'a> {
     }
 
     /// The line length `wrap` of the paragraphs in a stack sized from its content: a wrapping text breaks its lines
-    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`).
+    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`). [`WrapWidth::Room`]
+    /// also applies to a stack that is given its width.
     #[must_use]
     pub fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.props = self.props.wrap_width(wrap);
@@ -457,6 +469,11 @@ impl Grid {
     /// What the grid does when its columns do not fit beside each other: [`GridFit::Stack`] (the default) puts the
     /// cells one under another; [`GridFit::Fixed`] keeps the columns and overflows the room. Leave a cell empty with
     /// `layout::empty_cell`.
+    ///
+    /// Under `Stack`, a container asking for more than its column's room makes the grid measure the least width of each
+    /// column, and the cells stack when those widths do not fit. What a container scrolls along x does not count,
+    /// nor does a container in a fixed column or one that fills both axes of a grid given its height. A giving-way
+    /// column still narrows to its declared least.
     pub fn fit(mut self, fit: GridFit) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).fit(fit);
         self

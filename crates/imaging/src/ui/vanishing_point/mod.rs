@@ -56,7 +56,7 @@ use craft_ui::canvas::{HandTool, NavigationOptions, PickStep, RasterSource, Tool
 use craft_ui::contract::{Bind, Job, Pending, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
-    FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field, whole_number,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::Checker;
@@ -570,7 +570,11 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             "select" => {
                 let index = match &value {
                     Value::Null => None,
-                    other => Some(other.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| rejects(field, &value, "a plane index"))?),
+                    other => Some(
+                        whole_number::<usize>(other)
+                            .filter(|index| *index < self.session.planes.len())
+                            .ok_or_else(|| rejects(field, &value, "a plane index"))?,
+                    ),
                 };
                 self.editor.select(index, &self.session);
             }

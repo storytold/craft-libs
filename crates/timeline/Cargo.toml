@@ -43,6 +43,7 @@ web-time = "1.1"
 
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["suite"] }
+craft-ui-test-kit = { workspace = true, features = ["suite"] }
 egui = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }

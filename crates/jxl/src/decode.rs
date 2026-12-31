@@ -60,6 +60,7 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
     let budget = limits.max_tracked_bytes.unwrap_or_else(|| limits.max_pixels.saturating_mul(TRACKED_BYTES_PER_PIXEL).max(MIN_TRACKED_BYTES));
     let budget = usize::try_from(budget).unwrap_or(usize::MAX);
     let tracker = AllocTracker::with_limit(budget);
+    #[expect(clippy::disallowed_methods, reason = "the decoder has a tracker and is fed from pixel_boxes")]
     let mut uninit = JxlImage::builder().alloc_tracker(tracker).build_uninit();
     let mut image = loop {
         if !input.feed(|chunk| uninit.feed_bytes(chunk))? {

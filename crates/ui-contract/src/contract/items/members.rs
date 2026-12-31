@@ -97,7 +97,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 automation_key,
             };
             ui.set_clip_rect(row_clip);
-            let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
+            let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node, cx.core.memory);
             ui.set_clip_rect(clip);
             if tip.is_some() {
                 cx.core.member_tip = tip;

@@ -74,12 +74,14 @@ fn band(edges: &[f32], v: f32) -> Option<u32> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CellSelectionStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The tint of every selected range.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The outline of every selected range.
-    outline: StyleColor,
+    pub outline: StyleColor,
 }
 
 /// The overlay over selected cells, painted after the table.

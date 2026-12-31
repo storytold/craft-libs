@@ -32,6 +32,8 @@ craft_ui::words! {
         float_panel: "dockGroup.float" = "Float";
         /// The tooltip and accessible name of the double arrow in a flyout's header.
         collapse_panel: "dockGroup.collapse" = "Collapse panel to icon";
+        /// The tooltip and accessible name of the corner mark of a group whose tab strip is hidden.
+        show_tabs: "dockGroup.showTabs" = "Show Tabs";
         /// The name of the close button in a titled group's header.
         close_panel: template "dockGroup.closePanel" = "Close {name}";
 

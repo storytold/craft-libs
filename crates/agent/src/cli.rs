@@ -547,10 +547,14 @@ fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, St
 }
 
 /// Make the folder `dir` (not its parents), which must not exist yet and which only the person can
-/// open: mode `0700` on Unix, and on Windows an access list of the person and SYSTEM only, which
-/// the files made in it inherit.
+/// open: mode `0700` on Unix and no access control list on macOS, and on Windows an access list of
+/// the person and SYSTEM only, which the files made in it inherit.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt as _;
         std::fs::DirBuilder::new().mode(0o700).create(dir)

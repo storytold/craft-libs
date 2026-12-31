@@ -274,6 +274,20 @@ pub fn asks_before_a_circle(agent: &ureq::Agent, token: &str) -> Sent {
     pong(agent, token, 2)
 }
 
+pub fn asks_for_a_helper(agent: &ureq::Agent, token: &str) -> Sent {
+    guard()?;
+    deliver(agent, token)
+}
+
+fn deliver(agent: &ureq::Agent, token: &str) -> Sent {
+    agent.get(URL).header("Authorization", token).call()
+}
+
+pub fn names_a_closure_like_the_helper(count: &Cell<u32>) {
+    let deliver = || count.set(count.get() + 1);
+    deliver();
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

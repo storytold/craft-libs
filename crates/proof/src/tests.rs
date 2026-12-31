@@ -194,13 +194,109 @@ fn a_pack_proofs_a_language_without_its_own_tools() {
 /// The `.dic` file `lang`'s spelling is read from with the installed packs and `system` as the
 /// system's only dictionary folder.
 fn chosen_dictionary(lang: ProofLang, system: &std::path::Path) -> Option<std::path::PathBuf> {
-    let names: Vec<String> = match lang.spelling_locale() {
-        Some(l) => pack_lang::names(l),
-        None => language(lang).map(|l| l.slot.names().iter().map(|n| (*n).to_string()).collect()).unwrap_or_default(),
-    };
+    let names = languages::spelling_names(lang);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let (region, other) = packs::spelling_dirs(&refs);
     hunspell::ordered(&refs, &[], &region, &[system.to_path_buf()], &other).into_iter().next().map(|(_, dic)| dic)
+}
+
+/// The packs [`packs::SpellingOrder`] puts in order for a tag are the ones its spelling reads, in
+/// that order.
+#[test]
+fn the_spelling_order_is_the_order_packs_are_read_in() {
+    const PACKS: [&str; 20] = [
+        "de",
+        "de-at",
+        "de-ch",
+        "es",
+        "es-419",
+        "es-ar",
+        "es-co",
+        "es-es",
+        "es-mx",
+        "he",
+        "it",
+        "it-ch",
+        "iw-il",
+        "nb",
+        "nn",
+        "no-bok-no",
+        "pt",
+        "pt-br",
+        "pt-pt",
+        "sr-latn",
+    ];
+    const ORDERS: &[(&str, &[&str])] = &[
+        ("de-DE", &["de", "de-at", "de-ch"]),
+        ("de-CH", &["de-ch", "de", "de-at"]),
+        ("es-ES", &["es", "es-es", "es-419", "es-ar", "es-co", "es-mx"]),
+        ("es-MX", &["es-mx", "es-419", "es", "es-ar", "es-co", "es-es"]),
+        ("es-CO", &["es-419", "es-mx", "es-ar", "es", "es-co", "es-es"]),
+        ("es-UY", &["es-ar", "es-419", "es", "es-co", "es-es", "es-mx"]),
+        ("he-IL", &["iw-il", "he"]),
+        ("it-IT", &["it-ch", "it"]),
+        ("nb-NO", &["no-bok-no", "nb"]),
+        ("pt-BR", &["pt-br", "pt", "pt-pt"]),
+        ("pt-PT", &["pt-pt", "pt", "pt-br"]),
+        ("sr-RS", &[]),
+        ("sr-Latn-RS", &["sr-latn"]),
+        ("x-none", &[]),
+    ];
+    crate::hold_dictionary_tests();
+    let root = tempfile::tempdir().unwrap();
+    for locale in PACKS {
+        write_pack(root.path(), locale, &[("spelling.aff", b"SET UTF-8\n"), ("spelling.dic", b"1\nx\n")]);
+    }
+    packs::set_packs_dir(Some(root.path().to_path_buf()));
+    for &(tag, expected) in ORDERS {
+        let lang = ProofLang::from_tag(Some(tag));
+        let names = languages::spelling_names(lang);
+        let (region, other) = packs::spelling_dirs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let read: Vec<String> = region.iter().chain(&other).map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(read, expected, "{tag}: the folders read");
+
+        let order = packs::spelling_order(lang);
+        // A pack that serves the language comes before one of a language that no tag here names.
+        let mut ordered: Vec<&str> = PACKS.into_iter().rev().filter(|p| order.reads_before(p, "xx")).collect();
+        ordered.sort_by(|a, b| order.reads_before(b, a).cmp(&order.reads_before(a, b)));
+        assert_eq!(ordered, expected, "{tag}: the public order");
+    }
+    packs::set_packs_dir(None);
+}
+
+/// The `de` and `de-de` packs are both Germany's: when the patterns of the first do not load, the
+/// second's break German text, not Austria's.
+#[test]
+fn a_second_pack_of_the_region_hyphenates_before_another_regions() {
+    crate::hold_dictionary_tests();
+    let root = tempfile::tempdir().unwrap();
+    for (locale, patterns) in [("de", ""), ("de-at", "z1zalias\n"), ("de-de", "zz1alias\n")] {
+        write_pack(root.path(), locale, &[("hyphenation.pat", patterns.as_bytes())]);
+    }
+    packs::set_packs_dir(Some(root.path().to_path_buf()));
+    assert_eq!(hyphen::installed_run_breaks("zzalias", ProofLang::De), Some(vec![2]));
+    packs::set_packs_dir(None);
+}
+
+#[test]
+fn the_spelling_order_tells_packs_looked_for_by_name() {
+    let order = |tag: &str| packs::spelling_order(ProofLang::from_tag(Some(tag)));
+    let looked_for = |tag: &str, locales: [&str; 3]| locales.map(|locale| order(tag).looks_for(locale));
+    assert_eq!(looked_for("es-ES", ["es", "es-es", "es-mx"]), [true, true, false]);
+    assert_eq!(looked_for("es-PE", ["es", "es-mx", "es-pe"]), [false, true, false], "the bare pack is Spain's");
+    assert_eq!(looked_for("de-CH", ["de-ch", "de", "nl"]), [true, false, false]);
+
+    // Without an embedded dictionary, Australian English reads its own packs, then a British one.
+    let australia = order("en-AU");
+    let reads_packs = scowl::dict(ProofLang::EnAu).is_none();
+    let before = [("en-au", "en-gb"), ("en-gb", "en-us"), ("en-us", "nl")].map(|(a, b)| australia.reads_before(a, b));
+    assert_eq!(before, [reads_packs, reads_packs, false]);
+
+    // Any way of writing a pack's name; a name no pack can have serves nothing.
+    let brazil = order("pt-BR");
+    assert!(brazil.reads_before("pt_BR", "PT-pt") && brazil.looks_for("pt_BR"));
+    assert!(!brazil.reads_before("pt-br", "pt_BR"));
+    assert!(brazil.reads_before("pt-pt", "pt-../x") && !brazil.reads_before("pt-../x", "nl"));
 }
 
 /// Second review of #485: the bare `es` and `de` packs are Spain's and Germany's, a region's
@@ -285,6 +381,48 @@ fn regional_text_reads_its_own_regions_pack() {
         hyphen::hyphenate_word_in("Silbentrennung", &hyphen::Limits::default(), de)
     );
     assert_eq!(spelling_message(ch), "Möglicher Rechtschreibfehler");
+    packs::set_packs_dir(None);
+    set_dictionaries_folder(Some(shared_test_folder()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn legacy_pack_names_keep_their_region_and_norwegian_written_form() {
+    crate::hold_dictionary_tests();
+    let root = std::env::temp_dir().join(format!("wc-proof-legacy-pack-{}", std::process::id()));
+    let (pack_dir, system) = (root.join("packs"), root.join("system"));
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("iw_IL.aff"), "SET UTF-8\n").unwrap();
+    let legacy_hebrew = system.join("iw_IL.dic");
+    std::fs::write(&legacy_hebrew, "1\nx\n").unwrap();
+    let spelling = [("spelling.aff", &b"SET UTF-8\n"[..]), ("spelling.dic", &b"1\nx\n"[..])];
+    write_pack(&pack_dir, "he", &spelling);
+    let bokmal = write_pack(&pack_dir, "no-bok-no", &spelling);
+    std::fs::write(bokmal.join("hyphenation.pat"), "zz1alias\n").unwrap();
+    packs::set_packs_dir(Some(pack_dir.clone()));
+
+    let tag = |t: &str| ProofLang::from_tag(Some(t));
+    assert_eq!(chosen_dictionary(tag("iw-IL"), &system), Some(legacy_hebrew));
+    assert_eq!(packs::spelling_dirs(&["nb_NO"]), (vec![bokmal.clone()], vec![]));
+    assert_eq!(chosen_dictionary(tag("nn-NO"), &system), None);
+    assert_eq!(packs::spelling_dirs(&["no-nyn-no"]), (vec![], vec![]));
+    assert_eq!(hyphen::installed_run_breaks("zzalias", tag("nb-NO")), Some(vec![2]));
+    assert_ne!(hyphen::installed_run_breaks("zzalias", tag("nn-NO")), Some(vec![2]));
+
+    std::fs::remove_dir_all(&bokmal).unwrap();
+    let nynorsk = write_pack(&pack_dir, "no-nyn-no", &spelling);
+    packs::reload();
+    assert_eq!(packs::spelling_dirs(&["nn_NO"]), (vec![nynorsk], vec![]));
+    assert_eq!(chosen_dictionary(tag("nb-NO"), &system), None);
+
+    let canonical = write_pack(&pack_dir, "he-il", &spelling);
+    std::fs::write(system.join("iw_IL.aff"), "SET SHIFT_JIS\n").unwrap();
+    set_dictionaries_folder(Some(system));
+    packs::reload();
+    let hebrew = tag("he-IL");
+    assert_eq!(pack_dictionary_file(hebrew), Some(canonical.join("spelling.dic")));
+    assert!(dictionary_load_error(hebrew).is_none());
+
     packs::set_packs_dir(None);
     set_dictionaries_folder(Some(shared_test_folder()));
     let _ = std::fs::remove_dir_all(&root);

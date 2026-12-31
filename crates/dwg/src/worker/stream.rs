@@ -1,17 +1,20 @@
 //! A DWG read whose DXF goes to a writer of the caller as the worker makes it.
 //!
-//! The request is `PROTOCOL`, `DECODE_TO`, the two limits and the DWG. The reply is a run of
-//! frames: progress while the DWG is read, then the DXF in pieces, then the notes, or a message
-//! instead when something fails.
+//! The request is `PROTOCOL`, `DECODE_TO`, the two limits and the DWG, sent in parts as every
+//! request is. The reply is a run of frames: progress while the DWG is read, then the DXF in
+//! pieces, then the notes, or a message instead when something fails.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
-use std::process::{Child, ChildStdin, ChildStdout};
+use std::process::{Child, ChildStdout, ExitStatus};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{MAX_NOTES_BYTES, NO_WORKER, PROTOCOL, TIMEOUT, in_process_allowed, start, start_thread, take_u64, too_long, worker_command};
+use super::{
+    BAD_REQUEST, DWG_STEP, EXIT_WAIT, MAX_NOTES_BYTES, MAX_PART, NO_WORKER, PROTOCOL, Started, Unsent, cut_short, in_process_allowed, no_thread,
+    send_request, start, start_thread, take_u64, time_limit, worker_command,
+};
 use crate::native::{ReadProgress, Stopped, dwg_to_dxf_streamed};
 use crate::{StreamError, StreamLimits, StreamProgress};
 
@@ -46,8 +49,8 @@ const DOING: &str = "reading this file";
 /// It is called, and `out` written, on the calling thread. `source` is read on another one, and a
 /// read of it that has begun is waited for, also after a cancel or an error: with a source that can
 /// block, such as a file on a network volume that went away, this returns only when that read does.
-/// A blocking write to `out` delays cancellation and enforcement of the 30-minute limit until
-/// the write returns.
+/// The worker may run for 30 minutes for each 512 MiB of DWG, a started one counted whole. A blocking
+/// write to `out` delays cancellation and enforcement of that time until the write returns.
 ///
 /// Like [`super::decode`], this is refused with no worker configured unless
 /// [`super::allow_in_process`] was called, and a configured worker that can't start is an error. A
@@ -56,8 +59,9 @@ const DOING: &str = "reading this file";
 /// # Errors
 ///
 /// Returns an error when `source` or `out` fails, the DWG can't be read or converted, a limit is
-/// exceeded, the worker stops or runs for more than 30 minutes, or `watch` stops the read. What was
-/// written to `out` before an error is not a whole drawing.
+/// exceeded, the worker stops or runs out of time, or `watch` stops the read. The message names
+/// lack of memory when the worker reports a failed allocation, or gives it as a possible reason
+/// when SIGKILL stops the worker. What was written to `out` before an error is not a whole drawing.
 pub fn decode_to<S: Read + Seek + Send>(
     mut source: S,
     limits: StreamLimits,
@@ -77,45 +81,69 @@ pub fn decode_to<S: Read + Seek + Send>(
         if !in_process_allowed() {
             return Err(StreamError::Failed(NO_WORKER.to_string()));
         }
-        return decode_here(source, size, limits.max_dxf_bytes, out, watch);
+        return decode_here(source, size, limits, out, watch);
     };
     let header = request(limits);
-    if let Some(refusal) = too_long(header.len() as u64, size, DOING) {
-        return Err(StreamError::Failed(refusal));
-    }
-    let (child, to_child, from_child) = start(command).map_err(StreamError::Failed)?;
+    let Started { child, mut to_child, from_child, errors } = start(command).map_err(StreamError::Failed)?;
     let unread = Mutex::new(None);
-    std::thread::scope(|scope| {
+    // How the worker ended, when that is why there is no whole reply.
+    let mut ended = None;
+    let read = std::thread::scope(|scope| {
         // Dropped before the scope waits for its threads, also when `watch` or `out` panics: with
-        // the worker gone, neither thread can stay blocked on its pipe.
+        // the worker gone, no thread can stay blocked on its pipe.
         let mut worker = Running(child);
         let (frames, arrived) = sync_channel(WAITING);
         let unread = &unread;
-        start_thread(scope, "dwg-worker-write", move || send_request(to_child, &header, source, size, unread))
-            .and_then(|()| start_thread(scope, "dwg-worker-read", move || receive(from_child, &frames)))
-            .map_err(|e| {
-                log::warn!("DWG worker: can't start a thread for its pipes: {e}");
-                StreamError::Failed(format!("the DWG worker could not start ({e}); nothing else is affected"))
-            })?;
-        let mut run = Run::new(watch, TIMEOUT);
-        let notes = relay(&arrived, unread, Sizes { dwg: size, max_dxf: limits.max_dxf_bytes }, out, &mut run)?;
-        // The worker exits once it has sent its last frame, and with an error if that went wrong.
+        start_thread(scope, "dwg-worker-write", move || {
+            // The error is there before the pipe closes, and so before the worker can answer the
+            // request that was cut short. A failed write shows up as the reply going wrong.
+            if let Err(Unsent::Input(e)) = send_request(&mut to_child, &header, source, size, MAX_PART) {
+                *unread.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+            }
+        })
+        .and_then(|()| start_thread(scope, "dwg-worker-read", move || receive(from_child, &frames)))
+        .map_err(|e| StreamError::Failed(no_thread(&e)))?;
+        let mut run = Run::new(watch, time_limit(size, DWG_STEP));
+        let relayed = relay(&arrived, unread, Sizes { dwg: size, max_dxf: limits.max_dxf_bytes }, out, &mut run);
+        // The worker exits once it has sent its last frame, and with an error if that went wrong. One
+        // whose reply ends early has most likely exited, and how says why.
+        let asked = Instant::now();
+        let broken = match &relayed {
+            Ok(_) => false,
+            Err(e) if is_stopped(e) => true,
+            Err(_) => return relayed,
+        };
         loop {
             match worker.0.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(notes),
-                Ok(None) => std::thread::sleep(EXIT_TICK),
-                _ => return Err(stopped()),
+                Ok(Some(status)) if status.success() => return relayed,
+                Ok(None) if !broken || asked.elapsed() < EXIT_WAIT => std::thread::sleep(EXIT_TICK),
+                status => {
+                    ended = status.ok().flatten();
+                    return Err(stopped());
+                }
             }
             run.check()?;
         }
-    })
+    });
+    read.map_err(|e| if is_stopped(&e) { stopped_by(ended, errors.starved()) } else { e })
 }
 
 /// How often the worker is asked whether it has exited.
 const EXIT_TICK: Duration = Duration::from_millis(5);
 
+/// The error of a worker without a whole reply, before it is known how it ended.
 fn stopped() -> StreamError {
-    StreamError::Failed(format!("the DWG worker stopped while {DOING}; nothing else is affected"))
+    stopped_by(None, false)
+}
+
+/// The error of a worker without a whole reply that ended with `status`, or `starved` of memory.
+fn stopped_by(status: Option<ExitStatus>, starved: bool) -> StreamError {
+    StreamError::Failed(super::stopped(DOING, status, starved))
+}
+
+/// Whether `e` is [`stopped`]'s.
+fn is_stopped(e: &StreamError) -> bool {
+    matches!((e, stopped()), (StreamError::Failed(why), StreamError::Failed(stopped)) if *why == stopped)
 }
 
 /// How far a worker is, and since when it runs.
@@ -160,36 +188,6 @@ fn request(limits: StreamLimits) -> Vec<u8> {
     r.extend(limits.max_dwg_bytes.to_le_bytes());
     r.extend(limits.max_dxf_bytes.to_le_bytes());
     r
-}
-
-/// Writes the request to the worker. A `source` that fails, or has fewer than `size` bytes, leaves
-/// an error in `unread` before the worker can answer the request that was cut short. A failed write
-/// shows up as the reply going wrong.
-fn send_request(mut to_child: ChildStdin, header: &[u8], source: impl Read, size: u64, unread: &Mutex<Option<std::io::Error>>) {
-    if to_child.write_all(header).is_err() {
-        return;
-    }
-    let mut source = source.take(size);
-    let mut chunk = vec![0; MAX_FRAME];
-    let failed = loop {
-        match source.read(&mut chunk) {
-            Ok(0) if source.limit() == 0 => return,
-            Ok(0) => break cut_short(),
-            Ok(n) => {
-                if to_child.write_all(chunk.get(..n).unwrap_or_default()).is_err() {
-                    return;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => break e,
-        }
-    };
-    *unread.lock().unwrap_or_else(PoisonError::into_inner) = Some(failed);
-}
-
-/// The error for a source that has fewer bytes than it had at first.
-fn cut_short() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the DWG file became shorter while it was read")
 }
 
 /// A piece of the reply.
@@ -323,7 +321,7 @@ impl<O: Write, W: FnMut(StreamProgress) -> ControlFlow<()>> Write for Watched<'_
 fn decode_here(
     source: impl Read,
     size: u64,
-    max_dxf_bytes: u64,
+    limits: StreamLimits,
     out: &mut impl Write,
     watch: impl FnMut(StreamProgress) -> ControlFlow<()>,
 ) -> Result<Vec<String>, StreamError> {
@@ -333,7 +331,7 @@ fn decode_here(
         return Err(cut_short().into());
     }
     let mut out = Watched { out, watch, written: 0, canceled: false };
-    let written = dwg_to_dxf_streamed(dwg, 0, max_dxf_bytes, &mut out, None);
+    let written = dwg_to_dxf_streamed(dwg, 0, limits, &mut out, None);
     written.map_err(|stopped| match stopped {
         Stopped::Writer(_) if out.canceled => StreamError::Canceled,
         Stopped::Writer(e) => StreamError::Io(e),
@@ -362,18 +360,19 @@ pub(super) fn serve<O: Write + Send + 'static>(request: Vec<u8>, output: O) -> i
 fn convert<O: Write + Send + 'static>(request: Vec<u8>, output: &Arc<Mutex<O>>) -> Result<Vec<String>, Stopped> {
     let mut b = request.get(2..).unwrap_or_default();
     let (Some(max_dwg_bytes), Some(max_dxf_bytes)) = (take_u64(&mut b), take_u64(&mut b)) else {
-        return Err(Stopped::Failed("the DWG worker got a request it can't read (a different bridge version?)".to_string()));
+        return Err(Stopped::Failed(BAD_REQUEST.to_string()));
     };
+    let limits = StreamLimits { max_dwg_bytes, max_dxf_bytes };
     let size = b.len() as u64;
-    if size > max_dwg_bytes {
-        return Err(Stopped::Failed(crate::dwg_too_large(size, max_dwg_bytes)));
+    if size > limits.max_dwg_bytes {
+        return Err(Stopped::Failed(crate::dwg_too_large(size, limits.max_dwg_bytes)));
     }
     let progress: ReadProgress = {
         let output = Arc::clone(output);
         // Progress that can't be sent is dropped: the DXF then can't be sent either.
         Arc::new(move |thousandths: u16| drop(send(&output, &[PROGRESS], &thousandths.to_le_bytes())))
     };
-    dwg_to_dxf_streamed(request, HEADER, max_dxf_bytes, &mut DataFrames(output), Some(progress))
+    dwg_to_dxf_streamed(request, HEADER, limits, &mut DataFrames(output), Some(progress))
 }
 
 /// The last frame of a read that worked.
@@ -422,8 +421,8 @@ mod tests {
 
     #[cfg(unix)]
     use super::super::tests::thread_refusal;
-    use super::super::tests::{OnlyWorker, SharedOutput};
-    use super::super::{allow_in_process, decode, serve as serve_request, use_worker};
+    use super::super::tests::{OnlyWorker, SharedOutput, sent};
+    use super::super::{TIMEOUT, allow_in_process, decode, serve as serve_request, use_worker};
     use super::*;
     use crate::{Limits, dxf_to_dwg};
 
@@ -439,7 +438,7 @@ mod tests {
 
     fn serve_reply(request: &[u8]) -> Vec<u8> {
         let output = SharedOutput::default();
-        assert_eq!(serve_request(request, output.clone()), 0);
+        assert_eq!(serve_request(&sent(request)[..], output.clone()), 0);
         output.bytes()
     }
 
@@ -505,6 +504,67 @@ mod tests {
         }
         let long = reply(whole, &dwg);
         assert!(matches!(relayed(&long, 10, &mut Vec::new(), go_on), Err(StreamError::Failed(why)) if why.contains("(the limit)")));
+    }
+
+    /// [`dwg`] with a section map that has one section, its classes, declared to unpack to `size`
+    /// bytes and to have no pages. The reader checks the size against its limit first, and then
+    /// refuses a section larger than its pages, before it allocates anything.
+    fn dwg_with_section(size: u64) -> Vec<u8> {
+        let mut map = Vec::new();
+        for n in [1i32, 2, 0x7400, 0, 1] {
+            map.extend(n.to_le_bytes());
+        }
+        map.extend(size.to_le_bytes());
+        for n in [0i32, 0x7400, 1, 2, 1, 0] {
+            map.extend(n.to_le_bytes());
+        }
+        let mut name = [0; 64];
+        name[..12].copy_from_slice(b"AcDb:Classes");
+        map.extend(name);
+        // The page's header: its kind, its two sizes and 0 for data that is not compressed.
+        let kind = 0x4163_003bi32.to_le_bytes();
+        let len = i32::try_from(map.len()).unwrap().to_le_bytes();
+        let mut page = [kind, len, len, [0; 4], [0; 4]].concat();
+        page.extend(&map);
+        let (low, high) = page.iter().fold((0u32, 0u32), |(low, high), byte| {
+            let low = (low + u32::from(*byte)) % 0xfff1;
+            (low, (high + low) % 0xfff1)
+        });
+        page[16..20].copy_from_slice(&(high << 16 | low).to_le_bytes());
+        let mut dwg = dwg();
+        let at = dwg.windows(4).position(|bytes| bytes == kind).unwrap();
+        dwg[at..at + page.len()].copy_from_slice(&page);
+        dwg
+    }
+
+    #[test]
+    fn a_section_may_unpack_to_more_when_the_dwg_may_be_larger() {
+        let _only = OnlyWorker::new();
+        allow_in_process();
+        const MIB: u64 = 1 << 20;
+        let largest = isize::MAX.unsigned_abs() as u64;
+        // The DWG limit, and the most a section may unpack to.
+        let limits = [(MIB, 1024 * MIB), (512 * MIB, 1024 * MIB), (1024 * MIB, 2048 * MIB), (usize::MAX as u64, u64::MAX)];
+        for (max_dwg_bytes, most, size) in limits.into_iter().flat_map(|(max_dwg_bytes, most)| {
+            let most = most.min(largest);
+            [(max_dwg_bytes, most, most), (max_dwg_bytes, most, most + 1)]
+        }) {
+            let dwg = dwg_with_section(size);
+            let limits = StreamLimits { max_dwg_bytes, ..StreamLimits::default() };
+            let whole = Limits { max_dwg_bytes: usize::try_from(max_dwg_bytes).unwrap(), ..Limits::DEFAULT };
+            let expected = if size > most {
+                format!("size {size} is outside the accepted range 0..={most} ")
+            } else {
+                format!("size {size} exceeds its 0 page(s)")
+            };
+            for error in [
+                decode(&dwg, whole).unwrap_err(),
+                decode_to(Cursor::new(&dwg), limits, &mut Vec::new(), go_on).unwrap_err().to_string(),
+                relayed(&reply(limits, &dwg), u64::MAX, &mut Vec::new(), go_on).unwrap_err().to_string(),
+            ] {
+                assert!(error.contains(&expected), "a DWG limit of {max_dwg_bytes}: {error}");
+            }
+        }
     }
 
     #[test]
@@ -630,12 +690,33 @@ mod tests {
         assert!(matches!(read("3"), Err(StreamError::Failed(why)) if why.contains("the DWG worker stopped")));
     }
 
+    /// A process that the worker started and that outlives it can hold its standard error open: a
+    /// read does not wait for that.
     #[cfg(unix)]
     #[test]
-    fn refusing_either_pipe_thread_stops_the_worker() {
+    fn a_read_does_not_wait_for_what_the_worker_started() {
+        let _only = OnlyWorker::new();
+        // The reply's 10 bytes of DXF are the process number.
+        let script = "sleep 120 <&- >&- & cat > /dev/null; printf '\\002\\012\\000\\000\\000%010d\\000\\000\\000\\000\\000' $!";
+        use_worker("sh".into(), vec!["-c".into(), script.into()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let result = decode_to(Cursor::new(b"AC1032"), StreamLimits::default(), &mut out, go_on);
+            let _ = tx.send(result.map(|_| out));
+        });
+        // The deadline only keeps a read that waits from holding the test up.
+        let out = rx.recv_timeout(Duration::from_secs(60)).expect("the read waited").unwrap();
+        let started: u32 = String::from_utf8(out).unwrap().trim_start_matches('0').parse().unwrap();
+        assert!(std::process::Command::new("kill").arg(started.to_string()).status().unwrap().success(), "it had ended before the read");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refusing_any_pipe_thread_stops_the_worker() {
         let _only = OnlyWorker::new();
         use_worker("sh".into(), vec!["-c".into(), "exec sleep 120".into()]);
-        for allowed in [0, 1] {
+        for allowed in [0, 1, 2] {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 thread_refusal::after(allowed);
@@ -682,6 +763,21 @@ mod tests {
         });
         let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
         assert!(matches!(result, Err(StreamError::Canceled)), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_reply_stops_a_worker_that_stays_alive() {
+        let _only = OnlyWorker::new();
+        let script = "cat > /dev/null; printf '\\002'; exec 1>&-; exec sleep 120";
+        use_worker("sh".into(), vec!["-c".into(), script.into()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = decode_to(Cursor::new(b"AC1032"), StreamLimits::default(), &mut Vec::new(), go_on);
+            let _ = tx.send(result);
+        });
+        let result = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+        assert!(matches!(&result, Err(e) if is_stopped(e)), "{result:?}");
     }
 
     /// A worker that never answers is stopped when the read is canceled, when the source fails, and

@@ -47,6 +47,19 @@ fn jpeg_2000(components: u8, keys: &str) -> (String, Vec<u8>) {
     (format!("/Width 1 /Height 1 /Filter /JPXDecode {keys}"), data)
 }
 
+/// A 1 × 1 JPEG 2000 image whose data can't be read, with `keys` in its dictionary.
+fn damaged(keys: &str) -> (String, Vec<u8>) {
+    let (keys, mut data) = jpeg_2000(3, keys);
+    data.truncate(20); // In the middle of SIZ.
+    (keys, data)
+}
+
+/// `image` with its JPEG 2000 data in hexadecimal digits, which a filter before `JPXDecode` reads.
+fn in_hex((keys, data): (String, Vec<u8>)) -> (String, Vec<u8>) {
+    let keys = keys.replace("/Filter /JPXDecode", "/Filter [/ASCIIHexDecode /JPXDecode]");
+    (keys, (data.iter().map(|byte| format!("{byte:02x}")).collect::<String>() + ">").into_bytes())
+}
+
 /// The RGB in the middle of the top left, top right, bottom left and bottom right of a 40 × 40 pt
 /// page over white that runs `before` and draws `image` over all of it: on the page, or inside a
 /// form with the keys `form`. `/Masked gs` sets a soft mask of 50 % on the left half and nothing on
@@ -121,15 +134,44 @@ impl<'a> Device<'a> for OlderHook {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_device_with_only_the_older_knockout_hook_gets_the_unmasked_images() {
-    for (keys, calls) in [("", 1), ("/Mask [0 0 0 0 255 255]", 0), ("/Mask 7 0 R", 0), ("/SMask 8 0 R", 0)] {
-        let pdf = open_slice(&page("/Masked gs", &two_rows(keys), None), None).unwrap();
-        let page = &pdf.pages()[0];
-        let cache = InterpreterCache::new();
-        let area = Rect::new(0.0, 0.0, 40.0, 40.0);
-        let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
-        let mut device = OlderHook(0);
-        craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
-        assert_eq!(device.0, calls, "{keys}");
+    let cases = [
+        (two_rows(""), 1),
+        (two_rows("/Mask [0 0 0 0 255 255]"), 0),
+        (two_rows("/Mask 7 0 R"), 0),
+        (two_rows("/SMask 8 0 R"), 0),
+        // Its data has no opacity to select, so it is unmasked.
+        (jpeg_2000(3, "/SMaskInData 1"), 1),
+        (jpeg_2000(3, "/SMaskInData 1 /Mask [0 0 0 0 0 0]"), 0),
+        (jpeg_2000(4, "/SMaskInData 1"), 0),
+        (damaged("/SMaskInData 1"), 0),
+    ];
+    for (image, calls) in cases {
+        assert_eq!(older_hook_calls(&image), calls, "{}", image.0);
+    }
+}
+
+/// How many times [`OlderHook`] is called for a page that draws `image` through a soft mask.
+fn older_hook_calls(image: &(String, Vec<u8>)) -> usize {
+    let pdf = open_slice(&page("/Masked gs", image, None), None).unwrap();
+    let page = &pdf.pages()[0];
+    let cache = InterpreterCache::new();
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
+    let mut device = OlderHook(0);
+    craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
+    device.0
+}
+
+/// An image whose dictionary gives more pixels than the limit, 2^28, isn't drawn. Its data isn't
+/// read for an opacity then, not through the filters before `JPXDecode` either. The data here has
+/// no opacity, so reading it would make this an unmasked image, which the device is told of.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_image_past_the_pixel_limit_is_not_read_for_its_opacity() {
+    let (keys, data) = in_hex(jpeg_2000(3, "/SMaskInData 1"));
+    for (width, calls) in [(1, 1), (1 << 28, 1), ((1 << 28) + 1, 0), (u32::MAX, 0)] {
+        let image = (keys.replace("/Width 1 ", &format!("/Width {width} ")), data.clone());
+        assert_eq!(older_hook_calls(&image), calls, "{}", image.0);
     }
 }
 
@@ -367,6 +409,38 @@ fn only_opacity_selected_in_the_data_replaces_the_soft_mask() {
     for keys in ["/SMaskInData 1", "/SMaskInData 2"] {
         let image = jpeg_2000(4, keys);
         assert_eq!(draw("/Masked gs", &image, None), draw("", &image, None), "{keys}");
+    }
+}
+
+/// `/SMaskInData` selects nothing in data without an opacity. The image then has the masks that its
+/// other keys give it, and only an `/SMask` or a stencil `/Mask` replaces the soft mask.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_image_keeps_the_soft_mask_when_its_data_has_no_opacity_to_select() {
+    let masked = draw("/Masked gs", &jpeg_2000(3, ""), None);
+    assert!(masked[0] != WHITE && masked[1] == WHITE);
+    // Every sample is 128: the first key leaves out nothing and the second one all of the image.
+    let keeps = [("", masked), ("/Mask [0 0 0 0 0 0]", masked), ("/Mask [128 128 128 128 128 128]", [WHITE; 4])];
+    for selected in ["/SMaskInData 1", "/SMaskInData 2"] {
+        for (mask, expected) in keeps {
+            let image = jpeg_2000(3, &format!("{selected} {mask}"));
+            for form in [None, Some(""), KNOCKOUT, ISOLATED_KNOCKOUT] {
+                assert_eq!(draw("/Masked gs", &image, form), expected, "{} {form:?}", image.0);
+                // In a group of its own. The clip leaves out the image that is drawn after it.
+                assert_eq!(draw("/In Do 50 50 1 1 re W n", &image, form), expected, "{} {form:?}", image.0);
+            }
+            assert_eq!(draw("/Masked gs", &in_hex(image), None), expected, "{selected} {mask}");
+        }
+        for mask in ["/SMask 8 0 R", "/Mask 7 0 R"] {
+            let image = jpeg_2000(3, &format!("{selected} {mask}"));
+            let own = draw("", &image, None);
+            assert!(own[0] != WHITE && own[3] == WHITE, "{}", image.0);
+            assert_eq!(draw("/Masked gs", &image, None), own, "{}", image.0);
+        }
+        // The opacity that the data does have replaces the soft mask behind another filter too.
+        let own = in_hex(jpeg_2000(4, selected));
+        assert_eq!(draw("/Masked gs", &own, None), draw("", &jpeg_2000(4, selected), None), "{selected}");
+        assert_eq!(draw("/Masked gs", &damaged(selected), None), [WHITE; 4], "{selected}");
     }
 }
 

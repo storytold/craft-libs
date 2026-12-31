@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
+use crate::contract::{Access, Common, Component, Cx, InBar, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
 use crate::display::Shade;
 use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;
@@ -16,12 +16,15 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DetailTextStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// A short readout on one line (a status bar's cache use, a version) whose details show in its tooltip. Unlike
@@ -61,8 +64,8 @@ impl DetailText {
             .tooltip(TooltipSpec::new(details))
     }
 
-    fn run<'a>(&self, role: TypeRole, label: &'a str) -> TextRun<'a> {
-        TextRun::new(label).role(role).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
+    fn run<'a>(&self, look: &TextLook, label: &'a str) -> TextRun<'a> {
+        TextRun::new(label).look(look).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
     }
 }
 
@@ -80,11 +83,16 @@ impl Component for DetailText {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = self.run(cx.style.text.role, cx.resolved.label);
-        if cx.proposal == Proposal::Min && !self.wraps {
-            return cx.least(&run).size();
+        let run = self.run(&cx.style.text, cx.resolved.label);
+        if cx.proposal == Proposal::Min {
+            if !self.wraps {
+                return cx.least(&run).size();
+            }
+            if !cx.env.get::<InBar>().0 {
+                return cx.least_wrapped(&run);
+            }
         }
-        let layout = cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY));
+        let layout = cx.layout_at(&run, cx.content_room().unwrap_or(f32::INFINITY));
         // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
         match cx.room {
             Some(room) if layout.elided => Vec2::new(room, layout.size().y),
@@ -94,6 +102,10 @@ impl Component for DetailText {
 
     fn cut_first(&self) -> bool {
         !self.wraps
+    }
+
+    fn wraps_whole(&self) -> bool {
+        self.wraps
     }
 
     /// A Tab stop that the pointer rests on for the tooltip; no press acts on it or takes the focus.
@@ -114,7 +126,7 @@ impl Component for DetailText {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let color = cx.resolve(&cx.style.text.color);
-        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(color));
+        ui.draw().text(cx.content_rect, &self.run(&cx.style.text, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

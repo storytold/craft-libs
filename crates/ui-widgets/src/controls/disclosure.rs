@@ -4,7 +4,9 @@
 use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
+use crate::primitives::paint_own_mark;
 use crate::primitives::{Glyph, PaintShape, StrokeWidth};
+use crate::style::marks;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, UiTokens, ink_color, rgba_color};
 use craft_behavior::{Axis, ControlMetrics, Metrics, Sense};
 use craft_i18n::Direction;
@@ -78,25 +80,25 @@ pub struct DisclosureGlyph {
     pub stroke: StrokeWidth,
     /// How the turn goes from closed to open: a fold button on a divider turns along its axis.
     pub turn: DisclosureTurn,
+    /// The [mark](marks) the arrow stands for where its form does not say.
+    pub(crate) role: Option<&'static str>,
 }
 
 /// The arrow of a field or picker: the fine stroked chevron.
 const DROPDOWN: DisclosureGlyph = DisclosureGlyph::dropdown_form();
 /// The arrow of a field or picker under [`DropdownArrow::Triangle`]: the small filled triangle pointing down.
-const DROPDOWN_TRIANGLE: DisclosureGlyph = DisclosureGlyph::new(1.0);
+const DROPDOWN_TRIANGLE: DisclosureGlyph = DisclosureGlyph::new(1.0).standing_for(marks::DROPDOWN);
 /// The arrow of a button that opens a menu.
-const MENU_BUTTON: DisclosureGlyph =
-    DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
+const MENU_BUTTON: DisclosureGlyph = DisclosureGlyph { stroke: StrokeWidth::Medium, ..DisclosureGlyph::dropdown_form() };
 /// The submenu arrow.
-const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
+const SUBMENU: DisclosureGlyph = DisclosureGlyph { form: ArrowForm::Submenu, ..DisclosureGlyph::new(0.0) };
 /// The submenu arrow under [`SubmenuArrow::Chevron`]: the dropdown chevron, pointing to the end of the line.
-const SUBMENU_CHEVRON: DisclosureGlyph =
-    DisclosureGlyph { open: 0.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
+const SUBMENU_CHEVRON: DisclosureGlyph = DisclosureGlyph { open: 0.0, ..DisclosureGlyph::dropdown_form() }.standing_for(marks::SUBMENU);
 
 impl DisclosureGlyph {
     /// The disclosure triangle `open` of the way turned.
     pub const fn new(open: f32) -> Self {
-        DisclosureGlyph { open, form: ArrowForm::Disclosure, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down }
+        DisclosureGlyph { open, form: ArrowForm::Disclosure, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down, role: None }
     }
 
     /// The same glyph turning as `turn` says between closed and open.
@@ -107,7 +109,27 @@ impl DisclosureGlyph {
 
     /// The dropdown chevron in the fine line, for a component that draws the arrow's path itself.
     pub(crate) const fn dropdown_form() -> Self {
-        DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down }
+        DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down, role: None }
+    }
+
+    /// The same glyph, replaced by an app's icon for the mark `role`.
+    pub(crate) const fn standing_for(self, role: &'static str) -> Self {
+        DisclosureGlyph { role: Some(role), ..self }
+    }
+
+    /// The [mark](marks) an app's own icon takes the glyph's place by. A fold arrow that turns along an axis has none:
+    /// one icon cannot show its four directions.
+    fn mark(&self) -> Option<&'static str> {
+        if self.turn != DisclosureTurn::Down {
+            return None;
+        }
+        Some(self.role.unwrap_or(match self.form {
+            ArrowForm::Submenu => marks::SUBMENU,
+            ArrowForm::Disclosure if self.open >= 0.5 => marks::DISCLOSURE_OPEN,
+            ArrowForm::Disclosure => marks::DISCLOSURE_CLOSED,
+            ArrowForm::Dropdown if self.stroke == StrokeWidth::Medium => marks::MENU_BUTTON,
+            ArrowForm::Dropdown => marks::DROPDOWN,
+        }))
     }
 
     /// Whether the triangle's base stands upright: at a turn that points along the line.
@@ -214,8 +236,13 @@ impl Glyph for DisclosureGlyph {
 
     fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, mirrored: bool) {
         let rect = Rect::from_center_size(rect.center(), Vec2::splat(self.side(tokens)));
-        let mut points = self.outline(rect, mirrored);
         let color = self.tone(tokens, color);
+        if let Some(mark) = self.mark()
+            && paint_own_mark(painter, tokens, rect, mark, color, mirrored)
+        {
+            return;
+        }
+        let mut points = self.outline(rect, mirrored);
         if self.filled() {
             if self.upright() {
                 // The base is the arrow's vertical edge: on a pixel boundary it paints no half-covered column.
@@ -235,17 +262,17 @@ impl Glyph for DisclosureGlyph {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DisclosureStyle {
+    /// The least size, a square of the control's icon side, and the padding around the triangle.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The triangle.
+    pub focus: FocusLook,
+    /// The triangle, and the side of the square it turns in ([`Disclosure::side`]).
     #[style(icon)]
-    glyph: IconLook,
-    /// A disabled triangle is an outline: at high contrast.
-    hollows: bool,
-    /// The side of the square the disclosure measures ([`Disclosure::side`]).
-    side: f32,
+    pub glyph: IconLook,
+    /// Whether a disabled triangle is an outline in place of a filled one: at high contrast.
+    pub hollows: bool,
 }
 
 /// How a [`Disclosure`] turns between closed and open.
@@ -292,8 +319,8 @@ impl<'a> Disclosure<'a> {
         Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default() }
     }
 
-    /// The side of the square a disclosure measures under `control`, for a composite that lays out room for its face
-    /// in a hook that cannot measure one.
+    /// The side of the square a disclosure measures under `control` without an `Adjust` of its `DisclosureStyle`. A
+    /// composite that leaves room for a disclosure reads the adjusted style (`StyleCx::adjusted_style`).
     pub fn side(control: ControlMetrics) -> f32 {
         control.icon
     }
@@ -311,11 +338,11 @@ impl Component for Disclosure<'_> {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
         let hollows = cx.contrast() == craft_theme::Contrast::High;
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows, side }
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        Vec2::splat(cx.style.glyph.side)
     }
 
     fn sense(&self) -> Sense {
@@ -341,10 +368,18 @@ impl Component for Disclosure<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
-        let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let rect = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
+        let color = cx.resolve(&cx.style.glyph.color);
+        let shown = cx.value().copied().unwrap_or(false);
+        // An app's icon changes at once: there is nothing between its closed and open forms.
+        if let Some(mark) = DisclosureGlyph::new(if shown { 1.0 } else { 0.0 }).turned(self.turn).mark()
+            && ui.draw().own_mark(mark, rect, color)
+        {
+            return;
+        }
+        let open = cx.presence("open", shown, spec::OPEN_RISE).t;
         let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
-        let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        let glyph = PaintShape::Polygon(points);
         // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.
         if cx.state().is_disabled() && cx.style.hollows {
             ui.draw().stroke(&glyph, StrokeWidth::Thin, color);

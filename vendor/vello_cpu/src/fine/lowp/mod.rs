@@ -274,6 +274,39 @@ impl<S: Simd> FineKernel<S> for U8Kernel {
         }
     }
 
+    fn knock_out(
+        simd: S,
+        group: &mut [Self::Numeric],
+        element: &[Self::Numeric],
+        shape: &[Self::Numeric],
+        backdrop: Option<&[Self::Numeric]>,
+    ) {
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                let sources = element.chunks_exact(32).zip(shape.chunks_exact(32));
+                for (i, (dest, (element, shape))) in
+                    group.chunks_exact_mut(32).zip(sources).enumerate()
+                {
+                    let kept = 255 - u8x32::from_slice(simd, shape).splat_4th();
+                    let keep = |buffer: &[u8]| {
+                        let pixels = u8x32::from_slice(simd, buffer);
+                        (simd.widen_u8x32(pixels) * simd.widen_u8x32(kept)).div_255()
+                    };
+                    let mut sum = simd.widen_u8x32(u8x32::from_slice(simd, element)) + keep(dest);
+                    if let Some(backdrop) = backdrop {
+                        // What is taken away is at most what `element` holds of it, but for rounding.
+                        let backdrop = keep(&backdrop[i * 32..][..32]);
+                        sum = sum.max(backdrop) - backdrop;
+                    }
+                    let res = simd.narrow_u16x32(sum.min(u16x32::splat(simd, 255)));
+                    // Rounding must not leave a color above its alpha, or compositing it would overflow.
+                    res.min(res.splat_4th()).store_slice(dest);
+                }
+            },
+        );
+    }
+
     /// Applies a blend mode to composite source pixels onto destination.
     ///
     /// Dispatches to either the masked or unmasked blend implementation.

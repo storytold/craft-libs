@@ -580,6 +580,23 @@ fn offset_tables(meta: &MetaData, bytes: &[u8], header_index: usize) -> Result<(
     Ok((table_pos, tables_end))
 }
 
+/// The layout of the image that [`flatten`] makes from a part with `channel_count` channels, where
+/// `has` tells whether one has a name. `None` when the part has neither R, G and B nor Y, and more
+/// than one channel.
+pub(super) fn flattened_layout(channel_count: usize, has: impl Fn(&str) -> bool) -> Option<ChannelLayout> {
+    let rgb = has("R") && has("G") && has("B");
+    if !rgb && !has("Y") && channel_count != 1 {
+        return None;
+    }
+    let alpha = has("A") || has("AR") || has("AG") || has("AB");
+    Some(match (rgb, alpha) {
+        (true, true) => ChannelLayout::Rgba,
+        (true, false) => ChannelLayout::Rgb,
+        (false, true) => ChannelLayout::GrayA,
+        (false, false) => ChannelLayout::Gray,
+    })
+}
+
 /// Composite the deep samples into a flat image: per pixel, samples sorted by Z (stable; the
 /// file is assumed messy), front-to-back `over` with premultiplied colour, un-premultiplied
 /// into straight alpha at the end. Without any alpha channel the front-most sample wins,
@@ -587,20 +604,9 @@ fn offset_tables(meta: &MetaData, bytes: &[u8], header_index: usize) -> Result<(
 /// ordering; volume samples (with ZBack) are approximated as point samples.
 pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecError> {
     let npx = deep.width as usize * deep.height as usize;
-    let has = |n: &str| deep.channel(n).is_some();
-    let rgb = has("R") && has("G") && has("B");
-    let gray = !rgb && (has("Y") || deep.channels.len() == 1);
-    let layout = if rgb || gray {
-        if has("A") || has("AR") || has("AG") || has("AB") {
-            if rgb { ChannelLayout::Rgba } else { ChannelLayout::GrayA }
-        } else if rgb {
-            ChannelLayout::Rgb
-        } else {
-            ChannelLayout::Gray
-        }
-    } else {
-        return Err(CodecError::unsupported(F, "no R/G/B or Y channels in the deep part"));
-    };
+    let layout =
+        flattened_layout(deep.channels.len(), |name| deep.channel(name).is_some()).ok_or_else(|| unsup("no R/G/B or Y channels in the deep part"))?;
+    let rgb = matches!(layout, ChannelLayout::Rgb | ChannelLayout::Rgba);
     let nc = layout.channels();
     // Admit the flattened output at its true size: nc f32 samples per pixel. The deep decode
     // admitted the data window at four bytes per pixel, before the flattened channel layout
@@ -613,7 +619,22 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
     let y = samples("Y");
     let lum = if y.is_empty() { deep.channels.first().map(|c| c.samples.as_slice()).unwrap_or(&[]) } else { y };
 
-    let mut out = vec![0f32; npx * nc];
+    // Open on the full display-window stage when the file declares one: the renderer's data
+    // window is its crop, and the composition lives on the whole stage. The pixels are written
+    // at the crop's offset, and the rest stays zero: transparent, or black without an alpha channel.
+    let (sw, sh) = deep.stage.unwrap_or((deep.width, deep.height));
+    let offset = |origin: i32, size: u32, stage: u32| {
+        let at = u32::try_from(origin).ok().filter(|at| at.checked_add(size).is_some_and(|end| end <= stage));
+        at.map(|at| at as usize).ok_or_else(|| err("the data window is outside the stage"))
+    };
+    let (dx, dy) = (offset(deep.origin.0, deep.width, sw)?, offset(deep.origin.1, deep.height, sh)?);
+    // The display stage can be larger than the data window; admit it at the real f32 layout size
+    // before allocating, since the earlier deep-decode check used four bytes per pixel and did
+    // not know the flattened channel count.
+    limits.check_bytes(sw, sh, nc as u64 * 4)?;
+    let len = (sw as usize).checked_mul(sh as usize).and_then(|n| n.checked_mul(nc)).ok_or_else(|| err("the stage is too large"))?;
+    // Each F32 sample as its native bytes, which the image takes without a copy.
+    let mut out = alloc_zeroed::<[u8; 4]>(len)?;
     let mut order: Vec<u32> = Vec::new();
     let mut max_samples = 0u32;
     for p in 0..npx {
@@ -681,7 +702,8 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
         let a_clamped = a_out.clamp(0.0, 1.0);
         // Un-premultiply into straight alpha (the deep colours are premultiplied).
         let straight = |c: f32| if a_clamped > 1e-6 { c / a_clamped } else { 0.0 };
-        let base = p * nc;
+        let (x, y) = (p % deep.width as usize + dx, p / deep.width as usize + dy);
+        let base = (y * sw as usize + x) * nc;
         // Written by layout: RGB(A), gray(+A) — a fixed RGBA quadruple would put a luminance
         // copy into a GrayA image's alpha slot.
         // A fixed array plus a length: this runs once per pixel, so no allocation.
@@ -693,33 +715,11 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
         };
         for (k, v) in vals.into_iter().take(len).enumerate() {
             if let Some(slot) = out.get_mut(base + k) {
-                *slot = v;
+                *slot = v.to_ne_bytes();
             }
         }
     }
-    // Open on the full display-window stage when the file declares one: the renderer's data
-    // window is its crop, and the composition lives on the whole stage. The composed region
-    // pads to the stage at its offset, transparent elsewhere (limits validated the size).
-    let mut img = match deep.stage {
-        Some((sw, sh)) => {
-            // The display stage can be larger than the data window; admit it at the real f32
-            // layout size before allocating, since the earlier deep-decode check used four
-            // bytes per pixel and did not know the flattened channel count.
-            limits.check_bytes(sw, sh, nc as u64 * 4)?;
-            let mut padded = vec![0f32; sw as usize * sh as usize * nc];
-            let row_len = deep.width as usize * nc;
-            let dx = deep.origin.0.max(0) as usize;
-            for row in 0..deep.height as usize {
-                let src = row * row_len;
-                let dst = (row + deep.origin.1.max(0) as usize) * sw as usize + dx;
-                if let (Some(d), Some(r)) = (padded.get_mut(dst * nc..dst * nc + row_len), out.get(src..src + row_len)) {
-                    d.copy_from_slice(r);
-                }
-            }
-            Image::from_f32(sw, sh, layout, &padded)?
-        }
-        None => Image::from_f32(deep.width, deep.height, layout, &out)?,
-    };
+    let mut img = Image::from_raw(sw, sh, layout, SampleType::F32, out.into_flattened())?;
     if let Some((sw, sh)) = deep.stage {
         img.warnings.push(DecodeWarning::DisplayWindowStage { stage: (sw, sh), origin: deep.origin });
     }
@@ -746,6 +746,29 @@ mod tests {
         assert!(matches!(read_exact(&mut cur, 1, "x"), Err(CodecError::Malformed { .. })));
         cur.set_position(u64::MAX);
         assert!(matches!(read_exact(&mut cur, 1, "x"), Err(CodecError::Malformed { .. })));
+    }
+
+    /// Flattening writes the crop at its offset on the stage. It returns an error when the crop does
+    /// not fit there and when the image's buffer cannot be allocated.
+    #[test]
+    fn a_crop_is_flattened_at_its_offset_on_the_stage() {
+        let deep = |origin| DeepImage {
+            width: 2,
+            height: 1,
+            stage: Some((3, 2)),
+            origin,
+            channels: vec![DeepChannel { name: "Y".into(), sample: SampleType::F32, samples: vec![0.25, 4.0] }],
+            counts: vec![0, 1, 2],
+        };
+        let limits = Limits::default();
+        assert_eq!(flatten(&deep((1, 1)), &limits).unwrap().to_f32_samples().unwrap(), [0.0, 0.0, 0.0, 0.0, 0.25, 4.0]);
+        for origin in [(2, 0), (0, 2), (-1, 0), (0, -1), (i32::MAX, 0)] {
+            assert!(matches!(flatten(&deep(origin), &limits), Err(CodecError::Malformed { .. })), "{origin:?}");
+        }
+        assert_eq!(crate::options::refusal::count(|| flatten(&deep((1, 1)), &limits)), 1);
+        // The limit counts the 3 x 2 stage, four bytes a sample, and not the 2 x 1 crop.
+        assert!(flatten(&deep((1, 1)), &Limits::new(3, 2, 6, 24)).is_ok());
+        assert!(matches!(flatten(&deep((1, 1)), &Limits::new(3, 2, 6, 23)), Err(CodecError::LimitExceeded(_))));
     }
 
     /// What the writer stores before compressing: the byte split, then the +128 predictor.

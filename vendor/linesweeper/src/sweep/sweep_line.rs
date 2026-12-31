@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, btree_map::Entry};
 #[cfg(feature = "slow-asserts")]
 use std::ops::DerefMut;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    curve::{self, CurveInteraction, CurveOrder, Order},
+    curve::{CurveInteraction, CurveOrder, Order},
     geom::Segment,
     num::CheapOrderedFloat,
     order::ComparisonCache,
@@ -375,6 +375,228 @@ impl EndedRuns {
     }
 }
 
+/// Craft patch (scan memo): what an intersection scan found out about one of the
+/// segments it passed.
+#[derive(Clone, Copy, Debug)]
+struct ScanPair {
+    other: SegIdx,
+    /// The height where `other` ends.
+    end: f64,
+    /// The height of the scan that compared the pair.
+    from: f64,
+    /// The comparison gives the same answer at `from` and at every height after it
+    /// and before `until`. `None` when the pair is not to be kept.
+    until: Option<f64>,
+    /// The next touch of the pair ([`CurveOrder::next_touch_after`]).
+    touch: Option<CurveInteraction>,
+    /// The end and the order of the first interval of the pair's conservative order
+    /// that ends after the scan's height.
+    first: Option<(f64, Order)>,
+    /// The height of the event a scan queued for the pair. It is in the queue until
+    /// the sweep reaches that height.
+    queued: Option<f64>,
+}
+
+impl ScanPair {
+    fn holds_at(&self, y: f64) -> bool {
+        self.from == y || (self.from < y && self.until.is_some_and(|until| y < until))
+    }
+}
+
+/// An intersection scan that is running.
+struct Scan {
+    start: SegIdx,
+    /// The height where `start` ends.
+    end: f64,
+    /// Whether the scan goes right from `start`.
+    right: bool,
+    y: f64,
+    which: WhichTouch,
+    height_bound: f64,
+}
+
+impl Scan {
+    fn new(start: SegIdx, segment: &Segment, right: bool, y: f64, which: WhichTouch) -> Self {
+        let end = segment.end().y;
+        Self { start, end, right, y, which, height_bound: end }
+    }
+
+    /// Queues the next event of a pair, and returns whether the scan stops at it.
+    fn pass(&mut self, pair: &mut ScanPair, events: &mut EventQueue) -> bool {
+        self.height_bound = self.height_bound.min(pair.end);
+
+        // TODO: there's a choice to be made here: do we distinguish in the
+        // event queue between actual intersections and near-touches? For
+        // now, no. We will distinguish them in handle_intersection
+        if let Some(touch) = pair.touch
+            && let Some(int_y) = choose_cross_height(touch, self.y, self.which)
+            // We only keep intersections that happen before the end
+            // of a segment. This is allowed because the ordering
+            // invariants are closed and so they won't be violated right
+            // at the end. And keeping out intersections-at-the-end
+            // out works better with the boundary conditions of
+            // [CurveOrder::entry_at].
+            && int_y < self.end
+            && int_y < pair.end
+        {
+            // Craft patch (scan memo): an event that is still in the queue is
+            // not queued again.
+            if int_y <= self.y || pair.queued != Some(int_y) {
+                // The segment on the left comes first for a crossing, and second
+                // for a touch.
+                let crosses = matches!(touch, CurveInteraction::Cross(..));
+                let (left, right) = if crosses == self.right {
+                    (self.start, pair.other)
+                } else {
+                    (pair.other, self.start)
+                };
+                events.push(IntersectionEvent { y: int_y, left, right });
+                pair.queued = Some(int_y);
+            }
+            self.height_bound = self.height_bound.min(int_y);
+        }
+
+        matches!(pair.first, Some((y1, Order::Left)) if y1 >= self.height_bound)
+    }
+}
+
+/// Craft patch (scan memo): the pairs that the last scan from each segment compared,
+/// in the order of the sweep line.
+///
+/// A scan does not stop at segments that run along its start, so each scan from a
+/// segment in a bundle of coincident segments passes the whole bundle, and the
+/// crossings of the bundle start such scans again and again. The next scan from
+/// the same segment meets mostly the same segments in the same order, so it reads
+/// its pairs from this list one after the other. Only long scans are kept.
+#[derive(Clone, Debug, Default)]
+struct ScanMemo {
+    /// The lists, by the segment a scan started from and whether it went right.
+    lists: FxHashMap<(SegIdx, bool), Vec<ScanPair>>,
+    /// The number of pairs that `lists` have room for.
+    stored: usize,
+    /// The list of the last scan like the one that is running, and where in it the
+    /// running scan is.
+    previous: Vec<ScanPair>,
+    cursor: usize,
+    /// The list of the running scan.
+    current: Vec<ScanPair>,
+    #[cfg(test)]
+    off: bool,
+    /// The number of pairs that scans compared, and that they read from a list.
+    #[cfg(test)]
+    compared: usize,
+    #[cfg(test)]
+    read: usize,
+}
+
+/// The fewest pairs a scan has to compare for its list to be kept.
+const MIN_SCAN_MEMO: usize = if cfg!(test) { 2 } else { 16 };
+
+/// The most pairs that all the lists together have room for, about 130 MB of them.
+const MAX_SCAN_MEMO: usize = if cfg!(test) { 1 << 12 } else { 1 << 20 };
+
+/// How many segments that left the line, or moved past the scan's start, a scan
+/// steps over in the list to find the next one it meets.
+const SCAN_MEMO_LOOKAHEAD: usize = 16;
+
+impl ScanMemo {
+    /// Starts a scan from `start`, and returns whether the last such scan left a list.
+    fn begin(&mut self, start: SegIdx, right: bool) -> bool {
+        self.current.clear();
+        self.cursor = 0;
+        self.previous.clear();
+        #[cfg(test)]
+        if self.off {
+            return false;
+        }
+        if self.lists.is_empty() {
+            return false;
+        }
+        let Some(list) = self.lists.remove(&(start, right)) else {
+            return false;
+        };
+        self.stored -= list.capacity();
+        self.previous = list;
+        true
+    }
+
+    /// What the last scan found out about `other`, when that still holds at `y`.
+    fn next(&mut self, other: SegIdx, y: f64) -> Option<ScanPair> {
+        let rest = self.previous.get(self.cursor..)?;
+        let at = rest
+            .iter()
+            .take(SCAN_MEMO_LOOKAHEAD)
+            .position(|pair| pair.other == other)?;
+        self.cursor += at + 1;
+        let pair = rest[at];
+        pair.holds_at(y).then_some(pair)
+    }
+
+    /// Passes the segments of `line` that are the next ones in the list, in the same order,
+    /// while what the list says about them still holds. Returns how many it passed and
+    /// whether the scan stops there.
+    fn pass_same<'a>(
+        &mut self,
+        line: impl Iterator<Item = &'a SegmentOrderEntry>,
+        scan: &mut Scan,
+        events: &mut EventQueue,
+    ) -> (usize, bool) {
+        let rest = self.previous.get(self.cursor..).unwrap_or_default();
+        let mut passed = 0;
+        let mut stop = false;
+        for (entry, pair) in line.zip(rest) {
+            if stop || pair.other != entry.seg || !pair.holds_at(scan.y) {
+                break;
+            }
+            let mut pair = *pair;
+            stop = scan.pass(&mut pair, events);
+            self.current.push(pair);
+            passed += 1;
+        }
+        self.cursor += passed;
+        (passed, stop)
+    }
+
+    /// Adds a pair to the list of the running scan.
+    fn keep(&mut self, pair: ScanPair) {
+        if pair.until.is_some() {
+            self.current.push(pair);
+        }
+    }
+
+    /// Ends the scan from `start`.
+    fn finish(&mut self, start: SegIdx, right: bool) {
+        #[cfg(test)]
+        if self.off {
+            return;
+        }
+        if self.current.len() < MIN_SCAN_MEMO {
+            return;
+        }
+        // The buffer can be left over from a longer scan.
+        if self.current.capacity() > 2 * self.current.len() {
+            self.current.shrink_to_fit();
+        }
+        if self.stored + self.current.capacity() <= MAX_SCAN_MEMO {
+            self.stored += self.current.capacity();
+            let list = std::mem::replace(&mut self.current, std::mem::take(&mut self.previous));
+            self.lists.insert((start, right), list);
+        }
+    }
+
+    /// Drops the lists of a segment that left the sweep line.
+    fn forget(&mut self, seg: SegIdx) {
+        if self.lists.is_empty() {
+            return;
+        }
+        for right in [false, true] {
+            if let Some(list) = self.lists.remove(&(seg, right)) {
+                self.stored -= list.capacity();
+            }
+        }
+    }
+}
+
 /// Encapsulates the state of the sweep-line algorithm and allows iterating over sweep lines.
 #[derive(Clone, Debug)]
 pub struct Sweeper<'a> {
@@ -411,6 +633,7 @@ pub struct Sweeper<'a> {
     // queue a touch event for every pair of coincident segments, and each one
     // used to scan the whole bundle in both directions.
     touch_scans: rustc_hash::FxHashSet<(SegIdx, bool)>,
+    scan_memo: ScanMemo,
     #[cfg(test)]
     touch_scan_count: usize,
     #[cfg(test)]
@@ -473,6 +696,7 @@ impl<'segs> Sweeper<'segs> {
             comparisons: RefCell::new(ComparisonCache::new(eps, eps / 2.0)),
             conservative_comparisons: RefCell::new(ComparisonCache::new(4.0 * eps, eps / 2.0)),
             touch_scans: rustc_hash::FxHashSet::default(),
+            scan_memo: ScanMemo::default(),
             #[cfg(test)]
             touch_scan_count: 0,
             #[cfg(test)]
@@ -598,14 +822,45 @@ impl<'segs> Sweeper<'segs> {
         start.y == y && start == self.segments[j].start()
     }
 
-    /// Returns the next touch of `i` and `j` after `y`, and the first interval of their
-    /// conservative order that ends after `y`.
+    /// Craft patch (scan memo): counts the two comparisons that each of `pairs` pairs read
+    /// from a list stands for, so the sweep's work does not depend on the lists.
+    fn count_comparisons(&mut self, pairs: usize) {
+        for cache in [&mut self.comparisons, &mut self.conservative_comparisons] {
+            let calls = &mut cache.get_mut().calls;
+            *calls = calls.saturating_add(pairs as u64);
+        }
+        #[cfg(test)]
+        {
+            self.scan_memo.read += pairs;
+        }
+    }
+
+    /// Compares `i` with `j`, which is right of it, for a scan at height `y`. `other` is the
+    /// one of the two that the scan did not start from. Also returns whether the result was
+    /// read from the last scan's list.
+    fn scan_pair(&mut self, i: SegIdx, j: SegIdx, other: SegIdx, y: f64) -> (ScanPair, bool) {
+        if let Some(pair) = self.scan_memo.next(other, y) {
+            self.count_comparisons(1);
+            return (pair, true);
+        }
+        #[cfg(test)]
+        {
+            self.scan_memo.compared += 1;
+        }
+        let (touch, first, until) = self.scan_comparison(i, j, y);
+        let end = self.segments[other].end().y;
+        (ScanPair { other, end, from: y, until, touch, first, queued: None }, false)
+    }
+
+    /// Returns the next touch of `i` and `j` after `y`, the end and the order of the first
+    /// interval of their conservative order that ends after `y`, and the height before which
+    /// both stay the same. The height is `None` for a comparison that is not stored.
     fn scan_comparison(
         &self,
         i: SegIdx,
         j: SegIdx,
         y: f64,
-    ) -> (Option<CurveInteraction>, Option<(f64, f64, Order)>) {
+    ) -> (Option<CurveInteraction>, Option<(f64, Order)>, Option<f64>) {
         if self.start_together_here(i, j, y) {
             let touch = self
                 .comparisons
@@ -615,15 +870,28 @@ impl<'segs> Sweeper<'segs> {
                 self.conservative_comparisons
                     .borrow_mut()
                     .with_order(self.segments, i, j, |c| c.iter().find(|(_, y1, _)| *y1 > y));
-            return (touch, first);
+            return (touch, first.map(|(_, y1, order)| (y1, order)), None);
         }
 
-        let touch = self.compare_segments(i, j).next_touch_after(y);
+        let (touch, touch_until) = {
+            let order = self.compare_segments(i, j);
+            let touch = order.next_touch_after(y);
+            // Craft patch (scan memo): the next touch stays the same within one interval of the
+            // order, except for a crossing reported at the height asked for.
+            let until = match (touch, order.iter().find(|(_, y1, _)| *y1 > y)) {
+                (Some(CurveInteraction::Cross(y0, y1)), _) if y0 == y && y1 == y => y,
+                (_, Some((y0, y1, _))) if y0 <= y => y1,
+                _ => y,
+            };
+            (touch, until)
+        };
         let first = self
             .compare_segments_conservatively(i, j)
             .iter()
-            .find(|(_, y1, _)| *y1 > y);
-        (touch, first)
+            .find(|(_, y1, _)| *y1 > y)
+            .map(|(_, y1, order)| (y1, order));
+        let until = first.map_or(y, |(y1, _)| y1.min(touch_until));
+        (touch, first, Some(until))
     }
 
     // Craft patch (repeated intersection): the key under which `next_line`
@@ -791,7 +1059,8 @@ impl<'segs> Sweeper<'segs> {
         self.segs_needing_positions.sort();
         self.segs_needing_positions.dedup();
         for &idx in self.segs_needing_positions.iter().rev() {
-            self.line.segs.remove(idx);
+            let entry = self.line.segs.remove(idx);
+            self.scan_memo.forget(entry.seg);
         }
         self.y = y;
         // Craft patch (comparison cache size): the sweep line holds no
@@ -820,7 +1089,10 @@ impl<'segs> Sweeper<'segs> {
         if seg.end().y == y {
             return;
         }
-        let mut height_bound = seg.end().y;
+        let mut scan = Scan::new(seg_idx, seg, true, y, which);
+        // Craft patch (scan memo): whether the last pair was read from the list,
+        // so the next segments may be the next ones in the list too.
+        let mut as_before = self.scan_memo.begin(seg_idx, true);
 
         // Craft patch (scan runs): when the next segment ends at `y`, the run
         // of segments that end at `y` is stepped over with one pass of the
@@ -830,6 +1102,15 @@ impl<'segs> Sweeper<'segs> {
         let segments = self.segments;
         let mut next = start_idx + 1;
         while next < len {
+            if as_before {
+                let (passed, stop) =
+                    self.scan_memo.pass_same(self.line.segs.range(next..), &mut scan, &mut self.events);
+                self.count_comparisons(passed);
+                next += passed;
+                if stop || next >= len {
+                    break;
+                }
+            }
             let mut other_idx = self.line.seg(next);
             if segments[other_idx].end().y == y {
                 let passed = self
@@ -845,7 +1126,6 @@ impl<'segs> Sweeper<'segs> {
                 }
                 other_idx = self.line.seg(next);
             }
-            let j = next;
             next += 1;
             let other = &self.segments[other_idx];
 
@@ -855,41 +1135,16 @@ impl<'segs> Sweeper<'segs> {
             if seg.max_x() + 2.0 * self.eps < other.min_x() {
                 break;
             }
-            height_bound = height_bound.min(other.end().y);
 
-            // TODO: there's a choice to be made here: do we distinguish in the
-            // event queue between actual intersections and near-touches? For
-            // now, no. We will distinguish them in handle_intersection
-
-            let (touch, first_after_y) = self.scan_comparison(seg_idx, other_idx, y);
-            if let Some(int_y) = touch.and_then(|touch| choose_cross_height(touch, y, which)) {
-                let (left_idx, right_idx) = match touch {
-                    Some(curve::CurveInteraction::Touch(..)) => (j, start_idx),
-                    _ => (start_idx, j),
-                };
-                // We only keep intersections that happen before the end
-                // of a segment. This is allowed because the ordering
-                // invariants are closed and so they won't be violated right
-                // at the end. And keeping out intersections-at-the-end
-                // out works better with the boundary conditions of
-                // [CurveOrder::entry_at].
-                if int_y < seg.end().y && int_y < other.end().y {
-                    self.events.push(IntersectionEvent {
-                        y: int_y,
-                        left: self.line.seg(left_idx),
-                        right: self.line.seg(right_idx),
-                    });
-                    height_bound = height_bound.min(int_y);
-                }
-            }
-
-            if let Some((_y0, y1, order)) = first_after_y
-                && order == Order::Left
-                && y1 >= height_bound
-            {
+            let (mut pair, read) = self.scan_pair(seg_idx, other_idx, other_idx, y);
+            let stop = scan.pass(&mut pair, &mut self.events);
+            self.scan_memo.keep(pair);
+            if stop {
                 break;
             }
+            as_before = read;
         }
+        self.scan_memo.finish(seg_idx, true);
     }
 
     // This is basically the same as `intersection_scan_right`, so maybe it's worth combining them.
@@ -901,12 +1156,22 @@ impl<'segs> Sweeper<'segs> {
         if seg.end().y == y {
             return;
         }
-        let mut height_bound = seg.end().y;
+        let mut scan = Scan::new(seg_idx, seg, false, y, which);
+        let mut as_before = self.scan_memo.begin(seg_idx, false);
 
         // Craft patch (scan runs): see `intersection_scan_right`.
         let segments = self.segments;
         let mut next = start_idx;
         while next > 0 {
+            if as_before {
+                let (passed, stop) =
+                    self.scan_memo.pass_same(self.line.segs.range_rev_to(next), &mut scan, &mut self.events);
+                self.count_comparisons(passed);
+                next -= passed;
+                if stop || next == 0 {
+                    break;
+                }
+            }
             let mut other_idx = self.line.seg(next - 1);
             if segments[other_idx].end().y == y {
                 let passed = self
@@ -923,37 +1188,21 @@ impl<'segs> Sweeper<'segs> {
                 other_idx = self.line.seg(next - 1);
             }
             next -= 1;
-            let j = next;
             let other = &self.segments[other_idx];
 
             if seg.min_x() - 2.0 * self.eps > other.max_x() {
                 break;
             }
-            height_bound = height_bound.min(other.end().y);
 
-            let (touch, first_after_y) = self.scan_comparison(other_idx, seg_idx, y);
-            if let Some(int_y) = touch.and_then(|touch| choose_cross_height(touch, y, which)) {
-                let (left_idx, right_idx) = match touch {
-                    Some(curve::CurveInteraction::Touch(..)) => (start_idx, j),
-                    _ => (j, start_idx),
-                };
-                if int_y < seg.end().y && int_y < other.end().y {
-                    self.events.push(IntersectionEvent {
-                        y: int_y,
-                        left: self.line.seg(left_idx),
-                        right: self.line.seg(right_idx),
-                    });
-                    height_bound = height_bound.min(int_y);
-                }
-            }
-
-            if let Some((_y0, y1, order)) = first_after_y
-                && order == Order::Left
-                && y1 >= height_bound
-            {
+            let (mut pair, read) = self.scan_pair(other_idx, seg_idx, other_idx, y);
+            let stop = scan.pass(&mut pair, &mut self.events);
+            self.scan_memo.keep(pair);
+            if stop {
                 break;
             }
+            as_before = read;
         }
+        self.scan_memo.finish(seg_idx, false);
     }
 
     fn scan_for_removal(&mut self, pos: usize, ended_runs: &mut EndedRuns) {
@@ -1117,6 +1366,7 @@ impl<'segs> Sweeper<'segs> {
     fn handle_contour_continuation(&mut self, seg_idx: SegIdx, seg: &Segment, pos: usize) {
         let x0 = seg.min_x();
         let x1 = seg.max_x();
+        self.scan_memo.forget(self.line.segs[pos].seg);
         self.line.segs[pos].old_seg = Some(self.line.segs[pos].seg);
         self.line.segs[pos].seg = seg_idx;
         // Craft patch (sweep position).
@@ -2415,7 +2665,8 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::{
-        geom::Point,
+        curve,
+        geom::{Point, signed_area},
         perturbation::{
             F64Perturbation, Perturbation, PointPerturbation, f64_perturbation, perturbation,
             realize_perturbation,
@@ -2430,6 +2681,53 @@ mod tests {
             segs.add_points([Point::new(x0, 0.0), Point::new(x1, 1.0)]);
         }
         segs
+    }
+
+    #[test]
+    fn scan_comparison_expires_an_immediate_crossing_at_the_scan_height() {
+        let segs = mk_segs(&[(-1.0, 1.0), (1.0, -1.0)]);
+        let mut sweep = Sweeper::new(&segs, 1e-6);
+        let (left, right) = (SegIdx(0), SegIdx(1));
+        let (y, later) = (0.75, 0.875);
+        assert!(
+            sweep
+                .compare_segments(left, right)
+                .iter()
+                .any(|(start, end, order)| start <= y && later < end && order == Order::Right)
+        );
+
+        let (pair, _) = sweep.scan_pair(left, right, right, y);
+        assert!(matches!(pair.touch, Some(CurveInteraction::Cross(start, end)) if start == y && end == y));
+        assert!(pair.first.is_some_and(|(end, _)| later < end));
+        assert_eq!(pair.until, Some(y));
+        assert!(pair.holds_at(y));
+        assert!(!pair.holds_at(later));
+    }
+
+    #[test]
+    fn scan_pass_requeues_a_cached_event_at_the_current_height() {
+        let segs = mk_segs(&[(-1.0, 1.0), (1.0, -1.0)]);
+        let scan_at = |y| Scan::new(SegIdx(0), &segs[SegIdx(0)], true, y, WhichTouch::Mid);
+        let mut pair = ScanPair {
+            other: SegIdx(1),
+            end: 1.0,
+            from: 0.0,
+            until: Some(0.75),
+            touch: Some(CurveInteraction::Cross(0.25, 0.75)),
+            first: None,
+            queued: None,
+        };
+        let expected = IntersectionEvent { y: 0.5, left: SegIdx(0), right: SegIdx(1) };
+        let mut events = EventQueue::default();
+
+        scan_at(0.0).pass(&mut pair, &mut events);
+        assert_eq!(events.next_intersection_at_y(expected.y), Some(expected.clone()));
+        scan_at(0.25).pass(&mut pair, &mut events);
+        assert!(events.intersection.is_empty());
+
+        scan_at(expected.y).pass(&mut pair, &mut events);
+        assert_eq!(events.next_intersection_at_y(expected.y), Some(expected));
+        assert!(events.intersection.is_empty());
     }
 
     #[test]
@@ -2822,10 +3120,9 @@ mod tests {
     }
 
     fn total_area(contours: &crate::topology::Contours) -> f64 {
-        use kurbo::Shape;
         contours
             .contours()
-            .map(|c| c.path.area())
+            .map(|c| signed_area(&c.path))
             .sum::<f64>()
             .abs()
     }
@@ -2867,10 +3164,7 @@ mod tests {
         }
         let mut wave = BezPath::new();
         closed_polygon(&mut wave, &points);
-        let expected = {
-            use kurbo::Shape;
-            wave.area().abs()
-        };
+        let expected = signed_area(&wave).abs();
 
         let out = crate::binary_op(
             &wave,
@@ -2986,8 +3280,8 @@ mod tests {
                 assert!((0..=5).contains(w), "winding number {w} on {idx:?}");
             }
         }
-        assert_eq!(top.contours(|w| *w != 0).contours().count(), 1);
-        assert!(top.contours(|w| *w == 5).contours().count() > 0);
+        assert_eq!(top.try_contours(|w| *w != 0).unwrap().contours().count(), 1);
+        assert!(top.try_contours(|w| *w == 5).unwrap().contours().count() > 0);
         let bbox = top.bounding_box();
         let corners = [(bbox.x0, 450.0), (bbox.y0, 450.0), (bbox.x1, 550.0), (bbox.y1, 550.0)];
         for (got, want) in corners {
@@ -3064,7 +3358,7 @@ mod tests {
         .unwrap();
         let top =
             crate::topology::Topology::<i32>::from_path(&path, 1.3655076163260652e-2).unwrap();
-        assert_eq!(top.contours(|w| *w != 0).contours().count(), 4);
+        assert_eq!(top.try_contours(|w| *w != 0).unwrap().contours().count(), 4);
     }
 
     #[test]
@@ -3142,12 +3436,15 @@ mod tests {
             let contour_paths = |path: &BezPath| -> Vec<BezPath> {
                 Topology::from_path(path, 1e-6)
                     .unwrap()
-                    .contours(|w| *w != 0)
+                    .try_contours(|w| *w != 0)
+                    .unwrap()
                     .contours()
                     .map(|c| c.path.clone())
                     .collect()
             };
-            assert_eq!(contour_paths(&path), contour_paths(&shape));
+            let expected = contour_paths(&shape);
+            assert_eq!(expected.len(), 1);
+            assert_eq!(contour_paths(&path), expected);
         }
     }
 
@@ -3196,7 +3493,7 @@ mod tests {
                 .collect();
 
             let top = Topology::from_path(&input, 1e-6).unwrap();
-            let contours = top.contours(|w| *w != 0);
+            let contours = top.try_contours(|w| *w != 0).unwrap();
             for i in 0..64 {
                 for j in 0..64 {
                     let p = kurbo::Point::new(i as f64 / 8.0 + 0.0137, j as f64 / 8.0 + 0.0291);
@@ -3275,11 +3572,11 @@ mod tests {
         assert_stored_at_most(&path, 2 * n as usize);
 
         let top = crate::topology::Topology::<i32>::from_path(&path, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), n as usize);
         let area: f64 = contours
             .contours()
-            .map(|c| kurbo::Shape::area(&c.path).abs())
+            .map(|c| signed_area(&c.path).abs())
             .sum();
         assert!((area - f64::from(n) * 1500.0).abs() < 1e-3, "area {area}");
     }
@@ -3345,7 +3642,7 @@ mod tests {
         assert_stored_at_most(&path, 2 * n as usize);
 
         let top = crate::topology::Topology::<i32>::from_path(&path, 1e-6).unwrap();
-        let contours = top.contours(|w| *w != 0);
+        let contours = top.try_contours(|w| *w != 0).unwrap();
         assert_eq!(contours.contours().count(), n as usize);
     }
 
@@ -3624,13 +3921,21 @@ mod tests {
     // output events. Also returns the largest number of pairs the comparison
     // caches held after a step.
     fn sweep_record(segs: &Segments, eps: f64, evict: bool) -> (Vec<String>, usize) {
-        let mut record = Vec::new();
-        let mut most_pairs = 0;
         let mut sweeper = Sweeper::new(segs, eps);
         if !evict {
             sweeper.comparisons.get_mut().never_evict();
             sweeper.conservative_comparisons.get_mut().never_evict();
         }
+        let (record, most_pairs, _) = record_of(&mut sweeper, segs);
+        (record, most_pairs)
+    }
+
+    // What `sweep_record` returns for `sweeper`, and the most pairs that its scan
+    // lists held after a step.
+    fn record_of(sweeper: &mut Sweeper<'_>, segs: &Segments) -> (Vec<String>, usize, usize) {
+        let mut record = Vec::new();
+        let mut most_pairs = 0;
+        let mut most_listed = 0;
         let mut line_bufs = SweepLineBuffers::default();
         let mut range_bufs = crate::sweep::SweepLineRangeBuffers::default();
         while let Some(mut line) = sweeper.next_line(&mut line_bufs) {
@@ -3649,8 +3954,110 @@ mod tests {
                 line.state.comparisons.borrow().cached_pairs()
                     + line.state.conservative_comparisons.borrow().cached_pairs(),
             );
+            let memo = &line.state.scan_memo;
+            let room = memo.lists.values().map(Vec::capacity).sum::<usize>();
+            assert_eq!(memo.stored, room);
+            most_listed = most_listed.max(memo.stored);
         }
-        (record, most_pairs)
+        (record, most_pairs, most_listed)
+    }
+
+    // Two stacks of `n` strips that cross. The strips of a stack share a corner and
+    // two sides, so 3 of their sides run along those of the other strips.
+    fn crossing_strips(n: u32) -> Segments {
+        let mut segs = Segments::default();
+        for (x, y, turn) in [(0.0, 0.0, 0.1_f64), (90.0, 80.0, 1.2)] {
+            let at = |a: f64, b: f64| {
+                let (sin, cos) = turn.sin_cos();
+                (x + a * cos - b * sin, y + a * sin + b * cos)
+            };
+            for k in 0..n {
+                let from = 200.0 * f64::from(k) / f64::from(n);
+                let mut path = BezPath::new();
+                path.move_to(at(from, 0.0));
+                path.line_to(at(200.0, 0.0));
+                path.line_to(at(200.0, 200.0));
+                path.line_to(at(from, 200.0));
+                path.close_path();
+                segs.add_bez_path(&path).unwrap();
+            }
+        }
+        segs
+    }
+
+    // Craft patch (scan memo): the sweep lines, the output events and the work a sweep
+    // counts are the same with and without the lists of the last scans.
+    #[test]
+    fn scan_lists_keep_the_sweep_lines_and_the_work() {
+        for (segs, eps) in [
+            (crossing_strips(12), 1e-6),
+            (crossing_strips(12), 0.5),
+            (zigzag_band(40), 0.1),
+            (star(31), 1e-6),
+            (star(31), 1.0),
+            (wavy_cubics(), 0.01),
+            (wavy_cubics(), 0.25),
+        ] {
+            let [with, without] = [false, true].map(|off| {
+                let mut sweeper = Sweeper::new(&segs, eps);
+                sweeper.scan_memo.off = off;
+                let (record, ..) = record_of(&mut sweeper, &segs);
+                (record, sweeper.work())
+            });
+            assert!(with.0 == without.0, "sweep lines at {eps}");
+            assert_eq!(with.1, without.1, "work at {eps}");
+        }
+    }
+
+    // The scans across a bundle of segments that run along each other read most of
+    // the pairs from the last scan's list.
+    #[test]
+    fn scans_across_a_bundle_read_the_last_scans_list() {
+        let segs = crossing_strips(28);
+        let mut sweeper = Sweeper::new(&segs, 1e-6);
+        record_of(&mut sweeper, &segs);
+        let memo = &sweeper.scan_memo;
+        assert!(memo.compared * 2 < memo.read, "{} {}", memo.compared, memo.read);
+        // The lists of the segments that left the sweep line are dropped: the ones left are
+        // of segments that end at its last height.
+        let left = memo.lists.keys().map(|(seg, _)| segs[*seg].end().y);
+        assert_eq!(left.filter(|y| *y != sweeper.y).count(), 0);
+    }
+
+    // Past the most pairs the lists may hold, scans are not kept, and the sweep lines
+    // stay the same.
+    #[test]
+    fn scan_lists_stay_within_their_limit() {
+        let segs = crossing_strips(40);
+        let mut sweeper = Sweeper::new(&segs, 1e-6);
+        let (with, _, listed) = record_of(&mut sweeper, &segs);
+        assert!(listed <= MAX_SCAN_MEMO && listed > MAX_SCAN_MEMO / 2, "{listed}");
+        let mut sweeper = Sweeper::new(&segs, 1e-6);
+        sweeper.scan_memo.off = true;
+        assert!(with == record_of(&mut sweeper, &segs).0);
+    }
+
+    // A pair that a scan compared is read at the scan's height and before the height at
+    // which its answer can change.
+    #[test]
+    fn a_scanned_pair_holds_until_its_order_changes() {
+        // They cross at y = 0.5.
+        let segs = mk_segs(&[(0.0, 1.0), (1.0, 0.0)]);
+        let ids: Vec<SegIdx> = segs.indices().collect();
+        let mut sweeper = Sweeper::new(&segs, 0.01);
+        let (pair, read) = sweeper.scan_pair(ids[0], ids[1], ids[1], 0.1);
+        assert!(!read && pair.touch.is_some());
+        let until = pair.until.unwrap();
+        assert!(until > 0.1 && until < 0.51, "{until}");
+        assert!(pair.holds_at(0.1) && pair.holds_at(0.2));
+        assert!(!pair.holds_at(until) && !pair.holds_at(0.05));
+        let once = ScanPair { until: Some(0.1), ..pair };
+        assert!(once.holds_at(0.1) && !once.holds_at(0.2));
+        // Two segments that start together at the height are compared each time.
+        let segs = mk_segs(&[(0.0, 0.0), (0.0, 1.0)]);
+        let ids: Vec<SegIdx> = segs.indices().collect();
+        let mut sweeper = Sweeper::new(&segs, 0.01);
+        assert_eq!(sweeper.scan_pair(ids[0], ids[1], ids[1], 0.0).0.until, None);
     }
 
     #[test]
@@ -3755,7 +4162,6 @@ mod tests {
     #[test]
     fn removal_scan_skips_segments_that_end() {
         use crate::{BinaryOp, FillRule, binary_op_with_eps, topology::Topology};
-        use kurbo::Shape as _;
 
         fn poly(pts: &[(f64, f64)]) -> BezPath {
             let mut path = BezPath::new();
@@ -3782,7 +4188,7 @@ mod tests {
 
         let out =
             binary_op_with_eps(&a, &b, FillRule::NonZero, BinaryOp::Intersection, eps).unwrap();
-        let area: f64 = out.contours().map(|c| c.path.area()).sum();
+        let area: f64 = out.contours().map(|c| signed_area(&c.path)).sum();
         assert!(
             (area.abs() - 1.125).abs() < 1e-4,
             "intersection area {area}"

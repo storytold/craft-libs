@@ -87,6 +87,16 @@ fn concave_faces_are_not_fanned_across_their_notch() {
 }
 
 #[test]
+fn a_small_concave_face_far_from_the_origin_is_cut_as_at_the_origin() {
+    let notch = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, 0.5], [0.0, 2.0]];
+    let part = polygon(notch.len());
+    let at = |offset: f64| notch.map(|[x, y]| [x + offset, y + offset, offset]);
+    let near: Vec<[Corner; 3]> = part.triangles_in(&at(0.0)).collect();
+    assert_ne!(near, part.triangles().collect::<Vec<_>>(), "a fan covers the notch");
+    assert_eq!(part.triangles_in(&at(1e9)).collect::<Vec<_>>(), near);
+}
+
+#[test]
 fn convex_faces_keep_their_fan() {
     let hexagon: Vec<[f64; 2]> = (0..6).map(|k| [(k as f64).cos(), (k as f64).sin()]).collect();
     let positions = lift(&hexagon);

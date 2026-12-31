@@ -12,7 +12,7 @@ use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::{frame, keys, pointer, sampler};
 use craft_behavior::CancelRule;
 use craft_keymap::Mods;
-use egui::{Context, Rect};
+use egui::{Context, Id, Rect};
 use smallvec::SmallVec;
 
 /// The dismissal rules of 15.4, decided after the body ran so a field inside still commits in the press pass.
@@ -43,7 +43,7 @@ pub(super) fn dismissal(
     if dismiss.anchor_gone
         && !under_modal
         && layer.overlay.opener.as_ref().is_some_and(|first| {
-            let (opener, opening) = first.active(ctx, memory.opening);
+            let (opener, opening) = first.active(ctx, layer.id, memory.opening);
             !opener.enabled || (dismiss.opener_out_of_view && !opener.shown && hangs_from_opener(opener, opening, &layer.overlay.place))
         })
     {
@@ -52,13 +52,11 @@ pub(super) fn dismissal(
     // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
     // such as a palette window that stays shown beside it. So does one of a document window, whose layers stay in it
     // also at the palette level (a floating document kept above the main window): a press in the main window closes it.
-    let viewport = pass::current_viewport(ctx);
-    if !under_modal
-        && matches!(dismiss.outside, Outside::Close | Outside::Absorb)
+    // A popup inside a modal closes in any window on a press that the modal blocks in another one.
+    if matches!(dismiss.outside, Outside::Close | Outside::Absorb)
         && layer.overlay.rank == Rank::Popup
-        && (viewport == egui::ViewportId::ROOT || crate::runtime::windows::is_document(ctx, viewport))
         && !overlay::opening(ctx, layer.id)
-        && crate::runtime::windows::pressed_outside_window(ctx, layer.id, viewport, dismiss.outside == Outside::Absorb)
+        && pressed_in_another_window(ctx, layer)
     {
         return Some(CloseReason::Outside);
     }
@@ -99,6 +97,7 @@ pub(super) fn dismissal(
     // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
     // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
     let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
+    let pressed_before = std::mem::take(&mut memory.opener_pressed);
     if dismiss.focus_left
         && !under_modal
         && let Some(policy) = scope
@@ -109,7 +108,19 @@ pub(super) fn dismissal(
         && overlay::is_open(ctx, layer.id)
         && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {
-        return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+        let on_opener = opener_focus(ctx, layer, memory.opening);
+        if on_opener.is_none() || !(on_opener == Some(true) || pressed_before) {
+            return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+        }
+        // The click of a press on the opener that took the focus is the opener's to answer: it closes the layer, and
+        // one that found the layer closed by the press already would open it again. The focus counts as inside until
+        // the pass after the release, which closes a layer the release left open (the pointer had left the opener).
+        memory.focus_inside = true;
+        memory.opener_pressed = on_opener == Some(true);
+        crate::runtime::replay::note_unsettled(ctx);
+        if !memory.opener_pressed {
+            crate::runtime::egui::repaint::request(ctx);
+        }
     }
     if let Some(timeout) = dismiss.timeout {
         let now = frame::clock(ctx);
@@ -121,6 +132,23 @@ pub(super) fn dismissal(
         crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), due - now);
     }
     None
+}
+
+/// Whether the opener of `layer` is pressed with the primary button, `None` when the focus is not on it.
+fn opener_focus(ctx: &Context, layer: &Layer<'_>, opening: Option<Opening>) -> Option<bool> {
+    let (opener, _) = layer.overlay.opener.as_ref()?.active(ctx, layer.id, opening);
+    focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == opener.id).then_some(opener.pressed)
+}
+
+/// Whether a press in another window closes the popup `layer`, which its own window shows. A popup that stays open under
+/// a modal (`Dismiss::modal` off) leaves every press to the modal, in whichever window the modal shows.
+fn pressed_in_another_window(ctx: &Context, layer: &Layer<'_>) -> bool {
+    let dismiss = layer.overlay.dismiss;
+    let (viewport, any_button) = (pass::current_viewport(ctx), dismiss.outside == Outside::Absorb);
+    let layers_stay = viewport == egui::ViewportId::ROOT || crate::runtime::windows::is_document(ctx, viewport);
+    let under_modal = overlay::popup_under_any_modal(ctx, layer.id);
+    (layers_stay && (dismiss.modal || !under_modal) && crate::runtime::windows::pressed_outside_window(ctx, layer.id, viewport, any_button))
+        || (!under_modal && crate::runtime::windows::blocked_press_outside_window(ctx, layer.id, viewport, any_button))
 }
 
 /// Whether a layer `opener` opened hangs from the opener: from its own rect, or from a rect that overlaps it (a submenu
@@ -142,8 +170,8 @@ fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
 /// a layer beside the opener's panel, whose other controls are outside the layer, else `anchor`. Only the part of the
 /// opener its view shows counts, and none of one a scroll moved out of it: another control may show where the rest of
 /// its rect is. `stored` is the opening the layer decided.
-pub(super) fn press_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>, anchor: Rect) -> Rect {
-    let Some(opener) = overlay.opener.as_ref().map(|first| first.active(ctx, stored).0).filter(|opener| opener.on_panel) else {
+pub(super) fn press_anchor(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>, anchor: Rect) -> Rect {
+    let Some(opener) = overlay.opener.as_ref().map(|first| first.active(ctx, id, stored).0).filter(|opener| opener.on_panel) else {
         return anchor;
     };
     if opener.visible.is_positive() { areas::layer_to_screen(ctx, opener.layer) * opener.visible } else { Rect::NOTHING }
@@ -155,6 +183,7 @@ pub(super) fn press_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Open
 /// closes once the app has no focus ([`Overlay::closes_when_app_away`](super::props::Overlay::closes_when_app_away)).
 /// An absorbing layer can't keep a press in another OS window from reaching that window. A press in the window of a
 /// layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is inside it.
+/// A press that a modal blocks counts for a layer inside the modal; one that stays open under a modal takes no press.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep | Outside::Ask => return None,
@@ -162,11 +191,15 @@ pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anch
         Outside::Close => press_outside(ctx, layer, rect, anchor) && !overlay::press_navigates(ctx),
     };
     let away = layer.overlay.closes_when_app_away() && crate::runtime::windows::app_away(ctx);
+    let under_modal = overlay::popup_under_any_modal(ctx, layer.id);
+    if under_modal && !layer.overlay.dismiss.modal {
+        return away.then_some(CloseReason::Outside);
+    }
     let appeared = overlay::appeared_this_frame(ctx, layer.id);
     let members =
         overlay::family(ctx, layer.id).into_iter().filter(|id| *id != layer.id && overlay::entry(ctx, *id).is_some_and(|entry| entry.window));
     let family: SmallVec<[egui::ViewportId; 4]> = std::iter::once(popup).chain(members.map(viewports::viewport_id)).collect();
-    (here || away || crate::runtime::windows::pressed_elsewhere(ctx, &family, appeared)).then_some(CloseReason::Outside)
+    (here || away || crate::runtime::windows::pressed_elsewhere(ctx, &family, appeared, !under_modal)).then_some(CloseReason::Outside)
 }
 
 /// Whether a primary press landed outside the layer, its anchor and the layers opened from inside it. A press the
@@ -211,7 +244,7 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     // actual registered root of the explicit active opener, not a mutable scope-restoration opener or parent.
     let opener = if layer.overlay.rank == Rank::Popup && layer.overlay.dismiss.opener_escape != OpenerEscape::Default {
         layer.overlay.opener.as_ref().and_then(|first| {
-            let (opener, _) = first.active(ctx, None);
+            let (opener, _) = first.active(ctx, layer.id, None);
             opener.enabled.then(|| focus::stop_rec(ctx, (opener.id, None))).flatten().filter(|rec| focus::focused_stop(ctx) == Some(rec.stop.key()))
         })
     } else {

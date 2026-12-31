@@ -540,22 +540,24 @@ impl Bits {
     }
 }
 
-/// A 5 × 3 lossless sRGB codestream (ISO/IEC 18181-1) whose samples are all the integer 255. The
-/// colors have 8 bits; each entry of `extra` holds the fields of one `ExtraChannelInfo`.
-fn constant_codestream(extra: &[&[(u32, u32)]]) -> Vec<u8> {
-    let extras = extra.len() as u32;
+/// A lossless sRGB codestream (ISO/IEC 18181-1) of at most 512 × 512 pixels whose samples are all the
+/// integer 255. The colors have 8 bits. `extra` has 1 to 256 entries, each holding the fields of
+/// one `ExtraChannelInfo`.
+fn constant_codestream(width: u32, height: u32, extra: &[&[(u32, u32)]]) -> Vec<u8> {
+    assert!((1..=512).contains(&width) && (1..=512).contains(&height) && (1..=256).contains(&extra.len()));
+    let per_extra = vec![(2, 0); extra.len()];
     let mut header = Bits::default();
-    header.put(&[(16, 0x0aff), (1, 0), (2, 0), (9, 3 - 1), (3, 0), (2, 0), (9, 5 - 1)]); // height, no ratio, width
+    header.put(&[(16, 0x0aff), (1, 0), (2, 0), (9, height - 1), (3, 0), (2, 0), (9, width - 1)]); // no ratio
     header.put(&[(1, 0), (1, 0), (1, 0), (2, 0), (1, 1)]); // no extra fields, 8-bit integers, 16-bit buffers
-    header.put(&[(2, 2), (4, extras - 2)]);
+    header.put(&[(2, 3), (12, extra.len() as u32 - 1)]);
     extra.iter().for_each(|fields| header.put(fields));
     header.put(&[(1, 0), (1, 1), (2, 0), (1, 1)]); // not XYB, sRGB, no extensions, default transform
 
     let mut frame = Bits::default();
     frame.put(&[(1, 0), (2, 0), (1, 1), (2, 0), (1, 0), (2, 0)]); // regular, Modular, no flags, not YCbCr, no upsampling
-    frame.put(&[(2 * extras, 0)]);
-    frame.put(&[(2, 1), (2, 0), (1, 0), (2, 0)]); // group size, one pass, full size, replace
-    frame.put(&[(2 * extras, 0)]);
+    frame.put(&per_extra); // no upsampling
+    frame.put(&[(2, 3), (2, 0), (1, 0), (2, 0)]); // groups of 1024 × 1024, one pass, full size, replace
+    frame.put(&per_extra); // replace
     frame.put(&[(1, 1), (2, 0), (1, 0), (1, 0), (2, 0), (2, 0), (2, 0)]); // last, no name, no filters, no extensions
 
     let mut section = Bits::default();
@@ -581,11 +583,78 @@ fn only_the_first_alpha_of_the_extra_channels_is_returned() {
     let alpha_10_bit: &[_] = &[(1, 0), (2, 0), (1, 0), (2, 1), (2, 0), (2, 0), (1, 0)];
     let alpha_8_bit: &[_] = &[(1, 1)];
 
-    let decoded = decode(&constant_codestream(&[depth, red_spot, alpha_10_bit, alpha_8_bit]), DecodeLimits::default()).unwrap();
+    let decoded = decode(&constant_codestream(5, 3, &[depth, red_spot, alpha_10_bit, alpha_8_bit]), DecodeLimits::default()).unwrap();
     assert_eq!((decoded.width, decoded.height, decoded.layout), (5, 3, Layout::Rgba));
     assert_eq!(decoded.pixels, [1.0, 1.0, 1.0, 255.0 / 1023.0].repeat(5 * 3));
 
-    let decoded = decode(&constant_codestream(&[depth, red_spot]), DecodeLimits::default()).unwrap();
+    let decoded = decode(&constant_codestream(5, 3, &[depth, red_spot]), DecodeLimits::default()).unwrap();
     assert_eq!((decoded.width, decoded.height, decoded.layout), (5, 3, Layout::Rgb));
     assert_eq!(decoded.pixels, [1.0; 5 * 3 * 3]);
+}
+
+#[cfg(target_os = "linux")]
+mod memory {
+    use super::*;
+    use craft_testkit::peak_memory::{self, PeakAlloc};
+
+    #[global_allocator]
+    static ALLOCATOR: PeakAlloc = PeakAlloc;
+
+    /// A decode with this limit stays below it, and what [`BROTLI_BOMB`] inflates to does not.
+    const LIMIT: u64 = 32 << 20;
+
+    /// The most that a compressed box of a small image takes: the 16 MiB window that [`BROTLI_BOMB`]
+    /// declares, the 8 MiB that metadata may inflate to, and 1 MiB for the rest.
+    const COMPRESSED_BOX: u64 = (16 + 8 + 1) << 20;
+
+    /// The header of a `jbrd` box: no markers but the end of image, one component, four empty Huffman
+    /// tables, no other data. The Brotli stream follows.
+    const JBRD_HEADER: [u8; 22] = [0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    #[test]
+    fn compressed_boxes_are_not_unpacked_past_the_limit() {
+        peak_memory::isolated("memory::compressed_boxes_are_not_unpacked_past_the_limit", || {
+            let jbrd = [JBRD_HEADER.as_slice(), &BROTLI_BOMB].concat();
+            let xmp = container_with_brob(b"xml ", &BROTLI_BOMB);
+            let exif = container_with_brob(b"Exif", &BROTLI_BOMB);
+            let nested = container_with_brob(b"jbrd", &jbrd);
+            let jbrd = container_with(b"jbrd", &jbrd);
+            let limits = DecodeLimits { max_tracked_bytes: Some(LIMIT), ..DecodeLimits::default() };
+            for (name, file) in [("jbrd", &jbrd), ("jbrd in brob", &nested), ("Exif in brob", &exif), ("XMP in brob", &xmp)] {
+                let (decoded, grown) = peak_memory::growth(|| decode(file, limits));
+                assert!(grown < COMPRESSED_BOX, "{name}: decoding raised the peak by {grown} bytes");
+                let decoded = decoded.unwrap();
+                assert_eq!((decoded.width, decoded.height), (2, 2), "{name}");
+            }
+        });
+    }
+
+    /// Decodes a 512 × 512 image of 64 channels, which takes the renderer just over 64 MiB, and
+    /// returns the result and how far the decode raised the peak.
+    fn decode_64_channels(limit: u64) -> (craft_jxl::Result<craft_jxl::Decoded>, u64) {
+        let alpha_8_bit: &[_] = &[(1, 1)];
+        let file = constant_codestream(512, 512, &[alpha_8_bit; 61]);
+        let limits = DecodeLimits { max_tracked_bytes: Some(limit), ..DecodeLimits::default() };
+        peak_memory::growth(|| decode(&file, limits))
+    }
+
+    /// The samples of all 64 channels as `f32` would be 64 MiB more.
+    #[test]
+    fn extra_channels_are_not_copied() {
+        peak_memory::isolated("memory::extra_channels_are_not_copied", || {
+            const ENOUGH: u64 = 72 << 20;
+            let (decoded, grown) = decode_64_channels(ENOUGH);
+            assert_eq!(decoded.unwrap().layout, Layout::Rgba);
+            assert!(grown < ENOUGH, "decoding raised the peak by {grown} bytes");
+        });
+    }
+
+    #[test]
+    fn extra_channels_over_the_limit_are_refused_before_they_take_memory() {
+        peak_memory::isolated("memory::extra_channels_over_the_limit_are_refused_before_they_take_memory", || {
+            let (decoded, grown) = decode_64_channels(LIMIT);
+            assert!(matches!(decoded, Err(craft_jxl::Error::LimitExceeded(_))), "{:?}", decoded.err());
+            assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+        });
+    }
 }

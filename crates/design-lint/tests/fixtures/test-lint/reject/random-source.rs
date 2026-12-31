@@ -202,3 +202,19 @@ fn closure_clock() {
     let clock = || unix_now();
     let id = clock();
 }
+
+fn outer_names(chosen: Option<u32>) {
+    let stamp = process::id();
+    let id = {
+        for stamp in 0..2 {
+            println!("{stamp}");
+        }
+        stamp
+    };
+    let key = if let Some(stamp) = chosen { stamp } else { stamp };
+    let salt = {
+        #[cfg(windows)]
+        let stamp = 0;
+        stamp
+    };
+}

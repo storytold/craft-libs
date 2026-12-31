@@ -18,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase, Typed,
-    TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -35,6 +35,8 @@ pub const EDIT_MENU: &str = "edit";
 struct TextMemory {
     text: TextState,
     owner: Option<egui::Id>,
+    /// The part whose editor was shown last.
+    part: Option<PartKey>,
 }
 
 /// Nested row owners exist only while their bodies run in this pass.
@@ -103,7 +105,7 @@ pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
-    memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
+    memory.recall_with(state_id(id), |memory: Option<&TextMemory>| memory.is_some_and(|memory| memory.text.start.is_some()))
 }
 
 /// The draft the text part of the component `id` holds while a typing run is open.
@@ -458,12 +460,13 @@ impl<C: Component> PartsCx<'_, C> {
     /// Declares `run` as a selection part: read-only text that a press focuses, drag and double click select and Copy
     /// copies, and that Tab and F6 pass over. `paint` shows it with `PaintUi::selectable_text` and the same run in
     /// the state's colours. Its text is the component's own: it has no node of its own, so the component's node
-    /// names it. An elided run cannot be one, since the selection counts the characters shown.
+    /// names it. It shows without the capitals its look sets. An elided run cannot be one, since the selection counts the
+    /// characters shown.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, run: &TextRun<'_>) {
         debug_assert!(!(run.wrap.cuts() || matches!(run.wrap, Wrap::Clamp(_))), "a selection part shows its whole text");
         let part = part.into();
         debug_assert!(self.text.selections.iter().all(|decl| decl.part != part), "selection part {part:?} declared twice");
-        self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
+        self.text.selections.push(SelectDecl { part, text: run.as_written().text_shown(self.env.folder()), multiline: run.wrap == Wrap::Wrap });
     }
 
     /// Sets whether an Escape in the already registered text part leaves its key focus.
@@ -936,6 +939,7 @@ fn prepare(
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
+    let ink = decl.options.color.as_ref().map_or(ink, |color| core.state.resolve(color).egui());
     let ink = match (decl.options.ink, &place) {
         (Some(own), Some(place)) => crate::style::ink_color(&place.tokens, own),
         _ => ink,
@@ -1021,6 +1025,7 @@ fn prepare(
         state.select_on_click = false;
     }
     let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
+    let placeholder = decl.options.placeholder_shown(&ctx);
     let mut out = adapter::run(
         state,
         adapter::AdapterIn {
@@ -1051,7 +1056,7 @@ fn prepare(
             ink,
             intents: &mut core.intents,
             list_open,
-            placeholder: decl.options.placeholder.as_ref().map(|label| label.as_str()),
+            placeholder: placeholder.as_deref(),
             caret_visible,
             underline,
             inline_underline,
@@ -1352,7 +1357,21 @@ pub(crate) fn target_changed(core: &mut CxCore<'_>, step: &TextStep) -> bool {
 /// Cancels the previous target's gesture and reloads the binding before its text declaration is rebuilt.
 /// Returns whether the target changed.
 pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, step: &TextStep) -> bool {
-    let Some(decl) = step.decl.as_ref() else { return false };
+    let Some(decl) = step.decl.as_ref() else {
+        // The host turned the value into one the component shows without an editor, which canceled the typing's gesture.
+        // The draft goes with it, so an editor that returns shows the binding.
+        let cancelled = cx.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. }));
+        if cancelled && run_open(cx.core.memory, cx.core.id) {
+            discard_target_requests(cx.core);
+            let memory = cx.core.memory.shown::<TextMemory>(state_id(cx.core.id));
+            let ended = std::mem::take(&mut memory.text);
+            memory.text.edit_target = ended.edit_target;
+            if let Some(key) = memory.part {
+                adapter::restart(&cx.core.ctx, adapter::text_id(cx.core.id, key));
+            }
+        }
+        return false;
+    };
     // A field with an edit target that was hidden last pass kept no record of its target, so a swipe it owned before
     // it was hidden may belong to another target: momentum that resumes the swipe edits nothing.
     if decl.part.options.edit_target.is_some() && !crate::runtime::memory::shown_last_pass(&cx.core.ctx, cx.core.id) {
@@ -1388,6 +1407,7 @@ fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState)
     let mut memory = std::mem::take(core.memory.shown::<TextMemory>(state_id(id)));
     memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
     let mut state = std::mem::take(&mut memory.text);
+    memory.part = Some(part.key);
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     let shown_last_pass = crate::runtime::memory::shown_last_pass(&ctx, id);

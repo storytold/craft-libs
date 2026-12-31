@@ -20,18 +20,20 @@ const PREFIX: &str = "drafts/records/";
 const ROOM: usize = 1 << 20;
 
 /// One tab's view of `memory` that runs another tab's change once: right before this tab's next change of an item, when
-/// this tab has made its last read, or right after its next read. This tab's reads fail while `unreadable` is set.
+/// this tab has made its last read, or right after its next read. This tab's reads fail while `unreadable` is set, and its
+/// listings while `unlisted` is.
 struct RacedItems {
     memory: MemoryItems,
     before_change: Mutex<Option<OtherWindow>>,
     after_read: Mutex<Option<OtherWindow>>,
     unreadable: Arc<AtomicBool>,
+    unlisted: AtomicBool,
 }
 
 impl RacedItems {
     fn over(memory: &MemoryItems) -> Arc<RacedItems> {
         let (before_change, after_read, unreadable) = (Mutex::default(), Mutex::default(), Arc::default());
-        Arc::new(RacedItems { memory: memory.clone(), before_change, after_read, unreadable })
+        Arc::new(RacedItems { memory: memory.clone(), before_change, after_read, unreadable, unlisted: AtomicBool::new(false) })
     }
 }
 
@@ -64,6 +66,9 @@ impl Items for RacedItems {
     }
 
     fn keys(&self, prefix: &str) -> io::Result<Vec<String>> {
+        if self.unlisted.load(Ordering::SeqCst) {
+            return Err(io::Error::other("this listing fails"));
+        }
         self.memory.keys(prefix)
     }
 }
@@ -211,6 +216,27 @@ fn a_restore_leaves_a_draft_it_cannot_check_to_a_later_one() {
         items.unreadable.store(false, Ordering::SeqCst);
         let later = late.restore(&NoPickFiles::default());
         assert_eq!(later.len(), usize::from(!discarded), "discarded {discarded}: a later restore reads the storage again");
+    }
+}
+
+/// A restore that cannot list the drafts, or cannot read one, says so. The draft stays and comes back in a later restore.
+#[trial]
+fn a_restore_notes_the_drafts_it_cannot_list_or_read() {
+    for listing in [true, false] {
+        let memory = MemoryItems::new();
+        tab(Arc::new(memory.clone())).flush(&edited(library_session(), 70));
+        let written = memory.all();
+        let items = RacedItems::over(&memory);
+        let mut late = tab(Arc::clone(&items) as Arc<dyn Items>);
+        let (fails, error) = if listing { (&items.unlisted, "this listing fails") } else { (&*items.unreadable, "this read fails") };
+        fails.store(true, Ordering::SeqCst);
+        assert!(late.restore(&NoPickFiles::default()).is_empty(), "{error}: no draft is restored");
+        let note = late.take_note();
+        assert!(note.as_ref().is_some_and(|note| note.contains(error)), "{error}: the note is {note:?}");
+        assert_eq!(memory.all(), written, "{error}: the storage is as it was");
+        fails.store(false, Ordering::SeqCst);
+        assert_eq!(late.restore(&NoPickFiles::default()).len(), 1, "{error}: a later restore brings the draft back");
+        assert_eq!(late.take_note(), None, "{error}: the later restore has nothing to say");
     }
 }
 

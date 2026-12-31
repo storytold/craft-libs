@@ -23,11 +23,14 @@ and more). The `container` feature provides `pixel_boxes` without building a dec
 with a decoder that accepts a container without `ftyp`, such as jxl-oxide. Do not save the output as
 a JPEG XL file.
 
-The crate reads the first Exif and XMP boxes that fit within a separate budget equal to the
-tracked decoder allocation limit. Plain and inflated payloads share that budget for the file.
+The crate reads the first Exif box and the first XMP box with valid UTF-8 that fit within a separate
+budget equal to the tracked decoder allocation limit. Plain and inflated payloads share that budget
+for the file. When no valid XMP box fits, the crate returns the bytes of the first damaged one that
+does. That box counts toward the budget while the search for a valid one goes on.
 A box that exceeds either applicable budget or fails to inflate is skipped.
 Inflated bytes from skipped boxes count toward the shared 8 MiB Brotli budget, and a later
-compressed box is read only if some of that budget remains.
+compressed box is read only if some of that budget remains. After eight compressed boxes that could
+not be inflated, the crate skips the remaining compressed ones.
 
 The rendered frame is read a row at a time. Only the color channels and the first alpha channel are
 returned; the other extra channels take memory inside the decoder's budget but not in the result.

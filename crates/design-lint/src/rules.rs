@@ -42,7 +42,7 @@ const OLDER: [&str; 15] = [
 const SCOPED: usize = crate::contract::IDS.len();
 
 /// Every rule id the checker emits, including the marker and exemption rules and the scoped rules
-/// (`contract/*`, `test/*`, `api/*`, `behavior/*`, `props/*`, `style/*`) that `check_with_scope` runs.
+/// (`contract/*`, `test/*`, `api/*`, `behavior/*`, `props/*`, `style/*`, `layout/*`) that `check_with_scope` runs.
 pub const RULES: [&str; OLDER.len() + SCOPED] = {
     let mut all = [""; OLDER.len() + SCOPED];
     let mut i = 0;

@@ -3,11 +3,10 @@
 //! members are refused; so are directories whose members overlap or repeat a name.
 
 use std::borrow::Cow;
-use std::io::Read as _;
 
 use crate::Error;
 use crate::bytes::{Rd, u32_at};
-use crate::input::Bytes;
+use crate::input::{Bytes, Stop};
 
 /// End of central directory record: signature and fixed length.
 const END: u32 = 0x0605_4b50;
@@ -164,10 +163,11 @@ impl<'a> Archive<'a> {
             STORED => return Err(Error::Damaged("package member")),
             DEFLATED => {
                 let mut out = Vec::new();
-                let got = flate2::read::DeflateDecoder::new(self.bytes.part(packed).ok_or(Error::Damaged("package member"))?)
-                    .take(e.size as u64 + 1)
-                    .read_to_end(&mut out)
-                    .map_err(|_| Error::Damaged("package member"))?;
+                let data = flate2::read::DeflateDecoder::new(self.bytes.part(packed).ok_or(Error::Damaged("package member"))?);
+                let got = self.bytes.unpack(data, &mut out, e.size.saturating_add(1)).map_err(|stop| match stop {
+                    Stop::Damaged => Error::Damaged("package member"),
+                    Stop::Memory => Error::Limit("memory"),
+                })?;
                 if got != e.size {
                     return Err(Error::Damaged("package member"));
                 }

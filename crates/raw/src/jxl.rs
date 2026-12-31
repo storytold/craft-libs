@@ -215,6 +215,7 @@ fn open(src: &[u8], cw: usize, ch: usize, vw: usize, vh: usize, cpp: usize, bits
     let pixels = cw.saturating_mul(ch);
     let budget = |planes: usize| pixels.saturating_mul(planes).saturating_mul(BYTES_PER_SAMPLE);
     let tracker = AllocTracker::with_limit(budget(cpp).saturating_add(MARGIN_BYTES));
+    #[expect(clippy::disallowed_methods, reason = "the decoder has a tracker and reads from pixel_boxes")]
     let mut img = JxlImage::builder()
         .pool(JxlThreadPool::none()) // chunks are already decoded in parallel
         .force_wide_buffers(true) // see the module documentation
@@ -544,18 +545,84 @@ mod tests {
         bits.as_chunks::<8>().0.iter().map(|b| b.iter().enumerate().fold(0, |a, (i, v)| a | v << i)).collect()
     }
 
+    /// [`SRGB_TILE`] in a container that has a box of type `kind` before the codestream.
+    fn tile_with_box(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let boxed = |kind: &[u8; 4], data: &[u8]| [(data.len() as u32 + 8).to_be_bytes().as_slice(), kind, data].concat();
+        [b"\0\0\0\x0cJXL \r\n\x87\n".as_slice(), &boxed(b"ftyp", b"jxl \0\0\0\0jxl "), &boxed(kind, data), &boxed(b"jxlc", SRGB_TILE)].concat()
+    }
+
     /// Neither box holds valid data, so the decoder fails on it when it is given one.
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test shows what the decoder does with the box")]
     fn boxes_that_hold_no_pixels_are_not_given_to_the_decoder() {
-        let boxed = |kind: &[u8; 4], data: &[u8]| [(data.len() as u32 + 8).to_be_bytes().as_slice(), kind, data].concat();
-        for extra in [boxed(b"jbrd", b"\0"), boxed(b"brob", b"Exif\xff\xff\xff")] {
-            let tile = [b"\0\0\0\x0cJXL \r\n\x87\n".as_slice(), &boxed(b"ftyp", b"jxl \0\0\0\0jxl "), &extra, &boxed(b"jxlc", SRGB_TILE)].concat();
+        for (kind, data) in [(b"jbrd", b"\0".as_slice()), (b"brob", b"Exif\xff\xff\xff")] {
+            let tile = tile_with_box(kind, data);
             assert!(JxlImage::builder().read(tile.as_slice()).is_err(), "the decoder reads the box");
             check(&tile, 16, 16, 16, 16, 3, 16, false).unwrap();
             let ChunkPx::U16(px) = decode(&tile, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
             let ChunkPx::U16(bare) = decode(SRGB_TILE, 16, 16, 16, 16, 3, 16, false).unwrap() else { panic!("integer samples") };
             assert_eq!(px, bare);
         }
+    }
+
+    /// Counts what the two memory tests measure.
+    #[cfg(target_os = "linux")]
+    #[global_allocator]
+    static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+    /// The header of a `jbrd` box with no markers but the end of image, one component and four empty
+    /// Huffman tables, then the Brotli stream of 64 MiB of `a`.
+    #[cfg(target_os = "linux")]
+    const JBRD_64_MIB: [u8; 76] = [
+        0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+        0xcf, 0xff, 0xff, 0x7f, 0xf8, 0x25, 0xc2, 0xe2, 0xb1, 0x40, 0x20, 0xf7, 0xfe, 0x9f, 0xff, 0xff, 0xff, 0xf0, 0x4b, 0x00, 0xc4, 0x61, 0x01,
+        0x80, 0xee, 0xfd, 0x3f, 0xff, 0xff, 0xff, 0xe1, 0x97, 0x00, 0x88, 0xc3, 0x22, 0x00, 0xdd, 0xfb, 0x7f, 0xfe, 0xff, 0xff, 0xc3, 0x2f, 0x01,
+        0x10, 0x87, 0x05, 0x00, 0xba, 0xf7, 0xff, 0x03,
+    ];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compressed_boxes_of_a_tile_are_not_unpacked() {
+        use craft_testkit::peak_memory;
+
+        peak_memory::isolated("jxl::tests::compressed_boxes_of_a_tile_are_not_unpacked", || {
+            const LIMIT: u64 = 16 << 20;
+            let brotli = &JBRD_64_MIB[22..];
+            let jbrd = tile_with_box(b"jbrd", &JBRD_64_MIB);
+            let nested = tile_with_box(b"brob", &[b"jbrd".as_slice(), &JBRD_64_MIB].concat());
+            let exif = tile_with_box(b"brob", &[b"Exif".as_slice(), brotli].concat());
+            let xmp = tile_with_box(b"brob", &[b"xml ".as_slice(), brotli].concat());
+            for (name, tile) in [("jbrd", &jbrd), ("jbrd in brob", &nested), ("Exif in brob", &exif), ("XMP in brob", &xmp)] {
+                let (checked, grown) = peak_memory::growth(|| check(tile, 16, 16, 16, 16, 3, 16, false));
+                assert!(grown < LIMIT, "{name}: reading the headers raised the peak by {grown} bytes");
+                checked.unwrap();
+                let (decoded, grown) = peak_memory::growth(|| decode(tile, 16, 16, 16, 16, 3, 16, false));
+                assert!(grown < LIMIT, "{name}: decoding raised the peak by {grown} bytes");
+                assert!(matches!(decoded, Ok(ChunkPx::U16(_))), "{name}");
+            }
+        });
+    }
+
+    /// A lossless 8-bit RGB codestream of 512 × 512 pixels with 61 alpha channels, all samples 255
+    /// (original work). Its channels need more than the 12 MiB of decoder memory such a tile is allowed.
+    #[cfg(target_os = "linux")]
+    const TILE_OF_64_CHANNELS: &[u8] = &[
+        0xff, 0x0a, 0xf8, 0x0f, 0xfe, 0x83, 0xf3, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x97, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x00, 0x20, 0x00, 0x1b, 0xf2, 0x5f, 0xf4, 0x0f, 0xff, 0xbe, 0x01,
+    ];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn extra_channels_of_a_tile_are_refused_before_they_take_memory() {
+        use craft_testkit::peak_memory;
+
+        peak_memory::isolated("jxl::tests::extra_channels_of_a_tile_are_refused_before_they_take_memory", || {
+            const LIMIT: u64 = 16 << 20; // the budget of the tile, and room for what the decoder does not track
+            check(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false).unwrap();
+            let (decoded, grown) = peak_memory::growth(|| decode(TILE_OF_64_CHANNELS, 512, 512, 512, 512, 3, 8, false));
+            assert!(matches!(&decoded, Err(RawError::Corrupt(message)) if message.contains("failed to allocate")), "the tile is refused");
+            assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+        });
     }
 
     #[test]

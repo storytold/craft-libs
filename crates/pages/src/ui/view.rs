@@ -16,6 +16,7 @@ pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+pub use self::pictures::PageMetricsStyle;
 use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options};
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;

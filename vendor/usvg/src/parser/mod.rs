@@ -37,7 +37,8 @@ pub enum Error {
     /// Compressed SVG must use the GZip algorithm.
     MalformedGZip,
 
-    /// We do not allow SVG with more than 1_000_000 elements for security reasons.
+    // Craft patch (limit of a drawing)
+    /// The drawing converts more elements than [`Options::max_elements`].
     ElementsLimitReached,
 
     /// SVG doesn't have a valid size.
@@ -149,6 +150,9 @@ impl crate::Tree {
                     (opt.font_resolver.select_fallback)(c, used_fonts, db)
                 }),
             },
+            // Craft patch (limit of a drawing)
+            max_elements: opt.max_elements,
+            max_style_parts: opt.max_style_parts,
             ..Options::default()
         };
 
@@ -170,7 +174,15 @@ impl crate::Tree {
 
     /// Parses `Tree` from `roxmltree::Document`.
     pub fn from_xmltree(doc: &roxmltree::Document, opt: &Options) -> Result<Self, Error> {
-        let doc = svgtree::Document::parse_tree(doc, opt.style_sheet.as_deref())?;
+        // Craft patch (limit of a drawing)
+        let mut doc = svgtree::Document::parse_tree(
+            doc,
+            opt.style_sheet.as_deref(),
+            opt.max_elements,
+            opt.max_style_parts,
+        )?;
+        // Craft patch (loops of references)
+        doc.cut_circular_references(opt);
         self::converter::convert_doc(&doc, opt)
     }
 }
