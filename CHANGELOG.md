@@ -15,6 +15,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A wheel turn that starts in the same pass as a binding refuses the turn before it stays an edit of its own. Before, it
   was dropped without a commit or a cancel, and its value stayed even when the binding refused it.
 
+### craft-metafile: a WMF keeps the picture that only its embedded EMF has
+
+- A WMF that carries the EMF it was converted from is drawn from that EMF when the conversion left out a picture with
+  alpha. Word processors save such a WMF for a file embedded as an icon. Before, only the caption was drawn. The WMF's
+  own drawing stays when the EMF is cut short, reaches a limit or has records or images that cannot be read.
+- An EMF drawn in place of a WMF without a placeable header fills the WMF's window. Before, a WMF that draws nothing
+  itself gave the size in points where its `UnitFacts` say logical units. An EMF that states no size in points fills a
+  placeable WMF in the same way.
+
 ### craft-design-lint: `test-lint` checks sockets, PNG palettes, areas of polygons and vendored copies
 
 - New rule `socket/unbounded-connect`: a connection to a Unix socket that waits with no limit while the server's queue is
