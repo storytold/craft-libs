@@ -209,11 +209,12 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         for (event, drag_ended) in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
                 self.vals.core.adopted = true;
-                let commits = matches!(event, EditEvent::Commit { .. });
-                self.vals.queue(event);
-                if commits {
-                    self.vals.core.drag_ended = drag_ended;
+                if let EditEvent::Commit { id, .. } = &event
+                    && drag_ended
+                {
+                    self.vals.core.drag_ended = Some(*id);
                 }
+                self.vals.queue(event);
             }
         }
     }

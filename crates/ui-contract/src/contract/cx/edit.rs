@@ -260,8 +260,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
-        if matches!(event, EditEvent::Commit { .. }) {
-            self.core.drag_ended = self.core.edit_cause() == crate::contract::EditCause::Pointer;
+        if let EditEvent::Commit { id, .. } = &event
+            && self.core.edit_cause() == crate::contract::EditCause::Pointer
+        {
+            self.core.drag_ended = Some(*id);
         }
         if self.core.asks_edit() {
             let cause = (self.core.made_by(), self.core.step);
@@ -536,7 +538,8 @@ impl<C: Component> Edit for Cx<'_, C> {
                 EditEvent::Set { label, doc_key, .. } => EditEvent::set(before, mine, label.clone(), *doc_key),
                 _ => continue,
             };
-            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted, child.drag_ended));
+            let drag_ended = matches!(event, EditEvent::Commit { id, .. } if child.drag_ended == Some(*id));
+            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted, drag_ended));
         }
     }
 

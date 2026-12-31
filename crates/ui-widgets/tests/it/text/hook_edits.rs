@@ -2,8 +2,10 @@
 
 use super::hooks::{Log, focused, press, turned, typed};
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Change, EditAsk, EditCause, EditReply, EditResponse, Entry, HookProps, Props as _, Role, Show as _, Validity};
-use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::contract::{
+    Bind, Change, EditAsk, EditCause, EditReply, EditResponse, Entry, HookProps, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Validity,
+};
+use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::pickers::UnitSelect;
 use craft_ui::runtime::env::{Message, UnitKind, with_env};
 use craft_ui::testing::focus::set_value;
@@ -462,7 +464,39 @@ fn a_click_that_ends_a_refused_typed_value_restores_the_start() {
         let away = field.rect.center() + vec2(0.0, 200.0);
         fixture.frame(vec![moved(away), button(away, true), button(away, false)]).settle();
         assert_eq!(*value.borrow(), Some(10.0), "unit select: {unit_select}");
+        if unit_select {
+            continue;
+        }
+        // The click that ends the text is one on the slider, at a value the rule refuses too.
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.frame(typed("4")).settle().frame(typed("2")).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the slider").rect.lerp_inside(vec2(0.8, 0.5));
+        fixture.frame(vec![moved(track), button(track, true), button(track, false)]).settle();
+        assert_eq!(*value.borrow(), Some(10.0), "on the slider");
     }
+}
+
+/// A drag on a field's side label let go at a refused value keeps the last value the rule let through.
+#[trial]
+fn a_release_at_a_refused_value_keeps_the_drag_of_a_label() {
+    let value = Rc::new(RefCell::new(Some(10.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let field = NumberField::new("Size", Bind::bound(&mut *now)).scrub_by_label();
+            field.before_edit(|edit| reply(edit.new.map_or(Some(None), |new| to_forty(new).map(Some)))).show(ui);
+        });
+    });
+    fixture.settle();
+    let at = fixture.by_role(Role::LABEL).first().expect("the side label").center();
+    fixture.drag_hold_at(at, vec2(12.0, 0.0));
+    let last = *value.borrow();
+    assert!(last.is_some_and(|last| last > 10.0 && last <= 40.0), "{last:?}");
+    let far = at + vec2(60.0, 0.0);
+    fixture.frame(vec![moved(far), button(far, false)]).settle();
+    assert_eq!(*value.borrow(), last);
 }
 
 /// A screen reader's value beside an arrow key of the same frame: each edit says what made it.

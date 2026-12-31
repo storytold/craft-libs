@@ -6,7 +6,7 @@ use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
-use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, Mixed, Value};
+use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, GestureId, Mixed, Value};
 use egui::Id;
 use egui::{Response, Ui};
 use std::any::TypeId;
@@ -701,8 +701,8 @@ pub struct EditResponse<T> {
     pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
-    /// The pass's commit ended a drag, for a control that adopts the edit and whose `before_edit` hook refuses it.
-    pub(crate) drag_ended: bool,
+    /// The gesture a drag of the pass ended, for a control that adopts its commit and whose `before_edit` hook refuses it.
+    pub(crate) drag_ended: Option<GestureId>,
 }
 
 /// A command-bound control's report of the pointer's stay over it.
@@ -741,7 +741,7 @@ impl<T> EditResponse<T> {
             caret: None,
             line_break: None,
             hover: Hover::default(),
-            drag_ended: false,
+            drag_ended: None,
         }
     }
 
@@ -770,7 +770,7 @@ impl<T> EditResponse<T> {
             caret: None,
             line_break: None,
             hover: Hover::default(),
-            drag_ended: false,
+            drag_ended: None,
         }
     }
 

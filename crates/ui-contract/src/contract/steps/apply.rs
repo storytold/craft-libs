@@ -113,10 +113,10 @@ impl<'p, V: Value> EditHooks<'p, V> {
     /// What the refused commit `event` leaves of a drag that ends: the last value the hooks let through, if it changed
     /// anything. The release of a pointer can bring a new value with it, which is refused as it is on the way there; a
     /// typed value refused at its end still gives back the value from before the edit.
-    fn kept(&self, event: &EditEvent<V>, drag_ended: bool) -> Option<V> {
-        let EditEvent::Commit { before, .. } = event else { return None };
+    fn kept(&self, event: &EditEvent<V>, drag_ended: Option<GestureId>) -> Option<V> {
+        let EditEvent::Commit { id, before, .. } = event else { return None };
         let last = self.proposed.as_ref().or(self.accepted.as_ref())?;
-        (drag_ended && *before != Mixed::Same(last.clone())).then(|| last.clone())
+        (drag_ended == Some(*id) && *before != Mixed::Same(last.clone())).then(|| last.clone())
     }
 
     /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.

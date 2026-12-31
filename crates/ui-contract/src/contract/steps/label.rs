@@ -429,7 +429,10 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
                 v.scrub_to(start, next);
             }
+            // The press on a side label is not among the component's own.
+            let cause = v.core().cause.replace(crate::contract::EditCause::Pointer);
             v.commit();
+            v.core().cause = cause;
         }
         PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
         _ => {}

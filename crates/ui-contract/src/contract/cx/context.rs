@@ -13,7 +13,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::keys::{Intents, MadeBy};
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
-use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
+use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, GestureId, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
 use craft_keymap::Chord;
 use egui::{Context, Id, Rect, Response};
 use std::any::Any;
@@ -167,8 +167,8 @@ pub struct CxCore<'a> {
     pub(crate) step: Option<f64>,
     /// What made each event of the pass and its step, by index; kept only with a `before_edit` hook.
     pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
-    /// The last commit of the pass ended a drag, of the component or of a control whose edit it adopted.
-    pub(crate) drag_ended: bool,
+    /// The gesture whose commit in this pass ended a drag, of the component or of a control whose edit it adopted.
+    pub(crate) drag_ended: Option<GestureId>,
     /// An assistive tool changed the text of the text part in this pass, which commits it.
     pub(crate) text_by_access: bool,
     /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
