@@ -77,10 +77,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 NavStep::Column(column) => self.lead.column = column,
                 NavStep::Moved(to) => {
                     self.move_lead(to, LeadSource::Keys);
-                    if mods.extend && matches!(mode, SelectMode::Multi | SelectMode::Cells) {
+                    // a row that is stood on but disabled (`DisplayOrder::stands`) is led to and never picked
+                    let picks = self.source.enabled(to);
+                    if picks && mods.extend && matches!(mode, SelectMode::Multi | SelectMode::Cells) {
                         let anchor = state.anchor.unwrap_or(to);
                         self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, to)), PickBy::Keys);
-                    } else if !mods.lead && !mods.extend && comp.items().arrows_select {
+                    } else if picks && !mods.lead && !mods.extend && comp.items().arrows_select {
                         self.pick_by(comp, to, false, false, PickBy::Keys);
                     }
                     self.reveal_with(layout, to);

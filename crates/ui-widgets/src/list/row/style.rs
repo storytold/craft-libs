@@ -434,10 +434,11 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, 
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
     // The chosen option of a list stands on the selection's fill while it is grey ([`fill_of`]), in that fill's ink:
     // the grey of a disabled row is not read on it.
-    let chosen_grey = if form == RowForm::Option && cx.env::<ChosenOption>() != ChosenOption::Radio {
-        cx.color(cx.tokens.color.text.on_selected)
-    } else {
-        disabled_ink_on_selection(cx, form)
+    // A radio list's stays on the rest fill, where the muted shade is read and the disabled one is not.
+    let chosen_grey = match cx.env::<ChosenOption>() {
+        _ if form != RowForm::Option => disabled_ink_on_selection(cx, form),
+        ChosenOption::Radio => cx.color(cx.tokens.color.text.muted),
+        ChosenOption::Selected | ChosenOption::Accent => cx.color(cx.tokens.color.text.on_selected),
     };
     paired_ink(cx, form, base, (cx.color(cx.tokens.color.text.disabled), chosen_grey), |ink| ink)
 }

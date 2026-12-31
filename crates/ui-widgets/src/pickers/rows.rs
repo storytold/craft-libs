@@ -71,8 +71,9 @@ pub(super) struct EntryRows<'e, 'l, T> {
     marked: bool,
     /// How a group's heading reads.
     heading: PickListHeading,
-    /// A disabled entry's reason stands in its row and the keys stop on it (`Select::reasons_in_rows`).
-    reasons: bool,
+    /// A disabled entry's reason stands in its row and the keys stop on it (`Select::reasons_in_rows`): the reasons
+    /// resolved, by entry position; empty when the picker does not show them.
+    why: &'l [Option<Label>],
     /// The keys in the order shown: the entries' positions, with a key past them for each caption ([`captioned`]).
     order: &'l [usize],
 }
@@ -85,13 +86,13 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         chosen: ChosenOption,
         heading: PickListHeading,
     ) -> Self {
-        EntryRows { entries, labels, shortcuts, marked: chosen != ChosenOption::Accent, heading, reasons: false, order: &[] }
+        EntryRows { entries, labels, shortcuts, marked: chosen != ChosenOption::Accent, heading, why: &[], order: &[] }
     }
 
-    /// Disabled entries show their reasons and take the keys, under the captions of `order`; `labels` holds the
-    /// captions after the entries' labels.
-    pub(super) fn reasons_in_rows(mut self, order: &'l [usize]) -> Self {
-        self.reasons = !order.is_empty();
+    /// Disabled entries show their reasons (`why`) and take the keys, under the captions of `order`; `labels` holds
+    /// the captions after the entries' labels. Without `order` each row has its own reason.
+    pub(super) fn reasons_in_rows(mut self, why: &'l [Option<Label>], order: &'l [usize]) -> Self {
+        self.why = why;
         self.order = order;
         self
     }
@@ -152,8 +153,8 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
             _ => row,
         };
         // Neighbours with one reason have it once, in the caption above them ([`captioned`]).
-        let row = match entry.why_disabled() {
-            Some(reason) if self.reasons && !shares_reason(entries, at) => row.lines(reason.clone()).lines_readable(),
+        let row = match self.why.get(at).and_then(Option::as_ref) {
+            Some(reason) if self.order.is_empty() || !shares_reason(entries, at) => row.lines(reason.clone()).lines_readable(),
             _ => row,
         };
         match dress {
@@ -191,7 +192,7 @@ impl<T> DisplayOrder<usize> for EntryRows<'_, '_, T> {
     }
 
     fn stands(&self, at: usize) -> bool {
-        self.entry(at).is_some_and(|entry| entry.is_enabled() || (self.reasons && entry.why_disabled().is_some()))
+        self.entry(at).is_some_and(|entry| entry.is_enabled() || (!self.why.is_empty() && entry.why_disabled().is_some()))
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
@@ -221,7 +222,9 @@ pub(super) fn captioned<T>(entries: &[Entry<T>], labels: &mut Vec<Label>, text: 
         let starts = at.checked_sub(1).and_then(|before| entries.get(before)).and_then(Entry::why_disabled) != reason;
         let caption = reason.filter(|_| starts && shares_reason(entries, at));
         let parted = entry.value().is_none() && !entry.is_heading();
-        if (caption.is_some() || (open && starts)) && !order.is_empty() && !parted {
+        // a separator just before is the line already
+        let after_line = at.checked_sub(1).and_then(|before| entries.get(before)).is_some_and(|e| e.value().is_none() && !e.is_heading());
+        if (caption.is_some() || (open && starts)) && !order.is_empty() && !parted && !after_line {
             order.push(labels.len());
             labels.push(Label::from(String::new()));
         }

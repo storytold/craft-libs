@@ -178,7 +178,7 @@ fn a_captioned_run_is_parted_from_its_neighbours() {
 /// The chosen value stays readable when it is grey, on either fill of a chosen row.
 #[trial]
 fn a_chosen_grey_row_is_readable() {
-    for chosen in [ChosenOption::Selected, ChosenOption::Accent] {
+    for chosen in [ChosenOption::Selected, ChosenOption::Accent, ChosenOption::Radio] {
         for mode in [Mode::Dark, Mode::Light] {
             let mut fixture = Fixture::story(&Story::new("select_reasons", select));
             fixture.root_value(chosen);
@@ -195,4 +195,102 @@ fn a_chosen_grey_row_is_readable() {
             }
         }
     }
+}
+
+/// The list scrolls to the value the field holds, not to the row a caption pushed into its place.
+#[trial]
+fn enter_right_after_opening_keeps_the_held_value() {
+    let mut fixture = Fixture::story(&Story::new("select_reasons_held", |ui, data| {
+        let entries = [
+            Entry::new(1u8, "One").disabled_reason(WHY),
+            Entry::new(2u8, "Two").disabled_reason(WHY),
+            Entry::new(3u8, "Three"),
+            Entry::new(4u8, "Four"),
+            Entry::new(5u8, "Five"),
+        ];
+        Select::new("Pick", data.bind("value", 3u8), &entries).reasons_in_rows().show(ui).into()
+    }));
+    fixture.settle();
+    press(&mut fixture, Key::Tab);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    press(&mut fixture, Key::Enter);
+    assert_eq!(*fixture.data().value("value", 3u8), 3);
+}
+
+/// A search keeps the heading of what it finds, also behind a run under a caption.
+#[trial]
+fn a_search_keeps_the_heading_of_a_row_behind_a_captioned_run() {
+    let mut fixture = Fixture::story(&Story::new("select_reasons_search", |ui, data| {
+        let entries = [
+            Entry::heading("Group"),
+            Entry::new(1u8, "One"),
+            Entry::new(2u8, "Two").disabled_reason(WHY),
+            Entry::new(3u8, "Three").disabled_reason(WHY),
+            Entry::new(4u8, "Zebra"),
+        ];
+        Select::new("Pick", data.bind("value", 1u8), &entries).searchable().reasons_in_rows().show(ui).into()
+    }));
+    fixture.settle();
+    press(&mut fixture, Key::Tab);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    fixture.type_text("Zeb");
+    fixture.settle();
+    assert_eq!(times_painted(&fixture, "Group"), 1, "{:?}", fixture.texts());
+}
+
+/// A separator before a captioned run is its parting line: no second one is added.
+#[trial]
+fn a_separator_before_a_run_is_not_doubled() {
+    fn gap(separator: bool) -> f32 {
+        let id = if separator { "select_reasons_parted" } else { "select_reasons_unparted" };
+        let story: fn(&mut Ui, &mut StoryData) -> StoryOutput = if separator { parted } else { unparted };
+        let mut fixture = Fixture::story(&Story::new(id, story));
+        fixture.settle();
+        press(&mut fixture, Key::Tab);
+        fixture.key(Key::ArrowDown, Modifiers::ALT);
+        fixture.settle();
+        let rect = |key: &str| fixture.target(fixture.tree().find_key(key)[0]).expect("the row has bounds").rect;
+        rect("pick.2").top() - rect("pick.1").bottom()
+    }
+    fn show(ui: &mut Ui, data: &mut StoryData, separator: bool) -> StoryOutput {
+        let mut entries = vec![Entry::new(1u8, "One").key("1")];
+        if separator {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(2u8, "Two").key("2").disabled_reason(WHY));
+        entries.push(Entry::new(3u8, "Three").disabled_reason(WHY));
+        Select::new("Pick", data.bind("value", 1u8), &entries).reasons_in_rows().automation_key("pick").show(ui).into()
+    }
+    fn parted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        show(ui, data, true)
+    }
+    fn unparted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        show(ui, data, false)
+    }
+    assert!((gap(true) - gap(false)).abs() < 1.0, "{} {}", gap(true), gap(false));
+}
+
+/// A reason that is a word reads in the scope's language, in a row of its own as under a caption.
+#[trial]
+fn a_reason_that_is_a_word_shows_translated() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride, with_env};
+    const ALONE: Word = Word::keyed("selectReasonsTrial.alone", "Alone.");
+    let mut fixture = Fixture::story(&Story::new("select_reasons_word", |ui, data| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(WordRows::new().row(ALONE, "Allein."))),
+            |ui| {
+                let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two").disabled_reason(Label::Word(ALONE))];
+                Select::new("Pick", data.bind("value", 1u8), &entries).reasons_in_rows().show(ui).into()
+            },
+        )
+    }));
+    fixture.settle();
+    press(&mut fixture, Key::Tab);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert_eq!(times_painted(&fixture, "Allein."), 1, "{:?}", fixture.texts());
 }

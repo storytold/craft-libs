@@ -776,6 +776,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         // empty: the list shows the entries as they are
         let order = if reasons { captioned(entries, &mut labels, |reason| cx.env.resolve(reason)) } else { Vec::new() };
         let order = order.as_slice();
+        let why: Vec<Option<Label>> =
+            if reasons { entries.iter().map(|entry| entry.why_disabled().map(|reason| cx.env.resolve(reason))).collect() } else { Vec::new() };
         let shortcuts = super::rows::shortcuts(entries, |text| cx.env.resolve(text));
         let name = cx.label();
         let words = cx.words::<PickerWords>();
@@ -821,7 +823,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             }
             let rows =
                 EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>())
-                    .reasons_in_rows(order);
+                    // a search shows each row under the heading it has in the whole list, so without captions
+                    .reasons_in_rows(&why, if query.trim().is_empty() { order } else { &[] });
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
@@ -847,8 +850,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             });
             // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
             // the keys after; the wheel's entry leads, so Enter picks it, also on the pass that opens the list.
-            let options = match wheeled.or(held.filter(|_| Popup::opening(popup, cx))).and_then(|key| rows.index_of(&key)) {
-                Some(at) => options.reveal(at),
+            let options = match wheeled.or(held.filter(|_| Popup::opening(popup, cx))) {
+                Some(key) => options.reveal(key),
                 None => options,
             };
             let shown = options

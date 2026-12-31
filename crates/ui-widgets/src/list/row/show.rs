@@ -170,8 +170,10 @@ impl Component for ListRow<'_> {
                 let shade = c(text.muted);
                 let mut reason = row_ink_of(cx, shade, form);
                 reason.off.disabled = shade;
-                // a chosen option keeps its paired ink on its fill, where the muted shade is not read
-                if let Some(on) = reason.on.as_mut().filter(|_| form != RowForm::Option) {
+                // a chosen option keeps its paired ink on its fill, where the muted shade is not read; a radio list's
+                // chosen row stands on the rest fill, where it is
+                let filled = form == RowForm::Option && cx.env::<super::ChosenOption>() != super::ChosenOption::Radio;
+                if let Some(on) = reason.on.as_mut().filter(|_| !filled) {
                     on.disabled = shade;
                 }
                 reason
