@@ -1591,7 +1591,7 @@ name = "SliceCommand"
 old = "craft_draw::ui::slice::SliceCommand"
 new = "craft_draw::ui::slice::SliceCommand"
 status = "same"
-note = "A `CommandSet` with ids `draw.slice.*`; `HideAuto(bool)` leaves the enum (a check box bound to `SliceToolSettings::hide_auto`); `SliceCommand::enabled(selected, locked, has_document)` is the app command state."
+note = "A `CommandSet` with ids `draw.slice.*`; `HideAuto(bool)` leaves the enum (a check box bound to `SliceToolSettings::hide_auto`); `SliceCommand::enabled(selected, locked, has_document)` is the app command state; the stacking order commands (`SliceCommand::stacking`) are also gated with `SliceCommand::enabled_in_stack(stack, locked)`."
 
 [[type]]
 name = "SliceOptionsDialog"

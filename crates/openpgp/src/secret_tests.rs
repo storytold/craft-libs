@@ -241,8 +241,23 @@ fn a_revocation_out_of_its_place_or_malformed_refuses_the_key() {
 #[test]
 fn a_revocation_after_another_subkey_or_user_id_refuses_the_key() {
     let key = secret("Ada <ada@example.org>", Make { subkey: true, rsa_encryption: true, alias: true, ..Make::default() });
+    // Generating the RSA subkey can take over a second, and the certifications are signed after
+    // it, so a revocation stamped a second after the primary key may still predate the
+    // certification it revokes — and the newest self-signature on a User ID is the one that
+    // holds. Stamp the revocations after every signature the key was made with.
+    let after = key
+        .details
+        .users
+        .iter()
+        .flat_map(|user| user.signatures.iter())
+        .chain(key.secret_subkeys.iter().flat_map(|sub| sub.signatures.iter()))
+        .filter_map(|sig| sig.created())
+        .map(|at| at.as_secs())
+        .max()
+        .unwrap_or_else(|| made(&key))
+        + 1;
     let mut one = key.clone();
-    let of_signing = config(&key.primary_key, SignatureType::SubkeyRevocation, made(&key) + 1, vec![])
+    let of_signing = config(&key.primary_key, SignatureType::SubkeyRevocation, after, vec![])
         .sign_subkey_binding(&key.primary_key, key.primary_key.public_key(), &Password::empty(), key.secret_subkeys[0].key.public_key())
         .unwrap();
     one.secret_subkeys[0].signatures.push(of_signing.clone());
@@ -251,7 +266,7 @@ fn a_revocation_after_another_subkey_or_user_id_refuses_the_key() {
     other.secret_subkeys[1].signatures.push(of_signing);
     assert_eq!(read(&other.to_bytes().unwrap()).err(), Some(Error::Unreadable), "after the other subkey");
 
-    let of_user = config(&key.primary_key, SignatureType::CertRevocation, made(&key) + 1, vec![])
+    let of_user = config(&key.primary_key, SignatureType::CertRevocation, after, vec![])
         .sign_certification(&key.primary_key, key.primary_key.public_key(), &Password::empty(), Tag::UserId, &key.details.users[1].id)
         .unwrap();
     let mut one = key.clone();
@@ -262,7 +277,7 @@ fn a_revocation_after_another_subkey_or_user_id_refuses_the_key() {
     assert_eq!(read(&other.to_bytes().unwrap()).err(), Some(Error::Unreadable), "after the other User ID");
 
     let bob = secret("Bob <bob@example.org>", Make { seed: 2, ..Make::default() });
-    let by_bob = config(&bob.primary_key, SignatureType::SubkeyRevocation, made(&key) + 1, vec![])
+    let by_bob = config(&bob.primary_key, SignatureType::SubkeyRevocation, after, vec![])
         .sign_subkey_binding(&bob.primary_key, key.primary_key.public_key(), &Password::empty(), key.secret_subkeys[0].key.public_key())
         .unwrap();
     let mut with = key.clone();

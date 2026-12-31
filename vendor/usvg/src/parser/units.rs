@@ -31,6 +31,7 @@ pub(crate) fn convert_length(
                 n / 100.0
             } else {
                 let view_box = state.view_box;
+                state.count_view_box_read();
 
                 match aid {
                     AId::Cx

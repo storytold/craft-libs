@@ -64,6 +64,14 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Document, Error> {
 /// [`read`] of a file that is read by ranges: its header, its tables and the entries the document
 /// uses. The document is that of [`read`]. Gives [`Error::Io`] when the source could not be read,
 /// also for a part that a document is read without when it is damaged.
+///
+/// The source is asked ([`ByteSource::check_memory`](crate::ByteSource::check_memory)) before memory
+/// is allocated for a range of the file, the tables of the archive, an unpacked entry, the objects of
+/// a stream and the pixels of a layer or an embedded image. Allocations smaller than 1 MiB for the
+/// tables and objects are announced together, 1 MiB at a time. Ranges, entry buffers and pixel
+/// buffers are announced at their own sizes. When the source refuses, the read ends with the
+/// [`Error::Io`] of its error. The decoders' own buffers and the [`Document`] made from the objects
+/// are not announced.
 pub fn read_from(source: &(dyn crate::ByteSource + Sync), limits: Limits) -> Result<Document, Error> {
     read_src(Src::Ranges(source), limits)
 }
@@ -96,7 +104,7 @@ fn read_at(src: Src<'_>, limits: Limits, budget: &mut Budget, base: Affine, dept
 
 fn read_archive(archive: &mut Archive, budget: &mut Budget, base: Affine, depth: usize) -> Result<Document, Error> {
     let doc = archive.read("doc.dat")?;
-    let s = stream::parse_within(&doc, archive.limits())?;
+    let s = stream::parse_from(archive.src(), &doc, archive.limits())?;
     // The parsed stream owns copies of all it needs: the inflated bytes (hundreds of megabytes
     // for a large document) are not held while the model is built.
     drop(doc);
@@ -205,7 +213,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             .obj(root, b"CMYP")
             .and_then(|p| s.bytes(p, b"Data"))
             .filter(|b| b.len() <= MAX_PROFILE_BYTES && b.get(16..20) == Some(b"CMYK".as_slice()))
-            .map(<[u8]>::to_vec);
+            .map(|b| self.archive.src().copy(b))
+            .transpose()?;
         let warnings = std::mem::take(&mut self.warnings).into_iter().map(|(w, n)| if n > 1 { format!("{w} ({n}×)") } else { w }).collect();
         Ok(Document { dpi: self.dpi, spreads, masters, saved_by, warnings, cmyk_profile })
     }
@@ -391,7 +400,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                     self.pending = Some(nodes);
                     Kind::Group
                 }
-                None => match crate::raster::embedded(self, id, world)? {
+                None => match self.archive.unread().map_or_else(|| crate::raster::embedded(self, id, world), Err)? {
                     Some(img) => {
                         self.warn("embedded documents and symbols (imported as pictures of them)");
                         Kind::Image(img)
@@ -572,7 +581,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
 
     /// The content of an Affinity document embedded in this one (`EmbN` whose `EmbC` entry holds
     /// `EmDc`, four more bytes and a complete Affinity document): its first spread's nodes,
-    /// placed so the centre of its page, first artboard or content is the node's origin.
+    /// placed so the centre of its page, first artboard or content is the node's origin. When its
+    /// source could not be read or refused memory, [`Archive::unread`] of this archive says so.
     fn embedded_document(&mut self, id: ObjId, world: Affine) -> Option<Vec<Node>> {
         let s = self.s;
         let entry = s.obj(id, b"Bitm").and_then(|b| s.obj(b, b"EmCn")).and_then(|c| s.entry(c, b"EmbC"))?.to_string();
@@ -602,8 +612,9 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         // Both readings are charged to the budget and the archive's limits, also when they fail:
         // each does the work.
         let mut budget = self.budget;
-        let probe = read_at(Src::Bytes(inner), self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
+        let probe = read_at(self.archive.src().unpacked(inner), self.archive.remaining(), &mut budget, Affine::IDENTITY, self.depth + 1);
         self.budget = budget;
+        self.archive.note_unread(&probe.document);
         if self.archive.charge(probe.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
             return None;
@@ -632,8 +643,9 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             return None;
         }
         let mut budget = self.budget;
-        let placed = read_at(Src::Bytes(inner), self.archive.remaining(), &mut budget, base, self.depth + 1);
+        let placed = read_at(self.archive.src().unpacked(inner), self.archive.remaining(), &mut budget, base, self.depth + 1);
         self.budget = budget;
+        self.archive.note_unread(&placed.document);
         if self.archive.charge(placed.extracted).is_err() {
             self.warn("embedded documents beyond the size limit (left out)");
             return None;

@@ -20,6 +20,7 @@ jobs:
     # Track shared CI improvements on main.
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
+      timeout-minutes: 150
       pdf-test-fonts: true
       # Enable CRAFT_SONAR_BUILD_CACHE after reserving room for the instrumented dependency cache
       # (1.4 GB in the benchmark) alongside the Workspace gate. Only main saves the cache.

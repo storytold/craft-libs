@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the Workspace gate's lint block and test steps without compiling Rust."""
+import hashlib
 import os
 import re
 import tempfile
@@ -28,11 +29,16 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-wasm-test-targets.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-test-groups.py
+  python3 scripts/test-ci-root.py
   python3 scripts/test-ci-deny-warnings.py
   python3 scripts/test-workflow-profiles.py
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
+  python3 scripts/test-workflow-limits.py
+  python3 scripts/test-split-jobs.py
   python3 scripts/test-fetch-test-data.py
+  python3 scripts/test-pr-tests.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
@@ -136,13 +142,13 @@ COMMON = [
 LINUX = ["run --locked -q -p craft-design-lint -- time-bounds"] + COMMON
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
-DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
+DEFAULT = f"-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci {CONFIG}"
 NO_TIFF_FEATURES = "dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm"
 NO_TIFF = f"-p craft-image-codecs --no-default-features --features {NO_TIFF_FEATURES} --locked --profile ci {CONFIG}"
 TARGETS = "--lib --bins --tests"
 EXAMPLES = "--example stubicc --example h264_h264enc_bench"
-AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-ui-patterns",
-                  "craft-ui-shell", "craft-ui-gallery", "craft-menu")
+AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-contract-tests", "craft-ui-widgets", "craft-ui-panels",
+                  "craft-ui-patterns", "craft-ui-shell", "craft-ui-gallery", "craft-menu")
 AUDIT = " | ".join(f"package({name})" for name in AUDIT_PACKAGES)
 # The shards: two hash partitions of every test outside the audit crates, the audit crates, the
 # default-feature crates and craft-image-codecs without TIFF.
@@ -374,8 +380,7 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "units.jsonl"
             archives = f"{tmp}/archives"
-            full = [f"nextest run {ALL} --no-tests=warn {TARGETS}",
-                    f"nextest run -p craft-aep -p craft-video {EXAMPLES} --all-features --locked --profile ci {CONFIG} --no-tests=warn"]
+            full = [f"nextest run {ALL} --no-tests=warn {TARGETS} {EXAMPLES}"]
             platform = f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E all() --archive-file {os.devnull}"
             recorded = []
             for name, commands in (("run", run_commands()), ("archive", archive_commands(archives)), ("doctest", [DOCTESTS]),
@@ -525,8 +530,50 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("  msrv:", source)
         self.assertIn("  wasm:", source)
         self.assertIn("python3 scripts/test-workspace-tests.py", block(source, "lint-command"))
-        # The nightly run builds as the gate does.
-        self.assertIn("command: bash scripts/ci-workspace-tests.sh full\n", NIGHTLY.read_text())
+        # The job that deletes the replaced entry needs the token, which no job that builds may get.
+        self.assertIn("    permissions:\n      contents: read\n      actions: write\n    uses: ", linux)
+        self.assertIn("      cache-replace: true\n", linux)
+        self.assertEqual(source.count("actions: write\n"), 2)
+
+    def test_the_nightly_run_restores_the_entry_of_the_linux_leg_and_saves_none(self):
+        source, nightly = WORKFLOW.read_text(), NIGHTLY.read_text()
+        linux = source[source.index("\n  native:\n"):source.index("\n  native-windows:\n")]
+        full = nightly[nightly.index("\n  full:\n"):]
+        # What names the entry, and what a build has to share with it so that Cargo finds its crates fresh.
+        for key in ("os", "cache-workspace-crates", "dev-strip", "tools", "packages", "craft-fonts-ref", "linux-env"):
+            with self.subTest(key):
+                values = [re.findall(rf"^      {key}: (?:&[\w-]+ )?(.+)$", job, re.M) for job in (linux, full)]
+                self.assertEqual(len(values[0]), 1)
+                self.assertEqual(*values)
+        # An input that names the entry or changes the build, and that neither passes.
+        for key in ("cache-name", "toolchain", "targets", "dev-debug", "dev-codegen-units"):
+            self.assertNotRegex(linux + full, rf"(?m)^      {key}:")
+        # Both hash the profile overrides with the same command, in an assignment, so that a failure stops the step.
+        command = ('          profile=$(bash scripts/ci-workspace-tests.sh profile)\n'
+                   '          echo "profile=$profile" >> "$GITHUB_OUTPUT"\n')
+        self.assertIn(command, source)
+        self.assertIn(command, nightly)
+        # The hash reaches the gate, and without it the full tests do not start.
+        self.assertIn("    outputs:\n      profile: ${{ steps.profile.outputs.profile }}\n", nightly)
+        self.assertIn("        id: profile\n        run: |\n" + command, nightly)
+        self.assertIn("\n    needs: [seed, profile]\n    uses: ", full)
+        self.assertIn("      cache-version: v2-${{ needs.profile.outputs.profile }}\n", full)
+        self.assertIn("\ncache-mode: read\n", nightly)
+        self.assertIn("command: bash scripts/ci-workspace-tests.sh full\n", full)
+
+    def test_profile_hashes_the_profile_overrides(self):
+        names = ("cargo-dev.toml", "cargo-ci.toml")
+        text = b"".join((ROOT / ".config" / name).read_bytes() for name in names)
+        result, _ = step("profile")
+        self.assertEqual((result.returncode, result.stdout), (0, hashlib.sha256(text).hexdigest()[:12] + "\n"), result.stderr)
+        # Without one of the files there is no name.
+        for present in names:
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / ".config"
+                config.mkdir()
+                (config / present).write_bytes((ROOT / ".config" / present).read_bytes())
+                result = subprocess.run(["bash", str(SCRIPT), "profile"], cwd=directory, capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

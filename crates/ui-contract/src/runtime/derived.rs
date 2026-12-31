@@ -28,18 +28,13 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Drops the absent entries past the memo rule's room, once per frame. An entry asked for in this frame or the one
-    /// before is shown.
-    fn prune(&mut self, frame: u64) {
-        if self.pruned == frame {
-            return;
-        }
+    /// Takes out the absent entries past the memo rule's room and marks the frame pruned. An entry asked for in this
+    /// frame or the one before is shown.
+    fn prune(&mut self, frame: u64) -> Vec<Entry> {
         self.pruned = frame;
         let shown = self.entries.values().filter(|entry| entry.touched + 1 >= frame).count();
         let absent = self.entries.iter().filter(|(_, entry)| entry.touched + 1 < frame).map(|(id, entry)| (entry.touched, *id));
-        for id in super::lazy::absent_past_room(shown, absent) {
-            self.entries.remove(&id);
-        }
+        super::lazy::absent_past_room(shown, absent).into_iter().filter_map(|id| self.entries.remove(&id)).collect()
     }
 }
 
@@ -55,12 +50,17 @@ pub fn derived<K: MemoProps, V: Send + Sync + 'static>(ctx: &Context, id: Id, ke
     crate::runtime::replay::note_derived_keep(ctx, slot);
     let viewport = pass::current_viewport(ctx);
     let frame = pass::frame_nr(ctx, viewport);
-    let kept = PerViewport::<Store>::with(ctx, viewport, |store| {
-        store.prune(frame);
-        let entry = store.entries.get_mut(&slot).filter(|entry| entry.key == key)?;
-        entry.touched = frame;
-        Arc::clone(&entry.value).downcast::<V>().ok()
+    let (gone, kept) = PerViewport::<Store>::with(ctx, viewport, |store| {
+        // As in `lazy::with`: a measuring run leaves the pruning to the real one.
+        let due = store.pruned != frame && !crate::runtime::measure::active(ctx);
+        let gone = if due { store.prune(frame) } else { Vec::new() };
+        let kept = store.entries.get_mut(&slot).filter(|entry| entry.key == key).and_then(|entry| {
+            entry.touched = frame;
+            Arc::clone(&entry.value).downcast::<V>().ok()
+        });
+        (gone, kept)
     });
+    drop(gone);
     if let Some(value) = kept {
         return value;
     }
@@ -69,7 +69,8 @@ pub fn derived<K: MemoProps, V: Send + Sync + 'static>(ctx: &Context, id: Id, ke
     // Built outside the store, so a build may derive values of its own.
     let value = Arc::new(build());
     let entry = Entry { key, value: Arc::clone(&value) as Arc<dyn Any + Send + Sync>, touched: frame };
-    PerViewport::<Store>::with(ctx, viewport, |store| store.entries.insert(slot, entry));
+    let replaced = PerViewport::<Store>::with(ctx, viewport, |store| store.entries.insert(slot, entry));
+    drop(replaced);
     value
 }
 

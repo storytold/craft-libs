@@ -3,12 +3,12 @@
 use super::Error;
 #[cfg(test)]
 use super::Limits;
+use crate::href::XLINK_NS;
 use std::borrow::Cow;
 use std::ops::Range;
 
 #[cfg(test)]
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
-const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const INVALID_IMAGE: &str = "data:image/png,%00";
 const IGNORED_DATA: &str = "data:application/octet-stream,%00";
 
@@ -44,7 +44,7 @@ pub(super) fn normalize<'a>(checked: &super::Preflight<'a>) -> Result<Cow<'a, st
             continue;
         }
         // Shared preflight inspects local image names in every namespace and
-        // checks XLink before plain href. Normalize both representations, even
+        // the href that counts. Normalize both representations, even
         // when one is inert or unselected. Only actual resolver callbacks count
         // omissions, so this does not turn hidden/unused resources into warnings.
         for href in node.attributes().filter(|a| a.name() == "href" && matches!(a.namespace(), None | Some(XLINK_NS))) {
@@ -110,7 +110,7 @@ pub(super) fn unrepaired_image_omissions(checked: &super::Preflight<'_>) -> Opti
                 return None;
             }
         }
-        if let Some(value) = node.attribute((XLINK_NS, "href")).or_else(|| node.attribute("href"))
+        if let Some(value) = crate::href::href(node)
             && malformed_data_url_replacement(value, &mut work).ok()? == Some(INVALID_IMAGE)
         {
             omitted = omitted.saturating_add(1);
@@ -319,6 +319,17 @@ mod tests {
     fn original_dom_fallback_does_not_bypass_mime_admission() {
         let ordinary = "<svg><image href='data:;base64'/></svg>";
         assert_eq!(unrepaired_image_omissions(&super::super::preflight(ordinary, &limits()).unwrap()), Some(1));
+
+        // Of two references the plain one counts, in either order.
+        for (plain, linked, omitted) in [("data:;base64", "data:,x", 1), ("data:,x", "data:;base64", 0)] {
+            for attrs in [format!("href='{plain}' x:href='{linked}'"), format!("x:href='{linked}' href='{plain}'")] {
+                let both = format!("<svg xmlns:x='{XLINK_NS}'><image {attrs}/></svg>");
+                let checked = super::super::preflight(&both, &limits()).unwrap();
+                assert_eq!(unrepaired_image_omissions(&checked), Some(omitted), "{attrs}");
+            }
+        }
+        let foreign = "<svg xmlns:f='urn:foreign'><image f:href='data:;base64'/></svg>";
+        assert_eq!(unrepaired_image_omissions(&super::super::preflight(foreign, &limits()).unwrap()), Some(0));
 
         let header = "a=b;".repeat(MAX_MIME_SEPARATORS + 1);
         let excessive = format!("<svg><image href='data:image/png;{header}base64,A'/></svg>");

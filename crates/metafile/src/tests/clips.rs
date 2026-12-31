@@ -117,10 +117,164 @@ fn a_skewed_bitmap_outside_near_the_end_of_a_long_clip_edge_is_dropped() {
     assert!(clip_raw(bitmap, &clip).is_empty());
 }
 
-/// A skewed bitmap stays when a corner is on a long diagonal edge of the clip and goes when the corner is past it, also
-/// where the distance from the corner to the ends of the edge is no exact `f64`.
+/// A turned bitmap whose box meets the clip only at a corner that the bitmap leaves empty is dropped, with the corners
+/// in either direction. One that crosses the clip counts for a picture's size with the part the clip shows.
 #[test]
-fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
+fn a_turned_bitmap_is_held_against_the_clip_by_its_own_corners() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+
+    // The tips of the diamond are at (5, 10), (10, 5), (15, 10) and (10, 15).
+    for xf in [[5.0, -5.0, 5.0, 5.0, 5.0, 10.0], [5.0, 5.0, 5.0, -5.0, 5.0, 10.0]] {
+        let clipped = |clip: [f64; 4]| {
+            let bitmap = Raw::Bitmap {
+                rect: [5.0, 5.0, 10.0, 10.0],
+                xf,
+                mapped_bounds: None,
+                img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+                region: Default::default(),
+            };
+            clip_raw(bitmap, &rect_poly(clip))
+        };
+        assert_eq!(clipped([0.0, 0.0, 6.0, 6.0]).len(), 0, "{xf:?}");
+        let far = (1_u64 << 54) as f64;
+        for clip in [[0.0, 0.0, 20.0, 7.0], [-far, -far, far, 7.0]] {
+            let shown = clipped(clip);
+            assert_eq!(bitmap_clips(&shown), [1], "{xf:?}");
+            let Raw::Bitmap { mapped_bounds: Some([l, t, r, b]), .. } = shown[0] else { panic!("a bitmap with bounds") };
+            assert_eq!(t, 5.0, "the inside tip keeps its original coordinate");
+            let off = [l - 8.0, r - 12.0, b - 7.0].map(f64::abs);
+            assert!(off.into_iter().fold(0.0, f64::max) < 1e-9, "{xf:?}: {:?}", [l, t, r, b]);
+        }
+        budget::start(40);
+        assert!(clipped([0.0, 0.0, 20.0, 7.0]).is_empty());
+        assert!(budget::empty());
+        budget::start(budget::MAX_WORK);
+    }
+}
+
+#[test]
+fn a_turned_bitmap_keeps_its_clip_when_cutting_its_bounds_reaches_the_item_limit() {
+    use crate::cliprect::{clip_raw, convex, pts_bbox};
+    use crate::dib::Rgba;
+
+    // Cutting the diamond down to this polygon grows the cut enough to exhaust the item budget.
+    let vertices = 2048;
+    let clip: Vec<_> = (0..vertices)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * (f64::from(i) + 0.25) / f64::from(vertices);
+            (angle.cos(), angle.sin())
+        })
+        .collect();
+    assert_eq!(convex(&clip).as_deref(), Some(clip.as_slice()));
+    let bitmap = Raw::Bitmap {
+        rect: [-4.0, -4.0, 8.0, 8.0],
+        xf: [4.0, -4.0, 4.0, 4.0, -4.0, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    let cut = clip_raw(bitmap, &clip);
+    let [Raw::Bitmap { mapped_bounds, region, .. }] = cut.as_slice() else { panic!("the clipped bitmap stays") };
+    assert_eq!(region.paths.len(), 1);
+    assert_eq!(*mapped_bounds, pts_bbox(&clip));
+}
+
+/// How many clip paths each bitmap in `raws` has.
+fn bitmap_clips(raws: &[Raw]) -> Vec<usize> {
+    raws.iter().map(|raw| if let Raw::Bitmap { region, .. } = raw { region.paths.len() } else { panic!("a bitmap") }).collect()
+}
+
+#[test]
+fn a_turned_bitmap_keeps_visible_bounds_across_a_long_diagonal_clip_edge() {
+    use crate::cliprect::clip_raw;
+    use crate::dib::Rgba;
+
+    let far = (1_u64 << 60) as f64;
+    let clip = [(-far, -far), (far, far), (-far, far)];
+    let bitmap = Raw::Bitmap {
+        rect: [0.0, 0.0, 8.0, 8.0],
+        xf: [4.0, -4.0, 4.0, 4.0, 0.0, 4.0],
+        mapped_bounds: Some([0.0, 0.0, 8.0, 8.0]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    let cut = clip_raw(bitmap, &clip);
+    assert_eq!(bitmap_clips(&cut), [1]);
+    let [Raw::Bitmap { mapped_bounds: Some([l, t, r, b]), .. }] = cut.as_slice() else { panic!("a bitmap with bounds") };
+    // The visible half of the diamond reaches (2, 2) and (6, 6) on the diagonal.
+    assert!(*l <= 0.0 && *t <= 2.0 && *r >= 6.0 && *b >= 8.0, "visible half at {:?}", [l, t, r, b]);
+}
+
+#[test]
+fn a_nested_bitmap_keeps_its_clips_when_the_bounds_scan_reaches_its_item_limit() {
+    use crate::canvas::RawClip;
+    use crate::cliprect::rect_poly;
+    use crate::dib::Rgba;
+    use crate::geom::Op;
+    use crate::plusclip::polygon_path;
+
+    let bounds = [2.0, 2.0, 6.0, 6.0];
+    let mut long = polygon_path(&rect_poly([0.0, 0.0, 8.0, 8.0]));
+    long.ops.pop();
+    long.ops.resize(1 << 16, Op::L((0.0, 8.0)));
+    long.ops.push(Op::Z);
+    let long = Arc::new(long);
+    let mut paths = vec![Arc::new(polygon_path(&rect_poly(bounds)))];
+    paths.extend(std::iter::repeat_n(long, 16));
+    let bitmap = || Raw::Bitmap {
+        rect: [0.0, 0.0, 8.0, 8.0],
+        xf: [8.0, 0.0, 0.0, 8.0, 0.0, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: RawClip { rects: None, paths: paths.clone() },
+    };
+    budget::start(budget::MAX_WORK);
+    let mut cv = Canvas::new();
+    cv.push_device(bitmap());
+    let [Raw::Bitmap { mapped_bounds: Some(shown), region, .. }] = cv.items.as_slice() else { panic!("the nested bitmap stays") };
+    assert_eq!(*shown, bounds);
+    assert_eq!(region.paths, paths);
+    assert!(!budget::empty() && !cv.full());
+
+    budget::start(100);
+    let mut cv = Canvas::new();
+    cv.push_device(bitmap());
+    assert!(cv.items.is_empty() && cv.full() && budget::empty());
+    budget::start(budget::MAX_WORK);
+}
+
+/// A skewed bitmap so far away that all its rounded corners are on one line stays inside a clip around it, for a
+/// nested metafile's clip path and for a clip polygon, and one beside the clip goes.
+#[test]
+fn a_skewed_bitmap_whose_corners_round_to_a_line_stays_in_its_clip() {
+    use crate::canvas::RawClip;
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+    use crate::plusclip::polygon_path;
+
+    let far = 2f64.powi(54);
+    let clip = |x: f64| rect_poly([x - 8.0, -1.0, x + 8.0, 1.0]);
+    let bitmap = |paths| Raw::Bitmap {
+        rect: [far, 0.0, 1.0, 1.25],
+        xf: [1.0, 0.25, 0.0, 1.0, far, 0.0],
+        mapped_bounds: Some([far, 0.0, far, 1.25]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: RawClip { rects: None, paths },
+    };
+    budget::start(budget::MAX_WORK);
+    for (x, kept) in [(far, 1), (far + 64.0, 0)] {
+        let mut cv = Canvas::new();
+        cv.push_device(bitmap(vec![Arc::new(polygon_path(&clip(x)))]));
+        assert_eq!(cv.items.len(), kept, "nested, the clip at {x}");
+        assert_eq!(clip_raw(bitmap(Vec::new()), &clip(x)).len(), kept, "the clip at {x}");
+    }
+}
+
+/// A skewed bitmap has no clip when a corner is on a long diagonal edge of the clip and gets the clip as a path when the
+/// corner is past it, also where the distance from the corner to the ends of the edge is no exact `f64`.
+#[test]
+fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_clipped_only_past_it() {
     use crate::cliprect::{clip_raw, convex};
     use crate::dib::Rgba;
 
@@ -128,7 +282,7 @@ fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
     // second one, which has the slope 1.
     let on = [(-281_474_976_710_652.5, -2_533_274_790_395_897.5), (281_474_976_710_661.0, 2_533_274_790_395_924.0)];
     let past = [(-2_251_799_813_685_245.0, -2_251_799_813_685_243.0), (2_251_799_813_685_251.0, 2_251_799_813_685_253.0)];
-    for ([a, b], (x, y), kept) in [(on, (3.5, 6.5), 1), (past, (3.125, 5.0), 0), (past, (3.0, 5.0), 1)] {
+    for ([a, b], (x, y), paths) in [(on, (3.5, 6.5), 0), (past, (3.125, 5.0), 1), (past, (3.0, 5.0), 0)] {
         let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
         let bitmap = Raw::Bitmap {
             rect: [x - 1.0, y, 1.0, 1.0],
@@ -137,14 +291,14 @@ fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
             img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
             region: Default::default(),
         };
-        assert_eq!(clip_raw(bitmap, &clip).len(), kept, "corner ({x}, {y})");
+        assert_eq!(bitmap_clips(&clip_raw(bitmap, &clip)), [paths], "corner ({x}, {y})");
     }
 }
 
-/// A skewed bitmap past a clip edge goes, and one inside stays, where the widths are ordinary and the heights are so
-/// small that their products with the widths round.
+/// A skewed bitmap past a clip edge gets the clip as a path, and one inside has none, where the widths are ordinary and
+/// the heights are so small that their products with the widths round.
 #[test]
-fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_kept_only_inside() {
+fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_clipped_only_past_it() {
     use crate::cliprect::{clip_raw, convex, rect_poly};
     use crate::dib::Rgba;
 
@@ -154,7 +308,7 @@ fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_kept_only_inside()
     let clip = convex(&[(0.0, -12.0 * unit), (0.75, -11.0 * unit), (0.0, 0.0)]).expect("a triangle is convex");
     let past = [0.25, -12.0 * unit, 0.375_f64.next_up(), -10.0 * unit];
     let inside = [0.0, -11.0 * unit, 0.1, -2.0 * unit];
-    for (bounds, kept) in [(past, 0), (inside, 1)] {
+    for (bounds, paths) in [(past, 1), (inside, 0)] {
         let bitmap = Raw::Bitmap {
             rect: [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]],
             xf: [bounds[2] - bounds[0], unit, 0.0, bounds[3] - bounds[1], bounds[0], bounds[1]],
@@ -162,7 +316,7 @@ fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_kept_only_inside()
             img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
             region: Default::default(),
         };
-        assert_eq!(clip_raw(bitmap, &clip).len(), kept, "bounds {bounds:?}");
+        assert_eq!(bitmap_clips(&clip_raw(bitmap, &clip)), [paths], "bounds {bounds:?}");
     }
 }
 

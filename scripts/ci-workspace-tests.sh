@@ -22,6 +22,7 @@
 #   audit    prints whether the selection reaches a replay-audit crate (`true` or `false`)
 #   codecs   prints whether the selection reaches craft-image-codecs (`true` or `false`)
 #   full     the nightly run: every test, at the full sweep and proptest counts nightly.yml leaves set
+#   profile  prints the hash of the profile overrides, which names the cache entry of the Linux legs
 #
 # CRAFT_TESTS (all, some, none) and CRAFT_TEST_FILTER are the platforms job's selection;
 # CRAFT_TEST_SKIP is its list of members whose tests do not run.
@@ -39,16 +40,18 @@ all_features=(--workspace --all-features --locked --profile ci "${config[@]}")
 targets=(--lib --bins --tests)
 examples=(-p craft-aep -p craft-video --example stubicc --example h264_h264enc_bench)
 # The crates whose tests check behavior with a feature off, which an all-features build cannot reach.
-# craft-raster3d's default build is serial. craft-text is not here: its tests all need features, and
-# its craft-ui dev-dependency would build the whole UI stack a second time with default features.
-default_features=(-p craft-image-codecs -p craft-raster3d --locked --profile ci "${config[@]}")
+# craft-raster3d's default build is serial, and craft-zip's leaves Zstandard out. craft-text is not
+# here: its tests all need features, and its craft-ui dev-dependency would build the whole UI stack a
+# second time with default features.
+default_features=(-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci "${config[@]}")
 # craft-image-codecs with every default codec except TIFF, for the tests of a build that leaves TIFF
 # out. scripts/test-workspace-tests.py checks this list against the crate's `default` feature.
 no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm
   --locked --profile ci "${config[@]}")
 # The replay audit (craft-libs#2336): these crates' tests again, with every memoized view that would
 # replay also run for real and compared with its replay.
-audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
+audit_packages=(craft-ui-contract craft-ui-contract-tests craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery
+  craft-menu)
 audit_crates=$(printf ' | package(%s)' "${audit_packages[@]}")
 audit_crates=${audit_crates:3}
 filter=${CRAFT_TEST_FILTER:-all()}
@@ -208,11 +211,14 @@ case "${1:-}" in
     reaches_codecs
     ;;
   full)
-    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
-    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
+    # One build, the same as that of `archive`, whose cache entry the nightly run restores.
+    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}" --example stubicc --example h264_h264enc_bench
+    ;;
+  profile)
+    cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12
     ;;
   *)
-    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full" >&2
+    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full|profile" >&2
     exit 2
     ;;
 esac
