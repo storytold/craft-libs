@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a custom paper chosen in a driver's dialog is reported as custom
+
+- `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
+  a side or both under no paper number, the custom number, or a number that the driver lists without a size. An app can
+  then keep a custom 210.1 x 297 mm sheet apart from A4, whose sides a driver can round to the same numbers.
+
 ### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
 
 - In High contrast, `line.control_edge` has a 3:1 minimum on the panel, raised and sunken surfaces, on the chrome and on each bar
