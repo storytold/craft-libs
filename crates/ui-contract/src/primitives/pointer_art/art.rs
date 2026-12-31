@@ -48,6 +48,8 @@ pub(crate) enum Mark {
     Cutout(Art, Rect),
     /// A catalog icon in a colour, centred in a square.
     Icon(Rect, SvgIcon, Color32),
+    /// The solid shape of a catalog icon, the pockets its drawing walls in included, centred in a square.
+    IconBody(Rect, SvgIcon, Color32),
 }
 
 /// The points of a closed outline that does not cross itself.
@@ -73,6 +75,7 @@ impl Mark {
             Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
             Mark::Cutout(art, hole) => Mark::Cutout(art.scaled(factor), rect(hole)),
             Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon.scaled(factor), color),
+            Mark::IconBody(r, icon, color) => Mark::IconBody(rect(r), icon.scaled(factor), color),
         }
     }
 
@@ -93,6 +96,7 @@ impl Mark {
             Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
             Mark::Cutout(art, hole) => Mark::Cutout(art.moved(by), hole.translate(by)),
             Mark::Icon(r, icon, color) => Mark::Icon(r.translate(by), icon, color),
+            Mark::IconBody(r, icon, color) => Mark::IconBody(r.translate(by), icon, color),
         }
     }
 
@@ -107,7 +111,7 @@ impl Mark {
             Mark::Ring(centre, radius, stroke) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius + stroke.width)),
             Mark::Frame(rect, stroke) => rect.expand(stroke.width / 2.0),
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
-            Mark::Block(rect, ..) | Mark::Icon(rect, ..) => *rect,
+            Mark::Block(rect, ..) | Mark::Icon(rect, ..) | Mark::IconBody(rect, ..) => *rect,
             Mark::Fill(points, ..) => around(points, &Stroke::NONE),
             Mark::Polygon(points, _, stroke) => around(points, stroke).union(miter_tips(points, true, stroke.width)),
             Mark::Path(points, closed, stroke) => around(points, stroke).union(miter_tips(points, *closed, stroke.width)),
@@ -267,6 +271,7 @@ impl Art {
                     }
                 }
                 Mark::Icon(rect, icon, color) => icon.paint(painter, rect.translate(at.to_vec2()), *color),
+                Mark::IconBody(rect, icon, color) => icon.paint_body(painter, rect.translate(at.to_vec2()), *color),
             }
         }
     }
@@ -537,9 +542,9 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
         }
         Mark::Fill(points, _, color) => fill_path(pixmap, polyline(points, true), *color, transform),
         Mark::Path(points, closed, stroke) => stroke_path(pixmap, polyline(points, *closed), *stroke, transform),
-        Mark::Icon(rect, icon, color) => {
+        Mark::Icon(rect, icon, color) | Mark::IconBody(rect, icon, color) => {
             let side = rect.width().min(rect.height());
-            let mask = icon.mask(side, scale);
+            let mask = if matches!(mark, Mark::IconBody(..)) { icon.body(side, scale) } else { icon.mask(side, scale) };
             let [w, h] = mask.size;
             // On whole pixels, centred as the painted icon is.
             let left = (origin + rect.center().x * scale - w as f32 / 2.0).round() as i64;

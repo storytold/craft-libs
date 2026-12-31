@@ -538,6 +538,25 @@ impl SvgIcon {
         self.layer(side, ppp, self.one_ink)
     }
 
+    /// The icon's body for a square of `side` points at `ppp`: its silhouette in white with every pocket the drawing
+    /// walls in filled too, so an outline icon is one solid shape.
+    pub(crate) fn body(&self, side: f32, ppp: f32) -> egui::ColorImage {
+        filled(self.layer(side, ppp, svg_set::Layer::Silhouette))
+    }
+
+    /// Paints [`body`](SvgIcon::body) in `color` where [`paint`](SvgIcon::paint) paints the icon.
+    pub(crate) fn paint_body(&self, painter: &Painter, square: Rect, color: Color32) {
+        let ctx = painter.ctx();
+        let ppp = ctx.pixels_per_point();
+        let (rect, px) = centred(square, ppp);
+        let (px, stroke_px) = self.pixels_of(px, px, ppp);
+        let key = (self.entry, self.set, px, stroke_px, self.mirrored, "body");
+        let drawn = || Some(filled(self.rasterised(px, stroke_px, svg_set::Layer::Silhouette)));
+        if let Some(tex) = TextureCache::packed_if(ctx, key, drawn) {
+            crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), color, egui::CornerRadius::ZERO);
+        }
+    }
+
     /// The icon's `layer` for a square of `side` points at `ppp`.
     pub(crate) fn layer(&self, side: f32, ppp: f32, layer: svg_set::Layer) -> egui::ColorImage {
         let (px, stroke_px) = self.pixels(side, ppp);
@@ -605,6 +624,33 @@ impl SvgIcon {
             }
         }
     }
+}
+
+/// `mask` with every pixel its drawing walls in made opaque white: those that cannot be reached from the border through
+/// pixels less than half covered, side by side.
+fn filled(mut mask: egui::ColorImage) -> egui::ColorImage {
+    let [w, h] = mask.size;
+    let mut outside = vec![false; mask.pixels.len()];
+    let border = (0..w).flat_map(|x| [(x, 0), (x, h.saturating_sub(1))]).chain((0..h).flat_map(|y| [(0, y), (w.saturating_sub(1), y)]));
+    let mut next: Vec<(usize, usize)> = border.collect();
+    while let Some((x, y)) = next.pop() {
+        // Off the image: a step past the left or the top wraps far beyond it.
+        if x >= w || y >= h {
+            continue;
+        }
+        let at = y * w + x;
+        match (mask.pixels.get(at), outside.get_mut(at)) {
+            (Some(pixel), Some(seen)) if !*seen && pixel.a() < 128 => *seen = true,
+            _ => continue,
+        }
+        next.extend([(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)]);
+    }
+    for (pixel, outside) in mask.pixels.iter_mut().zip(outside) {
+        if !outside {
+            *pixel = Color32::WHITE;
+        }
+    }
+    mask
 }
 
 /// The whole-pixel square centred on `square` at `ppp` whose side is `square`'s width rounded to pixels, with that

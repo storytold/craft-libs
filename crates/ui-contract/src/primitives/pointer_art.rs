@@ -134,6 +134,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         fill,
         halo,
         open_cross: monochrome && cross,
+        solid_icons: monochrome,
         thin: fit.map_or(env.tokens.stroke.thin, Fit::thin),
         rtl: env.direction.is_rtl(),
         fit,
@@ -416,6 +417,7 @@ pub(crate) struct Pen {
     pub thin: f32,
     pub rtl: bool,
     open_cross: bool,
+    solid_icons: bool,
     fit: Option<Fit>,
 }
 
@@ -847,6 +849,10 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
             }
         }
     }
+    // An outline icon's pockets would show the ground through the pointer: in black and white they take the halo colour.
+    if pen.solid_icons {
+        pen.push(Mark::IconBody(rect, icon.clone(), pen.halo));
+    }
     pen.push(Mark::Icon(rect, marks.unwrap_or(icon), pen.fill));
 }
 
@@ -1074,6 +1080,7 @@ pub(crate) fn paint_badge(painter: &egui::Painter, tokens: &UiTokens, direction:
         fill: ink,
         halo: Color32::TRANSPARENT,
         open_cross: false,
+        solid_icons: false,
         thin: tokens.stroke.thin,
         rtl: direction.is_rtl(),
         fit: None,
