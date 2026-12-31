@@ -213,7 +213,7 @@ fn collapsed_loop(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let tol = style.tol;
     let first = *pts.first()?;
     let dist = |i: usize| pts.get(i).map_or(0.0, |p| p.distance_squared(first));
-    let far = (1..pts.len()).max_by(|&i, &j| dist(i).total_cmp(&dist(j)).then(j.cmp(&i)))?;
+    let (far, _) = (1..pts.len()).map(|i| (i, dist(i))).max_by(|(i, a), (j, b)| a.total_cmp(b).then(j.cmp(i)))?;
     let reach = tol.max(0.5) * 1.5;
     let mut t = tol;
     for _ in 0..3 {
@@ -385,7 +385,7 @@ pub(crate) fn subpath(segs: &[Cubic], closed: bool) -> Option<SubPath> {
 fn polygon(pts: &[Point], tol: f64) -> Vec<Cubic> {
     let n = pts.len();
     let Some(&first) = pts.first() else { return vec![] };
-    let far = (1..n).max_by(|&i, &j| pts[i].distance_squared(first).total_cmp(&pts[j].distance_squared(first))).unwrap_or(0);
+    let far = (1..n).map(|i| (i, pts[i].distance_squared(first))).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(i, _)| i);
     let mut ext = pts.to_vec();
     ext.push(first);
     let mut keep = vec![false; n + 1];

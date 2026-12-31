@@ -149,3 +149,23 @@ fn a_check_box_starting_a_row_shows_its_label_whole_as_the_form_is_resized() {
         assert!(run.clip.contains_rect(run.rect.shrink(SLACK)), "at {width}: {PERCENT:?} shows whole: {:?} under the clip {:?}", run.rect, run.clip);
     }
 }
+
+/// A lamp switch shows no text beside it yet keeps its label as its switch's accessible name; a track switch with the
+/// same label shows it.
+#[trial]
+fn a_lamp_switch_keeps_its_label_as_its_name_only() {
+    use craft_ui::choice::SwitchLook;
+    use craft_ui::contract::Role;
+    let shown = |look: SwitchLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            Switch::new(Bind::given(true)).look(look).label(SNAP).show(ui);
+        });
+        fixture.settle();
+        let named = fixture.by_label(SNAP).map(|node| node.node);
+        let switch = fixture.by_role(Role::SWITCH).first().map(|node| node.node);
+        assert!(named.is_some() && named == switch, "{look:?}: the switch is named by its label");
+        fixture.texts().iter().any(|run| run.text == SNAP)
+    };
+    assert!(shown(SwitchLook::Track), "a track switch shows its label");
+    assert!(!shown(SwitchLook::Lamp), "a lamp shows no label text");
+}

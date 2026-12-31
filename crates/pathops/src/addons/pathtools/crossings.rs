@@ -167,9 +167,15 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
     Some(found)
 }
 
-/// Where segment `c` crosses itself, as its two parameters in order: a cubic loops over itself at
-/// most once. `None` when it doesn't, or only at a cusp or an end.
-fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+/// The two parameters, in order, at which the whole cubic of `c` passes one point, inside the segment
+/// or not: a cubic loops over itself at most once. `None` when it has no loop. Rounding can give a
+/// curve that has none two parameters that do not meet.
+pub(crate) fn loop_ends(c: &CubicBez) -> Option<(f64, f64)> {
+    loop_ends_with_cutoff(c, 0.0)
+}
+
+/// [`loop_ends`] when the square of the distance between the two parameters is more than `min_disc`.
+fn loop_ends_with_cutoff(c: &CubicBez, min_disc: f64) -> Option<(f64, f64)> {
     // In powers of t, c(t) = a t³ + b t² + k t + p0. Two parameters s and t meet where
     // a (s² + st + t²) + b (s + t) + k = 0: with u = s + t and v = st, crossing that with `a` gives u,
     // and dotting it with `a` gives v; s and t are the roots of z² - u z + v.
@@ -178,18 +184,24 @@ fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
     let b = (p2 - p1 * 2.0 + p0) * 3.0;
     let k = (p1 - p0) * 3.0;
     let (ab, aa) = (a.cross(b), a.dot(a));
-    // A curve with no loop can leave these near zero, however long and thin a loop is: the checks
-    // at the end drop what that gives.
+    // A curve with no loop can leave these near zero, however long and thin a loop is: the callers
+    // drop what that gives.
     if ab == 0.0 || aa == 0.0 {
         return None;
     }
     let u = -a.cross(k) / ab;
     let v = u * u + (b * u + k).dot(a) / aa;
     let disc = u * u - 4.0 * v;
-    if !disc.is_finite() || disc <= 1e-12 {
+    if !disc.is_finite() || disc <= min_disc {
         return None;
     }
-    let (s, t) = ((u - disc.sqrt()) / 2.0, (u + disc.sqrt()) / 2.0);
+    Some(((u - disc.sqrt()) / 2.0, (u + disc.sqrt()) / 2.0))
+}
+
+/// Where segment `c` crosses itself, as its two parameters in order. `None` when it doesn't, or only
+/// at a cusp (two parameters at most 1e-6 apart) or an end.
+fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+    let (s, t) = loop_ends_with_cutoff(c, 1e-12)?;
     let inside = |x: f64| END < x && x < 1.0 - END;
     // The two places are one point, and the curve passes it in two directions (a straight curve
     // that doubles back on itself meets itself along its length, not at a crossing).
@@ -448,7 +460,7 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
         pieces.clear();
         pieces.extend(starts.zip(ends).map(|(start, end)| c.subsegment(start..end)));
         if sp.segment_is_line(seg) {
-            added.insert(seg, pieces.iter().skip(1).map(|q| Anchor::corner(q.p0)).collect());
+            added.insert(seg, ts.iter().map(|&t| Anchor::corner(sp.segment_point(seg, t))).collect());
             continue;
         }
         let made = pieces.windows(2).filter_map(|w| match w {
@@ -490,4 +502,34 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
         moved.extend((0..n).map(|j| j + added_before(j)));
     }
     (out, marks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CubicBez, loop_ends, self_crossing};
+
+    /// A loop with parameters less than 1e-6 apart is still a loop, though the crossing tools
+    /// treat it as a cusp. A cusp is neither a loop nor a crossing.
+    #[test]
+    fn narrow_loop_and_cusp() {
+        let cubic = |q: f64| {
+            CubicBez::new(
+                (-3.0 + 12.0 * q, 3.0 - 12.0 * q),
+                (3.0 + 4.0 * q, -1.0 - 12.0 * q),
+                (-3.0 - 4.0 * q, -1.0 - 12.0 * q),
+                (3.0 - 12.0 * q, 3.0 - 12.0 * q),
+            )
+        };
+        let r = 2.0_f64.powi(-22);
+        let narrow_loop = cubic(r * r);
+        let (s, t) = loop_ends(&narrow_loop).expect("the narrow loop has two parameters");
+        assert!(s < t);
+        let expected_gap = 2.0 * r;
+        assert!((t - s - expected_gap).abs() <= 0.01 * expected_gap);
+        assert!(self_crossing(&narrow_loop).is_none());
+
+        let cusp = cubic(0.0);
+        assert!(loop_ends(&cusp).is_none());
+        assert!(self_crossing(&cusp).is_none());
+    }
 }
