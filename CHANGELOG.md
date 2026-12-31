@@ -4367,8 +4367,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 ### craft-zip: check a whole archive before using any of it
 
 - New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
-  that disagrees with the central directory, also when the caller would not read that entry. It keeps nothing it unpacks,
-  has its own size limit, reports progress and can be stopped. Reads are unchanged.
+  that disagrees with the central directory, also when the caller would not read that entry. A streamed entry whose data
+  descriptor is missing or damaged refuses the archive too. It keeps nothing it unpacks, has its own size limit, reports
+  progress and can be stopped. Reads are unchanged.
 
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 

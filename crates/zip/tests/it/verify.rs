@@ -150,10 +150,15 @@ fn an_entry_with_an_unsafe_name_is_checked_too() {
 /// deflated with nothing stored.
 #[test]
 fn streamed_and_empty_deflated_entries_pass() {
-    let mut streamed = zip::ZipWriter::new_stream(Vec::new());
-    streamed.start_file("stream.txt", zip::write::SimpleFileOptions::default()).unwrap();
-    streamed.write_all(b"stream content").unwrap();
-    verify(&streamed.finish().unwrap().into_inner()).unwrap();
+    for zip64 in [false, true] {
+        let mut streamed = zip::ZipWriter::new_stream(Vec::new());
+        let options = zip::write::SimpleFileOptions::default().large_file(zip64);
+        streamed.add_directory("folder", options).unwrap();
+        streamed.start_file("empty.txt", options).unwrap();
+        streamed.start_file("stream.txt", options).unwrap();
+        streamed.write_all(b"stream content").unwrap();
+        verify(&streamed.finish().unwrap().into_inner()).unwrap();
+    }
 
     let mut w = Writer::new();
     w.add("empty", b"", Compression::Stored).unwrap();
@@ -161,6 +166,108 @@ fn streamed_and_empty_deflated_entries_pass() {
     let (l, c) = (header(&bytes, LOCAL, 0), header(&bytes, CENTRAL, 0));
     (bytes[l + 8], bytes[c + 10]) = (8, 8);
     verify(&bytes).unwrap();
+}
+
+/// The data descriptor of a streamed entry, in each form a writer can use.
+#[derive(Clone, Copy, Debug)]
+struct Form {
+    signed: bool,
+    /// Lengths of eight bytes.
+    long: bool,
+    /// The local header has the ZIP64 field, which announces lengths of eight bytes.
+    announced: bool,
+}
+
+const FORMS: [Form; 6] = [
+    Form { signed: true, long: false, announced: false },
+    Form { signed: false, long: false, announced: false },
+    Form { signed: true, long: true, announced: true },
+    Form { signed: false, long: true, announced: true },
+    // Writers that stream do not know in time that an entry needs the long form.
+    Form { signed: true, long: true, announced: false },
+    Form { signed: false, long: true, announced: false },
+];
+
+/// The stored entries `wanted.cube` and `preview.jpg`, streamed. The descriptor of each goes through `edit`
+/// with the entry's position, and what that leaves is written.
+fn streamed(form: Form, content: &[u8], edit: impl Fn(usize, &mut Vec<u8>)) -> Vec<u8> {
+    let mut plain = Writer::new();
+    plain.add("a", content, Compression::Stored).unwrap();
+    let plain = plain.finish().unwrap();
+    let crc = &plain[14..18];
+    let size = u32::try_from(content.len()).unwrap();
+
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    for (n, name) in ["wanted.cube", "preview.jpg"].into_iter().enumerate() {
+        let start = u32::try_from(out.len()).unwrap().to_le_bytes();
+        // Version 4.5, bit 3 of the flags, stored, no time, and 1 January 1980.
+        let common = [45, 0, 8, 0, 0, 0, 0, 0, 0x21, 0];
+        let (pending, extra) = if form.announced { ([0xFF; 8], [&[1, 0, 16, 0][..], &[0; 16]].concat()) } else { ([0; 8], Vec::new()) };
+        let lengths = [u8::try_from(name.len()).unwrap(), 0, u8::try_from(extra.len()).unwrap(), 0];
+        out.extend([LOCAL, &common, &[0; 4], &pending, &lengths, name.as_bytes(), &extra, content].concat());
+
+        let long = u64::from(size).to_le_bytes();
+        let width = if form.long { &long[..] } else { &long[..4] };
+        let mut descriptor = [if form.signed { &b"PK\x07\x08"[..] } else { &[] }, crc, width, width].concat();
+        edit(n, &mut descriptor);
+        out.extend(descriptor);
+
+        let size = size.to_le_bytes();
+        directory.extend([CENTRAL, &[45, 0], &common, crc, &size, &size, &[lengths[0], 0], &[0; 12], &start, name.as_bytes()].concat());
+    }
+    let (at, len) = (u32::try_from(out.len()).unwrap().to_le_bytes(), u32::try_from(directory.len()).unwrap().to_le_bytes());
+    out.extend([&directory[..], b"PK\x05\x06", &[0, 0, 0, 0, 2, 0, 2, 0], &len, &at, &[0, 0]].concat());
+    out
+}
+
+#[test]
+fn a_streamed_entry_passes_with_every_form_of_descriptor() {
+    for form in FORMS {
+        for content in [&b"0 0 0 1 1 1"[..], b""] {
+            // Nothing after the descriptor, an aligned next header, and a block before the directory.
+            for after in [0, 3, 8, 500] {
+                let bytes = streamed(form, content, |_, descriptor| descriptor.extend(vec![0; after]));
+                verify(&bytes).unwrap_or_else(|e| panic!("{form:?}, {} bytes, {after} after: {e}", content.len()));
+            }
+        }
+    }
+}
+
+/// The data and both headers stay intact, so only the descriptor tells that the archive is damaged.
+#[test]
+fn a_damaged_or_missing_descriptor_refuses_the_archive() {
+    for form in FORMS {
+        let whole = if form.signed { 4 } else { 0 } + if form.long { 20 } else { 12 };
+        for entry in [0, 1] {
+            let refused = |what: &str, edit: &dyn Fn(&mut Vec<u8>)| {
+                let bytes = streamed(form, b"0 0 0 1 1 1", |n, descriptor| {
+                    if n == entry {
+                        edit(descriptor);
+                    }
+                });
+                let name = ["wanted.cube", "preview.jpg"][entry];
+                assert!(matches!(verify(&bytes), Err(Error::Entry { name: at, .. }) if at == name), "{form:?}, {name}: {what}");
+                assert!(open(&bytes).read(name, ROOMY).unwrap().is_some(), "{form:?}, {name}: a plain read does not notice {what}");
+            };
+            for at in 0..whole {
+                refused(&format!("byte {at} changed"), &|d| d[at] ^= 1);
+                refused(&format!("only {at} bytes left"), &|d| d.truncate(at));
+            }
+        }
+    }
+}
+
+/// With no lengths to tell them apart, the short form reads as the start of the long one. The ZIP64 field of
+/// the local header decides, so damage in the second half is noticed.
+#[test]
+fn an_empty_entry_announced_as_zip64_needs_the_long_descriptor() {
+    for form in FORMS.into_iter().filter(|form| form.announced) {
+        let whole = if form.signed { 24 } else { 20 };
+        for at in 0..whole {
+            let bytes = streamed(form, b"", |n, descriptor| descriptor[at] ^= u8::from(n == 1));
+            assert!(matches!(verify(&bytes), Err(Error::Entry { name, .. }) if name == "preview.jpg"), "{form:?}, byte {at}");
+        }
+    }
 }
 
 #[test]

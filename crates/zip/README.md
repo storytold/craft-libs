@@ -86,9 +86,15 @@ bounds metadata reads and does not validate the archive.
 `SeekableArchive::verify(max_total_bytes, progress)` is for a caller that installs or replaces something
 from an archive and must not start on a damaged one. It checks every entry, also those the caller would
 pass over: the local headers agree with the central directory, no two entries share a name or overlap,
-and each entry unpacks to the length and CRC-32 it declares. An entry that cannot be checked (encrypted,
-or a compression method this crate does not decode) refuses the archive too. Nothing unpacked is kept.
-`progress` can stop the check. Reading checks each entry again, so verify first and then read.
+and each entry unpacks to the length and CRC-32 it declares. A streamed entry must have its data
+descriptor, and its values must agree with the central directory; it can have the signature or not, and
+lengths of four or eight bytes. An entry that cannot be checked (encrypted, or a compression method this
+crate does not decode) refuses the archive too. Nothing unpacked is kept. Reading checks each entry again,
+so verify first and then read.
+
+`progress` can stop the check. Before its first call, `verify` reads each local header and searches all
+bytes that belong to no entry for local headers the directory does not list. That work follows the length
+of the file, not `max_total_bytes`: limit the length of a file from outside before opening it.
 
 ## Lenient reading (feature `lenient`)
 
