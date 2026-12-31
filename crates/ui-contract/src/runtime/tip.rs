@@ -37,6 +37,8 @@ pub enum TooltipAt {
     Control,
     /// At the pointer.
     Pointer,
+    /// Beside the control, on the side text starts from: for a control with something to read above and below it.
+    Beside,
 }
 
 /// When a tooltip appears.

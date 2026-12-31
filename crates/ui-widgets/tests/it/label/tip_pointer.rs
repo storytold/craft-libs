@@ -433,3 +433,18 @@ fn a_pointer_extent_needs_a_size_and_a_hot_spot_inside_it() {
         assert_eq!(PointerExtent::new(size, hotspot), None, "{size:?} {hotspot:?}");
     }
 }
+
+/// Beside its control: the tooltip stands on the side text starts from, level with the control, so what is above and
+/// below the control stays uncovered.
+#[trial]
+fn a_tooltip_beside_its_control_leaves_above_and_below_uncovered() {
+    let button = button_at(MIDDLE);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = fixture(button, TooltipAt::Beside);
+        fixture.direction(direction);
+        let tip = rest(&mut fixture, button.center());
+        let clear = if direction == Direction::Ltr { tip.right() <= button.left() + 0.5 } else { tip.left() >= button.right() - 0.5 };
+        assert!(clear, "{direction:?}: {tip:?} beside {button:?}");
+        assert!(tip.top() < button.bottom() && tip.bottom() > button.top(), "{direction:?}: level with its control: {tip:?}");
+    }
+}

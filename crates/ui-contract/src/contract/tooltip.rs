@@ -601,6 +601,9 @@ fn show_tip(call: TipCall<'_>) {
             Side::End
         };
         Place::anchored(Anchor::Rect(anchor), side, Align::Start)
+    } else if spec.is_some_and(|spec| spec.at == TooltipAt::Beside) {
+        // Level with its subject, on the side text starts from, so that nothing above or below it is covered.
+        Place::anchored(Anchor::Rect(anchor), Side::Start, Align::Center)
     } else {
         Place::anchored(Anchor::Rect(hang), Side::Below, Align::Start)
     };
