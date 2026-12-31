@@ -1037,7 +1037,7 @@ impl StackedRail {
         let mut probe = ui.new_child(UiBuilder::new().scope_id(ui.scope_id()).sizing_pass().invisible());
         let height = crate::runtime::measure::run(&ctx, || {
             in_room(&mut probe, open, |ui| {
-                scene.hosted_measure(shown, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
+                scene.hosted_measure(shown, true, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
             })
         });
         let height = height.filter(|height| height.is_finite() && *height >= 0.0)?;
@@ -1384,11 +1384,16 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
     }
 
     /// Runs `run`, which measures `panel`'s host view at a width (`GroupAt::Measure`), on `ui`: with the style of the
-    /// `Ui` the area was shown in where the panel's body is the app's own egui code, and in the scope [`Scene::hosted`]
-    /// shows the view in, so both runs use the same ids.
-    fn hosted_measure<R>(&self, panel: &P, ui: &mut Ui, run: impl FnOnce(&mut Ui) -> R) -> R {
+    /// `Ui` the area was shown in where the panel's body is the app's own egui code. Where the view shows on the layer of
+    /// `ui` (`shows_here`), the measure runs in the scope [`Scene::hosted`] shows the view in, so both runs use the same
+    /// ids. A view that shows on another layer, as in a window, keeps those ids for that layer: egui takes an id on one
+    /// layer in a pass.
+    fn hosted_measure<R>(&self, panel: &P, shows_here: bool, ui: &mut Ui, run: impl FnOnce(&mut Ui) -> R) -> R {
         if !self.host_body(panel) {
             return run(ui);
+        }
+        if !shows_here {
+            return self.host_style.run(ui, run);
         }
         let mut child = ui.new_child(UiBuilder::new().scope_id(self.host_id(panel, HostPart::View)));
         self.host_style.run(&mut child, run)
@@ -3461,13 +3466,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let grip = if !look.bare && members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
         // A measure runs in child `Ui`s with the scopes the show below runs in (the group's child `Ui`, and inside it
         // the host view's room), so the group measures under the ids it shows with: a memoized view inside it then
-        // takes its shown run's measure instead of running in every measure.
+        // takes its shown run's measure instead of running in every measure. The area measures a window's groups before
+        // the window shows them on its own layer; a flyout measures its group on the flyout's layer.
+        let shows_here = !look.in_window || look.flyout.is_some();
         let mut measuring = matches!(at, GroupRun::At(GroupAt::Measure(_)) | GroupRun::Ideal).then(|| ui.new_child(UiBuilder::new()));
         if let Some(scope) = measuring.as_mut()
             && let GroupRun::At(at) = at
             && let Some(height) = {
                 let mut room = scope.new_child(UiBuilder::new());
-                scene.hosted_measure(&members[active], &mut room, |ui| self.panels.borrow_mut().group_view(members, active, ui, at, body))
+                scene.hosted_measure(&members[active], shows_here, &mut room, |ui| self.panels.borrow_mut().group_view(members, active, ui, at, body))
             }
         {
             return Some(height + grip);

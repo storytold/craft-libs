@@ -12,8 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   columns keeps its grip on top and its split's height, from one row to the height of its content. A rail that the dock
   shows keeps the layout of a group with tabs. The host's `group_view` is asked for `GroupAt::Measure` at the row's
   width.
-- A host view is measured in the scope it shows in, also where its panel is the app's own egui code
-  (`PanelSpec::host_body`), so state it keeps under its ids counts in the measured height.
+- A docked host view, or one in a flyout, is measured in the scope it shows in, also where its panel is the app's own
+  egui code (`PanelSpec::host_body`), so state it keeps under its ids counts in the measured height.
 - `RailRow`, `PanelSpec::rail_row`, `rail_heights` and `rail_grid`, `FrameRules::rail_heights`, `stacked_leaves`,
   `DockGrid::lies_flat` and `Draw::grip_ticks_along` are new.
 - A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a

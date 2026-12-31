@@ -1,7 +1,7 @@
 //! A docked tool rail too short for its tools: its scroll bar at rest and the dock column's edge each take the pointer.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked};
@@ -49,6 +49,11 @@ impl PanelSpecs<usize> for Specs {
             CANVAS => PanelSpec::new("Canvas").canvas(),
             _ => PanelSpec::new("Other panel"),
         }
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        // A drop on the canvas takes no place there, so it floats.
+        if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL }
     }
 }
 
@@ -105,6 +110,8 @@ struct Panels {
     version: Option<u64>,
     /// The rect of the canvas's group, noted as it shows.
     canvas: Rc<Cell<Rect>>,
+    /// The rect of the rail's view, noted as it shows.
+    rail: Rc<Cell<Rect>>,
 }
 
 impl Panels {
@@ -118,6 +125,7 @@ impl Panels {
             footer: Footer::Shows(0),
             version: None,
             canvas: Rc::new(Cell::new(Rect::NOTHING)),
+            rail: Rc::new(Cell::new(Rect::NOTHING)),
         }
     }
 }
@@ -147,6 +155,7 @@ impl DockPanels<usize> for Panels {
             GroupAt::Measure(width) => Some(rail.measure_rail(ui, width, |ui, _| footer.show(ui)).y),
             GroupAt::Show(rect) => {
                 rail.show_rail(ui, |ui, _| footer.show(ui));
+                self.rail.set(rect);
                 Some(rect.height())
             }
         }
@@ -256,11 +265,15 @@ fn dock_view(props: &mut DockView<'_>, ui: &mut Ui) {
     let _ = DockArea::new("Dock", Bind::bound(props.workspace), props.specs, props.panels, DockConfig::default()).show(ui);
 }
 
+/// Returns the rail above the canvas, each with half of the height.
+fn rail_over_canvas() -> Node<usize> {
+    Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL], 0), Node::tabs(vec![CANVAS], 0))
+}
+
 /// Returns the height of the row of a rail of five tools docked above the canvas, shown by `panels`, in a memoized view
 /// where `memoized` is set.
 fn row_height(mut panels: Panels, host_body: bool, memoized: bool) -> f32 {
-    let root = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![RAIL], 0), Node::tabs(vec![CANVAS], 0));
-    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(rail_over_canvas()), Vec::new())));
     let specs = Tracked::new(Specs { tools: 5, host_body });
     let canvas = Rc::clone(&panels.canvas);
     let mut fixture = Fixture::new(move |ui| {
@@ -287,6 +300,92 @@ fn a_docked_row_counts_the_state_its_footer_keeps_by_id() {
             assert!((kept - three).abs() <= 1.0, "{hosted:?}, host body {host_body}: the row is {kept} tall, its content {three}");
         }
     }
+}
+
+/// A dock that keeps its windows in the app window, with a rail that is the app's own egui code and keeps its footer's
+/// state by id.
+struct HostRail {
+    fixture: Fixture,
+    workspace: Shared,
+    /// The rect of the canvas's group.
+    canvas: Rc<Cell<Rect>>,
+    /// The rect of the rail's view.
+    rail: Rc<Cell<Rect>>,
+}
+
+impl HostRail {
+    /// Returns the settled dock of `layout` with the rail shown as `hosted`.
+    fn new(layout: Layout<usize>, hosted: Hosted) -> HostRail {
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+        let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs { tools: 5, host_body: true }));
+        let mut panels = Panels { footer: Footer::Keeps(3), ..Panels::new(5, hosted) };
+        let (canvas, rail) = (Rc::clone(&panels.canvas), Rc::clone(&panels.rail));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.borrow().clone();
+            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, DockConfig::default().native_windows(false)).show(ui);
+            *held.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        HostRail { fixture, workspace, canvas, rail }
+    }
+
+    /// Shows `layout` and returns the rect the rail takes in it.
+    fn relayout(&mut self, layout: Layout<usize>) -> Rect {
+        *self.workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+        self.settle()
+    }
+
+    /// Settles and returns the rect the rail shows in, `Rect::NOTHING` where it does not show.
+    fn settle(&mut self) -> Rect {
+        self.rail.set(Rect::NOTHING);
+        self.fixture.idle(1).settle();
+        self.rail.get()
+    }
+}
+
+/// A rail that is the app's own egui code moves from a row to a window and back. The window measures it on another
+/// layer than it shows on, and the row it comes back to is as tall as before, with the state its footer keeps.
+#[trial]
+fn a_host_rail_moves_to_a_window_and_back_to_its_row() {
+    for hosted in [Hosted::InTree, Hosted::Apart] {
+        let row = || Layout::new(Some(rail_over_canvas()), Vec::new());
+        let at = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(80.0, 300.0));
+        let window = Floating::new(1, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), at);
+        let mut dock = HostRail::new(row(), hosted);
+        let docked = dock.canvas.get().top();
+
+        let floating = dock.relayout(Layout::new(Some(Node::tabs(vec![CANVAS], 0)), vec![window]));
+        assert!(floating.left() >= at.left() - 1.0, "{hosted:?}: the rail shows in its window: {floating:?}");
+        assert!(floating.height() > floating.width(), "{hosted:?}: the rail stands upright in its window: {floating:?}");
+
+        let back = dock.relayout(row());
+        assert!(back.width() > floating.width() + 1.0, "{hosted:?}: the rail lies in its row again: {back:?}");
+        let top = dock.canvas.get().top();
+        assert!((top - docked).abs() <= 1.0, "{hosted:?}: the row ends at {top}, and at {docked} before the rail left it");
+    }
+}
+
+/// The flyout of a rail that is the app's own egui code measures the rail on the layer it shows on, and a drag of the
+/// rail's icon measures it for a window while that flyout is open.
+#[trial]
+fn a_host_rail_dragged_by_its_icon_leaves_its_open_flyout_for_a_window() {
+    let column = Column::new(vec![Group::new(vec![RAIL], 0), Group::new(vec![OTHER], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), Node::dock(DockEdge::Start, vec![column]), Node::tabs(vec![CANVAS], 0));
+    let mut dock = HostRail::new(Layout::new(Some(root), Vec::new()), Hosted::InTree);
+    assert_eq!(dock.rail.get(), Rect::NOTHING, "a collapsed column shows the rail's icon alone");
+    let icon = dock.fixture.by_label("Toolbar").expect("the rail's icon").rect;
+    dock.fixture.click_at(icon.center());
+    let flyout = dock.settle();
+    assert!(flyout.left() >= icon.right(), "the rail shows in the flyout beside its icon: {flyout:?}");
+
+    let to = Pos2::new(500.0, 300.0);
+    dock.fixture.drag_hold_at(icon.center(), to - icon.center()).release_at(to);
+    let floating = dock.settle();
+    let workspace = dock.workspace.borrow().clone();
+    let steps: Vec<_> = workspace.layout().floating.iter().map(|window| (window.contains(&RAIL), window.column.steps)).collect();
+    assert_eq!(steps, [(true, Some(1))], "the rail floats in a window of its own at one step");
+    assert!(floating.is_positive(), "the rail shows in its window: {floating:?}");
+    assert!(floating.width() < flyout.width(), "the window is as wide as the rail's step: {floating:?} from {flyout:?}");
 }
 
 /// A dock in a host's memoized view takes the height its rail measured: the view runs again in the next pass.
