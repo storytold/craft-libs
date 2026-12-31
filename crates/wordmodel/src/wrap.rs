@@ -130,13 +130,15 @@ pub fn shape_outline(kind: ShapeKind, w: f32, h: f32, corner: Option<u32>) -> Op
 
 /// A block arrow's outline in unit coordinates (0..1 across a `w` × `h` frame), pointing the way
 /// `kind` says (right for anything but the left, up, down and double-headed arrows). Each head is
-/// half the arrow's thickness long and never more than half its length, as the presets' `adj2`
-/// of 50000 over `min(w, h)` gives (ECMA-376 Part 1 §20.1.10.56); the shaft is 40% of the
+/// half the arrow's thickness long, capped at the full length for a single arrow and half the
+/// length for a double-headed arrow (ECMA-376 Part 1 §20.1.10.56); the shaft is 40% of the
 /// thickness thick.
 pub fn arrow_outline(kind: ShapeKind, w: f32, h: f32) -> Vec<(f32, f32)> {
+    let double = matches!(kind, ShapeKind::ArrowLeftRight | ShapeKind::ArrowUpDown);
     let vertical = matches!(kind, ShapeKind::ArrowUp | ShapeKind::ArrowDown | ShapeKind::ArrowUpDown);
     let (len, thick) = if vertical { (h, w) } else { (w, h) };
-    let head = if len > 0.0 { (0.5 * thick / len).min(0.5) } else { 0.5 };
+    let cap = if double { 0.5 } else { 1.0 };
+    let head = if len.is_finite() && thick.is_finite() && len > 0.0 { (0.5 * thick / len).clamp(0.0, cap) } else { 0.5 };
     // Pointing right: `u` runs along the arrow from its tail, `v` across it. A double-headed
     // arrow has no tail: a head at each end of the shaft.
     let one = [(0.0, 0.3), (1.0 - head, 0.3), (1.0 - head, 0.0), (1.0, 0.5), (1.0 - head, 1.0), (1.0 - head, 0.7), (0.0, 0.7)];
@@ -152,7 +154,7 @@ pub fn arrow_outline(kind: ShapeKind, w: f32, h: f32) -> Vec<(f32, f32)> {
         (head, 0.7),
         (head, 1.0),
     ];
-    let pts: &[(f32, f32)] = if matches!(kind, ShapeKind::ArrowLeftRight | ShapeKind::ArrowUpDown) { &two } else { &one };
+    let pts: &[(f32, f32)] = if double { &two } else { &one };
     pts.iter()
         .map(|&(u, v)| match kind {
             ShapeKind::ArrowLeft => (1.0 - u, v),
@@ -355,7 +357,7 @@ mod tests {
         let tall = shape_outline(ShapeKind::ArrowUpDown, 40.0, 100.0, None).unwrap();
         assert_eq!(tall, wide.iter().map(|&(u, v)| (v, u)).collect::<Vec<_>>());
         // A head is never longer than half the arrow, so the two never cross in a square frame.
-        for (w, h) in [(40.0, 40.0), (20.0, 100.0), (100.0, 20.0), (0.0, 0.0), (f32::NAN, 5.0)] {
+        for (w, h) in [(40.0, 40.0), (20.0, 100.0), (100.0, 20.0), (0.0, 0.0), (-5.0, 10.0), (10.0, -5.0), (f32::NAN, 5.0)] {
             for kind in [ShapeKind::ArrowLeftRight, ShapeKind::ArrowUpDown] {
                 let pts = shape_outline(kind, w, h, None).unwrap();
                 assert_eq!(pts.len(), 10, "{kind:?} {w}x{h}");
@@ -364,9 +366,12 @@ mod tests {
                 assert!(lo == 0.0 && hi == 1.0, "{kind:?} {w}x{h} fills its frame");
             }
         }
-        // The single arrows are untouched: one head, a tail across the whole shaft.
+        // The single arrows are untouched: one head (capped at full length in a tall narrow frame),
+        // a tail across the whole shaft.
         let right = shape_outline(ShapeKind::Arrow, 100.0, 40.0, None).unwrap();
         assert_eq!(right, [(0.0, 0.3), (0.8, 0.3), (0.8, 0.0), (1.0, 0.5), (0.8, 1.0), (0.8, 0.7), (0.0, 0.7)]);
+        let narrow = shape_outline(ShapeKind::Arrow, 20.0, 100.0, None).unwrap();
+        assert_eq!(narrow[2], (0.0, 0.0), "single arrow head still caps at full length");
     }
 
     #[test]
