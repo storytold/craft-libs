@@ -173,8 +173,15 @@ fn each_inline_para(i: &mut model::Inline, depth: usize, f: &mut dyn FnMut(&mut 
 /// The custom character styles the text of `blocks` names (by ODF name, in [`model::Fmt::extra`])
 /// with their custom parents, parents first, each with its document style id, added to `found`;
 /// the text then names them by id. `para_ids` are the paragraph styles' ids, which a character
-/// style's id doesn't take.
-fn custom_char_styles(blocks: &mut [FBlock], styles: &Styles, para_ids: &[String], found: &mut Vec<(String, String)>) {
+/// style's id doesn't take. `ids` has the id of each name in `found`, to look one up: a file can
+/// chain thousands of styles.
+fn custom_char_styles(
+    blocks: &mut [FBlock],
+    styles: &Styles,
+    para_ids: &std::collections::HashSet<String>,
+    found: &mut Vec<(String, String)>,
+    ids: &mut HashMap<String, String>,
+) {
     let id_for = |odt: &str| {
         let id = super::styles::style_id(odt);
         if para_ids.contains(&id) { format!("{id}Char") } else { id }
@@ -186,40 +193,59 @@ fn custom_char_styles(blocks: &mut [FBlock], styles: &Styles, para_ids: &[String
                 _ => continue,
             };
             let Some(odt) = fmt.extra.as_mut().and_then(|x| x.style.take()) else { continue };
-            let mut chain: Vec<String> = Vec::new();
+            // The style and its custom parents, each once (a loop ends the chain), however long
+            // the chain is: `fold_long_chains` keeps it within the document's reach.
+            let mut chain: Vec<(String, String)> = Vec::new();
             let mut cur = Some(odt.clone());
             while let Some(n) = cur.take() {
-                if found.iter().any(|(o, _)| *o == n) || chain.contains(&n) || chain.len() >= 16 {
+                if ids.contains_key(&n) {
                     break;
                 }
                 cur = styles.named_text(&n).and_then(|(_, parent, ..)| parent);
-                chain.push(n);
-            }
-            for n in chain.into_iter().rev() {
                 let id = id_for(&n);
-                found.push((n, id));
+                ids.insert(n.clone(), id.clone());
+                chain.push((n, id));
             }
+            found.extend(chain.into_iter().rev());
             if let Some(x) = fmt.extra.as_mut() {
-                x.style = found.iter().find(|(o, _)| *o == odt).map(|(_, id)| id.clone());
+                x.style = ids.get(&odt).cloned();
             }
         }
     });
 }
 
 /// Add the custom character styles `found` (ODF name, document id; parents first) built from
-/// `defs` (name, parent's ODF name, own formatting), alongside.
+/// `defs` (name, parent's ODF name, own formatting), alongside. A style the document has under
+/// the same id takes the file's definition.
 fn add_char_styles(doc: &mut Document, found: &[(String, String)], defs: &[(String, Option<String>, model::Fmt, [bool; 4])]) {
+    // Each name's id, and where each of the document's styles is, to look them up: a file can
+    // have thousands of styles.
+    let ids: HashMap<&str, &String> = found.iter().map(|(o, id)| (o.as_str(), id)).collect();
+    let sheet = Arc::make_mut(&mut doc.styles);
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (i, s) in sheet.styles.iter().enumerate() {
+        at.entry(s.id.clone()).or_insert(i);
+    }
     for ((_, id), (name, parent, fmt, off)) in found.iter().zip(defs) {
-        let based_on = parent.as_ref().and_then(|p| found.iter().find(|(o, _)| o == p).map(|(_, id)| id.clone())).filter(|b| b != id);
-        Arc::make_mut(&mut doc.styles).upsert(craft_wordmodel::styles::Style {
+        let based_on = parent.as_ref().and_then(|p| ids.get(p.as_str()).map(|id| (*id).clone())).filter(|b| b != id);
+        let style = craft_wordmodel::styles::Style {
             id: id.clone(),
             name: name.clone(),
             kind: craft_wordmodel::styles::StyleKind::Character,
             based_on,
             chr: turned_off(model::char_props(fmt), *off),
             ..Default::default()
-        });
+        };
+        match at.get(id).and_then(|i| sheet.styles.get_mut(*i)) {
+            Some(s) => *s = style,
+            None => {
+                at.insert(id.clone(), sheet.styles.len());
+                sheet.styles.push(style);
+            }
+        }
     }
+    let ids: Vec<String> = found.iter().map(|(_, id)| id.clone()).collect();
+    fold_long_chains(doc, &ids);
 }
 
 /// The custom styles the paragraphs of `blocks` name (by ODF name, [`super::styles::ParaLook::named`])
@@ -262,22 +288,23 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
 }
 
 /// How many styles of a based-on chain the document follows, the style itself included
-/// (`StyleSheet::chain`): what a style past them states doesn't reach the paragraph.
+/// (`StyleSheet::chain`): what a style past them states doesn't reach the paragraph or the text.
 const MAX_BASED_ON: usize = 32;
 
-/// Keep every custom style of `odt` (ODF names, parents first) within [`MAX_BASED_ON`] styles of
-/// the end of its chain, so a paragraph in it shows what the farthest style states. A style
-/// that is deeper states what its custom ancestors state itself, as the document would have
-/// resolved it, and is based on what the farthest of them is based on; the styles based on it
-/// count from there. Shorter chains, which is nearly every file's, stay as they are.
-fn fold_long_chains(doc: &mut Document, odt: &[String]) {
+/// Keep every custom style of `ids` (document ids of one kind of style, paragraph or character,
+/// parents first) within [`MAX_BASED_ON`] styles of the end of its chain, so a paragraph or text
+/// in it shows what the farthest style states. A style that is deeper states what its custom
+/// ancestors state itself, as the document would have resolved it, and is based on what the
+/// farthest of them is based on; the styles based on it count from there. Shorter chains, which
+/// is nearly every file's, stay as they are.
+fn fold_long_chains(doc: &mut Document, ids: &[String]) {
     use craft_wordmodel::props::{CharProps, ParaProps};
-    if odt.len() < MAX_BASED_ON {
+    if ids.len() < MAX_BASED_ON {
         return;
     }
     let sheet = Arc::make_mut(&mut doc.styles);
     let at: HashMap<String, usize> = sheet.styles.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
-    let custom: std::collections::HashSet<String> = odt.iter().map(|n| super::styles::style_id(n)).collect();
+    let custom: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
     // The styles of the chain from `id` that aren't custom ones (Normal, a heading's): a custom
     // one there is a loop back into the chain, which counts from where it was entered.
     let outside = |styles: &[craft_wordmodel::styles::Style], id: Option<&str>| {
@@ -293,8 +320,8 @@ fn fold_long_chains(doc: &mut Document, odt: &[String]) {
     };
     // How many styles the chain of each custom style seen so far has.
     let mut depth: HashMap<String, usize> = HashMap::new();
-    for id in odt.iter().map(|n| super::styles::style_id(n)) {
-        let Some(&i) = at.get(&id).filter(|_| !depth.contains_key(&id)) else { continue };
+    for id in ids {
+        let Some(&i) = at.get(id).filter(|_| !depth.contains_key(id)) else { continue };
         let parent = sheet.styles.get(i).and_then(|s| s.based_on.clone());
         let mut above = match parent.as_ref().and_then(|p| depth.get(p)) {
             Some(d) => *d,
@@ -324,13 +351,13 @@ fn fold_long_chains(doc: &mut Document, odt: &[String]) {
                 para.overlay(&own);
                 chr.overlay(&s.chr);
             }
-            let base = base.filter(|b| *b != id);
+            let base = base.filter(|b| b != id);
             above = outside(&sheet.styles, base.as_deref());
             if let Some(s) = sheet.styles.get_mut(i) {
                 (s.para, s.chr, s.based_on) = (para, chr, base);
             }
         }
-        depth.insert(id, above + 1);
+        depth.insert(id.clone(), above + 1);
     }
 }
 
@@ -393,7 +420,8 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
         };
         Arc::make_mut(&mut doc.styles).upsert(style);
     }
-    fold_long_chains(doc, odt);
+    let ids: Vec<String> = odt.iter().map(|n| style_id(n)).collect();
+    fold_long_chains(doc, &ids);
 }
 
 /// `chr` with what a style turns off (`off`: bold, italic, underline, strike-through) said so:
@@ -1044,11 +1072,11 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         named_odt = o;
         named.extend(n);
     }
-    let para_ids: Vec<String> = named_odt.iter().map(|n| super::styles::style_id(n)).collect();
-    let mut char_styles = Vec::new();
-    custom_char_styles(&mut blocks, &styles, &para_ids, &mut char_styles);
+    let para_ids: std::collections::HashSet<String> = named_odt.iter().map(|n| super::styles::style_id(n)).collect();
+    let (mut char_styles, mut char_ids) = (Vec::new(), HashMap::new());
+    custom_char_styles(&mut blocks, &styles, &para_ids, &mut char_styles, &mut char_ids);
     for b in parts.blocks_mut() {
-        custom_char_styles(b, &styles, &para_ids, &mut char_styles);
+        custom_char_styles(b, &styles, &para_ids, &mut char_styles, &mut char_ids);
     }
     let char_defs = char_styles.iter().filter_map(|(o, _)| styles.named_text(o)).collect();
     // An open section with nothing in it (after a column section at the end) isn't one: the

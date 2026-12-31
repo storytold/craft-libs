@@ -12,6 +12,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   state itself and is based on what the farthest of them is based on, so its paragraphs look as the file says. Shorter
   chains are read as before.
 
+### craft-odf: a character style keeps what a far parent style states
+
+- Text in an ODT character style with more than 16 parent styles keeps the font, size, color, bold and other formatting
+  that the further ones state. The reader followed 16 styles of a chain and left out the rest.
+- The document follows 32 styles of a chain. A character style that is deeper in the file states what its parent
+  styles state itself, so its text looks as the file says. Shorter chains are read as before.
+- Where a paragraph turns bold, italic, an underline, a strike-through or capitals off, a span's character style that
+  turns it on through a parent style past the sixteenth still does.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color

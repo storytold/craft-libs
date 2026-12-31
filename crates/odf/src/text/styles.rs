@@ -1122,6 +1122,10 @@ fn widows(a: &Attrs) -> Option<bool> {
     (w.is_some() || o.is_some()).then(|| w.unwrap_or(0) > 0 || o.unwrap_or(0) > 0)
 }
 
+/// Whether a style states bold, italic, an underline, a strike-through (single or double), all
+/// caps and small caps, in that order.
+type Stated = [bool; 6];
+
 /// Most font faces kept from `office:font-face-decls` (hostile input).
 const MAX_FACES: usize = 10_000;
 
@@ -1169,6 +1173,8 @@ pub(super) struct Styles {
     pub(super) defs: super::strokes::Defs,
     /// Date and time styles (`number:date-style`, `number:time-style`) as Word pictures.
     data_styles: HashMap<String, String>,
+    /// What each style looked up so far and the styles it is based on state ([`Self::stated_from`]).
+    stated: std::cell::RefCell<HashMap<String, Stated>>,
 }
 
 impl Styles {
@@ -1519,6 +1525,34 @@ impl Styles {
                     x.small_caps = None;
                 }
             }
+            // The styles `chain` didn't reach count too: one of them may be all that states it.
+            let off = x.bold == Some(false)
+                || x.italic == Some(false)
+                || x.underline == Some(Underline::None)
+                || x.strike == Some(false)
+                || x.caps == Some(false)
+                || x.small_caps == Some(false);
+            if off && let Some(far) = chain.last().and_then(|(_, s)| s.parent.as_deref()).filter(|p| !chain.iter().any(|(n, _)| n == p)) {
+                let [bold, italic, underline, strike, caps, small_caps] = self.stated_from(far);
+                if bold && x.bold == Some(false) {
+                    x.bold = None;
+                }
+                if italic && x.italic == Some(false) {
+                    x.italic = None;
+                }
+                if underline && x.underline == Some(Underline::None) {
+                    x.underline = None;
+                }
+                if strike && x.strike == Some(false) {
+                    (x.strike, x.double_strike) = (None, None);
+                }
+                if caps && x.caps == Some(false) {
+                    x.caps = None;
+                }
+                if small_caps && x.small_caps == Some(false) {
+                    x.small_caps = None;
+                }
+            }
         }
         for (_, s) in chain.iter().take(at).rev() {
             s.fmt.apply(&mut f);
@@ -1527,6 +1561,51 @@ impl Styles {
             f.extra.get_or_insert_with(Default::default).style = Some(n.to_string());
         }
         f
+    }
+
+    /// Whether style `name` or a style it is based on, however far, states each of [`Stated`].
+    /// Each style is worked out once and remembered: a file can chain thousands of styles under
+    /// thousands of spans. The styles of a loop state what any of them does.
+    fn stated_from(&self, name: &str) -> Stated {
+        let own = |s: &StyleInfo| {
+            let (d, e) = (&s.fmt, &s.fmt.extra);
+            [
+                d.bold.is_some(),
+                d.italic.is_some(),
+                d.underline.is_some(),
+                d.strike.is_some() || e.double_strike.is_some(),
+                e.caps.is_some(),
+                e.small_caps.is_some(),
+            ]
+        };
+        let join = |a: Stated, b: Stated| [a[0] || b[0], a[1] || b[1], a[2] || b[2], a[3] || b[3], a[4] || b[4], a[5] || b[5]];
+        let mut known = self.stated.borrow_mut();
+        // The styles from `name` up that aren't known yet, and where each is among them.
+        let mut up: Vec<(&str, &StyleInfo)> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        let mut all = [false; 6];
+        let mut cur = Some(name);
+        while let Some(n) = cur {
+            if let Some(k) = known.get(n) {
+                all = *k;
+                break;
+            }
+            if let Some(&from) = at.get(n) {
+                let looped: Vec<_> = up.drain(from..).collect();
+                all = looped.iter().fold(all, |a, (_, s)| join(a, own(s)));
+                known.extend(looped.iter().map(|(n, _)| (n.to_string(), all)));
+                break;
+            }
+            let Some(s) = self.map.get(n) else { break };
+            at.insert(n, up.len());
+            up.push((n, s));
+            cur = s.parent.as_deref();
+        }
+        for (n, s) in up.into_iter().rev() {
+            all = join(all, own(s));
+            known.insert(n.to_string(), all);
+        }
+        all
     }
 
     pub(super) fn text_fmt(&self, name: &str, base: &Fmt) -> Fmt {
