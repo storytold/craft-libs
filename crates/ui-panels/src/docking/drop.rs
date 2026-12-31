@@ -266,6 +266,13 @@ fn action_for<P: Clone + Eq + Hash>(
 ) -> Option<(Action<P>, Layout<P>)> {
     let action = spot_action(layout, spot, unit, permissions, laid)?;
     let after = applied(layout, &action, permissions)?;
+    // A row that only changes places with hidden ones would move without a sign of it.
+    if let (DockSpot::Row { .. }, Some(Laid { placing, .. })) = (spot, laid) {
+        let shown = |layout| maximize(layout, placing.maximized, placing.hide, placing.protected).layout;
+        if shown(layout).same_arrangement(&shown(&after)) {
+            return None;
+        }
+    }
     Some((action, after))
 }
 
@@ -359,7 +366,9 @@ fn spot_action<P: Clone + Eq + Hash>(
             for panel in &moved {
                 rest.apply(Action::close(panel.clone())).ok()?;
             }
-            let above = over_shown_boundary(&rest, canvas, laid)?;
+            // A hidden row that takes no frames beside it does not hold up a drop the canvas takes.
+            let above =
+                over_shown_boundary(&rest, canvas, laid).map(|above| if permissions(&above).accepts_splits { above } else { canvas.clone() })?;
             let outer = split_keeping_row_below(layout, &rest, &above, laid)?;
             place(above, DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
         }
