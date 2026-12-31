@@ -1,6 +1,7 @@
 //! Picture buffers and per-macroblock state.
 
 use crate::h264::decode::pixel::{PicFormat, Pixel, RowBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Planar sample buffers (MB-aligned dimensions, stride == width) of a 4:2:0 or 4:2:2 picture.
@@ -147,6 +148,7 @@ pub struct Frame {
     pub mb_w: usize,
     pub fmt: PicFormat,
     rows: Box<[OnceLock<FrameRow>]>,
+    damaged: AtomicBool,
 }
 
 impl Frame {
@@ -161,7 +163,19 @@ impl Frame {
             mb_w,
             fmt,
             rows: (0..mb_h).map(|_| OnceLock::new()).collect(),
+            damaged: AtomicBool::new(false),
         }
+    }
+
+    /// A slice of this picture could not be decoded. Said before the last row is published, so that whoever has
+    /// waited for the whole picture reads it.
+    pub fn set_damaged(&self) {
+        self.damaged.store(true, Ordering::Release);
+    }
+
+    /// See [`Frame::set_damaged`].
+    pub fn is_damaged(&self) -> bool {
+        self.damaged.load(Ordering::Acquire)
     }
 
     pub fn mb_h(&self) -> usize {

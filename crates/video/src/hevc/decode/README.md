@@ -262,6 +262,9 @@ context-coded bins are branch-free. Single-threaded 4K now splits into CABAC res
   (only its in-loop filters move to other threads).
 - Error concealment is minimal: missing references are replaced by grey pictures, undecodable
   slices leave grey / partial content.
+- A picture with a slice that cannot be decoded is left out of the output (pictures predicted from it are not):
+  `Decoder::take_failed` gives their `pts`. `Decoder::leave_failed_pictures_out` stops `decode` from returning such a
+  picture's error from a later call.
 - No fixture covers the `pic_output_flag = 0` path or decoding-order-only CRA handling after EOS
   beyond the synthetic streams; libx265 never emits PCM, tiles or long-term references (covered by
   the synthetic streams only).

@@ -8484,6 +8484,13 @@ Breaking (migrate as shown):
 - The line of a tab dropped on the free room of a tab strip shows after the last tab, where the tab goes in. It used to
   show at the start of the strip.
 
+### craft-video: a damaged H.264 or HEVC picture is not handed out as a good one
+
+- `decode` and `flush` of the H.264 and HEVC decoders no longer return a picture with a slice that could not be
+  decoded. `Decoder::take_failed` gives their `pts`. Pictures predicted from one are returned as before.
+- `Decoder::leave_failed_pictures_out` (new) stops `decode` from returning the error of such a picture from a later
+  call, so a caller that reads `take_failed` goes on with the sound pictures after it.
+
 ### craft-draw: a transform box can read out its drags in whole pixels
 
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`

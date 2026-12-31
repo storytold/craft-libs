@@ -125,6 +125,12 @@ pub struct Decoder {
     /// The current call is [`Decoder::decode_pictures`]: every format it handles is decoded, not
     /// only 8-bit 4:2:0.
     any_format: bool,
+    /// [`Decoder::take_failed`].
+    failed: Vec<i64>,
+    /// [`Decoder::leave_failed_pictures_out`].
+    left_out: bool,
+    /// [`Decoder::report_left_out`].
+    unreturned: Option<Error>,
 }
 
 impl Default for Decoder {
@@ -190,6 +196,9 @@ impl Decoder {
             max_luma_samples: super::params::MAX_LUMA_SAMPLES,
             draft: false,
             any_format: false,
+            failed: Vec::new(),
+            left_out: false,
+            unreturned: None,
         }
     }
 
@@ -233,6 +242,7 @@ impl Decoder {
         self.out_queue.clear();
         self.queued_ids.clear();
         self.queued_bytes = 0;
+        self.unreturned = None;
     }
 
     /// Configure from an `avcC` (AVCDecoderConfigurationRecord) box payload.
@@ -327,13 +337,20 @@ impl Decoder {
         let mut result = Ok(());
         for nal in nals {
             if let Err(e) = self.handle_nal(nal, pts) {
+                // the picture it was part of lacks that slice (a slice that opens a picture is not part of the pending one)
+                let continues =
+                    nal.first().is_some_and(|h| matches!(h & 0x1f, nal_type::SLICE | nal_type::IDR)) && nal.get(1).is_some_and(|b| b & 0x80 == 0);
+                if continues && let Some(p) = &self.pending {
+                    p.frame.set_damaged();
+                }
                 result = Err(e);
                 break;
             }
         }
         // The access unit is complete: hand its picture to a decoding job.
         self.submit_pending()?;
-        if let Some(e) = self.take_error() {
+        let of_a_job = self.shared.error.lock().ok().and_then(|mut e| e.take()).filter(|_| !self.left_out);
+        if let Some(e) = self.unreturned.take().or(of_a_job) {
             result = result.and(Err(e));
         }
         result?;
@@ -346,10 +363,7 @@ impl Decoder {
                 break;
             }
             let Some(o) = self.pop_out() else { break };
-            match out(&o) {
-                Some(p) => pics.push(p),
-                None => left_out += 1,
-            }
+            pics.extend(self.sound(&o, &out, &mut left_out));
         }
         self.report_left_out(left_out);
         Ok(pics)
@@ -371,13 +385,10 @@ impl Decoder {
         self.dpb.flush(&mut outs);
         self.emit(outs);
         let mut left_out = 0;
-        let pics: Vec<P> = std::iter::from_fn(|| self.pop_out())
-            .filter_map(|o| {
-                let p = out(&o);
-                left_out += usize::from(p.is_none());
-                p
-            })
-            .collect();
+        let mut pics = Vec::new();
+        while let Some(o) = self.pop_out() {
+            pics.extend(self.sound(&o, &out, &mut left_out));
+        }
         self.report_left_out(left_out);
         while let Some(f) = self.in_flight.pop_front() {
             f.wait_complete();
@@ -388,15 +399,40 @@ impl Decoder {
     /// Report `n` pictures that [`Decoder::decode`] or [`Decoder::flush`] left out because they
     /// return 8-bit 4:2:0 pictures only, as an error for [`Decoder::take_error`] (unless an
     /// earlier one is still there).
-    fn report_left_out(&self, n: usize) {
+    fn report_left_out(&mut self, n: usize) {
         if n == 0 {
             return;
         }
-        if let Ok(mut slot) = self.shared.error.lock() {
-            slot.get_or_insert(Error::Unsupported(format!(
-                "{n} queued picture(s) not 8-bit 4:2:0 left out: Decoder::decode and Decoder::flush return 8-bit 4:2:0 pictures only (use Decoder::decode_pictures and Decoder::flush_pictures for this stream)"
-            )));
+        self.unreturned.get_or_insert(Error::Unsupported(format!(
+            "{n} queued picture(s) not 8-bit 4:2:0 left out: Decoder::decode and Decoder::flush return 8-bit 4:2:0 pictures only (use Decoder::decode_pictures and Decoder::flush_pictures for this stream)"
+        )));
+    }
+
+    /// `o` converted with `out`, unless it is damaged: such a picture is not handed out, its `pts` is kept for
+    /// [`Decoder::take_failed`]. A sound picture that `out` leaves out is counted in `left_out`.
+    fn sound<P>(&mut self, o: &Output<FrameRef>, out: impl Fn(&Output<FrameRef>) -> Option<P>, left_out: &mut usize) -> Option<P> {
+        // waits for the picture's rows, after which its damage is known
+        let picture = out(o);
+        o.frame.wait_complete();
+        if o.frame.is_damaged() {
+            self.failed.push(o.meta.pts);
+            return None;
         }
+        *left_out += usize::from(picture.is_none());
+        picture
+    }
+
+    /// Do not report a picture's decoding error from [`Decoder::decode`]: such a picture is left out of the output
+    /// and named by [`Decoder::take_failed`], and the caller goes on. It is reported late, from a later call, where
+    /// an error would end a run whose pictures are sound. Errors in the data handed to a call are returned as ever.
+    pub fn leave_failed_pictures_out(&mut self) {
+        self.left_out = true;
+    }
+
+    /// The `pts` of the pictures left out of the output since the last call: those with a slice that could not be
+    /// decoded. Pictures predicted from one are handed out.
+    pub fn take_failed(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.failed)
     }
 
     /// Statistics accumulated so far (macroblock counts include finished pictures only).
@@ -414,7 +450,8 @@ impl Decoder {
     /// decoding job, or for pictures [`Decoder::decode`] or [`Decoder::flush`] left out because
     /// they are not 8-bit 4:2:0; useful after [`Decoder::flush`].
     pub fn take_error(&mut self) -> Option<Error> {
-        self.shared.error.lock().ok().and_then(|mut e| e.take())
+        let of_a_job = self.shared.error.lock().ok().and_then(|mut e| e.take());
+        of_a_job.or_else(|| self.unreturned.take())
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
@@ -775,6 +812,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
                 break;
             }
             if let Err(e) = decode_slice(s, &mut pic) {
+                frame.set_damaged();
                 first_err.get_or_insert(e);
             }
         }
@@ -789,6 +827,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
         Ok((pic, err)) => (Some(pic), err),
         Err(_) => {
             // Make sure readers never block on this frame.
+            frame.set_damaged();
             let fallback = Planes::<T>::gray(frame.width, frame.height, frame.fmt);
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
             for r in 0..frame.mb_h() {

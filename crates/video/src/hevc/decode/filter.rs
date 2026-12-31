@@ -56,7 +56,8 @@ pub fn advance<S: Sample>(pic: &mut PicState<S>, all: bool) {
             continue;
         }
         let r = pic.rows_published;
-        if r < h && pic.rows_deblocked >= (r + 2).min(h) {
+        // the last row waits for the end of the picture: by then a slice that failed has been marked
+        if r < h && (all || r + 1 < h) && pic.rows_deblocked >= (r + 2).min(h) {
             publish_row(pic, r);
             pic.rows_published += 1;
             continue;

@@ -272,6 +272,9 @@ file (any supported format, samples above 8 bits as 16-bit little-endian); `H264
 - FMO (slice groups), SP/SI slices, data partitioning (Extended profile), MVC/SVC NAL units.
 - Error concealment is minimal: undecodable slices leave the prediction/previous content; missing
   references are replaced by other references.
+- A picture with a slice that cannot be decoded is left out of the output (pictures predicted from it are not):
+  `Decoder::take_failed` gives their `pts`. `Decoder::leave_failed_pictures_out` stops `decode` from returning such a
+  picture's error from a later call.
 - No SIMD intrinsics (the hot loops are written to auto-vectorise); CABAC residual decoding is
   inherently serial and now dominates.
 
