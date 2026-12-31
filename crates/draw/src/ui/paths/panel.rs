@@ -215,9 +215,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
 
                 for event in &out.events {
                     if let CollectionEvent::Item(key, RowEvent::ThumbClicked { mods, clicks: 2, .. }) = event
-                        && !mods.cmd
-                        && !mods.alt
-                        && !mods.shift
+                        && mods.is_none()
                         && kind_of(key) == Some(PathKind::Saved)
                     {
                         request_rename(&ctx, list, key);
