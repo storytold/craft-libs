@@ -1271,6 +1271,12 @@ Each is off, or as before, unless the app sets it.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
+### craft-ui-contract: Left and Right move the caret in a single-line field that keeps Tab
+
+- A single-line field with `tab_reports` ignored Left and Right, with and without Shift: the caret did not move and
+  nothing was selected. A zoom field did the same while a zoom was being typed. Both now move the caret as any other
+  single-line field does (#3163).
+
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
 - `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
