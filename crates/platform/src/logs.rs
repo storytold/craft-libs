@@ -305,11 +305,26 @@ fn move_log(dir: &Path, names: LogNames, n: usize) -> std::io::Result<()> {
     // The lock of a run that still writes the log goes with it, and goes first: without its lock the log would pass for
     // that of an ended run.
     let held = std::fs::symlink_metadata(&log).is_ok() && is_held(&writer);
+    // The run of the log that is there can still write it, so its lock is kept until that log is replaced.
+    let aside = dir.join(format!("{}.old", names.writer_lock(n)));
+    let replaced = held && std::fs::symlink_metadata(&moved).is_ok_and(|lock| lock.is_file()) && is_held(&moved);
+    if replaced {
+        std::fs::rename(&moved, &aside)?;
+    }
+    let put_back = || {
+        if replaced {
+            let _ = std::fs::rename(&aside, &moved);
+        }
+    };
     if held {
-        std::fs::rename(&writer, &moved)?;
+        std::fs::rename(&writer, &moved).inspect_err(|_| put_back())?;
     }
     match std::fs::rename(&log, dir.join(names.numbered(n))) {
-        Ok(()) if held => {}
+        Ok(()) if held => {
+            if replaced {
+                let _ = std::fs::remove_file(&aside);
+            }
+        }
         Ok(()) => {
             // It belongs to the log that was there.
             let _ = std::fs::remove_file(&moved);
@@ -317,6 +332,7 @@ fn move_log(dir: &Path, names: LogNames, n: usize) -> std::io::Result<()> {
         Err(e) => {
             if held {
                 let _ = std::fs::rename(&moved, &writer);
+                put_back();
             }
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(e);

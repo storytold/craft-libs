@@ -603,6 +603,31 @@ fn a_handed_over_log_stays_when_its_lock_cannot_move() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Two runs still write their logs, and the older log cannot be replaced: each log keeps the lock of its own run.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn both_writer_locks_stay_when_a_log_cannot_move() {
+    let dir = temp_dir("locks-stay");
+    let [newer, older] = [1, 2].map(|n| dir.join(NAMES.writer_lock(n)));
+    let hold = |path: &Path| {
+        let lock = HeldFile(craft_atomic::open_lock_file(path).expect("open the lock"));
+        assert!(try_hold(&lock.0).expect("lock"));
+        lock
+    };
+    let locks = [hold(&newer), hold(&older)];
+    std::fs::write(dir.join(NAMES.numbered(1)), "newer").expect("write the log");
+    // No file can take the name of a folder.
+    std::fs::create_dir(dir.join(NAMES.numbered(2))).expect("block the name of the moved log");
+    move_log(&dir, NAMES, 2).expect_err("the log cannot move");
+    assert_eq!([is_held(&newer), is_held(&older)], [true, true]);
+    let [first, second] = locks;
+    drop(second);
+    assert_eq!([is_held(&newer), is_held(&older)], [true, false], "each lock has its own name again");
+    drop(first);
+    assert!(!is_held(&newer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A run that cannot mark its log as still written keeps it, and the next start writes a log of its own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
