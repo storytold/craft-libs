@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
-    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
-    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT,
+    SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER,
+    WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -485,8 +485,13 @@ fn a_private_file_in_a_module_for_one_system_is_checked() {
                  #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\nmod by_path;\n\
                  #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"first.rs\")]\n#[path = \"second.rs\"]\nmod by_order;\n\
                  #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_default.rs\")]\nmod default_path;\n\
-                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n",
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(unix, path = \"on_linux.rs\", cfg(target_os = \"linux\"))]\nmod with_a_cfg;\n\
+                 #[cfg(unix)]\n#[cfg_attr(unix, path = \"allowed.rs\", allow(dead_code))]\nmod with_an_allow;\n",
             ),
+            // The attribute that gives the path also leaves the file out on macOS.
+            ("crates/a/src/on_linux.rs", private),
+            ("crates/a/src/allowed.rs", private),
             ("crates/a/src/first.rs", private),
             ("crates/a/src/second.rs", private),
             ("crates/a/src/on_macos.rs", private),
@@ -517,6 +522,7 @@ fn a_private_file_in_a_module_for_one_system_is_checked() {
     let mut found: Vec<_> = findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
     found.sort();
     let expected = [
+        ("allowed", 2),
         ("default_path", 2),
         ("first", 2),
         ("inline/deep", 2),
@@ -562,6 +568,13 @@ fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
         ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
         ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
         ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+        // `::std` is the crate, whatever `std` is in the file.
+        ("use crate::store as std;", "::std::option::Option::is_some_and(found(path), check)"),
+        ("use crate::store as std; use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} type Result<T> = ::std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("impl Store { fn is_some_and(&self) {} }", "found(path).is_some_and(check)"),
+        ("impl Store { fn keep(&self, check: Check) {} }", "found(path).is_some_and(&check)"),
     ];
     for (declared, called) in at_once {
         assert_eq!(found(declared, called), [], "{declared} {called}");
@@ -585,10 +598,50 @@ fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
         ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
         ("trait Iterator {}", "Iterator::any(store, check)"),
         ("type Option = Store;", "Option::is_some_and(store, check)"),
+        ("type Option = crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("fn g<Option: Keep>(store: Option) {}", "Option::is_some_and(store, check)"),
+        ("use crate::store as std;", "std::Option::is_some_and(store, check)"),
+        ("use crate::store as core;", "core::Option::is_some_and(store, check)"),
+        ("use crate::store as std; use std::Option;", "Option::is_some_and(store, check)"),
+        // The method of the file can keep the function.
+        ("impl Store { fn is_some_and(&self, check: Check) {} }", "store.is_some_and(check)"),
+        ("trait Keep { fn is_some_and(&self, check: Check) {} }", "store.is_some_and(&check)"),
     ];
     for (declared, called) in as_a_value {
         assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
     }
+}
+
+/// `<=` and `>=` go by the highest bits of a mode, so they ask for the access of others only without higher ones.
+#[test]
+fn the_order_of_a_mode_with_higher_bits_is_not_the_access_of_others() {
+    let found = |compared: &str| -> Vec<_> {
+        let src = format!(
+            "const ZERO: u32 = 0; const SPECIAL: u32 = 0o4000;\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    \
+             meta.mode() & {compared}\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    for compared in ["0o077 == 0", "0o077 > 0", "0o4077 == 0", "0o777 <= 0", "0o777 <= ZERO", "0o777 <= (0 as u32)", "0o4777 <= ZERO"] {
+        assert_eq!(found(compared), [(PRIVATE_MODE, 4)], "{compared}");
+    }
+    for compared in ["0o4077 >= 0o4000", "0o4077 >= SPECIAL", "0o7777 >= 0o4000", "0o777 <= SPECIAL", "0o700 <= ZERO"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    // A mode with the higher bit alone and one with a bit for others are on two sides of these.
+    for compared in ["0o4077 > 0o4000", "0o4077 > SPECIAL", "0o4077 <= 0o4000", "0o4077 >= 0o4001"] {
+        assert_eq!(found(compared), [(PRIVATE_MODE, 4)], "{compared}");
+    }
+    for compared in ["0o4077 < 0o4000", "0o4077 > 0o3777", "0o4077 <= 0o3777"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    // No mode has the bit of the limit here, so the bits for others change no answer.
+    for compared in ["0o10077 > 0o4000", "0o10077 <= 0o4000", "0o10077 > SPECIAL", "0o4077 > 0o3000", "0o4077 > 0o077"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    assert_eq!(found("0o14077 > 0o4000"), [(PRIVATE_MODE, 4)]);
+    let turned = |order: &str| found(&format!("MASK; 0o4000 {order} meta.mode() & 0o4077"));
+    assert_eq!(["<", ">=", "<=", ">"].map(|order| turned(order).len()), [1, 1, 0, 0]);
 }
 
 /// The module that gives an access list counts by its whole path, in a call and in an import.
@@ -748,6 +801,76 @@ fn an_image_made_with_a_copy_of_its_samples_is_found() {
     };
     assert_eq!(marked("one line"), []);
     assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule reads the strings of one call, in the code that `thread/spawn` reads.
+#[test]
+fn a_process_file_read_as_utf8_is_found() {
+    const OWN: &str = "crates/x/src/lib.rs";
+    let of = |body: &str| format!("fn f(pid: u32) -> io::Result<()> {{\n    {body};\n    Ok(())\n}}\n");
+    for body in [
+        "std::fs::read_to_string(\"/proc/self/status\")?",
+        "let stat = fs::read_to_string(format!(\"/proc/{pid}/stat\")).ok()",
+        "read_to_string(Path::new(\"/proc/self/task/7/comm\"))?",
+        "io::read_to_string(File::open(\"/proc/self/cmdline\")?)?",
+        "File::open(format!(\"/proc/{pid}/environ\"))?.take(4096).read_to_string(&mut text)?",
+        "log::info!(\"{}\", std::fs::read_to_string(\"/proc/self/stat\")?)",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [(PROCESS_TEXT, 2)], "{body}");
+    }
+    let message_for = |file: &str| {
+        let src = of(&format!("std::fs::read_to_string(\"/proc/self/{file}\")?"));
+        analyze_tests(&src, Path::new(OWN), false, &|_| true).into_iter().find(|f| f.rule == PROCESS_TEXT).unwrap().message
+    };
+    let environ = message_for("environ");
+    assert!(environ.contains("OsStr"), "{environ}");
+    assert!(!environ.contains("from_utf8_lossy"), "{environ}");
+    let stat = message_for("stat");
+    assert!(stat.contains("from_utf8_lossy"), "{stat}");
+
+    for body in [
+        "std::fs::read(\"/proc/self/status\")?",
+        "std::fs::read_to_string(\"/proc/stat\")?",
+        "std::fs::read_to_string(Path::new(\"/proc\").join(\"stat\"))?",
+        "std::fs::read_to_string(\"/proc/sys/fs/binfmt_misc/status\")?",
+        "std::fs::read_to_string(\"/proc/sys/kernel/random/boot_id\")?",
+        "std::fs::read_to_string(dir.join(\"status\"))?",
+        "std::fs::read_to_string(path).map_err(|_| \"/proc/self/status\")?",
+        "#[cfg(test)]\n    std::fs::read_to_string(\"/proc/self/status\")?",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [], "{body}");
+    }
+
+    let src = of("std::fs::read_to_string(\"/proc/self/status\")?");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(hits_at(path, &src), [], "{path}");
+    }
+    assert_eq!(hits(&src, &[]), []);
+    for test_src in [
+        format!("#![cfg(test)]\n{src}"),
+        format!("#[cfg(test)]\nmod tests {{\n{src}}}\n"),
+        format!("impl X {{\n#[cfg(test)]\n{src}}}\n"),
+        format!("trait X {{\n#[cfg(test)]\n{src}}}\n"),
+    ] {
+        assert_eq!(hits_at(OWN, &test_src), [], "{test_src}");
+    }
+
+    let read = r#"std::fs::read_to_string("/proc/self/status")"#;
+    for (cfg, expected) in [("", &[(PROCESS_TEXT, 2)][..]), ("#[cfg(test)] ", &[])] {
+        for src in [
+            of(&format!("let _ = match pid {{ {cfg}0 => {read}?, _ => String::new() }}")),
+            of(&format!("let _ = X {{ {cfg}text: {read}? }}")),
+            format!("impl X {{\n    {cfg}const READ: fn() = || {{ let _ = {read}; }};\n}}"),
+        ] {
+            assert_eq!(hits_at(OWN, &src), expected, "{src}");
+        }
+    }
+
+    let marked =
+        |reason: &str| hits_at(OWN, &of(&format!("// file/process-text: allow({reason})\n    std::fs::read_to_string(\"/proc/self/comm\")?")));
+    assert_eq!(marked("the program sets its own name"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (PROCESS_TEXT, 3)]);
+    assert_eq!(hits_at(OWN, &format!("// file/process-text: allow(the program sets its own name)\n{src}")), [(TEST_MARKER, 1), (PROCESS_TEXT, 3)]);
 }
 
 /// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
@@ -936,6 +1059,34 @@ fn a_macro_that_nothing_expands_includes_no_file() {
     assert_eq!(hits_at(lib, &format!("{unused}include!(\"made.rs\");\n")), [(COMMITTED_TEXT, 3)]);
     assert_eq!(hits_at(lib, &format!("{unused}mod parent {{\n    mod child;\n}}\n")), [(COMMITTED_TEXT, 3)]);
     assert_eq!(hits_at(lib, &format!("#[macro_export]\n{unused}")), [(COMMITTED_TEXT, 4)]);
+    assert_eq!(hits_at(lib, &format!("#[cfg_attr(feature = \"suite\", macro_export)]\n{unused}")), [(COMMITTED_TEXT, 4)]);
+    assert_eq!(hits_at(lib, &format!("#[cfg_attr(feature = \"suite\", allow(unused_macros))]\n{unused}")), []);
+    // The declaration of a module can come from a macro.
+    let made = "macro_rules! modules {\n    () => {\n        mod child;\n    };\n}\nmodules!();\n";
+    assert_eq!(hits_at(lib, &format!("{unused}{made}")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("modules!();\n", ""))), []);
+    assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child;\n    }}\n}}\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("mod child", "struct Child"))), []);
+    // The code of a module in braces is in the file itself, up to a module in it.
+    assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ fn f(); }}\n    }}\n}}\n")), []);
+    assert_eq!(
+        hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ mod inner; }}\n    }}\n}}\n")),
+        [(COMMITTED_TEXT, 3)]
+    );
+}
+
+/// A module with the name of a root is not one, so the file around it can expand its macros.
+#[test]
+fn a_macro_in_a_module_with_the_name_of_a_root_can_be_expanded() {
+    let unused = "macro_rules! policy {\n    () => {\n        include_str!(\"repo/craft.repo\")\n    };\n}\n";
+    let found = |lib: &str| {
+        let files = [("crates/x/src/lib.rs", lib), ("crates/x/src/support/lib.rs", unused), ("crates/x/src/support/repo/craft.repo", "a\nb\n")];
+        let tree = Tree::new("macro-module", &files);
+        findings_of(COMMITTED_TEXT, &tree)
+    };
+    let declared = "#[macro_use]\n#[path = \"support/lib.rs\"]\nmod support;\nconst POLICY: &str = policy!();\n";
+    assert_eq!(found(declared), [("crates/x/src/support/lib.rs".to_owned(), 3)]);
+    assert_eq!(found(""), []);
 }
 
 /// A crate that names itself in its `[dev-dependencies]` has the listed features in every test build.
@@ -1178,7 +1329,47 @@ fn only_a_frame_makes_a_count_grow() {
     assert_eq!(test(mounted, "fixture.settle(); { let runs = other(); }", ""), [(REPLAY_COUNT, 9)]);
     // A closure changes a count where the test calls it.
     let refresh = "let mut refresh = || runs = RUNS.get();";
-    assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} drop(refresh);"), ""), [(REPLAY_COUNT, 9)]);
+    for drop in ["drop", "mem::drop", "std::mem::drop", "core::mem::drop"] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} {drop}(refresh);"), "use std::mem;\n"), [(REPLAY_COUNT, 9)], "{drop}");
+    }
+    // Another `mem` can call what it gets.
+    let other_mem = "mod mem {\n    pub fn drop(mut last: impl FnMut()) {\n        last();\n    }\n}\n";
+    let dropped = format!("fixture.settle(); {refresh} mem::drop(refresh);");
+    for functions in ["", other_mem, "use crate::mem;\n", "mod inner {\n    use std::mem;\n}\n"] {
+        assert_eq!(test(mounted, &dropped, functions), [], "{functions}");
+    }
+    // The import of another module does not count.
+    assert_eq!(test(mounted, &dropped, "use std::mem;\nmod inner {\n    use crate::mem;\n}\n"), [(REPLAY_COUNT, 9)]);
+    let in_tests = |import: &str| {
+        let src = format!(
+            "use std::mem;\nmod tests {{\n    {import}\n    fn panel(_: &mut (), _: &mut Ui) {{\n        RUNS.set(RUNS.get() + 1);\n    }}\n    #[trial]\n    \
+             fn t() {{\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
+             {dropped}\n        assert_eq!(RUNS.get(), runs);\n    }}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    assert_eq!([in_tests("use super::*;"), in_tests("use super::Panel;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
+    assert_eq!([in_tests("use super::mem;"), in_tests("use super::other::mem;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
+    // A name that a pattern binds for a branch, a loop or an arm hides the count there alone.
+    for hides in [
+        "if let Some(runs) = other() { work(runs); }",
+        "if let Some(runs) = other() { work(runs); } else { work(runs); }",
+        "while let Some(runs) = other() { work(runs); }",
+        "for runs in all() { work(runs); }",
+        "match other() { Some(runs) => work(runs), None => {} }",
+    ] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {hides}"), ""), [(REPLAY_COUNT, 9)], "{hides}");
+    }
+    // It runs with the fixture that it was made with, also where another local has the name.
+    let again = "let mut again = || _ = fixture.settle();";
+    assert_eq!(test(mounted, &format!("{again} let fixture = other(); again();"), ""), [(REPLAY_COUNT, 9)]);
+    // Another closure takes its place in one branch only.
+    let replaced = "let mut again: fn() = || _ = fixture.settle(); if slow { again = || {}; } again();";
+    assert_eq!(test(mounted, replaced, ""), [(REPLAY_COUNT, 9)]);
+    // The parameter of another closure does not take it away.
+    assert_eq!(test(mounted, &format!("{again} let check = |again: u32| other(again); again();"), ""), [(REPLAY_COUNT, 9)]);
+    // The block takes the count anew before a local of its own hides the first one.
+    assert_eq!(test(mounted, "fixture.settle(); { runs = RUNS.get(); let runs = other(); }", ""), []);
     for between in [
         format!("{refresh} fixture.settle(); refresh();"),
         format!("{refresh} fixture.settle(); keep(&mut refresh);"),
@@ -1368,6 +1559,12 @@ fn a_scope_waits_where_it_ends() {
     assert_eq!(test("", &format!("{called} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
     let renamed = "let workers = s; workers.spawn(|| (&a).read(&mut [0; 1]));";
     assert_eq!(test("", &format!("{renamed} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // A copy of the reference is the scope too, and the name of a field in a pattern hides nothing.
+    for same in ["let workers = s.clone(); workers", "let workers = Clone::clone(&s); workers", "s.clone()", "let Sizes { s: size } = sizes; s"] {
+        let copied = format!("{same}{}", read.trim_start_matches('s'));
+        assert_eq!(test("", &format!("{copied} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)], "{same}");
+        assert_eq!(test("", &format!("{copied} {shut} drop(peer);"), ""), [], "{same}");
+    }
     // The thread around the inner scope still reads, though one in there had its name.
     let hidden = format!("let own = {read} std::thread::scope(|t| {{ let own = t.spawn(|| (&a).read(&mut [0; 1])); }}); {shut}");
     assert_eq!(test("", &hidden, ""), [(SOCKET_WAIT, 6)]);
@@ -1375,6 +1572,12 @@ fn a_scope_waits_where_it_ends() {
     let inner = format!("std::thread::scope(|_| {{ {read} {shut} }});");
     assert_eq!(test("", &format!("{inner} drop(peer);"), ""), []);
     assert_eq!(test("", &inner, ""), [(SOCKET_WAIT, 6)]);
+    // Another name of the outer scope stays that where the inner scope has the first one.
+    let aliased = format!("{read} let workers = s; std::thread::scope(|s| {{ workers.{} {shut} }});", read.trim_start_matches("s."));
+    assert_eq!(test("", &format!("{aliased} drop(peer);"), ""), []);
+    assert_eq!(test("", &aliased, "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // The scope is not the socket that had its name.
+    assert_eq!(test("let s = a.try_clone().unwrap();", &format!("{read} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
     // Both readers have ended before the shutdown.
     let first = format!("std::thread::scope(|s| {{ let first = {read} }});");
     let last = format!("{outside} read.join().unwrap(); {shut} ready.recv().unwrap();");
@@ -1654,6 +1857,13 @@ fn a_test_of_an_example_or_a_benchmark_never_runs() {
             ("crates/c/code/speed.rs", ""),
             ("crates/c/benches/speed.rs", ONE_TEST),
             ("crates/c/examples/show/main.rs", ONE_TEST),
+            // These two have the name of their folder, and Cargo does not look at a file that starts with a dot.
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\n"),
+            ("crates/d/src/lib.rs", ""),
+            ("crates/d/benches/benches/main.rs", ONE_TEST),
+            ("crates/d/examples/examples/main.rs", ONE_TEST),
+            ("crates/d/examples/.draft.rs", ONE_TEST),
+            ("crates/d/tests/tests/main.rs", ONE_TEST),
         ],
     );
     let expected = [
@@ -1662,6 +1872,8 @@ fn a_test_of_an_example_or_a_benchmark_never_runs() {
         ("crates/a/examples/folder/part.rs", 2, "move it to a file of a target whose `main` runs trials"),
         ("crates/a/examples/show/probe.rs", 2, "move it to a file of a test target"),
         ("crates/c/code/show.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/d/benches/benches/main.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/d/examples/examples/main.rs", 2, "`#[test]` fn `t` never runs"),
     ];
     assert_harness(&tree, &expected);
 }
@@ -2304,6 +2516,68 @@ fn a_short_limit_counts_in_a_test_whose_helpers_do_real_work() {
     assert_eq!(found, [("crates/a/tests/it/called.rs".to_owned(), SHORT_LIMIT, 5)]);
 }
 
+/// `mem::drop` runs nothing of a closure where `mem` is the standard module: by the imports of the blocks and of the module
+/// around the call, those from the modules around that one included.
+#[test]
+fn a_dropped_closure_goes_by_the_mem_that_its_call_can_name() {
+    // A test that drops the closure which would take its short limit back. `imports` stands at the start of its body.
+    let test = |imports: &str| {
+        format!(
+            "#[test]\nfn t() {{ {imports}\n    let mut stream = TcpStream::connect(PEER).unwrap();\n    \
+             stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();\n    let clear = || stream.set_read_timeout(None).unwrap();\n    \
+             mem::drop(clear);\n    stream.read_exact(&mut reply).unwrap();\n}}\n"
+        )
+    };
+    let in_module = |imports: &str| format!("mod tests {{ {imports}\n{}}}\n", test(""));
+    let of_block = "fn other_function() { use other::mem; mem::drop(3); }\n";
+    // Each source has the test after its first line.
+    for (src, is_standard) in [
+        (format!("use std::mem;\n{}", test("")), true),
+        (format!("use std::mem; {of_block}{}", test("")), true),
+        (format!("{of_block}{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("{ use std::mem; }")), false),
+        (format!("use std::mem;\n{}", test("use other::mem;")), false),
+        (format!("use std::mem;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("fn other_function() {{ use std::mem; }}\n{}", test("")), false),
+        (format!("use std::mem; {}", in_module("use super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::{self as outer, mem};")), true),
+        (format!("use std::mem; {}", in_module("use self::super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::*;")), true),
+        (format!("use std::mem; mod outer {{ use super::mem; {}}}\n", in_module("use super::super::mem;")), true),
+        (format!("use other::mem; {}", in_module("use super::mem;")), false),
+        (format!("use std::mem; {}", in_module("use super::inner::mem;")), false),
+        // From the module of another file.
+        (format!("\n{}", test("use super::mem;")), true),
+        (format!("use self::super::super::mem;\n{}", test("")), true),
+        (format!("use std::mem; {}", in_module("use super::super::mem;")), true),
+        (format!("use super::other::mem;\n{}", test("")), false),
+        // In the arguments of a macro.
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use std::mem; mem::drop(clear); true });")), true),
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use other::mem; mem::drop(clear); true });")), false),
+        (format!("use std::mem; {}", in_module("")), false),
+        (format!("use std::mem as memory; {}", in_module("use super::memory as mem;")), false),
+        (format!("use std::*;\n{}", test("")), true),
+        (format!("use core::*;\n{}", test("")), true),
+        (format!("{of_block}{}", test("use std::{fs::File, *};")), true),
+        (format!("use std::*; {}", in_module("use super::*;")), true),
+        (format!("use std::*; {}", in_module("use super::mem;")), true),
+        // The import of the block goes before what is around it, and a module or an import of the name before a glob.
+        (format!("use other::mem;\n{}", test("use std::*;")), true),
+        (format!("use std::*;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("use std::*; mod mem {{ pub fn drop(run: impl FnOnce()) {{ run() }} }}\n{}", test("")), false),
+        (format!("use std::*; use other::mem;\n{}", test("")), false),
+        (format!("fn other_function() {{ use std::*; }}\n{}", test("")), false),
+        (format!("use std::*; {}", in_module("")), false),
+        (format!("use std::fs::*;\n{}", test("")), false),
+        // Code that does not compile, whose name leads back to itself.
+        (format!("use self::mem;\n{}", test("")), false),
+    ] {
+        let expected = if is_standard { vec![(SHORT_LIMIT, 5)] } else { vec![] };
+        assert_eq!(hits(&src, &[]), expected, "{src}");
+    }
+}
+
 #[test]
 fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
     let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
@@ -2354,6 +2628,18 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "let got; if slow { got = peer.next_within(Duration::from_secs(1)) } else { got = peer.next_within(LONG) } got.unwrap()",
         "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let clear = || stream.set_read_timeout(None).unwrap(); \
          drop(clear); stream.read_exact(&mut reply).unwrap()",
+        "let clear = || stream.set_read_timeout(None).unwrap(); stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         std::mem::drop(clear); stream.read_exact(&mut reply).unwrap()",
+        // Both branches set it, one of them to the value from before.
+        "let mut timeout = Duration::from_secs(1); if timeout.is_zero() { timeout = Duration::from_secs(10); } \
+         else { timeout = Duration::from_secs(1); } peer.reply(timeout).unwrap()",
+        "let mut got = first; if got.is_none() { got = peer.next_within(Duration::from_secs(1)); } else { got = peer.next_within(LONG); } \
+         got.unwrap()",
+        // One branch sets the error of its work, and the other a result that the limit can fail.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).ok(); } got.unwrap()",
+        "let mut got = first; if got.is_some() { got = peer.reply_within(Duration::from_secs(1)).ok(); } \
+         else { got = peer.reply_within(LONG).err(); } got.unwrap()",
         "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(); stream.read_exact(&mut reply).unwrap()",
         "let limit = |stream: &TcpStream| stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(&stream); \
          stream.read_exact(&mut reply).unwrap()",
@@ -2366,6 +2652,12 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
     for call in [
         "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(limits.is_valid())",
         "let mut timeout = Duration::from_secs(1); timeout = LONG; peer.reply(timeout).unwrap()",
+        // This `mem` is one of the file, which can call the closure.
+        "mod mem { pub fn drop(last: impl FnOnce()) { last() } } stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         let clear = || stream.set_read_timeout(None).unwrap(); mem::drop(clear); stream.read_exact(&mut reply).unwrap()",
+        // Both branches set the error of the work.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).err(); } got.unwrap()",
         "settings.timeout = Duration::from_secs(1); settings.timeout = LONG; peer.reply(&settings).unwrap()",
         "let mut limits = PeerLimits { first: Duration::from_secs(1) }; limits.first = LONG; peer.reply(&limits).unwrap()",
         "match peer.reply_within(Duration::from_secs(1)) { Ok(_) => panic!(\"a reply\"), Err(_) => {} }",
@@ -2397,6 +2689,11 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.second.read_exact(&mut reply).unwrap()",
         "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.first.set_read_timeout(None).unwrap(); \
          pair.first.read_exact(&mut reply).unwrap()",
+        // The closure reads the first socket, which has no limit.
+        "let socket = UdpSocket::bind(ANY).unwrap(); let read = move || socket.recv(&mut [0; 1]).unwrap(); \
+         let socket = UdpSocket::bind(ANY).unwrap(); socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); read()",
+        "let mut timeout = Duration::from_secs(1); if timeout.is_zero() { timeout = Duration::from_secs(10); } else { timeout = LONG; } \
+         peer.reply(timeout).unwrap()",
         // The error is that of the closure, and the test can expect it.
         "let read = || { if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { return Err(\"no event\") } \
          Ok(()) }; assert!(read().is_err())",
@@ -2418,13 +2715,20 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
 /// The panic after a limit that ran out makes a test pass when `#[should_panic]` can take it.
 #[test]
 fn a_test_that_expects_the_panic_of_a_timeout_is_right() {
-    let test = |attribute: &str| {
+    let ending = |attribute: &str, end: &str| {
         let src = format!(
             "#[test]\n#[should_panic{attribute}]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    \
-             peer.reply_within(Duration::from_secs(1)).expect(\"a reply\");\n    panic!(\"a broken frame\");\n}}\n"
+             peer.reply_within(Duration::from_secs(1)).expect(\"a reply\");\n    {end}\n}}\n"
         );
         hits(&src, &[])
     };
+    let test = |attribute: &str| ending(attribute, "panic!(\"a broken frame\");");
+    let broken = "(expected = \"a broken frame\")";
+    for end in ["{ panic!(\"a broken frame\"); }", "{ { panic!(\"a broken frame\") } }", "panic!(\"a broken frame\")"] {
+        assert_eq!(ending(broken, end), [(SHORT_LIMIT, 5)], "{end}");
+    }
+    // The test can come here after the limit.
+    assert_eq!(ending(broken, "if peer.is_late() { panic!(\"a broken frame\"); }"), []);
     for attribute in ["", "(expected = \"Timeout\")", "(expected = \"timed out\")", "(expected = \"called `Result::unwrap()`\")", " = \"a reply\""] {
         assert_eq!(test(attribute), [], "{attribute}");
     }
@@ -2617,8 +2921,29 @@ fn code_that_differs_on_freebsd_needs_the_freebsd_lint() {
         "fn f() -> bool { cfg!(target_env = \"gnu\") }\n",
         "cfg_if! { if #[cfg(target_os = \"linux\")] { fn f() {} } }\n",
         "struct S { #[cfg(target_os = \"linux\")] fd: i32 }\n",
+        "extern \"C\" { #[cfg(target_os = \"linux\")] fn f(); }\n",
+        "impl S { #[cfg(target_os = \"linux\")] type T = (); }\n",
+        // A processor can have both.
+        "#[cfg(all(target_feature = \"a\", target_feature = \"b\", target_os = \"linux\"))]\nfn f() {}\n",
+        // What comes after the code that the attribute leaves out.
+        "macro_rules! m { () => { #[cfg(test)] fn f() -> bool { true } fn g() -> bool { cfg!(target_os = \"linux\") } }; }\n",
+        "m! { #[cfg(test)] const F: fn() = f; const G: bool = cfg!(target_os = \"linux\"); }\n",
+        "m! { S { #[cfg(test)] a: 1, b: cfg!(target_os = \"linux\") } }\n",
+        "m! { match x { #[cfg(test)] S { a } => a, _ => cfg!(target_os = \"linux\") } }\n",
+        "fn f() { println!(\"{} {}\", stringify!(a), cfg!(target_os = \"linux\")); }\n",
     ];
     let agree = [
+        "macro_rules! m { () => { #[cfg(test)] fn f() { let _ = cfg!(target_os = \"linux\"); } }; }\n",
+        "macro_rules! m { () => { #[cfg(test)] #[inline] pub(crate) const fn f() -> bool { cfg!(target_os = \"linux\") } }; }\n",
+        "m! { #[cfg(test)] const F: [bool; 1] = { [cfg!(target_os = \"linux\")] }; }\n",
+        "m! { #[cfg(test)] let on = S { on: cfg!(target_os = \"linux\") }; }\n",
+        "m! { S { #[cfg(test)] a: cfg!(target_os = \"linux\"), b: 1 } }\n",
+        "m! { match x { #[cfg(test)] S { a } => cfg!(target_os = \"linux\"), _ => a } }\n",
+        "fn f() { println!(\"{}\", stringify!(cfg!(target_os = \"linux\"))); }\n",
+        "impl S {\n    #[cfg(test)]\n    #[cfg(target_os = \"linux\")]\n    type T = ();\n    #[cfg(test)]\n    #[cfg(target_os = \"linux\")]\n    m!();\n}\n",
+        "trait T {\n    #[cfg(windows)]\n    #[cfg(target_os = \"linux\")]\n    type T;\n    #[cfg(windows)]\n    #[cfg(target_os = \"linux\")]\n    m!();\n}\n",
+        "extern \"C\" {\n    #[cfg(windows)]\n    #[cfg(target_os = \"linux\")]\n    fn f();\n    #[cfg(windows)]\n    #[cfg(target_os = \"linux\")]\n    static S: u8;\n}\n",
+        "#[cfg(all(target_arch = \"x86_64\", target_arch = \"aarch64\", target_os = \"linux\"))]\nfn f() {}\n",
         "#[cfg(any(target_os = \"linux\", target_os = \"freebsd\"))]\nfn f() {}\n",
         "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
         "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = r\"a\")))]\nfn f() {}\n",
@@ -2735,6 +3060,56 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
 
     let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
     assert_eq!(found(&equals), []);
+    // A command or a package in quotes is a part of an argument, also where the quotes go on in the next line.
+    let echoed =
+        "        echo 'cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p other-b'\n        cargo clippy -p craft-single";
+    assert_eq!(found(&freebsd_workflow("a", "craft-a").replace("        cargo clippy -p craft-single", echoed)), []);
+    for text in ["'env.TEXT=\"-p other-b\"'", "'env.TEXT=\"a \\\n          -p other-b\"'"] {
+        let configured = freebsd_workflow("a", "craft-a").replace("-p craft-a", &format!("--config {text} -p craft-a"));
+        assert_eq!(found(&configured), [], "{text}");
+    }
+    // The quotes around a whole script are those of YAML.
+    let script = "cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p craft-a -- -D warnings";
+    let (before, _) = freebsd_workflow("a", "craft-a").split_once("command: |").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap();
+    for quote in ['\'', '"'] {
+        assert_eq!(found(&format!("{before}command: {quote}{script}{quote}\n")), [], "{quote}");
+    }
+    let quoted = ["-p 'craft-a'", "-p \"craft-a\"", "--package='craft-a'", "--config 'env.TEXT=\"a;b\"' -p craft-a"];
+    let whole = freebsd_workflow("a", "craft-a").replace("--target x86_64-unknown-freebsd \\", "'--target=x86_64-unknown-freebsd' \\");
+    assert_eq!(found(&whole.replace("-p craft-a", "'--package=craft-a'")), []);
+    let redirected = ["2>&1 -p craft-a", "&>log -p craft-a"];
+    let escaped = ["--config \"env.TEXT=\\\"a;b\\\"\" -p craft-a", "--config a\\;b -p craft-a", "--config '\\' -p craft-a"];
+    for quoted in quoted.into_iter().chain(redirected).chain(escaped) {
+        assert_eq!(found(&freebsd_workflow("a", "craft-a").replace("-p craft-a", quoted)), [], "{quoted}");
+    }
+    // The command after it lints for another system.
+    for next in ["; cargo clippy -p other-b", " && cargo clippy -p other-b", " | tee -p other-b"] {
+        let line = format!("-- -D warnings{next}\n");
+        assert_eq!(found(&freebsd_workflow("a", "craft-a").replace("-- -D warnings\n", &line)), [], "{next}");
+    }
+
+    let listed = |list: &str| {
+        let block = "paths: &paths\n      # - 'crates/commented/**'\n      - 'crates/a/**'\n      - 'Cargo.toml'\n";
+        let workflow = freebsd_workflow("a", "craft-a");
+        assert_eq!(workflow.matches(block).count(), 1);
+        found(&workflow.replace(block, list))
+    };
+    for list in [
+        "paths: &paths ['Cargo.toml', 'crates/a/**'] # both\n",
+        "paths: [crates/a/**]\n",
+        "paths: [\n      'crates/a/**', # files\n      'Cargo.toml',\n    ]\n",
+        // A comma or a bracket in quotes is a part of the entry.
+        "paths: ['docs/a,crates/b/**', 'crates/a/**']\n",
+        "paths: ['docs/[a-c]/**', 'crates/a/**']\n",
+        "paths: [docs/what's-new/**, crates/a/**]\n",
+        "paths: [\n      'docs/[a-c]/**',\n      \"crates/a/**\",\n    ]\n",
+        "paths:\n      - 'docs/a,crates/b/**'\n      - 'crates/a/**'\n",
+    ] {
+        assert_eq!(listed(list), [], "{list}");
+    }
+    let other = listed("paths: ['crates/b/**']\n    branches: ['crates/a/**']\n");
+    let [(_, _, no_package), (_, _, no_path)] = other.as_slice() else { panic!("{other:?}") };
+    assert!(no_package.contains("`-p other-b`") && no_path.contains("'crates/a/**'"), "{other:?}");
 
     let gone = found(&freebsd_workflow("gone", "craft-gone"));
     let [(_, _, no_folder), (_, _, no_name)] = gone.as_slice() else { panic!("{gone:?}") };

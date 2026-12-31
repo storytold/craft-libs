@@ -248,13 +248,11 @@ impl Lazy {
         };
         let edits = if run.recording { lazy::edits(&ctx) } else { 0 };
         let seen = if run.recording { crate::runtime::inputs::seen(&ctx) } else { Default::default() };
+        // The audited run takes the place of a replay, so its content and its room are the ones its last sizing run
+        // served, which may be of an earlier pass.
+        #[cfg(feature = "testing")]
+        let recalled = if run.recording && audited.is_some() { lazy::recall_handed(&ctx, id, (key, &env), content_room.width()) } else { Vec::new() };
         if run.recording {
-            // The audited run takes the place of a replay, so its content and its room are the ones its last sizing run
-            // served, which may be of an earlier pass.
-            #[cfg(feature = "testing")]
-            if audited.is_some() {
-                lazy::recall_handed(&ctx, id, (key, &env), content_room.width());
-            }
             open_record(&ctx, audited.is_some());
         }
         if memo {
@@ -268,6 +266,8 @@ impl Lazy {
         let content = || layout_memory::boundary(&ctx, false, || Env::run_in(&mut child, env.clone(), |child| add(child, &mut run)));
         // A memoized view's sizing run keeps what it handed forward with its measure, for the sizing runs that take it.
         let (out, handed) = if memo && sizing { layout_memory::handing_forward(&ctx, content) } else { (content(), Default::default()) };
+        #[cfg(feature = "testing")]
+        layout_memory::forget_recalled(&ctx, &recalled);
         let content_rect = child.min_rect();
         // The child `Ui` writes its widget rect when it drops: the record holds it as written.
         drop(child);

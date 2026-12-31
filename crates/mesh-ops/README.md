@@ -48,7 +48,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   different tangent frames (mirrored UVs) takes the frame of its first corner.
   `compute_tangents_split` instead splits such a vertex into one copy per frame. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
-  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
+  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace. Vertices that no triangle uses do not count.
   An edge-connected region uses that fallback if it contains a face whose f32 UV gradients overflow
   or underflow, or whose f32 UV orientation disagrees with the f64 orientation: it is reversed,
   or its determinant is nonzero where the f64 determinant is zero.

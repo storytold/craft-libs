@@ -487,7 +487,7 @@ impl<'a> HistoryPanel<'a> {
                             && let HistoryKey::Snapshot(snapshot) = rename.key
                         {
                             let text = rename.name.trim();
-                            let changed = rows.iter().find(|row| row.key == rename.key).is_some_and(|row| shown_name(row) != text);
+                            let changed = rows.iter().find(|row| row.key == rename.key).is_some_and(|row| shown_name(row).trim() != text);
                             if changed && !text.is_empty() {
                                 picked.push(HistoryEvent::Rename { snapshot, text: text.to_owned() });
                             }

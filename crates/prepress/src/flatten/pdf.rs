@@ -384,17 +384,14 @@ fn clip_group((clip, rule): (BezPath, FillRule)) -> GroupItem {
 }
 
 /// The shared opacity of opaque items and groups that fade or clip opaque children.
-/// `None` when the opacities differ, the list is empty, or a group has other effects.
+/// `None` when the opacities differ, the list is empty, or a group has other effects. The text that a
+/// group stands for is no effect.
 fn shared_opacity(items: &[Item]) -> Option<f32> {
     let mut opacities = items.iter().map(|item| match item {
         Item::Group(g) => {
             // Shading opacity wraps the clip and its paints, which are already opaque.
-            let fades_or_clips = g.blend == BlendMode::Normal
-                && !g.isolated
-                && !g.knockout
-                && g.mask.is_none()
-                && g.actual_text.is_none()
-                && shared_opacity(&g.children) == Some(1.0);
+            let fades_or_clips =
+                g.blend == BlendMode::Normal && !g.isolated && !g.knockout && g.mask.is_none() && shared_opacity(&g.children) == Some(1.0);
             fades_or_clips.then_some(g.opacity)
         }
         _ => Some(1.0),

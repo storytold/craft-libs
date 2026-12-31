@@ -713,6 +713,119 @@ fn typed_with_states(
     (before_enter, value.into_inner())
 }
 
+/// A custom grammar can opt into previewing a complete expression. It may read relative input too,
+/// but that still needs the starting value and must wait for the end of the edit.
+#[trial]
+fn live_expressions_respect_the_reader_and_commit_policy() {
+    use craft_behavior::{NumberCodec, Reader};
+    let codec = NumberCodec::default().parse_with(|text| Reader::new().read(text, Some(START)).ok());
+    let draft = "128/2";
+    let waiting = (Some(START), Some(64.0));
+    assert_eq!(typed_with_states(None, draft, |field| field.codec(codec.clone())), waiting);
+    assert_eq!(typed_with_states(None, draft, |field| field.live_expressions()), waiting);
+    for (text, expected) in [("42", 42.0), (draft, 64.0), ("2*(3+4)", 14.0)] {
+        assert_eq!(
+            typed_with_states(None, text, |field| field.codec(codec.clone()).live_expressions()),
+            (Some(expected), Some(expected)),
+            "{text} previews before Enter"
+        );
+    }
+    for (text, expected) in [("+4", 14.0), ("*2", 20.0), ("/2", 5.0), ("×2", 20.0), ("÷2", 5.0)] {
+        assert_eq!(
+            typed_with_states(None, text, |field| field.codec(codec.clone()).live_expressions()),
+            (Some(START), Some(expected)),
+            "{text} waits for Enter"
+        );
+    }
+    assert_eq!(typed_with_states(None, draft, |field| field.codec(codec.clone()).live_expressions().commit_typed(true)), waiting);
+    assert_eq!(
+        typed_with_states(None, draft, |field| field.codec(codec.clone()).live_expressions().range(0.0..=50.0)),
+        (Some(50.0), Some(50.0)),
+        "the preview uses the field's bounds"
+    );
+}
+
+/// A parser of the host's own reads the shown number too, also where the field's reader takes a bare number in another
+/// unit.
+#[trial]
+fn a_custom_parser_reads_the_shown_number_typed_again() {
+    use craft_behavior::{NumberCodec, Reader};
+    let codec = NumberCodec::new(Reader::new().bare(0.5), 2).parse_with(|text| text.parse::<f64>().ok().map(|number| number * 2.0));
+    for (text, expected) in [("10.0", 20.0), ("7", 14.0)] {
+        let (_, committed) = typed_with_states(None, text, |field| field.codec(codec.clone()));
+        assert_eq!(committed, Some(expected), "{text}");
+    }
+}
+
+/// A sign printed by the field says nothing about how its custom parser treats a leading plus.
+#[trial]
+fn live_expressions_keep_relative_sums_pending_on_signed_fields() {
+    use craft_behavior::{NumberCodec, Reader};
+    let codec = NumberCodec::default().parse_with(|text| match text.strip_suffix("px²") {
+        Some(number) => number.parse().ok(),
+        None => Reader::new().unit("px", 1.0).read(text, Some(START)).ok(),
+    });
+    for written in [false, true] {
+        let typed = |text: &str, live: bool| {
+            typed_with_states(None, text, |field| {
+                let field = field.codec(codec.clone());
+                let field = if written { field.explicit_plus() } else { field.leading_plus_absolute(true) };
+                if live { field.live_expressions() } else { field }
+            })
+        };
+        for text in ["+4", "+4px", "+4px²"] {
+            assert_eq!(typed(text, true), typed(text, false), "{text} keeps its existing preview");
+        }
+        for (text, expected) in [("+(2+3)", 15.0), ("  +2*3", 16.0), ("+2×3", 16.0), ("+8÷2", 14.0), ("+2x3", 16.0)] {
+            assert_eq!(typed(text, true), (Some(START), Some(expected)), "{text} waits for Enter");
+        }
+        assert_eq!(typed("128/2", true), (Some(64.0), Some(64.0)));
+    }
+}
+
+#[trial]
+fn live_expressions_keep_the_draft_and_end_the_edit_once() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for key in [Key::Enter, Key::Escape] {
+        let value = Rc::new(Cell::new(Some(START)));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown, seen) = (value.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            let codec = NumberCodec::default().parse_with(|text| {
+                if !text.contains('/') {
+                    return text.parse().ok();
+                }
+                let (a, b) = text.split_once('/')?;
+                Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?)
+            });
+            let out = NumberField::new("Scale", Bind::bound(&mut now)).codec(codec).live_expressions().show(ui);
+            seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+            shown.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Scale").expect("the scale field");
+        fixture.click(&field).settle();
+        let focus = fixture.focused().expect("the field took focus");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("128/").settle();
+        assert_eq!(value.get(), Some(START), "the quotient has no divisor yet");
+        fixture.type_text("0").settle();
+        assert_eq!(value.get(), Some(START), "nonfinite input must not reach the binding");
+        fixture.key(Key::Backspace, Modifiers::NONE).type_text("2").settle();
+        assert_eq!(value.get(), Some(64.0), "the preview follows the corrected expression");
+        assert_eq!(fixture.focused(), Some(focus));
+        assert!(fixture.texts().iter().any(|text| text.text == "128/2"));
+        fixture.key(key, Modifiers::NONE).settle();
+        let (expected, end) = if key == Key::Enter { (64.0, "commit") } else { (START, "cancel") };
+        assert_eq!(value.get(), Some(expected));
+        let ends: Vec<_> = events.borrow().iter().copied().filter(|e| matches!(*e, "commit" | "cancel")).collect();
+        assert_eq!(ends, [end]);
+    }
+}
+
 #[trial]
 fn an_absolute_plus_field_keeps_expressions_and_relative_products() {
     assert_eq!(typed_with_states(None, "+4", |field| field), (Some(START), Some(14.0)), "relative addition waits for Enter");

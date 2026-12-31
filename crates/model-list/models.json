@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "birefnet",
+      "name": "BiRefNet",
+      "jobs": ["remove-background"],
+      "maker": { "name": "Peng Zheng and others" },
+      "source": {
+        "kind": "hugging-face",
+        "repository": "ZhengPeng7/BiRefNet",
+        "revision": "ee8863f3d5a45cee9a24359528309b5b8b8ced06"
+      },
+      "files": [
+        {
+          "path": "model.safetensors",
+          "address": "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/ee8863f3d5a45cee9a24359528309b5b8b8ced06/model.safetensors",
+          "bytes": 444473596,
+          "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+          "format": "safetensors"
+        }
+      ],
+      "license": {
+        "name": "MIT",
+        "text": {
+          "address": "https://raw.githubusercontent.com/ZhengPeng7/BiRefNet/main/LICENSE",
+          "sha256": "92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb"
+        },
+        "commercial_use": "yes"
+      },
+      "account_needed": false,
+      "engine": "birefnet",
+      "state": "candidate",
+      "passed": [
+        { "check": "links", "revision": "ee8863f3d5a45cee9a24359528309b5b8b8ced06" },
+        { "check": "whole-files", "revision": "ee8863f3d5a45cee9a24359528309b5b8b8ced06" }
+      ]
+    },
+    {
+      "id": "sam2.1-hiera-tiny",
+      "name": "SAM 2.1 Tiny",
+      "jobs": ["segment"],
+      "maker": { "name": "Meta" },
+      "source": {
+        "kind": "hugging-face",
+        "repository": "onnx-community/sam2.1-hiera-tiny-ONNX",
+        "revision": "b9034919d2d898944252ac8984061e0efa48ed21"
+      },
+      "files": [
+        {
+          "path": "onnx/vision_encoder.onnx",
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/vision_encoder.onnx",
+          "bytes": 354238,
+          "sha256": "4f30aacd3aaefbca81a0b7fe4c1fc96345570ea0a6f80ced599493d1b3be2e8c",
+          "format": "onnx"
+        },
+        {
+          "path": "onnx/vision_encoder.onnx_data",
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/vision_encoder.onnx_data",
+          "bytes": 134084864,
+          "sha256": "e83df9866a5afe68ea7f0f721f18f65137fc3acbf0da1c74e946d363e09c69cc",
+          "format": "onnx-data"
+        },
+        {
+          "path": "onnx/prompt_encoder_mask_decoder.onnx",
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/prompt_encoder_mask_decoder.onnx",
+          "bytes": 213114,
+          "sha256": "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf",
+          "format": "onnx"
+        },
+        {
+          "path": "onnx/prompt_encoder_mask_decoder.onnx_data",
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/prompt_encoder_mask_decoder.onnx_data",
+          "bytes": 20958208,
+          "sha256": "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47",
+          "format": "onnx-data"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/preprocessor_config.json",
+          "bytes": 749,
+          "sha256": "240c886b428d36b63bbb51b0c17ad4d2668d83ba851a04f09880a2b93f0b7349",
+          "format": "json"
+        }
+      ],
+      "license": {
+        "name": "Apache-2.0",
+        "text": {
+          "address": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/main/README.md",
+          "sha256": "cb2c4117ffd83834c21ee1f41b7c5c2fc61b1b23c1e890f577595f3b9e04a4c0"
+        },
+        "commercial_use": "yes"
+      },
+      "account_needed": false,
+      "converted": {
+        "by": "onnx-community",
+        "original": {
+          "source": {
+            "kind": "hugging-face",
+            "repository": "facebook/sam2.1-hiera-tiny",
+            "revision": "de431c4043854a71d8101e17995dfe596bf101a5"
+          },
+          "license": {
+            "name": "Apache-2.0",
+            "text": {
+              "address": "https://raw.githubusercontent.com/facebookresearch/sam2/main/LICENSE",
+              "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+            },
+            "commercial_use": "yes"
+          }
+        }
+      },
+      "engine": "onnx",
+      "state": "candidate",
+      "passed": [
+        { "check": "links", "revision": "b9034919d2d898944252ac8984061e0efa48ed21" },
+        { "check": "whole-files", "revision": "b9034919d2d898944252ac8984061e0efa48ed21" }
+      ]
+    }
+  ]
+}

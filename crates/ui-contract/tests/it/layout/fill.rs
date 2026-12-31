@@ -532,6 +532,59 @@ fn a_leaf_that_fills_inside_a_memoized_view_keeps_its_least() {
     }
 }
 
+/// A view whose content is `unsized_leaf`.
+#[derive(MemoProps)]
+struct UnsizedLeaf;
+
+fn unsized_leaf_view(_: &mut UnsizedLeaf, ui: &mut egui::Ui) {
+    unsized_leaf(ui);
+}
+
+/// The light `Stretch` of `light_and_heavy` with no sizing of its own.
+fn unsized_leaf(ui: &mut egui::Ui) {
+    LIGHT_AND_HEAVY.with(|seen| {
+        Stretch::new(&seen[0], &Asked::default()).id_salt(LEAVES[0]).show(ui);
+    });
+}
+
+/// The rects of `unsized_leaf` and of a `Stretch` 20 times heavier after it in the 400-wide row of an inspector field,
+/// the first shown directly or through a memoized view (`memo`), after the frames settle.
+fn inspector_field_row(memo: bool) -> [Rect; 2] {
+    use craft_ui::contract::{LabelScheme, SideLabel};
+
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().labels(LabelScheme::Inspector)).id_salt("inspector").show(ui, |ui, _| {
+            let field = Slab::new(ContainerProps::new().layout(BodyLayout::row()).label(SideLabel::new()));
+            field.label("Name").id_salt("field").show(ui, |ui, _| {
+                if memo {
+                    let _ = MemoView::new("view", UnsizedLeaf, unsized_leaf_view).show(ui);
+                } else {
+                    unsized_leaf(ui);
+                }
+                LIGHT_AND_HEAVY.with(|seen| {
+                    let asked = Asked::default();
+                    let heavy = Stretch::new(&seen[1], &asked).sizing(Sizing::FillWidth).fill_weight(20.0);
+                    heavy.id_salt(LEAVES[1]).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(480.0, 100.0)).settle();
+    LIGHT_AND_HEAVY.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect])
+}
+
+/// A leaf with no sizing of its own in the row of an inspector field takes the rect it takes shown directly when a
+/// memoized view shows it, and so does the leaf that fills the rest of the row.
+#[trial]
+fn a_leaf_without_sizing_in_an_inspector_field_takes_the_same_room_in_a_memoized_view() {
+    let (direct, memo) = (inspector_field_row(false), inspector_field_row(true));
+    assert!(direct[0].width() > LEAST && direct[1].width() > LEAST, "the row has room for both leaves: {direct:?}");
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the leaf without sizing, then the heavy one) is {memo:?} in the view, {direct:?} without it");
+    }
+}
+
 /// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a
 /// memoized view (`memo`), after the frames settle.
 fn wrapping_row(memo: bool) -> [Rect; 3] {

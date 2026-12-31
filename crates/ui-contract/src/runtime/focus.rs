@@ -191,6 +191,19 @@ pub fn take_brought(ctx: &Context, owner: Id) -> Option<u64> {
     })
 }
 
+/// A move of the window cycle that landed on a window which did not show yet.
+#[derive(Clone, Debug)]
+pub(crate) struct PaneMove {
+    /// The pane that holds the window, and the owner's key of the window.
+    pub(crate) pane: Id,
+    pub(crate) window: u64,
+    /// What is announced once the focus is in the window.
+    pub(crate) label: Option<String>,
+    pub(crate) forward: bool,
+    /// The places of the cycle that the move has not tried yet.
+    pub(crate) left: usize,
+}
+
 /// What the end hook recorded for the next input hook, which reads only `RawInput` and records.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FocusedRecord {
@@ -363,7 +376,12 @@ pub(crate) struct State {
     pub(super) brought: Option<(Id, u64)>,
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
     /// end of the pass, once the window shows.
-    pub(super) enter_pane: Option<Id>,
+    pub(super) enter_pane: Option<PaneMove>,
+    /// The window cycle of the running pass that brought a window with no stop forward: the next pass goes on from it.
+    pub(super) pane_left: Option<PaneMove>,
+    /// The stop that the rest of the last pass's window cycle landed on, with the name of its pane or window, for the
+    /// announcement at the end of the running pass.
+    pub(super) pane_reached: Option<(Id, String)>,
     /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
     /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
     pub(super) tab_into: Option<(Id, StopKey)>,
@@ -2268,12 +2286,18 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
-    let (acts, owner, scopes) = with(ctx, |state| {
-        let acts = nav::end(state, focused, on_app_widget, frame);
+    let (acts, entered, owner, scopes, goes_on) = with(ctx, |state| {
+        let (acts, entered) = nav::end(state, focused, on_app_widget, frame);
         let rec = state.stop_of_focus();
         let scopes = rec.as_ref().map(|rec| state.scopes_around(rec.scope)).unwrap_or_default();
-        (acts, rec.map(|rec| rec.stop.keys.owner), scopes)
+        (acts, entered, rec.map(|rec| rec.stop.keys.owner), scopes, state.pane_left.is_some())
     });
+    if let Some(label) = entered {
+        crate::runtime::frame::announce(ctx, label);
+    }
+    if goes_on {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
     // The next pass's keys are routed by this record before the command board reads who owns them (`commands::begin`).
     let present: SmallVec<[OwnerClass; 2]> = owner.into_iter().chain(crate::runtime::overlay::layer_class_at_end(ctx, &scopes)).collect();
     let dialog = craft_behavior::focus::key_owner(false, &present) == craft_behavior::KeyOwner::Class(OwnerClass::Dialog);

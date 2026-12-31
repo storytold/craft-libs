@@ -61,7 +61,7 @@ pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget, merge_entry};
+use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget_failed, merge_entry};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -846,7 +846,7 @@ impl FontStore {
             } else {
                 let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
                 if !taken.needs_record {
-                    forget(&taken.stage, &dir);
+                    forget_failed(&taken.stage, &dir);
                 }
             }
             // Closes the stage, which is deleted below.

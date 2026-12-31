@@ -300,27 +300,32 @@ pub fn preview_orb() -> Mesh {
     // of the cost of the general tangent pass on this many triangles). The body's radius changes
     // with longitude, so its tangent is the central difference of its positions along a grid row;
     // both seam columns use the columns on either side of the seam. The pole rows, where the row
-    // has no length, use the direction around the axis.
+    // has no length, use the direction around the axis. A vertex on the axis (a pole, a base
+    // centre) has none of its own and takes that of its column's vertex on the ring beside it.
     let cols = ROWS * 2;
     let body_vertices = (ROWS + 1) * (cols + 1);
-    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
+    let ring = |k: usize| m.positions.get(k).and_then(|p| Vec3::new(p.z, 0.0, -p.x).try_normalize());
+    let around = |k: usize| {
+        let (first, width) = if k < body_vertices { (0, cols + 1) } else { (body_vertices, BASE_SEGMENTS + 1) };
+        let beside = if k < first + width { k + width } else { k - width };
+        ring(k).or_else(|| ring(beside)).unwrap_or(Vec3::X)
+    };
     m.tangents = m
-        .positions
+        .normals
         .iter()
-        .zip(&m.normals)
         .enumerate()
-        .map(|(k, (p, n))| {
+        .map(|(k, n)| {
             let (i, j) = (k / (cols + 1), k % (cols + 1));
             let along_u = if k < body_vertices && i > 0 && i < ROWS {
                 let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
                 let row = i * (cols + 1);
                 m.positions[row + next] - m.positions[row + prev]
             } else {
-                around(*p)
+                around(k)
             };
             (along_u - *n * n.dot(along_u))
                 .try_normalize()
-                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .or_else(|| (around(k) - *n * n.dot(around(k))).try_normalize())
                 .unwrap_or_else(|| n.any_orthonormal_vector())
                 .extend(1.0)
         })
@@ -1293,6 +1298,30 @@ mod tests {
             let (top, bottom) = (row * width, (row + 1) * width);
             assert!(is_seam(top, bottom), "u = 0 meridian edge below row {row} is not a seam");
             assert!(is_seam(top + cols, bottom + cols), "u = 1 meridian edge below row {row} is not a seam");
+        }
+    }
+
+    #[test]
+    fn preview_orb_tangents_on_the_axis_follow_their_column() {
+        let m = preview_orb();
+        // The rows of the body's poles and of the base's centres, each with the row beside it.
+        let body = m.uvs.iter().filter(|uv| uv.y == 0.0).count();
+        let base_start = body * ((body - 1) / 2 + 1);
+        let last = m.positions.len();
+        let base = m.uvs[base_start..].iter().filter(|uv| uv.y == m.uvs[base_start].y).count();
+        let rows = [
+            (0, body, body),
+            (base_start - body, base_start - 2 * body, body),
+            (base_start, base_start + base, base),
+            (last - base, last - 2 * base, base),
+        ];
+        for (row, beside, width) in rows {
+            for column in 0..width {
+                let (at, ring) = (row + column, beside + column);
+                assert!(m.positions[at].x == 0.0 && m.positions[at].z == 0.0, "vertex {at} at {:?} is not on the axis", m.positions[at]);
+                let (t, r) = (m.tangents[at].truncate(), m.tangents[ring].truncate());
+                assert!(t.dot(r) > 0.9, "vertex {at}: tangent {t:?}, beside it {r:?}");
+            }
         }
     }
 

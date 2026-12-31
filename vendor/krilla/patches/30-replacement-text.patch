@@ -1,0 +1,338 @@
+diff --git a/src/content.rs b/src/content.rs
+index 09dad52698..515b01c2fa 100644
+--- a/src/content.rs
++++ b/src/content.rs
+@@ -36,7 +36,9 @@ use crate::resource;
+ use crate::resource::{Resource, ResourceDictionaryBuilder};
+ use crate::serialize::{MaybeDeviceColorSpace, SerializeContext};
+ use crate::stream::Stream;
+-use crate::text::group::{use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner};
++use crate::text::group::{
++    map_replaced_glyphs, use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner,
++};
+ use crate::text::type3::ColoredGlyph;
+ use crate::text::{Font, FontContainer, FontIdentifier, PdfFont, PDF_UNITS_PER_EM};
+ use crate::text::{Glyph, GlyphId};
+@@ -697,8 +699,11 @@ impl ContentBuilder {
+                 let mut cur_y = ys;
+ 
+                 // When the glyph ranges are monotonically decreasing, the glyphs are in reverse
+-                // order and we should write `/ReversedChars` marked content.
+-                let reversed = glyphs.len() > 1
++                // order and we should write `/ReversedChars` marked content. A replacement text
++                // around them already is in reading order.
++                let replaced = sb.optional_content.replaces_text();
++                let reversed = !replaced
++                    && glyphs.len() > 1
+                     && glyphs
+                         .windows(2)
+                         .all(|w| w[0].text_range().start >= w[1].text_range().end);
+@@ -707,13 +712,27 @@ impl ContentBuilder {
+                 sb.content.begin_text();
+ 
+                 let font_container = sc.register_font_container(font.clone());
+-                let do_text_span = reversed
+-                    || use_text_spanner(
++                let requires_codepoints = sc
++                    .serialize_settings()
++                    .validators()
++                    .requires_codepoint_mappings();
++                if replaced {
++                    map_replaced_glyphs(
+                         glyphs,
+                         text,
++                        requires_codepoints,
+                         context_color,
+                         &mut font_container.borrow_mut(),
+                     );
++                }
++                let do_text_span = !replaced
++                    && (reversed
++                        || use_text_spanner(
++                            glyphs,
++                            text,
++                            context_color,
++                            &mut font_container.borrow_mut(),
++                        ));
+ 
+                 if do_text_span {
+                     // Separate into distinct glyph runs that either are encoded using actual text, or are
+@@ -722,9 +741,7 @@ impl ContentBuilder {
+                         glyphs,
+                         text,
+                         reversed,
+-                        sc.serialize_settings()
+-                            .validators()
+-                            .requires_codepoint_mappings(),
++                        requires_codepoints,
+                         context_color,
+                         font_container.clone(),
+                     );
+diff --git a/src/error.rs b/src/error.rs
+index 71580526a2..e6062a6b51 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -40,8 +40,9 @@ pub enum KrillaError {
+     /// [`Surface::start_optional_content`]: crate::surface::Surface::start_optional_content
+     /// [`OcgId`]: crate::optional_content::OcgId
+     UnknownOptionalContentGroup(Option<Location>),
+-    /// Optional content marks were not balanced: an end without a start, a mark still open
+-    /// when its stream finished, or a mark overlapping a tagged section.
++    /// Optional content or replacement text marks were not balanced: an end without a start, a
++    /// mark still open when its stream finished, a mark overlapping a tagged section or a mark of
++    /// the other kind, or a replacement text started inside another.
+     UnbalancedOptionalContent(Option<Location>),
+     /// A link annotation has no finite bounding box on its page: its quad points are empty
+     /// or not finite, or its rect doesn't map to finite page coordinates.
+@@ -102,7 +103,7 @@ impl Display for KrillaError {
+                 write_location(f, *location)
+             }
+             KrillaError::UnbalancedOptionalContent(location) => {
+-                f.write_str("optional content marks are not balanced")?;
++                f.write_str("optional content or replacement text marks are not balanced")?;
+                 write_location(f, *location)
+             }
+             KrillaError::InvalidAnnotationGeometry(location) => {
+diff --git a/src/graphics/optional_content.rs b/src/graphics/optional_content.rs
+index 45c135f493..00cefd7787 100644
+--- a/src/graphics/optional_content.rs
++++ b/src/graphics/optional_content.rs
+@@ -15,7 +15,8 @@
+ //! them: a tagged section started inside a mark ends before the mark does, and a mark started
+ //! inside a tagged section ends before the section does. Marks are balanced per stream: a mark
+ //! started before [`Surface::push_group`] (or any other push that starts a new stream, such as
+-//! an opacity or a mask) can't be ended inside it.
++//! an opacity or a mask) can't be ended inside it. Replacement texts
++//! ([`Surface::start_replacement_text`]) follow the same rules and nest with optional content.
+ //!
+ //! Optional content needs PDF 1.5 and is forbidden in PDF/A-1.
+ //!
+@@ -184,8 +185,7 @@ impl Surface<'_> {
+             .content
+             .begin_marked_content_with_properties(Name(b"OC"))
+             .properties_named(name.to_pdf_name());
+-        let tagged = builder.active_marked_content;
+-        builder.optional_content.open.push(tagged);
++        builder.start_mark(false);
+         Ok(())
+     }
+ 
+@@ -193,37 +193,115 @@ impl Surface<'_> {
+     /// in the current stream.
+     ///
+     /// Returns [`KrillaError::UnbalancedOptionalContent`] and writes nothing if no optional
+-    /// content is open in the current stream, or if a tagged section started inside it is
+-    /// still open.
++    /// content is open in the current stream, or if a tagged section or a replacement text
++    /// started inside it is still open.
+     pub fn end_optional_content(&mut self) -> KrillaResult<()> {
+         let (builder, sc) = self.content_and_context();
+-        let tagged = builder.active_marked_content;
+-        if builder.optional_content.open.last() != Some(&tagged) {
++        builder.end_mark(false, sc)
++    }
++
++    /// Start content whose text is `text` (`/Span << /ActualText … >> BDC`, ISO 32000-1,
++    /// 14.9.4), until the matching [`Surface::end_replacement_text`]. Use it for one cluster of
++    /// characters whose glyphs take several [`Surface::draw_glyphs`] calls, such as a letter and
++    /// a mark turned by different angles: the cluster is then read once.
++    ///
++    /// The glyphs drawn inside, also in a group, opacity or mask pushed there, get no replacement
++    /// text or `/ReversedChars` mark of their own.
++    ///
++    /// Readers that ignore replacement text use the character mappings of the glyphs. In each
++    /// call, the first of the glyphs with the same text range is mapped to that text. Give the
++    /// glyphs of the later calls of the cluster an empty text range, or such readers repeat the
++    /// cluster: a glyph with an empty range sets no mapping. PDF/UA-1 and the PDF/A levels that
++    /// require a mapping for every glyph refuse the document if nothing else maps it.
++    ///
++    /// The nesting rules of [optional content](crate::optional_content) apply. Returns
++    /// [`KrillaError::UnbalancedOptionalContent`] and writes nothing inside another replacement
++    /// text started here. The actual text of a tagged span is not checked: when one is around the
++    /// other, the outer text replaces the inner one.
++    pub fn start_replacement_text(&mut self, text: &str) -> KrillaResult<()> {
++        let (builder, sc) = self.content_and_context();
++        if builder.optional_content.replaces_text() {
+             return Err(KrillaError::UnbalancedOptionalContent(sc.location));
+         }
+ 
+-        builder.optional_content.open.pop();
+-        builder.content.end_marked_content();
++        builder
++            .content
++            .begin_marked_content_with_properties(Name(b"Span"))
++            .properties()
++            .actual_text(TextStr(text));
++        builder.start_mark(true);
++        Ok(())
++    }
++
++    /// End the replacement text started with [`Surface::start_replacement_text`] in the
++    /// current stream.
++    ///
++    /// Returns [`KrillaError::UnbalancedOptionalContent`] and writes nothing if none is open in
++    /// the current stream, or if a tagged section or optional content started inside it is still
++    /// open.
++    pub fn end_replacement_text(&mut self) -> KrillaResult<()> {
++        let (builder, sc) = self.content_and_context();
++        builder.end_mark(true, sc)
++    }
++}
++
++impl ContentBuilder {
++    /// Note that a replacement text mark (`text`) or an optional content mark was started.
++    fn start_mark(&mut self, text: bool) {
++        let tagged = self.active_marked_content;
++        self.optional_content.open.push(OpenMark { tagged, text });
++    }
++
++    /// End the innermost mark if it is a replacement text mark (`text`) or an optional content
++    /// mark, and no tagged section started inside it is open.
++    fn end_mark(&mut self, text: bool, sc: &SerializeContext) -> KrillaResult<()> {
++        let tagged = self.active_marked_content;
++        if self.optional_content.open.last() != Some(&OpenMark { tagged, text }) {
++            return Err(KrillaError::UnbalancedOptionalContent(sc.location));
++        }
++
++        self.optional_content.open.pop();
++        self.content.end_marked_content();
+         Ok(())
+     }
+ }
+ 
+-/// The optional content marks open in one content stream. Each entry records whether a
+-/// tagged section was open when the mark started.
++/// An optional content or replacement text mark that is open.
++#[derive(PartialEq)]
++struct OpenMark {
++    /// Whether a tagged section was open when the mark started.
++    tagged: bool,
++    /// Whether it is a replacement text.
++    text: bool,
++}
++
++/// The optional content and replacement text marks open in one content stream.
+ #[derive(Default)]
+ pub(crate) struct OpenMarks {
+-    open: Vec<bool>,
++    open: Vec<OpenMark>,
+     overlap: bool,
++    /// Whether the stream is drawn inside a replacement text of the stream it was pushed on.
++    inside_text: bool,
+ }
+ 
+ impl OpenMarks {
+     /// Called when a tagged section ends: a mark started inside it would be closed by its
+     /// `EMC`.
+     pub(crate) fn tag_ended(&mut self) {
+-        if self.open.last() == Some(&true) {
++        if self.open.last().is_some_and(|mark| mark.tagged) {
+             self.overlap = true;
+         }
+     }
++
++    /// Whether a replacement text is open, in this stream or around it.
++    pub(crate) fn replaces_text(&self) -> bool {
++        self.inside_text || self.open.iter().any(|mark| mark.text)
++    }
++
++    /// Note that this stream, still empty, is drawn on the stream with the marks `outer`.
++    pub(crate) fn pushed_on(&mut self, outer: &OpenMarks) {
++        self.inside_text = outer.replaces_text();
++    }
+ }
+ 
+ /// Close the marks still open in `builder` before its stream is finished, and record the
+diff --git a/src/surface.rs b/src/surface.rs
+index b5b602d770..d696bc9108 100644
+--- a/src/surface.rs
++++ b/src/surface.rs
+@@ -447,9 +447,7 @@ impl<'a> Surface<'a> {
+     pub fn push_mask(&mut self, mask: Mask) {
+         self.push_instructions
+             .push(PushInstruction::Mask(Box::new(mask)));
+-        self.bd
+-            .sub_builders
+-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
++        self.bd.push_stream(self.sc);
+     }
+ 
+     #[cfg(feature = "pdf")]
+@@ -493,9 +491,7 @@ impl<'a> Surface<'a> {
+             .push(PushInstruction::Opacity(opacity));
+ 
+         if opacity != NormalizedF32::ONE {
+-            self.bd
+-                .sub_builders
+-                .push(ContentBuilder::new(Transform::identity(), true, self.sc));
++            self.bd.push_stream(self.sc);
+         }
+     }
+ 
+@@ -512,9 +508,7 @@ impl<'a> Surface<'a> {
+     /// the matching [`Surface::pop`] goes into the group.
+     pub fn push_group(&mut self, options: GroupOptions) {
+         self.push_instructions.push(PushInstruction::Group(options));
+-        self.bd
+-            .sub_builders
+-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
++        self.bd.push_stream(self.sc);
+     }
+ 
+     /// Pop the last `push` instruction.
+@@ -684,6 +678,15 @@ impl Builders {
+         }
+     }
+ 
++    /// Start the stream of a group, an opacity or a mask on the current stream.
++    fn push_stream(&mut self, sc: &SerializeContext) {
++        let mut builder = ContentBuilder::new(Transform::identity(), true, sc);
++        builder
++            .optional_content
++            .pushed_on(&self.get().optional_content);
++        self.sub_builders.push(builder);
++    }
++
+     fn get_mut(&mut self) -> &mut ContentBuilder {
+         self.sub_builders
+             .last_mut()
+diff --git a/src/text/group.rs b/src/text/group.rs
+index bc880be439..216ad2e104 100644
+--- a/src/text/group.rs
++++ b/src/text/group.rs
+@@ -491,3 +491,35 @@ fn check_text_span_prop(
+         pdf_font.set_codepoints(pdf_glyph, text.to_string(), glyph.location());
+     }
+ }
++
++/// Add the glyphs of a run inside a replacement text to the font, and map those that have no
++/// codepoints yet to their own text, for readers that ignore the replacement.
++///
++/// The first glyph of a cluster gets the mapping, and the others only with
++/// `requires_codepoints`, as in [`GlyphSpanner`]. A glyph with an empty range is left without
++/// one, so that a use of it outside the replacement can still set it.
++pub(crate) fn map_replaced_glyphs(
++    glyphs: &[impl Glyph],
++    text: &str,
++    requires_codepoints: bool,
++    context_color: rgb::Color,
++    font_container: &mut FontContainer,
++) {
++    let mut previous_range = None;
++    for glyph in glyphs {
++        let (identifier, pdf_glyph) =
++            font_container.add_glyph(ColoredGlyph::new(glyph.glyph_id(), context_color));
++        let pdf_font = font_container.get_from_identifier_mut(identifier).unwrap();
++
++        let range = glyph.text_range();
++        let first = previous_range.as_ref() != Some(&range);
++        if !range.is_empty()
++            && (first || requires_codepoints)
++            && pdf_font.get_codepoints(pdf_glyph).is_none()
++        {
++            let codepoints = text[range.clone()].to_string();
++            pdf_font.set_codepoints(pdf_glyph, codepoints, glyph.location());
++        }
++        previous_range = Some(range);
++    }
++}

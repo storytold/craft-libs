@@ -12,7 +12,7 @@ use crate::store::Caller;
 const RELEASE: &str = "https://github.com/storytold/craft-i18n/releases/download/language-packs-1/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IoFailure {
+pub(crate) enum IoFailure {
     Rename,
     RecordWrite,
     Cleanup,
@@ -31,10 +31,11 @@ thread_local! {
     static REPLACE_MOVE_PARENT: RefCell<Option<(PathBuf, bool)>> = const { RefCell::new(None) };
 }
 
-struct InjectFailure(Option<IoFailure>);
+/// Makes one kind of step of this thread fail until it is dropped.
+pub(crate) struct InjectFailure(Option<IoFailure>);
 
 impl InjectFailure {
-    fn new(failure: IoFailure) -> Self {
+    pub(crate) fn new(failure: IoFailure) -> Self {
         Self(IO_FAILURE.replace(Some(failure)))
     }
 }

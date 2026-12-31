@@ -40,8 +40,9 @@ pub enum KrillaError {
     /// [`Surface::start_optional_content`]: crate::surface::Surface::start_optional_content
     /// [`OcgId`]: crate::optional_content::OcgId
     UnknownOptionalContentGroup(Option<Location>),
-    /// Optional content marks were not balanced: an end without a start, a mark still open
-    /// when its stream finished, or a mark overlapping a tagged section.
+    /// Optional content or replacement text marks were not balanced: an end without a start, a
+    /// mark still open when its stream finished, a mark overlapping a tagged section or a mark of
+    /// the other kind, or a replacement text started inside another.
     UnbalancedOptionalContent(Option<Location>),
     /// A link annotation has no finite bounding box on its page: its quad points are empty
     /// or not finite, or its rect doesn't map to finite page coordinates.
@@ -102,7 +103,7 @@ impl Display for KrillaError {
                 write_location(f, *location)
             }
             KrillaError::UnbalancedOptionalContent(location) => {
-                f.write_str("optional content marks are not balanced")?;
+                f.write_str("optional content or replacement text marks are not balanced")?;
                 write_location(f, *location)
             }
             KrillaError::InvalidAnnotationGeometry(location) => {

@@ -35,21 +35,24 @@ const CONSTRAINT: PartKey = PartKey::new("constraint");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ConstraintLinesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// A Free constraint.
-    free: StyleColor,
+    pub free: StyleColor,
     /// A Horizontal constraint.
-    horizontal: StyleColor,
+    pub horizontal: StyleColor,
     /// A Vertical constraint.
-    vertical: StyleColor,
+    pub vertical: StyleColor,
     /// The constraint being drawn.
-    drawing: StyleColor,
-    /// The halo under every line and end dot.
-    halo: StyleColor,
-    /// The radius of an end dot.
-    end: f32,
-    focus: FocusLook,
+    pub drawing: StyleColor,
+    /// The halo under every line.
+    pub halo: StyleColor,
+    /// The radius of the dot at each end of a line. A press takes the line, not the dot.
+    pub end: f32,
+    /// The focus ring.
+    pub focus: FocusLook,
 }
 
 /// What the constraint lines report.
