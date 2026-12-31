@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+pub mod kerning;
+
 #[cfg(test)]
 mod tests;
 

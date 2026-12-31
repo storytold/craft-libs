@@ -25,6 +25,7 @@
 //! PdfCraft's 400-year-cycle rule), never collapsed to the epoch.
 
 mod local;
+mod system;
 
 pub use local::{CalendarKind, LocalDate};
 
@@ -33,7 +34,6 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike, Local, NaiveDate, Offset, TimeZone as _};
 use icu_calendar::week::WeekInformation;
 use icu_calendar::{AnyCalendarKind, Date, Gregorian};
 use icu_datetime::fieldsets::{T, YM, YMD, YMDE, YMDET, YMDT};
@@ -45,6 +45,8 @@ use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::{key, value};
 use icu_provider::buf::AsDeserializingBufferProvider;
 use icu_time::Time;
+use jiff::tz::Offset;
+use jiff::{Timestamp, civil};
 use writeable::{Part, PartsWrite, TryWriteable, Writeable};
 
 use crate::{Digits, HourCycle, I18n, Region, data};
@@ -52,8 +54,12 @@ use crate::{Digits, HourCycle, I18n, Region, data};
 /// Days in a 400-year Gregorian cycle, after which the calendar (and the weekday) repeats.
 const CYCLE_DAYS: i64 = 146_097;
 const CYCLE_SECS: i64 = CYCLE_DAYS * 86_400;
-/// `NaiveDate::num_days_from_ce` of 1970-01-01.
-const EPOCH_FROM_CE: i32 = 719_163;
+
+/// The day in the 400-year cycle that starts in year 0, which has the month lengths, leap days and weekdays of `year`.
+/// jiff holds the years -9999 to 9999. `None` when `month` or `day` is out of range for that year.
+fn in_cycle(year: i64, month: u8, day: u8) -> Option<civil::Date> {
+    civil::Date::new(year.rem_euclid(400) as i16, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
+}
 
 /// A day of the Gregorian calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,8 +75,7 @@ pub struct CalendarDate {
 impl CalendarDate {
     /// `None` when `month` or `day` is out of range for that year (`2026-02-29`).
     pub fn new(year: i64, month: u8, day: u8) -> Option<CalendarDate> {
-        // Whole 400-year cycles leave month lengths, leap days and weekdays as they were.
-        NaiveDate::from_ymd_opt(year.rem_euclid(400) as i32, month.into(), day.into())?;
+        in_cycle(year, month, day)?;
         Some(CalendarDate { year, month, day })
     }
 
@@ -78,17 +83,18 @@ impl CalendarDate {
     // pdfcraft: crates/ui-egui/src/workflows/combine_ui/parts.rs:279 civil_from_days
     pub fn from_days(days: i64) -> CalendarDate {
         let cycles = days.div_euclid(CYCLE_DAYS);
-        let in_cycle = days.rem_euclid(CYCLE_DAYS) as i32;
-        let date = NaiveDate::from_num_days_from_ce_opt(in_cycle + EPOCH_FROM_CE).unwrap_or_default();
+        // A moment from 1970 to 2369.
+        let at = Timestamp::from_second(days.rem_euclid(CYCLE_DAYS) * 86_400).unwrap_or_default();
+        let date = Offset::UTC.to_datetime(at).date();
         CalendarDate { year: i64::from(date.year()).saturating_add(cycles.saturating_mul(400)), month: date.month() as u8, day: date.day() as u8 }
     }
 
     /// Days since 1970-01-01; the inverse of [`from_days`](Self::from_days).
     pub fn days(self) -> i64 {
         let cycles = self.year.div_euclid(400);
-        let year = self.year.rem_euclid(400) as i32;
-        let date = NaiveDate::from_ymd_opt(year, self.month.into(), self.day.into()).unwrap_or_default();
-        i64::from(date.num_days_from_ce() - EPOCH_FROM_CE).saturating_add(cycles.saturating_mul(CYCLE_DAYS))
+        // Fields that name no day count as 1970-01-01 in their cycle.
+        let midnight = in_cycle(self.year, self.month, self.day).and_then(|date| Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok());
+        (midnight.unwrap_or_default().as_second() / 86_400).saturating_add(cycles.saturating_mul(CYCLE_DAYS))
     }
 
     /// The day of the week.
@@ -167,13 +173,13 @@ pub struct DateTime {
 
 impl DateTime {
     /// The moment `unix` seconds after 1970-01-01T00:00Z, on `zone`'s clock. The local offset
-    /// is the system's (chrono's `Local`; on wasm32-unknown-unknown the browser's `Date` with the
-    /// feature `js`, UTC without it).
+    /// is the system's (on wasm32-unknown-unknown the browser's `Date` with the feature `js`, UTC
+    /// without it).
     // effectcraft: crates/ui-egui/src/panels/home.rs:74 utc_parts
     pub fn from_unix(unix: i64, zone: TimeZone) -> DateTime {
         let offset = match zone {
             TimeZone::Utc => 0,
-            TimeZone::Local => local_offset(unix),
+            TimeZone::Local => system::offset(unix),
         };
         let on_clock = unix.saturating_add(offset);
         let seconds = on_clock.rem_euclid(86_400);
@@ -722,13 +728,6 @@ fn from_icu_weekday(day: icu_calendar::types::Weekday) -> Weekday {
     }
 }
 
-/// The system's offset from UTC in seconds at `unix`. A moment beyond chrono's range takes the
-/// offset of the same moment in the 400-year cycle that fits.
-fn local_offset(unix: i64) -> i64 {
-    let at = Local.timestamp_opt(unix, 0).single().or_else(|| Local.timestamp_opt(unix.rem_euclid(CYCLE_SECS), 0).single());
-    at.map_or(0, |t| i64::from(t.offset().fix().local_minus_utc()))
-}
-
 impl I18n {
     /// How dates are written: [`Region::system`]'s until [`I18n::set_dates`], and again after
     /// [`I18n::reset_dates`].
@@ -796,6 +795,17 @@ mod tests {
         assert_eq!(jan31.add_months(13), CalendarDate::new(2029, 2, 28).unwrap());
         assert_eq!(jan31.add_months(-2), CalendarDate::new(2027, 11, 30).unwrap());
         assert_eq!(saturday.add_days(1), CalendarDate::new(2026, 11, 1).unwrap());
+    }
+
+    // The seconds on both sides of the years jiff holds, -9999 to 9999, and a day that does not exist.
+    #[test]
+    fn dates_go_on_past_the_years_jiff_holds() {
+        let date = |unix| DateTime::from_unix(unix, TimeZone::Utc).date;
+        assert_eq!(date(253_402_300_799), CalendarDate { year: 9999, month: 12, day: 31 });
+        assert_eq!(date(253_402_300_800), CalendarDate { year: 10_000, month: 1, day: 1 });
+        assert_eq!(date(-377_705_116_800), CalendarDate { year: -9999, month: 1, day: 1 });
+        assert_eq!(date(-377_705_116_801), CalendarDate { year: -10_000, month: 12, day: 31 });
+        assert_eq!(CalendarDate { year: 2026, month: 2, day: 30 }.days(), 5 * CYCLE_DAYS);
     }
 
     // Sunday's name was blank (the table asked for 2026-10-32): every weekday has a name at every length, and the short

@@ -111,6 +111,11 @@ pub const BUTTONS: [&str; 4] = ["left", "right", "secondary", "middle"];
 pub const ACCESS_TREE_METHOD: &str = "ui.accessTree";
 /// The per-request reply deadline.
 pub const REPLY_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a request waits for a frame to pick it up. A window nobody can see may get no frames at all (a Wayland
+/// compositor with the screen off or locked, some systems while it is minimised), so a request no frame took by then
+/// is withdrawn and answered with [`crate::control::undrawn_error`] at once, instead of after [`REPLY_DEADLINE`] or
+/// running late when the window is drawn again. A request a frame picked up keeps the whole [`REPLY_DEADLINE`].
+pub const PICKUP_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The modifier flags of `ui.key`.
 pub const KEY_MODIFIERS: [&str; 4] = ["shift", "alt", "command", "ctrl"];

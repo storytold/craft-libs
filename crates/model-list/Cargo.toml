@@ -1,0 +1,37 @@
+[package]
+name = "craft-model-list"
+description = "The list of models that a runner can offer for download: the entry format, a bounded reader that leaves out bad entries with a reason, and the checks of every address, size, SHA-256 and license text in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+# `craft_model_list::check` and the program `model-list-check`: they ask the hosts whether the entries are right.
+check = ["dep:craft-http-url", "dep:sha2", "dep:ureq"]
+
+[[bin]]
+name = "model-list-check"
+path = "src/main.rs"
+required-features = ["check"]
+test = false
+doc = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# The checks need sockets. The format and its reader build for wasm32 without them.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-http-url = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"], optional = true }
+
+[dev-dependencies]
+craft-http-server = { workspace = true }
+craft-model-list = { path = ".", features = ["check"] }
+tempfile = "3"
+
+[lints]
+workspace = true

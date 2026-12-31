@@ -1,10 +1,13 @@
 //! `BlendPair`: its two controls share a narrow cell in either arrangement, and its opacity edits reach the host.
 
-use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairWords};
+use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairStyle, BlendPairWords};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::LayerPropertyEdit;
 use craft_layers::ui::tree::LayerTree as _;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Change, Props as _, Show as _};
+use craft_ui::pickers::Select;
+use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 use std::cell::{Cell, RefCell};
@@ -74,6 +77,32 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
             "{arrangement:?}: the field's step leaves the mode alone: {seen:?}"
         );
         assert!(opacity.get() > START, "{arrangement:?}: the step raises the opacity: {}", opacity.get());
+    }
+}
+
+/// Under a right-to-left interface an inline pair shows its field left of its select and a stacked one its field at the
+/// right edge; a pair that keeps its axis left to right (`ltr_axis`) shows the select first, and the stacked field at
+/// the left edge.
+#[trial]
+fn a_pair_places_its_controls_along_its_own_axis() {
+    let words = BlendPairWords::default();
+    for (arrangement, kept) in [BlendArrangement::Inline, BlendArrangement::Stacked].into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(CELL);
+            let pair = BlendPair::new(modes.clone(), "normal", START).arrangement(arrangement).name(OWNER);
+            let _ = if kept { pair.ltr_axis() } else { pair }.show(ui);
+        });
+        fixture.direction(Direction::Rtl).settle();
+        let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select").rect;
+        let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the opacity field").rect;
+        let (left, right) = match arrangement {
+            // The select fills the cell, so the field stands toward one of its edges.
+            BlendArrangement::Stacked => (field, mode),
+            _ => (mode, field),
+        };
+        let (left, right) = if kept { (left, right) } else { (right, left) };
+        assert!(left.center().x + 1.0 < right.center().x, "{arrangement:?}, kept: {kept}: the select at {mode:?}, the field at {field:?}");
     }
 }
 
@@ -196,4 +225,60 @@ fn a_wider_panel_gives_an_effect_rows_extra_width_to_its_name() {
     let (wide_span, wide_name) = at(700.0);
     assert!(wide_span <= narrow_span + 0.5, "the pair keeps its span in a wider panel: {wide_span} against {narrow_span}");
     assert!(wide_name > narrow_name + 0.5, "the name's room before the pair grows with the panel: {wide_name} against {narrow_name}");
+}
+
+/// Further apart and further in from the cell's edges than the shared look.
+static ROOMY: Adjust<BlendPairStyle> = Adjust::new("test.roomy-pair", |style, _| {
+    style.metrics.gap += 20.0;
+    style.metrics.padding.top += 10.0;
+});
+
+#[trial]
+fn the_pairs_padding_and_gap_move_its_controls() {
+    let places = |adjusted: bool| {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(CELL);
+            let pair = BlendPair::new(modes.clone(), "normal", START).name(OWNER);
+            let _ = if adjusted { pair.adjust(&ROOMY).show(ui) } else { pair.show(ui) };
+        });
+        fixture.settle();
+        let words = BlendPairWords::default();
+        let names = [words.blend_mode_of.fill(&[("owner", OWNER)]).to_string(), words.opacity_of.fill(&[("owner", OWNER)]).to_string()];
+        names.map(|name| fixture.by_label(&name).expect("the control is shown").rect)
+    };
+    let ([mode, field], [low, lower]) = (places(false), places(true));
+    assert!((low.top() - mode.top() - 10.0).abs() < 1.0, "the padding moves the select down: {mode:?} then {low:?}");
+    let (gap, wide) = (field.top() - mode.bottom(), lower.top() - low.bottom());
+    assert!((wide - gap - 20.0).abs() < 1.0, "the gap between the two grows: {gap} then {wide}");
+}
+
+/// Opens the pair's mode list as tall as its modes.
+const EVERY_MODE: Change<Select<'static, String>> = Select::change("test.every-mode", |select, _| select.lists_every_option());
+
+/// How many mode names the pair's open list paints, with or without the change around the pair.
+fn listed_modes(changed: bool) -> usize {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(CELL);
+        let pair = |ui: &mut egui::Ui| drop(BlendPair::new(modes.clone(), "normal", START).name(OWNER).show(ui));
+        if changed {
+            with_env(ui, |scope| _ = scope.change(&EVERY_MODE), pair);
+        } else {
+            pair(ui);
+        }
+    });
+    fixture.window(vec2(500.0, 1400.0)).settle();
+    let name = BlendPairWords::default().blend_mode_of.fill(&[("owner", OWNER)]).to_string();
+    let select = fixture.by_label(&name).expect("the select is named after its owner");
+    fixture.click(&select);
+    fixture.settle();
+    fixture.texts().len()
+}
+
+/// `BlendPair` builds its select itself and has no option for the length of its list.
+#[trial]
+fn an_app_changes_an_option_of_the_select_a_blend_pair_builds() {
+    let (shared, changed) = (listed_modes(false), listed_modes(true));
+    assert!(changed > shared, "the list shows more of its modes: {changed} against {shared}");
 }

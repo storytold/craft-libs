@@ -13,9 +13,11 @@ workspace = true
 [features]
 default = []
 # The chat panel (egui, on craft-ui components and theme tokens).
-ui = ["dep:craft-ui", "dep:egui", "dep:craft-theme"]
+ui = ["dep:craft-atomic", "dep:craft-ui", "dep:egui", "dep:craft-theme"]
 
 [dependencies]
+# The rename that gives a saved chat its name back and never replaces a newer file.
+craft-atomic = { workspace = true, optional = true }
 # The agent folders every tool call is confined to (`Roots`), and the MCP initialize handshake.
 craft-mcp = { workspace = true }
 # The JSON-RPC envelopes of the loopback MCP endpoint, and bounded line reads of the agents' output.
@@ -31,9 +33,20 @@ serde_json = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Attached images, written to files for the agents that take them as files.
 base64 = "0.23"
-# The endpoint's bearer token, from the operating system's secure random source.
+# The endpoint's connection places.
+craft-control-protocol = { workspace = true }
+# The endpoint's bearer token and the ids of saved chats, from the operating system's secure random source.
 getrandom = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The run's folder and the saved conversations, without an inherited access control list.
+craft-owner-only = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# The run's folder and the saved conversations, created with an access list of the person and SYSTEM only.
+craft-platform = { workspace = true }
+
 [dev-dependencies]
+craft-testkit = { workspace = true }
 # The panel's render test shows it in the UI test fixture and reads its accessibility tree.
 craft-ui = { workspace = true, features = ["testing"] }

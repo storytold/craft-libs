@@ -7,7 +7,9 @@ use crate::protocol::CANCELLED;
 use crate::queue::Queue;
 use crate::version::Version;
 
-use super::{App, InstallSource, Installed, JobPhase, Path, PathBuf, Paths, Release, Stop, cancelled, not_running, process, swap_into_place, turn};
+use super::{
+    App, Checked, InstallSource, Installed, JobPhase, Path, PathBuf, Paths, Release, Stop, cancelled, not_running, process, swap_into_place, turn,
+};
 
 /// `/Applications` when we can write there, else `~/Applications`.
 fn applications_dir(existing: Option<&Installed>, destination: Option<&Path>) -> Result<PathBuf, String> {
@@ -32,9 +34,6 @@ fn applications_dir(existing: Option<&Installed>, destination: Option<&Path>) ->
 /// The Apple Developer team that signs every Craft App and ArtCraft Launcher (Learning
 /// Machines LLC): the macOS side of the Windows publisher check.
 pub const TEAM_ID: &str = "DJ6XS33FX8";
-
-/// The start of [`install_dmg`]'s error when hdiutil can't attach the disk image.
-pub(crate) const IMAGE_NOT_OPENED: &str = "couldn't open the disk image";
 
 /// What a new copy must prove before it replaces anything. The checksum shows the download is
 /// the file the release lists; these show the app inside is the one the release promises.
@@ -61,8 +60,8 @@ impl<'a> Expect<'a> {
     }
 }
 
-/// Held while this process asks diskimages-helper for something (an attach here; the tests'
-/// `hdiutil create` too), since it turns concurrent requests away.
+/// Held while this process asks diskimages-helper for something (an attach here, with the copy it
+/// opens; the tests' `hdiutil create` too), since it turns concurrent requests away.
 pub(crate) static DISK_IMAGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Blocks until no other test process (nor another thread here) holds the lock file that the
@@ -119,11 +118,29 @@ const CODESIGN: &str = "/usr/bin/codesign";
 /// Stops a `codesign` that hangs.
 const CODESIGN_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Installs the app in `dmg`, replacing `existing` or placing it at `destination`; checks it against `expect` first.
+/// A copy of `dmg` in `cache` that matched its SHA-256, for one attach. It is removed when
+/// dropped, and [`clear_images`] removes one that an install left when it ended partway.
+fn image_copy(app: &App, dmg: &Checked, cache: &Path) -> Result<tempfile::TempPath, String> {
+    let failed = |e: std::io::Error| format!("couldn't create a file in {} ({e})", cache.display());
+    std::fs::create_dir_all(cache).map_err(failed)?;
+    let prefix = format!("image-{}-{}-", app.id, std::process::id());
+    let mut copy = tempfile::Builder::new().prefix(&prefix).suffix(IMAGE_SUFFIX).rand_bytes(6).tempfile_in(cache).map_err(failed)?;
+    dmg.copy_into(copy.as_file_mut())?;
+    Ok(copy.into_temp_path())
+}
+
+/// The end of the name of an [`image_copy`]. `image-<app>-`, the installing process's id, `-` and
+/// six random letters and digits come before it.
+const IMAGE_SUFFIX: &str = ".dmg";
+
+/// Installs the app in `dmg`, replacing `existing` or placing it at `destination`; checks it against
+/// `expect` first. The image that is opened is a copy that matched the download's SHA-256, and the
+/// copy loses its name once it is open. If removing the name fails, the failure is logged and
+/// an install in a later run removes the file.
 #[allow(clippy::too_many_arguments)]
 pub fn install_dmg(
     app: &App,
-    dmg: &Path,
+    dmg: &Checked,
     existing: Option<&Installed>,
     destination: Option<&Path>,
     replace: bool,
@@ -131,56 +148,68 @@ pub fn install_dmg(
     expect: &Expect<'_>,
     wait: CheckTurn<'_>,
 ) -> Result<PathBuf, String> {
+    // diskimages-helper refuses an attach while it is busy with another image ("Resource
+    // temporarily unavailable"): attach one image at a time (several apps may be updating at
+    // once), and wait a little and try again when something outside the launcher holds it.
+    let one_at_a_time = DISK_IMAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_mounts(app, &paths.cache, process_ended(), detach);
+    clear_images(app, &paths.cache, process_ended(), detach_unmounted);
+    let copy = image_copy(app, dmg, &paths.cache)?;
     // A new, empty mount point for every install. A fixed one can still hold an image from an
     // attach that was interrupted or timed out, and hdiutil won't mount another over it.
     let attempt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let mount = paths.cache.join(format!("mount-{}-{}-{attempt}", app.id, std::process::id()));
     let _in_use = InUse::new(&mount);
     std::fs::create_dir_all(&mount).map_err(|e| format!("couldn't create a folder to open the disk image in ({e})"))?;
-    let (Some(dmg_s), Some(mount_s)) = (dmg.to_str(), mount.to_str()) else {
+    let (Some(copy_s), Some(mount_s)) = (copy.to_str(), mount.to_str()) else {
         let _ = std::fs::remove_dir(&mount);
         return Err("unusual characters in the cache folder's path".into());
     };
-    // diskimages-helper refuses an attach while it is busy with another image ("Resource
-    // temporarily unavailable"): attach one image at a time (several apps may be updating at
-    // once), and wait a little and try again when something outside the launcher holds it.
-    // The download's SHA-256 is already checked, so hdiutil's own checksum pass (-noverify)
-    // would only add minutes on a large image.
-    let attached = {
-        let _one_at_a_time = DISK_IMAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // An image an earlier install left attached makes hdiutil refuse the same file.
-        clear_mounts(app, &paths.cache, process_ended(), detach);
-        let attach = || {
-            process::run(
-                HDIUTIL,
-                &["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mount_s, dmg_s],
-                Duration::from_secs(300),
-            )
-        };
-        // diskimages-helper can stay busy for a while on a shared runner; a minute of retries is still quick.
-        let mut attached = attach();
-        for wait in [1, 2, 4, 8, 16, 32] {
-            if attached.is_ok() {
-                break;
-            }
-            let _ = detach(&mount);
-            let _ = detach_unmounted(dmg);
-            std::thread::sleep(Duration::from_secs(wait));
-            attached = attach();
-        }
-        attached
+    // The copy's SHA-256 is already checked, so hdiutil's own checksum pass (-noverify) would only
+    // add minutes on a large image.
+    let attach = || {
+        process::run(
+            HDIUTIL,
+            &["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mount_s, copy_s],
+            Duration::from_secs(300),
+        )
     };
-    if let Err(reason) = attached {
-        let mut reason = format!("{IMAGE_NOT_OPENED}: {reason}");
-        if let Err(why) = detach_unmounted(dmg) {
-            log::warn!("couldn't detach the disk image {} ({why})", dmg.display());
-            reason = format!("{reason}; the disk image may still be attached ({why})");
+    // diskimages-helper can stay busy for a while on a shared runner; a minute of retries is still quick.
+    let mut attached = attach();
+    for wait in [1, 2, 4, 8, 16, 32] {
+        if attached.is_ok() {
+            break;
         }
+        let _ = detach(&mount);
+        let _ = detach_unmounted(&copy);
+        std::thread::sleep(Duration::from_secs(wait));
+        attached = attach();
+    }
+    drop(one_at_a_time);
+    if let Err(reason) = attached {
+        let reason = not_attached(&reason, copy, detach_unmounted);
         // An attach that timed out can still finish mounting the image.
         return close_image(Err(reason), &mount, detach);
     }
+    // The attached image stays readable without its name, and nothing can open it to change it.
+    if let Err(e) = copy.close() {
+        log::warn!("couldn't remove the copy of the disk image ({e})");
+    }
     let result = copy_app(app, &mount, existing, destination, replace, expect, wait);
     close_image(result, &mount, detach)
+}
+
+/// The error of an install whose `copy` hdiutil couldn't attach, for `reason`. The copy is removed
+/// once `detach` detached what the attach left. When that fails the copy stays, so that
+/// [`clear_images`] finds it and tries again in a later run.
+pub(crate) fn not_attached(reason: &str, copy: tempfile::TempPath, detach: impl Fn(&Path) -> Result<(), String>) -> String {
+    let reason = format!("couldn't open the disk image: {reason}");
+    let Err(why) = detach(&copy) else { return reason };
+    log::warn!("couldn't detach the disk image {} ({why})", copy.display());
+    if let Err(e) = copy.keep() {
+        log::warn!("couldn't keep the copy of the disk image ({e})");
+    }
+    format!("{reason}; the disk image may still be attached ({why})")
 }
 
 /// Detaches the image at `mount` through `detach` and removes the mount point. An image that
@@ -435,8 +464,9 @@ exit 16
 /// Detaches the image file `dmg` where it is attached with no volume mounted, which a failed
 /// attach can leave. An attachment with a mounted volume is left alone: another install may
 /// be using it. So is every attachment while a program started with `dmg` in its arguments
-/// (another process's `hdiutil attach`) is running, or while the check for one gets no answer;
-/// in that case the error gives the check's reason.
+/// (such as an `hdiutil attach`) is running, or while the check for one gets no answer. Both are
+/// errors that give the reason, and so is a list of attachments that can't be read: the image may
+/// still be attached.
 fn detach_unmounted(dmg: &Path) -> Result<(), String> {
     detach_unmounted_with(dmg, process::running, process::run)
 }
@@ -450,24 +480,26 @@ pub(crate) fn detach_unmounted_with(
 ) -> Result<(), String> {
     match running(dmg) {
         Ok(false) => {}
-        Ok(true) => return Ok(()),
+        Ok(true) => return Err("an attach of the image is still running".into()),
         Err(why) => return Err(format!("couldn't check for a running attach of the image ({why})")),
     }
     let info = run(HDIUTIL, &["info", "-plist"], Duration::from_secs(30))?;
     let image = [Some(dmg.to_path_buf()), std::fs::canonicalize(dmg).ok()];
-    for device in unmounted_attachments(&info, &image.into_iter().flatten().collect::<Vec<_>>()) {
+    for device in unmounted_attachments(&info, &image.into_iter().flatten().collect::<Vec<_>>())? {
         run(HDIUTIL, &["detach", &device, "-force", "-quiet"], Duration::from_secs(60))?;
     }
     Ok(())
 }
 
 /// The devices of the attachments, in `hdiutil info -plist`'s output `info`, of an image file
-/// at one of the paths in `image` that have no volume mounted.
-pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Vec<String> {
-    let Ok(info) = plist::Value::from_reader_xml(info.as_bytes()) else { return Vec::new() };
-    let images = info.as_dictionary().and_then(|d| d.get("images")).and_then(plist::Value::as_array);
+/// at one of the paths in `image` that have no volume mounted. `info` without a
+/// readable list of images is an error.
+pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Result<Vec<String>, String> {
+    let unreadable = |why: &str| format!("couldn't read the list of attached disk images ({why})");
+    let info = plist::Value::from_reader_xml(info.as_bytes()).map_err(|e| unreadable(&e.to_string()))?;
+    let images = info.as_dictionary().and_then(|d| d.get("images")).and_then(plist::Value::as_array).ok_or_else(|| unreadable("it has no images"))?;
     let mut devices = Vec::new();
-    for attached in images.into_iter().flatten().filter_map(plist::Value::as_dictionary) {
+    for attached in images.iter().filter_map(plist::Value::as_dictionary) {
         let path = attached.get("image-path").and_then(plist::Value::as_string);
         if !path.is_some_and(|p| image.iter().any(|i| i.as_path() == Path::new(p))) {
             continue;
@@ -482,7 +514,7 @@ pub(crate) fn unmounted_attachments(info: &str, image: &[PathBuf]) -> Vec<String
             devices.push(device.to_string());
         }
     }
-    devices
+    Ok(devices)
 }
 
 /// Whether a volume is mounted at `dir`: it is on a different device from its parent folder.
@@ -576,6 +608,29 @@ pub(crate) fn clear_mounts_with_wait(
         match super::retry_busy_detach(|| detach(&mount), &mut wait).and_then(|()| std::fs::remove_dir(&mount).map_err(|e| e.to_string())) {
             Ok(()) => log::info!("removed {}, left by an install that ended partway", mount.display()),
             Err(e) => log::warn!("couldn't clear {}, left by an install that ended partway ({e})", mount.display()),
+        }
+    }
+}
+
+/// Removes each [`image_copy`] of `app` in `cache` whose process `ended` says has ended. `detach`
+/// first detaches a copy that is attached with no volume mounted; the copy stays for a later
+/// install when that fails. If a copy can't be detached or removed, the failure is logged and
+/// the install goes on.
+pub(crate) fn clear_images(app: &App, cache: &Path, ended: impl Fn(u32) -> bool, detach: impl Fn(&Path) -> Result<(), String>) {
+    let Ok(entries) = std::fs::read_dir(cache) else { return };
+    let prefix = format!("image-{}-", app.id);
+    let random = |rest: &str| rest.strip_suffix(IMAGE_SUFFIX).is_some_and(|r| r.len() == 6 && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    // Read before `ended` runs `ps`, which then lists every process that made one of them.
+    let names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
+    for name in names {
+        let Some(pid) = name.to_str().and_then(|n| owner(n, &prefix, random)) else { continue };
+        if pid == std::process::id() || !ended(pid) {
+            continue;
+        }
+        let image = cache.join(&name);
+        match detach(&image).and_then(|()| std::fs::remove_file(&image).map_err(|e| e.to_string())) {
+            Ok(()) => log::info!("removed {}, left by an install that ended partway", image.display()),
+            Err(e) => log::warn!("couldn't remove {}, left by an install that ended partway ({e})", image.display()),
         }
     }
 }
