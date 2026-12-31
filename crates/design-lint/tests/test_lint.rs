@@ -635,6 +635,11 @@ fn the_order_of_a_mode_with_higher_bits_is_not_the_access_of_others() {
     for compared in ["0o4077 < 0o4000", "0o4077 > 0o3777", "0o4077 <= 0o3777"] {
         assert_eq!(found(compared), [], "{compared}");
     }
+    // No mode has the bit of the limit here, so the bits for others change no answer.
+    for compared in ["0o10077 > 0o4000", "0o10077 <= 0o4000", "0o10077 > SPECIAL", "0o4077 > 0o3000", "0o4077 > 0o077"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    assert_eq!(found("0o14077 > 0o4000"), [(PRIVATE_MODE, 4)]);
     let turned = |order: &str| found(&format!("MASK; 0o4000 {order} meta.mode() & 0o4077"));
     assert_eq!(["<", ">=", "<=", ">"].map(|order| turned(order).len()), [1, 1, 0, 0]);
 }
@@ -1274,6 +1279,7 @@ fn only_a_frame_makes_a_count_grow() {
         hits(&src, &[])
     };
     assert_eq!([in_tests("use super::*;"), in_tests("use super::Panel;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
+    assert_eq!([in_tests("use super::mem;"), in_tests("use super::other::mem;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
     // A name that a pattern binds for a branch, a loop or an arm hides the count there alone.
     for hides in [
         "if let Some(runs) = other() { work(runs); }",
@@ -2438,6 +2444,48 @@ fn a_short_limit_counts_in_a_test_whose_helpers_do_real_work() {
     let report = check_tests(&tree.0).unwrap();
     let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
     assert_eq!(found, [("crates/a/tests/it/called.rs".to_owned(), SHORT_LIMIT, 5)]);
+}
+
+/// `mem::drop` runs nothing of a closure where `mem` is the standard module: by the imports of the blocks and of the module
+/// around the call, those from the modules around that one included.
+#[test]
+fn a_dropped_closure_goes_by_the_mem_that_its_call_can_name() {
+    // A test that drops the closure which would take its short limit back. `imports` stands at the start of its body.
+    let test = |imports: &str| {
+        format!(
+            "#[test]\nfn t() {{ {imports}\n    let mut stream = TcpStream::connect(PEER).unwrap();\n    \
+             stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();\n    let clear = || stream.set_read_timeout(None).unwrap();\n    \
+             mem::drop(clear);\n    stream.read_exact(&mut reply).unwrap();\n}}\n"
+        )
+    };
+    let in_module = |imports: &str| format!("mod tests {{ {imports}\n{}}}\n", test(""));
+    let of_block = "fn other_function() { use other::mem; mem::drop(3); }\n";
+    // Each source has the test after its first line.
+    for (src, is_standard) in [
+        (format!("use std::mem;\n{}", test("")), true),
+        (format!("use std::mem; {of_block}{}", test("")), true),
+        (format!("{of_block}{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("{ use std::mem; }")), false),
+        (format!("use std::mem;\n{}", test("use other::mem;")), false),
+        (format!("use std::mem;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("fn other_function() {{ use std::mem; }}\n{}", test("")), false),
+        (format!("use std::mem; {}", in_module("use super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::{self as outer, mem};")), true),
+        (format!("use std::mem; {}", in_module("use self::super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::*;")), true),
+        (format!("use std::mem; mod outer {{ use super::mem; {}}}\n", in_module("use super::super::mem;")), true),
+        (format!("use other::mem; {}", in_module("use super::mem;")), false),
+        (format!("use std::mem; {}", in_module("use super::inner::mem;")), false),
+        (format!("use std::mem; {}", in_module("use super::super::mem;")), false),
+        (format!("use std::mem; {}", in_module("")), false),
+        (format!("use std::mem as memory; {}", in_module("use super::memory as mem;")), false),
+        // Code that does not compile, whose name leads back to itself.
+        (format!("use self::mem;\n{}", test("")), false),
+    ] {
+        let expected = if is_standard { vec![(SHORT_LIMIT, 5)] } else { vec![] };
+        assert_eq!(hits(&src, &[]), expected, "{src}");
+    }
 }
 
 #[test]

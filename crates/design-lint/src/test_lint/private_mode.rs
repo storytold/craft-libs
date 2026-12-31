@@ -861,7 +861,8 @@ impl Names {
     /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or whether more bits are those of a mode that gives them
     /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000` and in
     /// `meta.mode() & 0o4077 >= 0o4000`, goes by the higher bits, except that `meta.mode() & 0o777 <= 0` is
-    /// `meta.mode() & 0o777 == 0`, and that `meta.mode() & 0o4077 > 0o4000` needs one of the lower bits too. `first`:
+    /// `meta.mode() & 0o777 == 0`, and that `meta.mode() & 0o4077 > 0o4000` needs one of the lower bits too. In
+    /// `meta.mode() & 0o10077 > 0o4000` they decide nothing, since no mode has the bit of the limit there. `first`:
     /// `masked` is the left side of `op`.
     fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr, first: bool) -> bool {
         let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
@@ -869,15 +870,20 @@ impl Names {
         // Every value that the source gives for it counts, since a constant can have another one in another module.
         let every = |holds: fn(u32) -> bool| !limit.is_empty() && limit.iter().all(|bits| holds(*bits));
         let is_exact = every(|bits| bits == 0) || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
-        // The order splits the modes at this one: `> 0o4000` and `<= 0o4000` split them at 0o4001.
+        // The order splits the modes after the limit, or before it: `> 0o4000` and `<= 0o4000` after 0o4000, and `>= 0o4000`
+        // and `< 0o4000` after 0o3777.
         let past = if first { matches!(op, BinOp::Gt(_) | BinOp::Le(_)) } else { matches!(op, BinOp::Lt(_) | BinOp::Ge(_)) };
-        let split_by_higher_bits = |bits: u32| bits > PERMISSIONS && bits & OTHERS == 0;
-        let goes_by_higher_bits =
-            !is_exact && !limit.is_empty() && limit.iter().all(|bits| split_by_higher_bits(bits.saturating_add(u32::from(past))));
+        // Whether two modes that differ in the bits of others alone can be on two sides of that place. Both have its higher
+        // bits then, as far as the mask leaves them.
+        let splits_others = |mask: u32, bits: u32| {
+            let last = if past { Some(bits) } else { bits.checked_sub(1) };
+            last.is_some_and(|last| last & !PERMISSIONS & !mask == 0 && last & PERMISSIONS < OTHERS)
+        };
+        let goes_by_others = |mask: u32| is_exact || limit.is_empty() || limit.iter().any(|bits| splits_others(mask, *bits));
         let gives_none = is_exact && limit.iter().any(|bits| bits & OTHERS == 0);
         let has_their_bits = |mask: &Expr| {
             let of_others = |bits: &u32| {
-                let alone = bits & PERMISSIONS == OTHERS && !(goes_by_higher_bits && *bits > PERMISSIONS);
+                let alone = bits & PERMISSIONS == OTHERS && (*bits <= PERMISSIONS || goes_by_others(*bits));
                 alone || bits & OTHERS == OTHERS && gives_none
             };
             self.bits(mask).iter().any(of_others)
