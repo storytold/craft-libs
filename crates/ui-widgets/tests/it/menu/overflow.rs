@@ -1,6 +1,6 @@
 //! A menu taller than its room: it stays inside the room at the width of its rows, scrolls by the strips above and
 //! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A menu asked for a
-//! scroll bar shows one beside its rows instead, which its submenus follow and leave uncovered. A submenu closes when
+//! scroll bar shows one beside its rows instead, which its submenus follow, and they open past its edge. A submenu closes when
 //! its row scrolls out of the menu's view. A tall submenu of a low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
 //! for, but fits the window covers its anchor instead of scrolling; a menu a control opened hangs below it, or above
 //! it where only that side fits, or slides over it where neither fits, and then a click without a drag runs no row; a
@@ -235,14 +235,14 @@ fn a_menu_with_a_scroll_bar_scrolls_by_the_bar_the_wheel_and_the_keys_and_shows_
     assert!(shown.row(0).right() <= bar.left() + 0.5, "the bar covers no row: {bar:?} beside {:?}", shown.row(0));
     assert!(shown.shows(0) && !shown.shows(ROWS - 1));
 
-    // The drag starts on the thumb and ends over the last row.
+    // The drag starts on the thumb and ends over a row.
     let from = bar.center_top() + egui::vec2(0.0, 6.0);
     shown.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
     shown.fixture.frame(vec![pointer::moved(bar.center_bottom())]).settle();
-    let over = shown.row(ROWS - 1).center();
-    shown.fixture.frame(vec![pointer::moved(over)]).settle();
     assert!(shown.shows(ROWS - 1) && !shown.shows(0), "dragging the bar down reaches the last row");
-    assert!(shown.row(ROWS - 1).contains(over), "the pointer is over the last row");
+    let over = rect.center();
+    shown.fixture.frame(vec![pointer::moved(over)]).settle();
+    assert!((2..ROWS).any(|at| shown.row(at).contains(over)), "the held pointer is over a row that runs");
     shown.fixture.frame(vec![pointer::release(over)]).settle();
     assert_eq!(shown.ran.get(), 0, "the release of the bar over a row runs no row");
     assert!(!shown.fixture.by_role(Role::MENU).is_empty(), "the menu stays open after the drag");
@@ -288,21 +288,20 @@ fn a_menu_whose_scroll_bar_is_turned_off_again_shows_its_strips() {
 }
 
 #[trial]
-fn a_submenu_follows_the_scroll_bar_of_its_menu_and_leaves_that_bar_uncovered() {
+fn a_submenu_follows_the_scroll_bar_of_its_menu_and_opens_past_that_menus_edge() {
     for direction in [Direction::Ltr, Direction::Rtl] {
         let mut shown = bar_menu(600.0, direction);
+        let menu = menu_rect(&shown.fixture);
         let bar = shown.bar().expect("the menu shows its bar");
+        assert!(menu.contains_rect(bar), "the bar {bar:?} is inside the menu {menu:?}");
         let more = shown.row(1).center();
         shown.fixture.frame(vec![pointer::moved(more)]).idle(1);
         let inside = shown.fixture.by_label("Inside 0").expect("the submenu is open").rect;
-        assert!(!inside.x_range().contains(bar.center().x), "the submenu's rows {inside:?} leave the bar {bar:?} uncovered ({direction:?})");
         let submenu = shown.submenu.get().expect("the submenu's id");
-        let inner = shown.fixture.part_rect(submenu, BAR).expect("the submenu shows a bar too");
-        assert!(strips(&shown.fixture, submenu).is_none());
-        assert!(!inner.intersects(bar), "{inner:?} and {bar:?} ({direction:?})");
+        assert!(shown.fixture.part_rect(submenu, BAR).is_some() && strips(&shown.fixture, submenu).is_none(), "the submenu shows a bar too");
         let menus = shown.fixture.by_role(Role::MENU);
         let layer = menus.iter().find(|menu| menu.rect.contains_rect(inside)).expect("the submenu's node").rect;
-        assert!(!layer.shrink(0.5).intersects(bar), "the submenu {layer:?} leaves the bar {bar:?} uncovered ({direction:?})");
+        assert!(!layer.shrink(0.5).intersects(menu), "the submenu {layer:?} covers no part of the menu {menu:?} ({direction:?})");
     }
 }
 

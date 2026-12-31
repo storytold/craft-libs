@@ -367,7 +367,7 @@ impl<'a> Menu<'a> {
     /// taller than its room. Off by default. The bar takes a lane of its own: the menu is wider by it where the window
     /// has the room, and its rows are narrower where it does not. A menu that fits shows neither. A submenu opened with
     /// [`submenu_row`](Menu::submenu_row) or [`show_submenu_for`](Menu::show_submenu_for) follows the menu its row is
-    /// in, and one beside its row leaves the bar uncovered; a [`submenu`](Menu::submenu) the caller shows itself takes
+    /// in, and one beside its row opens past the bar; a [`submenu`](Menu::submenu) the caller shows itself takes
     /// its own `scroll_bar` and [`anchor`](Menu::anchor).
     #[must_use]
     pub fn scroll_bar(mut self, bar: bool) -> Self {
@@ -737,7 +737,8 @@ impl Component for Menu<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> MenuOutput {
         let level = MenuLevel::of(&cx.recall::<LevelMemory>());
         level.end(cx.core.ctx.cumulative_pass_nr());
-        if crate::runtime::measure::effect(&cx.core.ctx, "menu::note_width") {
+        // A measuring run lays the menu out elsewhere than it shows.
+        if !crate::runtime::measure::active(&cx.core.ctx) {
             level.note_width(self.has_scroll_bar().then(|| cx.response.rect.x_range()));
         }
         if level.lettered_rows() != self.lettered {

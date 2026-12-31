@@ -224,7 +224,7 @@ impl MenuLevel {
     }
 
     /// The rect a submenu of the row at `row` hangs from: the row grown by the popup's padding, and across the whole
-    /// menu where a scroll bar stands beside the rows, so the submenu leaves the bar uncovered.
+    /// menu where a scroll bar stands beside the rows, so the submenu starts at the menu's edge.
     pub(super) fn submenu_frame(&self, row: Rect) -> Rect {
         let (pad, width) = self.with(|state| (state.pad, state.width));
         let mut frame = row.expand(pad);
