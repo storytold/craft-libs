@@ -20,6 +20,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::AccessRequest`: re-export of `craft_behavior::intent::AccessRequest`.
 - `craft_behavior::Anchor9`: re-export of `craft_behavior::anchor::Anchor9`.
 - `craft_behavior::Applied`: re-export of `craft_behavior::value::Applied`.
+- `craft_behavior::Arranged`: re-export of `craft_behavior::row_window::Arranged`.
 - `craft_behavior::Arrangement`: re-export of `craft_behavior::arrangement::Arrangement`.
 - `craft_behavior::Arrows`: `pub enum Arrows { All, Horizontal, Vertical, None }`. Which arrow keys a roving group moves its lead with.
 - `craft_behavior::Axis`: re-export of `craft_behavior::flow::Axis`.
@@ -138,6 +139,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::MeasureParts`: `pub struct MeasureParts<'a> { pub engine: &'a str, pub fonts: &'a [&'a [u8]], pub types: &'a TypeTokens, pub pixels_per_point: f32, pub line_breaker: &'a str, pub language: &'a str, pub direction: Direction }`. All that a measured size depends on besides the text and the width.
 - `craft_behavior::MeasureResult`: re-export of `craft_behavior::list_window::MeasureResult`.
 - `craft_behavior::MeasureWork`: re-export of `craft_behavior::list_window::MeasureWork`.
+- `craft_behavior::MeasuredExtent`: re-export of `craft_behavior::extent_cache::MeasuredExtent`.
 - `craft_behavior::Measurement`: re-export of `craft_behavior::list_window::Measurement`.
 - `craft_behavior::MemoryExtentCache`: re-export of `craft_behavior::extent_cache::MemoryExtentCache`.
 - `craft_behavior::Metrics`: re-export of `craft_behavior::sizing::Metrics`.
@@ -198,6 +200,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `pub fn holds_row(&self, at: usize) -> bool`. Whether the row at position `at` has a selected cell.
   - `pub fn holds_cell(&self, at: usize, column: u32) -> bool`. Whether the cell at row position `at` and column position `column` is selected.
   - `pub fn rows(&self) -> Vec<usize>`. The positions of the rows that have a selected cell, ascending.
+- `craft_behavior::Placeholder`: re-export of `craft_behavior::row_window::Placeholder`.
 - `craft_behavior::PlainText`: re-export of `craft_behavior::codec::PlainText`.
 - `craft_behavior::PlanBlock`: re-export of `craft_behavior::row_plan::PlanBlock`.
 - `craft_behavior::PlanExtent`: re-export of `craft_behavior::row_plan::PlanExtent`.
@@ -248,8 +251,11 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `pub const fn takes(&self, mv: NavMove, mods: MoveMods) -> bool`. Whether the group handles `mv` with `mods`: Page moves only with a page size and without `lead` (on a document canvas that scrolls sideways), Start and End only with Home and End, and no `lead_step` in a group that `keeps_lead_moves`.
 - `craft_behavior::RowAt`: re-export of `craft_behavior::selection::RowAt`.
 - `craft_behavior::RowEntry`: re-export of `craft_behavior::list_window::RowEntry`.
+- `craft_behavior::RowExtent`: re-export of `craft_behavior::item_source::RowExtent`.
 - `craft_behavior::RowGap`: re-export of `craft_behavior::list_window::RowGap`.
 - `craft_behavior::RowPlan`: re-export of `craft_behavior::row_plan::RowPlan`.
+- `craft_behavior::RowWindow`: re-export of `craft_behavior::row_window::RowWindow`.
+- `craft_behavior::RowWork`: re-export of `craft_behavior::row_window::RowWork`.
 - `craft_behavior::RulerUnits`: `pub struct RulerUnits { pub per_doc: f64, pub ticks: Ticks, pub labels: TickLabels }`. The ruler unit of one document axis: its size, its ticks and how it labels them.
   - `pub const fn new(per_doc: f64, ticks: Ticks) -> Self`. Ruler units of `per_doc` per document unit, spaced by `ticks`, labelled as [`TickLabels::Distance`].
   - `pub const fn with_labels(mut self, labels: TickLabels) -> Self`. The units with their ticks written as `labels`.
@@ -270,6 +276,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Sense`: re-export of `craft_behavior::sense::Sense`.
 - `craft_behavior::Shape`: re-export of `craft_behavior::hit::Shape`.
 - `craft_behavior::SheetLayout`: re-export of `craft_behavior::item_layout::SheetLayout`.
+- `craft_behavior::Showing`: re-export of `craft_behavior::row_window::Showing`.
 - `craft_behavior::SidewaysWheel`: re-export of `craft_behavior::wheel::SidewaysWheel`.
 - `craft_behavior::SizeHint`: re-export of `craft_behavior::item_source::SizeHint`.
 - `craft_behavior::SizeTween`: re-export of `craft_behavior::layout_memory::SizeTween`.
@@ -903,10 +910,13 @@ When a component's remembered state is due for eviction.
   - `pub fn new(width: f32, pixels_per_point: f32, measure: MeasureId) -> Self`. The key of rows in a room of `width` points on a screen of `pixels_per_point`, with 0 for the numbers of the caller.
   - `pub const fn faces(mut self, faces: FacesNow) -> Self`. The key with the faces the measure has at hand ([`TextMeasure::faces`](crate::TextMeasure::faces)).
   - `pub fn width(&self) -> f32`. The width in points that rows are laid out and painted in.
+- `craft_behavior::extent_cache::MeasuredExtent`: `pub struct MeasuredExtent { pub extent: f32, pub reliance: Reliance }`. The extent a row was measured at, and how far it rests on the faces the measure had at hand ([`ExtentKey::faces`]).
+  - `pub const fn new(extent: f32, reliance: Reliance) -> Self`. A row of the extent `extent` that rests on the faces as `reliance` says.
 - `craft_behavior::extent_cache::MemoryExtentCache`: `pub struct MemoryExtentCache`. An [`ExtentCache`] in memory, bounded.
   - `pub fn new(rows: usize, keys: usize) -> Self`. An empty cache for `keys` keys of `rows` rows each, both at least 1.
   - `pub fn len(&self) -> usize`. The number of extents kept.
   - `pub fn is_empty(&self) -> bool`. Whether nothing is kept.
+  - `pub fn remember(&mut self, content: ContentHash, key: &ExtentKey, extent: impl Into<MeasuredExtent>)`. Keeps the extent of a row that was not measured from a [`RowPlan`](crate::RowPlan), as `put` keeps one that was.
   - `pub fn to_bytes(&self) -> Vec<u8>`. The saved form, described [above](self).
   - `pub fn from_bytes(bytes: &[u8], rows: usize, keys: usize) -> Result<Self, ExtentCacheError>`. The cache saved as `bytes`, with the bounds of [`new`]: of a larger one the keys and the rows used last are taken.
 - `craft_behavior::extent_cache::stable_id`: `pub fn stable_id<P: AsRef<[u8]>>(parts: impl IntoIterator<Item = P>) -> u64`. A number that stands for `parts`, the same in every run and on every platform: for a field of an [`ExtentKey`] made from names and versions.
@@ -1514,6 +1524,7 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `fn is_auto(&self, _at: usize) -> bool`. Whether item `at` is as tall as it measures itself.
   - `fn height_cache_key(&self) -> Option<u64>`. Identifies the sizing settings that affect cached auto-item heights.
   - `fn measured(&mut self, _heights: &dyn Fn(usize) -> Option<f32>)`. Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
+  - `fn of_extents(_extents: &ExtentIndex, _width: f32, _built: &[usize]) -> Option<Self> where Self: std::marker::Sized,`. The layout of rows of these heights, `width` wide, one below the other, for a collection whose rows a [`RowWindow`](crate::RowWindow) places; `None`, the default, for a layout that cannot place them so.
   - `fn measured_indexed(&mut self, _heights: &mut dyn FnMut() -> Vec<(usize, f32)>) -> bool`. Restores the measured heights by position for a layout with an indexed, all-auto source.
   - `fn set_height(&mut self, _at: usize, _height: f32)`. An auto item measured `height` in this pass; the items after it move.
   - `fn auto_widths(&self) -> bool`. Whether the items are as wide as they measure themselves.
@@ -1594,6 +1605,9 @@ Where a collection's items come from: the data traits and the one way to show a 
 - `craft_behavior::item_source::ItemSource`: `pub trait ItemSource<K>: DisplayOrder<K>`. A display order that also says how tall its entries want to be.
   - `fn given_at(&self, _at: usize) -> Option<usize>`. The position of view entry `at` in the source the caller gave.
   - `fn size_hint(&self, _at: usize) -> SizeHint`. The size entry `at` wants.
+  - `fn extent(&self, at: usize, _key: &ExtentKey) -> RowExtent`. The height of entry `at` laid out by `key`, or that it is not known.
+  - `fn content(&self, _at: usize) -> Option<ContentHash>`. What entry `at` shows, as a hash.
+  - `fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent>`. Measures entry `at` as laid out by `key` now, in the frame, for the few rows a frame has time for ([`RowWindow::budget`](crate::RowWindow::budget)): a row that grows while it is written. `None`, the default, leaves it to whoever takes the window's work ([`RowWindow::take_work`](crate::RowWindow::take_work)).
   - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
   - `fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` is on.
   - `fn toggle_enabled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` can be flipped: a locked field's cell shows its value and takes neither a press, a sweep nor the Space key.
@@ -1606,6 +1620,7 @@ Where a collection's items come from: the data traits and the one way to show a 
 - `craft_behavior::item_source::Outline`: `pub struct Outline<'a, K>`. `DisplayOrder` as the key-free outline the navigation core steps over.
   - `pub fn new(order: &'a dyn DisplayOrder<K>) -> Self`. The outline of `order`.
   - `pub fn columns(mut self, columns: usize) -> Self`. The cells of every position, for a sheet's cell navigation.
+- `craft_behavior::item_source::RowExtent`: `pub enum RowExtent { Exact(f32), Pending { guess: f32 } }`. What a source knows of the height of an entry, for a collection whose rows a [`RowWindow`](crate::RowWindow) places.
 - `craft_behavior::item_source::SizeHint`: `pub enum SizeHint { Auto, Height(f32), Aspect(f32), Rect(Vec2) }`. How tall (or what shape) an item wants to be.
 - `craft_behavior::item_source::keyed`: `pub fn keyed<'a, T, K>(items: &'a [T], key: impl Fn(&T) -> K + 'a) -> Keyed<'a, T, K>`. Shows `items` keyed by `key`: the one way to show a slice (7.1 rule 4).
 
@@ -1678,6 +1693,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn start_anchored(mut self) -> Self`. The list stays at its start, and does so again when the person scrolls back to it, as a feed with the newest entry first.
   - `pub fn end_aligned(mut self) -> Self`. Content shorter than the view lies at the view's bottom edge, not at its top.
   - `pub fn start_attached(mut self, on: bool) -> Self`. Whether a list at its start that the person has not moved stays there, so that rows added above the first show.
+  - `pub fn view(&self) -> f64`. The length of the view, in points.
   - `pub fn len(&self) -> usize`. The number of rows.
   - `pub fn is_empty(&self) -> bool`. Whether there are no rows.
   - `pub fn index_of(&self, key: &K) -> Option<usize>`. The position of the row `key` in the list.
@@ -1710,12 +1726,14 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn set_extent(&mut self, key: &K, measured: Measurement) -> MeasureResult`. The row `key` is measured.
   - `pub fn mark_pending<'a>(&mut self, keys: impl IntoIterator<Item = &'a K>) where K: 'a,`. The rows `keys` must be measured again because their content changed.
   - `pub fn mark_all_pending(&mut self)`. Every row must be measured again, as when the width of the list changed.
+  - `pub fn mark_provisional_pending(&mut self)`. The rows whose extents are provisional ([`Measurement::provisional`]) must be measured again, as when a font came.
   - `pub fn rekey(&mut self, old: &K, new: K) -> bool`. Gives the row `old` the key `new`, as when an entry that was shown early gets its lasting key.
   - `pub fn splice(&mut self, range: Range<usize>, rows: impl IntoIterator<Item = RowEntry<K>>) -> usize`. Replaces the rows at `range` with `rows`, and gives the number of rows added.
 - `craft_behavior::list_window::MeasureResult`: `pub enum MeasureResult { Set, Stale, Missing }`. What became of a [`Measurement`].
 - `craft_behavior::list_window::MeasureWork`: `pub struct MeasureWork<K> { pub keys: Vec<K>, pub epoch: u64 }`. Rows to measure.
 - `craft_behavior::list_window::Measurement`: `pub struct Measurement`. A row's measured extent, for [`ListWindow::set_extent`].
   - `pub fn new(extent: f32, stamp: u64) -> Self`. The row is `extent` points long, as measured for what `stamp` names.
+  - `pub fn provisional(mut self) -> Self`. The extent holds until [`mark_provisional_pending`](ListWindow::mark_provisional_pending) is called: the row was measured without something that may still come, such as a font for a character in it.
   - `pub fn answers(mut self, epoch: u64) -> Self`. It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
   - `pub fn keeping(mut self, old: f64, new: f64) -> Self`. What lay `old` points into the row now lies `new` points into it: a row in view then keeps that place where it is on screen, whatever changed before and after it in the row.
   - `pub fn keeping_top(self) -> Self`. The top of the row keeps its place where it is on screen, and the row grows or shrinks below it.
@@ -2098,6 +2116,32 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn counted_lines(&self) -> Option<usize>`. The lines the text has where none is wrapped, for a [`TextMeasure`] that counts instead of laying out; there is one after a line break at the end. `None` where the text has a break other than `\n` and `\r\n` (a lone `\r`, a form feed, U+2028): whether a line ends there is the text engine's to say.
 - `craft_behavior::row_plan::TextWrap`: `pub enum TextWrap { Wrap, Line, Elide, Clamp(u8) }`. How a [`TextSpec`] fits its room.
 
+## `craft_behavior::row_window`
+
+`RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
+
+- `craft_behavior::row_window::Arranged`: `pub struct Arranged<K> { pub showing: Showing, pub extents: ExtentIndex, pub offset: f64, pub width: f32, pub rows: Vec<usize>, pub placeholders: Vec<Placeholder>, pub wake: Option<f64> }`. What to paint in a frame, from [`RowWindow::arrange`].
+- `craft_behavior::row_window::Placeholder`: `pub struct Placeholder { pub at: usize, pub top: f64, pub extent: f32 }`. Room for a row whose height is not known yet.
+- `craft_behavior::row_window::RowWindow`: `pub struct RowWindow<K>`. The scroll position of a collection of very many rows of any height, with what the rows are measured for: the state that the app keeps for a list, a log or a conversation whose rows are measured late.
+  - `pub fn new(list: ListWindow<K>) -> Self`. The rows of `list`, which may be empty: it is filled from the source.
+  - `pub fn memory(mut self, memory: MemoryExtentCache) -> Self`. Keeps the heights of rows in `memory`, for example one that was saved.
+  - `pub fn budget(mut self, rows: usize) -> Self`. Lets a frame measure up to `rows` rows by itself ([`ItemSource::measure_extent`]), 4 if this is not called.
+  - `pub fn list(&self) -> &ListWindow<K>`. The list: where it is scrolled to, and which rows it has.
+  - `pub fn list_mut(&mut self) -> &mut ListWindow<K>`. The list, to scroll it and to tell it of changes.
+  - `pub fn extent_key(&self) -> Option<ExtentKey>`. What the rows are laid out by; `None` before the first [`arrange`].
+  - `pub fn is_busy(&self) -> bool`. Whether what is on screen waits for rows to be measured.
+  - `pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K>`. What to paint in a view `view` points high, of rows laid out by `key`, at `now` seconds on any clock that only goes forward.
+  - `pub fn painted(&mut self, arranged: &Arranged<K>) -> bool`. `arranged` is on screen now.
+  - `pub fn seen_offset(&self, arranged: &Arranged<K>, y: f64) -> Option<f64>`. The offset at which `arranged` shows the row that is painted now at `y` points below the view's top edge where the person sees it.
+  - `pub fn take_work(&mut self, source: &(impl ItemSource<K> + ?Sized), most: usize) -> Option<RowWork<K>>`. Up to `most` rows to measure, those in view first and then those nearest to it.
+  - `pub fn answer(&mut self, work: &RowWork<K>, key: &K, content: Option<ContentHash>, extent: impl Into<MeasuredExtent>) -> MeasureResult`. The row `key` of `work` is `extent` points high, with what it shows if the source says that ([`ItemSource::content`]), as it was when it was measured.
+  - `pub fn press_thumb(&mut self)`. The person takes hold of the scroll bar's thumb.
+  - `pub fn drag_thumb(&mut self, by: f64)`. The held thumb is `by` of its way from where it was pressed.
+  - `pub fn release_thumb(&mut self, cancelled: bool)`. The person lets go of the thumb; or gives the drag up, if `cancelled`, and the list goes back to where it was.
+  - `pub fn is_thumb_held(&self) -> bool`. Whether the person holds the thumb.
+- `craft_behavior::row_window::RowWork`: `pub struct RowWork<K> { pub extent_key: ExtentKey, pub keys: Vec<K>, pub more: bool }`. Rows to measure, from [`RowWindow::take_work`].
+- `craft_behavior::row_window::Showing`: `pub enum Showing { Rows, Held, Placeholders }`. What a [`RowWindow`] shows.
+
 ## `craft_behavior::scroll`
 
 Scroll positions and the range a scroll part shows.
@@ -2221,7 +2265,9 @@ Helpers for the tests of code that builds on this crate.
 
 - `craft_behavior::testing::MonospaceMeasure`: `pub struct MonospaceMeasure { pub char_width: f32, pub line_height: f32, pub calls: usize, pub id: MeasureId }`. A [`TextMeasure`] without fonts: every character is as wide as every other, and a line breaks after any of them.
   - `pub const fn new(char_width: f32, line_height: f32) -> Self`. A measure of characters `char_width` wide in lines `line_height` high.
+- `craft_behavior::testing::measure_rows`: `pub fn measure_rows<K: Clone + Eq + Hash, M: Into<MeasuredExtent>>(window: &mut RowWindow<K>, source: &(impl ItemSource<K> + ?Sized), most: usize, mut measure: impl FnMut(usize, &ExtentKey) -> M,) -> usize`. Gives heights to up to `most` rows that `window` asks for, as `measure` finds them by the row's position in `source` and what it is laid out by: a worker that answers at once.
 - `craft_behavior::testing::moved_rows`: `pub fn moved_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows<K>, area: Range<f64>) -> Vec<K>`. The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before` and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part of the view between the insets `before`, from the view's top edge.
+- `craft_behavior::testing::painted_rows`: `pub fn painted_rows<K>(first: usize, rows: impl IntoIterator<Item =(K, f64, f32)>) -> BuiltRows<K>`. The rows a collection painted, for [`moved_rows`]: each with its top edge from the view's top edge and its height, from position `first` on with none between them left out.
 
 ## `craft_behavior::typing`
 
@@ -2478,6 +2524,9 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32`. The height of the empty state at `width`: a `Sizing::Content` collection with no rows is this tall.
   - `fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32`. The width the empty state asks for where the collection takes its width from its content.
   - `fn body_is_document(&self) -> bool`. Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as a `FreeLayout`'s items are): they keep their places under a right-to-left interface, and their nodes say so, as the nodes of `Props::ltr_axis` content do.
+  - `fn window(&mut self) -> Option<&mut RowWindow<Self::Key>>`. The window that places the rows, for a list of very many rows of any height: a log or a conversation.
+  - `fn extent_key(&self, ui: &Ui, width: f32) -> Option<ExtentKey>`. What the rows of a [`window`] are laid out by where they are `width` wide in `ui`.
+  - `fn paint_placeholder(&mut self, ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>, row: PlaceholderRow)`. Paints a placeholder in the room of a row whose height is not known yet.
   - `fn paint_body_under(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Paints in the rows' space under the rows, where the `PartsCx::in_body` parts that are not `over` lie: on a transformed collection, inside its body's layer, so the paint follows the rows through the transform.
   - `fn paint_body_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Paints in the rows' space over the rows, where the `over` body parts lie, as `paint_body_under` paints under them.
   - `fn has_tail_body(&self) -> bool`. Whether the collection has a body below its last row ([`Collection::show_tail_body`]).
@@ -3391,6 +3440,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::Pattern`: re-export of `craft_ui_macros::Pattern` (outside these crates).
 - `craft_ui::contract::Pending`: re-export of `craft_ui::runtime::pending::Pending`.
 - `craft_ui::contract::PendingDrop`: `pub enum PendingDrop<K> { Reorder(ReorderMove<K>), Drop(DropAt<K>) }`. The drop a release would make on a collection now.
+- `craft_ui::contract::PlaceholderRow`: `pub struct PlaceholderRow { pub rect: Rect, pub at: usize, pub phase: Option<f32> }`. Where a collection paints a placeholder for a row that is not measured yet ([`Collection::paint_placeholder`]).
 - `craft_ui::contract::PlainData`: re-export of `craft_tracked::PlainData` (outside these crates).
 - `craft_ui::contract::Pointer`: `pub trait Pointer`. Pointer state and requests (chapter 8).
   - `fn part(&self, part: impl Into<PartRef>) -> &PartResult`. The result of `part` this pass: idle for a part first registered this frame.

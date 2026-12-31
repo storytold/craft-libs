@@ -323,6 +323,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::quantity` | `quantity::Reader`: the one number and unit parser (18.3): locale digits, unit spellings, expressions and relative input |
 | `craft_behavior::role_rule` | `RoleRule`: the fields each AccessKit role requires (spec 12.3) |
 | `craft_behavior::row_plan` | `RowPlan`: what a row of a list shows as plain data, from which both its extent and its painting come |
+| `craft_behavior::row_window` | `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it |
 | `craft_behavior::scroll` | Scroll positions and the range a scroll part shows |
 | `craft_behavior::selection` | Selection models: what a collection's selection holds and how a change applies to it |
 | `craft_behavior::sense` | The library's sense set, for a root or a part |

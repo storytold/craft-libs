@@ -1,4 +1,4 @@
-//! `RowWindow`: a [`ListWindow`] joined to the source its rows come from, for a view that builds only the rows near it.
+//! `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
 
 use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache};
 use crate::extent_index::{ExtentIndex, stored};

@@ -57,6 +57,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   storytold/egui, for that rule. `FontProvider::fingerprint` and `LineBreaker::name` name what a provider finds and how
   a breaker breaks. Without them the saved heights of the rows concerned are not used in the next run.
 
+### craft-behavior, craft-ui-contract: a collection of very many rows that are measured late
+
+- `Collection::window` gives a collection a `RowWindow`, which the app keeps. The collection then builds the rows in and near
+  the view only, and a frame costs as much with a million rows as with a thousand. Rows whose heights are not known are
+  room for a placeholder (`Collection::paint_placeholder`, by default a bubble with a slow wave of light, still where motion
+  is reduced), and the collection is busy to assistive technology meanwhile. What is in view moves only by the person's
+  scrolling. The scroll bar, the wheel, the keys, reveals, drags, the marquee and the selection work as in other collections.
+- `RowWindow` joins a `ListWindow` to its source. A worker takes rows to measure with `take_work`, those nearest to the view
+  first, and gives heights back with `answer`. `ItemSource::extent`, `content` and `measure_extent` say what the source
+  knows of a row. Heights are remembered for the widths used last, so a width that comes back measures nothing.
+- `Collection::extent_key` names what rows are laid out by. When only the faces at hand change, `RowWindow` measures the rows
+  again that wait for a face, and no others (`MeasuredExtent`, `ListWindow::mark_provisional_pending`).
+- A collection without a window is as before. Its scroll extent is held in `f64`, so the end of a very long one is exact.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

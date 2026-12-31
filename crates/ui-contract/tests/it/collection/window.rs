@@ -132,6 +132,8 @@ struct Rig {
     /// The fonts, if they have a name.
     measure: Option<MeasureId>,
     selection: Selection<u64>,
+    /// The row under the pointer.
+    hovered: Option<u64>,
 }
 
 impl Rig {
@@ -146,13 +148,14 @@ impl Rig {
             skeletons: Vec::new(),
             measure: Some(MeasureId(1)),
             selection: Selection::default(),
+            hovered: None,
         }
     }
 
     fn frame(&mut self, events: Vec<Event>) {
         let Rig { frames, source, window, items, view, measure, .. } = self;
         let (rows, skeletons) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let changes = RefCell::new(Vec::new());
+        let (changes, hovered) = (RefCell::new(Vec::new()), Cell::new(None));
         frames.frame(events, |ui| {
             rows.borrow_mut().clear();
             skeletons.borrow_mut().clear();
@@ -169,6 +172,7 @@ impl Rig {
                     rows.borrow_mut().push((*key, f64::from(cx.rect.top() - ORIGIN.y), cx.rect.height()));
                     Row::new()
                 });
+                hovered.set(out.hovered);
                 changes.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
                     CollectionEvent::Selection { change, .. } => Some(change),
                     _ => None,
@@ -176,6 +180,7 @@ impl Rig {
             });
         });
         changes.into_inner().into_iter().for_each(|change| self.selection.apply(change));
+        self.hovered = hovered.get();
         self.rows = rows.into_inner();
         self.rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.skeletons = skeletons.into_inner();
@@ -278,6 +283,12 @@ fn a_frame_looks_at_the_rows_near_the_view_only() {
         rig.window.list_mut().reveal(&(rows / 2), craft_behavior::RevealAlign::Center);
         step(&mut rig, Vec::new());
         rig.ready();
+        // With a lead and a selected row, deep in the list.
+        rig.click(rows / 2);
+        assert_eq!(rig.selection.items, [rows / 2]);
+        step(&mut rig, Vec::new());
+        step(&mut rig, vec![input::key_press(Key::PageDown, Modifiers::NONE)]);
+        rig.ready();
         rig.view.x -= 40.0;
         step(&mut rig, Vec::new());
         step(&mut rig, vec![input::key_press(Key::End, Modifiers::NONE)]);
@@ -316,6 +327,13 @@ fn a_held_thumb_goes_as_far_as_the_pointer_does() {
     let before = rig.seen();
     rig.frame(vec![pointer::release(half)]);
     rig.frame(Vec::new());
+    assert_eq!(rig.seen(), before);
+    // A press that never moves lets go too.
+    rig.frame(vec![pointer::press(half)]);
+    assert!(rig.window.is_thumb_held());
+    rig.frame(vec![pointer::release(half)]);
+    rig.frame(Vec::new());
+    assert!(!rig.window.is_thumb_held());
     assert_eq!(rig.seen(), before);
 }
 
@@ -383,7 +401,42 @@ fn the_leads_row_lives_on_out_of_view_and_an_arrow_comes_back_to_it() {
     assert!(rig.seen().iter().any(|row| row.0 == 4), "{:?}", rig.seen());
 }
 
-/// A press picks the row the person sees under the pointer, also in a frame in which the rows above got their heights.
+/// Where a placeholder stands for the lead's row, the pointer finds no row.
+#[trial]
+fn a_placeholder_is_no_row_under_the_pointer() {
+    let mut rig = Rig::new(3_000, list());
+    rig.ready();
+    rig.click(3);
+    rig.window.list_mut().reveal(&2_000, craft_behavior::RevealAlign::Start);
+    rig.ready();
+    rig.view.x -= 60.0;
+    rig.ready();
+    rig.window.list_mut().reveal(&0, craft_behavior::RevealAlign::Start);
+    // Longer than the last frame stays.
+    (0..20).for_each(|_| rig.frame(Vec::new()));
+    let over = rig.skeletons[3].center();
+    rig.frame(vec![pointer::moved(over)]);
+    rig.frame(Vec::new());
+    assert!(rig.window.is_busy() && rig.hovered.is_none(), "{:?} is under the pointer", rig.hovered);
+    rig.ready();
+    assert!(rig.hovered.is_some());
+}
+
+/// End goes to the end, so a list that can follow its end does from there on.
+#[trial]
+fn the_end_key_follows_the_end_again() {
+    let mut rig = Rig::new(3_000, list().end_anchored());
+    rig.ready();
+    rig.click(2_999);
+    rig.key(Key::Home);
+    rig.ready();
+    assert!(!rig.window.list().follows_end());
+    rig.key(Key::End);
+    rig.ready();
+    assert!(rig.window.list().follows_end());
+}
+
+/// A press picks the row the person sees under the pointer, also in a frame that shows the list elsewhere.
 #[trial]
 fn a_press_picks_the_row_that_was_seen_there() {
     let mut rig = Rig::new(3_000, list());
@@ -421,7 +474,8 @@ fn a_width_that_comes_back_needs_no_measuring() {
 fn a_list_waits_for_fonts_that_have_a_name() {
     let mut rig = Rig::new(100, list());
     rig.measure = None;
-    rig.frame(Vec::new());
+    // Past the first frames, which ask for others anyway.
+    (0..10).for_each(|_| rig.frame(Vec::new()));
     assert!(rig.rows.is_empty() && rig.skeletons.is_empty());
     assert!(rig.frames.repaint_requested());
     rig.measure = Some(MeasureId(1));
@@ -449,7 +503,12 @@ fn a_sweep_held_at_the_edge_takes_the_rows_that_come() {
     rig.frame(vec![pointer::moved(edge)]);
     rig.source.keys.extend(3..400);
     rig.window.list_mut().splice(3..3, (3..400).map(|key| RowEntry::pending(key, GUESS)));
-    for _ in 0..400 {
+    for step in 0..400 {
+        if step == 200 {
+            // Rows that come above move none of the corners.
+            rig.source.keys.splice(0..0, 900..905);
+            rig.window.list_mut().splice(0..0, (900..905).map(|key| RowEntry::pending(key, GUESS)));
+        }
         rig.frame(Vec::new());
         rig.work(10);
     }
@@ -500,7 +559,7 @@ fn nothing_in_view_moves_but_by_the_person() {
             let at_an_end = |rig: &Rig| rig.window.list().at_end() || rig.window.list().offset() <= 0.0;
             arrived |= !rig.window.is_busy();
             let mut held = true;
-            match random(8) {
+            match random(10) {
                 0 | 1 => {
                     rig.wheel(random(1_200) as f32 - 600.0);
                     arrived = false;
@@ -526,6 +585,12 @@ fn nothing_in_view_moves_but_by_the_person() {
                 }
                 4 => {
                     rig.view.x = 200.0 + random(10) as f32 * 20.0;
+                    rig.frame(Vec::new());
+                    arrived = false;
+                }
+                5 => {
+                    let key = rig.source.keys[random(rig.source.keys.len() as u64) as usize];
+                    rig.window.list_mut().reveal(&key, craft_behavior::RevealAlign::Nearest);
                     rig.frame(Vec::new());
                     arrived = false;
                 }
