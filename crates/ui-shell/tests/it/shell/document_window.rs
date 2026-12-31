@@ -296,14 +296,14 @@ fn a_fullscreen_os_document_window_keeps_only_the_app_title_bar() {
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
     windows.root_info(maximized);
     windows.child_info(normal(inner));
-    let mut shown = false;
+    let mut out = None;
     for _ in 0..4 {
-        let out = windows.frame(vec![], vec![], |ui| {
+        out = Some(windows.frame(vec![], vec![], |ui| {
             let _ = DocumentWindow::new("Landscape.psd").id_salt("landscape").show(ui, |_, _| {});
-        });
-        shown |= heading_shown(&out, "Landscape.psd");
+        }));
     }
-    assert!(shown, "a Wayland-maximized opener shows the fallback title row");
+    let out = out.expect("a frame ran");
+    assert!(heading_shown(&out, "Landscape.psd"), "a Wayland-maximized opener shows the fallback title row");
 }
 
 /// A framed document body keeps its requested size in the fallback layer, and an OS window keeps its frame-less body
@@ -316,17 +316,23 @@ fn a_framed_document_window_insets_only_its_fallback_body() {
         shell.clone().caps(shell.caps.difference(Caps::VIEWPORTS))
     };
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
-    let mut fallback = Vec2::ZERO;
+    let (mut layer, mut body) = (Rect::NOTHING, Rect::NOTHING);
     for _ in 0..4 {
         let _ = windows.frame(vec![], vec![], |ui| {
-            let _ = DocumentWindow::new("Landscape.psd")
+            let shown = DocumentWindow::new("Landscape.psd")
                 .id_salt("landscape")
                 .framed_body(true)
                 .overlay(|overlay| overlay.body_size(vec2(500.0, 100.0)))
-                .show(ui, |_, cx| fallback = cx.rect.size());
+                .show(ui, |_, cx| body = cx.rect);
+            layer = shown.output.response.rect;
         });
     }
-    assert!(near(fallback, vec2(500.0, 100.0)), "the fallback body keeps its requested size inside the frame: {fallback:?}");
+    assert!(near(body.size(), vec2(500.0, 100.0)), "the fallback body keeps its requested size inside the frame: {:?}", body.size());
+    assert!(
+        near(Vec2::new(body.left() - layer.left(), layer.right() - body.right()), Vec2::splat(6.0)),
+        "the frame keeps 6 pt at the sides: {layer:?}, {body:?}"
+    );
+    assert!((layer.bottom() - body.bottom() - 6.0).abs() <= TOLERANCE, "the frame keeps 6 pt at the bottom: {layer:?}, {body:?}");
 
     let windows = Windows::new();
     windows.root_info(normal(inner));

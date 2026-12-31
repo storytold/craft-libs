@@ -387,6 +387,11 @@ impl BodyHooks<'_> {
         if self.own_window { 0.0 } else { props.body_inset.max(0.0) }
     }
 
+    /// `body` with its frame added on both axes when it is positive, as `Regions` insets it.
+    pub(super) fn framed_body_size(&self, props: &ContainerProps, body: Vec2) -> Vec2 {
+        if body.x > 0.0 && body.y > 0.0 { body + Vec2::splat(2.0 * self.body_inset(props)) } else { body }
+    }
+
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
         // A closed layer is placed nowhere: the pass that opens it runs the view it is in.

@@ -562,8 +562,7 @@ impl<'b> BodyHooks<'b> {
     /// the container lacks or that took the whole room). An inline header shares the line; a footer in the end region
     /// stacks with its content; a full-height end region stands beside the body and the footer.
     pub(super) fn regions_size(&self, props: &ContainerProps, body: Vec2, header: Vec2, footer: Vec2, end: Vec2) -> Vec2 {
-        let inset = if body.x > 0.0 && body.y > 0.0 { self.body_inset(props) } else { 0.0 };
-        let body = body + Vec2::splat(2.0 * inset);
+        let body = self.framed_body_size(props, body);
         let in_end = footer_in_end(props);
         // A footer the body places is inside the body's size.
         let footer = if footer_in_body(props) { Vec2::ZERO } else { footer };
