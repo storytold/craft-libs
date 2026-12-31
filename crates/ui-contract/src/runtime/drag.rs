@@ -1159,7 +1159,7 @@ pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnc
 /// ends; with no drag running nothing happens.
 pub fn keep_hand(ctx: &Context) {
     board(ctx, |board| {
-        if let Some(session) = &mut board.session {
+        if let Some(session) = board.newest() {
             session.keeps_hand = true;
         }
     });
@@ -2606,4 +2606,29 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
     Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), custom_outline, would_take })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drag started while the last drop is still on its way waits behind it, and the setting is for that one.
+    #[test]
+    fn keeping_the_hand_is_for_the_newest_drag() {
+        let ctx = Context::default();
+        let begin = |id: &'static str| {
+            let env = Env::of_root(&ctx);
+            start(&ctx, Id::unique(id), &env.view(), Arc::new(()), Vec::new(), DragPreview::None);
+        };
+        begin("first");
+        board(&ctx, |board| {
+            if let Some(session) = &mut board.session {
+                session.released = Some(0);
+            }
+        });
+        begin("second");
+        keep_hand(&ctx);
+        let kept = board(&ctx, |board| (board.session.as_ref().map(|drag| drag.keeps_hand), board.queued.back().map(|drag| drag.keeps_hand)));
+        assert_eq!(kept, (Some(false), Some(true)));
+    }
 }
