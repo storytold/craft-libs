@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: the rows of a narrow form are as high as what they show
+
+- Rows that share columns (the fields of a form, the cells of a grid) are measured until they agree on the widths of the
+  columns, up to four times. Before, they were measured at most twice. In some rooms a number field then got the height
+  of a row with its caption beside it and showed the caption above it, and the caption of the next row covered most of
+  the field.
+- A dialog or form as wide as its content comes to rest when a field in it holds a row of controls, such as two check
+  boxes on a line. Before, it ran a second pass in every third frame, also with nothing changed.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another

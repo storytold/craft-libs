@@ -100,6 +100,13 @@ pub(crate) trait Contribution: Send + Sync {
 
     /// What takes the contribution back, read before it is made: a [`draft`] that is taken back runs it.
     fn undo(&self, ctx: &Context) -> TakeBack;
+
+    /// What [`contribute_again`] makes in place of this contribution: `None` unless it goes to the label scope of
+    /// `container`. `awaits_min`: no control of the scope had reported its narrowest width when the repeat began. The
+    /// result has no [`report`](Self::report): the transcript of the body this one was made in holds it.
+    fn again(&self, _container: Id, _awaits_min: bool) -> Option<Arc<dyn Contribution>> {
+        None
+    }
 }
 
 /// Restores what a contribution changed in its aggregator ([`Contribution::undo`]).
@@ -1528,6 +1535,31 @@ pub(crate) fn contribute_by<R>(
     share: impl FnOnce() -> Arc<dyn Contribution>,
 ) -> R {
     make(ctx, contribution, apply, share, true)
+}
+
+/// Gives the label scope open for `container` what the components of `body` contributed to it when the body ran in this
+/// pass, in the same order. Each run of `container` opens its label scope anew, and a run that takes the body's record
+/// does not run the components. `awaits_min`: no control of the scope has reported its narrowest width yet.
+pub(crate) fn contribute_again(ctx: &Context, body: Id, container: Id, awaits_min: bool) {
+    fn collect(transcript: &Transcript, scope: (Id, bool), out: &mut Vec<Arc<dyn Contribution>>) {
+        for item in &transcript.items {
+            match item {
+                Item::Contribute(contribution) => out.extend(contribution.again(scope.0, scope.1)),
+                Item::Body(_, nested) => collect(nested, scope, out),
+                Item::Record(..) => {}
+            }
+        }
+    }
+    let again = with(ctx, &Moment::of(ctx), |memory| {
+        let mut again = Vec::new();
+        if let Some(kept) = memory.kept.get(&body) {
+            collect(&kept.transcript, (container, awaits_min), &mut again);
+        }
+        again
+    });
+    for contribution in again {
+        contribute(ctx, contribution);
+    }
 }
 
 /// Makes `contribution` with `apply`: a measuring run's open draft can take it back, and the innermost memoized view's
