@@ -1088,7 +1088,8 @@ fn place(root: &mut craft_xml::El, s: &Shape) {
                 }
             } else {
                 let after = e.children.iter().position(|c| matches!(c, craft_xml::Node::El(c) if c.is(Local("off")))).map_or(0, |i| i + 1);
-                e.children.insert(after, craft_xml::Node::El(from.clone()));
+                // Its prefix is that of `new`, which may stand for something else here.
+                e.children.insert(after, craft_xml::Node::El(from.clone().with_attr("xmlns:a", super::NS_A)));
             }
         }
     };
@@ -1098,7 +1099,8 @@ fn place(root: &mut craft_xml::El, s: &Shape) {
         && !props.is_empty()
         && let Some(props) = find(root, props)
     {
-        props.children.insert(0, craft_xml::Node::El(craft_xml::El { name: "a:xfrm".into(), attrs: vec![], children: vec![] }));
+        let bare = craft_xml::El { name: "a:xfrm".into(), attrs: vec![], children: vec![] };
+        props.children.insert(0, craft_xml::Node::El(bare.with_attr("xmlns:a", super::NS_A)));
     }
     let Some(frame) = find(root, at) else { return };
     set(frame);
