@@ -461,7 +461,8 @@ pub struct ParamDialog<'a> {
     /// Whether the title row has a close action.
     #[prop]
     closable: bool,
-    /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel.
+    /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel. A
+    /// [`reset_button`](ParamDialog::reset_button) stays beside it.
     #[prop]
     close_unchanged: bool,
     /// Whether an Enter no row takes answers OK, as [`FormDialog::enter_confirms`]; the default is true. Off, Enter in
@@ -1534,6 +1535,8 @@ pub struct ResetFooter {
     places: Option<(u8, u8)>,
     /// Whether the footer includes an explicit Reset button (`reset_button`).
     reset_button: bool,
+    /// The label of the button that stands in place of the others while nothing changed (`close_label`).
+    close: Option<Label>,
 }
 
 /// The tag of the Reset button that Cancel turns into while Alt is held.
@@ -1560,6 +1563,7 @@ impl ResetFooter {
             holding: false,
             places: None,
             reset_button: false,
+            close: None,
         }
     }
 
@@ -1601,6 +1605,32 @@ impl ResetFooter {
     pub(super) fn holding(mut self, holding: bool) -> Self {
         self.holding = holding;
         self
+    }
+
+    /// With a label, a button named by it stands in place of every button but the explicit Reset while the body reports
+    /// no change, as `Dialog::close_unchanged` does for a footer without that Reset.
+    pub(super) fn close_label(mut self, label: Option<Label>) -> Self {
+        self.close = label;
+        self
+    }
+
+    /// Turns the Cancel button into one named `close` and hides the others but the explicit Reset. Each button keeps its
+    /// index, so a pick reads the same. A footer without an accepting or a Cancel button (Alt's Reset stands there)
+    /// stays as it is.
+    fn settle_unchanged(&self, buttons: &mut [FooterButton], close: &Label) {
+        let accepts = buttons.iter().any(|button| button.role() == DialogRole::Accept);
+        let Some(cancel_at) = buttons.iter().position(|button| button.role() == DialogRole::Cancel).filter(|_| accepts) else { return };
+        for (at, button) in buttons.iter_mut().enumerate() {
+            if at == cancel_at {
+                let closing = FooterButton::new(close.clone(), DialogRole::Cancel).key("cancel");
+                *button = match self.places {
+                    Some((_, second)) => closing.start_place(second),
+                    None => closing,
+                };
+            } else if button.tag() != Some(reset_button_tag()) {
+                *button = button.clone().shown(false);
+            }
+        }
     }
 
     /// Installs the Close-only footer with the acceptance rules of the full footer.
@@ -1676,12 +1706,16 @@ impl ResetFooter {
                     }
                 }
                 let toggles = &cx.memory::<FooterToggles>().buttons;
-                for button in buttons {
+                for button in buttons.iter_mut() {
                     if let Some(tag) = button.tag()
                         && let Some((_, toggle)) = toggles.iter().find(|(_, toggle)| toggle.tag() == Some(tag))
                     {
                         *button = toggle.clone();
                     }
+                }
+                // Last, so no toggle of a footer row shows again.
+                if let Some(close) = settle.close.as_ref().filter(|_| !footing.changed) {
+                    settle.settle_unchanged(buttons, close);
                 }
             })
             .on_pick(move |button, cx| {

@@ -1942,6 +1942,95 @@ fn the_reset_button_follows_footer_placement_and_keeps_its_pick() {
     }
 }
 
+/// An unchanged form that shows Close keeps the Reset it was asked for beside it, and both keep their pick indexes. A
+/// reset to another value than the opening one is an edit, so OK and Cancel come back.
+#[trial]
+fn the_reset_button_stays_beside_close_in_an_unchanged_form() {
+    for resets in [false, true] {
+        let (value, picks, closed) = (Rc::new(Cell::new(true)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+        let (held, seen, ended) = (value.clone(), picks.clone(), closed.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut on = held.get();
+            let out = FormDialog::new("Properties", Bind::bound(&mut on))
+                .automation_key("properties")
+                .extra_buttons([FooterButton::new("Copy", DialogRole::Other)])
+                .reset_button(true)
+                .close_unchanged(true)
+                .reset_with(|_, _, _| false)
+                .show(ui, |_, _, _| true);
+            held.set(on);
+            seen.borrow_mut().extend(out.picked);
+            if out.closed.is_some() {
+                ended.set(out.closed);
+            }
+        });
+        fixture.settle();
+        let labels = |fixture: &Fixture| ["OK", "Cancel", "Copy", "Reset"].map(|label| fixture.by_label(label).is_some());
+        assert_eq!(labels(&fixture), [false, false, false, true], "unchanged: only Reset stays beside Close");
+        let close = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().key_of(target.node) == Some("properties.cancel"))
+            .expect("the footer's Close");
+        assert_eq!(fixture.tree().name_of(close.node), Some("Close"));
+        if resets {
+            let reset = fixture.by_label("Reset").expect("Reset beside Close");
+            fixture.click(&reset).settle();
+            assert!(!value.get(), "Reset sets its own value over the unchanged one");
+            assert_eq!(labels(&fixture), [true; 4], "the reset value differs from the opening one");
+            let reset = fixture.by_label("Reset").expect("Reset beside OK and Cancel");
+            fixture.click(&reset).settle();
+            assert_eq!(*picks.borrow(), [3, 3], "Reset has one pick index in both footers");
+            assert_eq!(closed.get(), None);
+        } else {
+            fixture.click(&close).settle();
+            assert_eq!(*picks.borrow(), [1], "Close answers as Cancel");
+            assert_eq!(closed.get(), Some(CloseReason::Requested));
+            assert!(value.get());
+        }
+    }
+}
+
+/// Both Reset buttons report the value the binding's check accepts, for a binding the form writes and for a given one: a
+/// replaced value is reported as the check leaves it, and a refused one is not reported.
+#[trial]
+fn a_reset_reports_the_value_the_check_accepts() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (alt, given) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (target, expected, left) in [(50, &[40][..], 40), (7, &[][..], 1), (20, &[20][..], 20)] {
+            let (value, reports) = (Rc::new(Cell::new(1_i32)), Rc::new(RefCell::new(Vec::new())));
+            let (held, seen) = (value.clone(), reports.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut number = held.get();
+                let bind = if given { Bind::given(number) } else { Bind::bound(&mut number) };
+                let bind = bind.check(|value| match *value {
+                    7 => Validity::Refuse(Message::new("Not seven")),
+                    over if over > 40 => Validity::Fix(40),
+                    _ => Validity::Ok,
+                });
+                let out =
+                    FormDialog::new("Checked", bind).reset_button(!alt).kept_edited(|_| true).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+                if let Some(reported) = out.value.filter(|_| given) {
+                    number = reported;
+                }
+                held.set(number);
+                seen.borrow_mut().extend(out.value);
+            });
+            fixture.settle();
+            if alt {
+                fixture.hold(Modifiers::ALT).idle(2);
+            }
+            reports.borrow_mut().clear();
+            let reset = fixture.by_label("Reset").expect("the Reset button");
+            fixture.click(&reset).settle();
+            assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
+            assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
+        }
+    }
+}
+
 /// A blur dialog that previews, over `canvas`, whose pane centres on clicks when `centres`.
 fn locating(canvas: egui::Id, centres: bool) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields| blur(fields).previews(true).canvas(canvas).click_centres(centres)

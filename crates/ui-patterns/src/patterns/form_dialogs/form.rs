@@ -5,7 +5,7 @@
 use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button, hinted};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
+use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, Validity, pressed};
 use crate::runtime::commands::Commands as _;
 use crate::runtime::requests::HostAnswer;
 
@@ -171,7 +171,8 @@ pub struct FormOutput<V> {
     /// The value accepted by OK or a closing extra button, including a settled held answer.
     pub accepted: Option<V>,
     /// The value after the pass when it differs from the bind's at the start of the pass, the dialog opened in this pass or
-    /// Reset was picked in it: a bind that does not write through applies it.
+    /// Reset was picked in it: a bind that does not write through applies it. After Reset it is the value the bind's check
+    /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
     pub value: Option<V>,
     /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
     pub(super) ok_refused: bool,
@@ -464,7 +465,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     }
 
     /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel (as
-    /// a Properties dialog does); the first edit brings them back.
+    /// a Properties dialog does); the first edit brings them back. A [`reset_button`](FormDialog::reset_button) stays
+    /// beside Close.
     pub fn close_unchanged(mut self, on: bool) -> Self {
         self.close_unchanged = on;
         self
@@ -634,8 +636,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             let button = hinted(FooterButton::new(label, DialogRole::Cancel).key("cancel"), cancel_hint.as_ref());
             std::iter::once(button).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
         });
-        let mut reset =
-            ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons).holding(hold.is_some()).reset_button(reset_button && !no_ok);
+        // `Dialog::close_unchanged` leaves only Close, so a footer with its own Reset button settles that state itself.
+        let own_reset = reset_button && !no_ok;
+        let mut reset = ResetFooter::new(ui, cancel_label, alt_resets)
+            .extra(extra_buttons)
+            .holding(hold.is_some())
+            .reset_button(own_reset)
+            .close_label((own_reset && close_unchanged).then(|| common.close.clone()));
         if let Some((ok, cancel)) = button_places {
             reset = reset.places(ok, cancel);
         }
@@ -668,7 +675,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     _ => opened.clone(),
                 };
                 let target = reset_with.as_ref().map_or(opened.clone(), |target| target(&current, &opened, cx));
-                *restored.borrow_mut() = Some(target.clone());
+                // The form reports what the binding's check leaves of the value, as the write below stores it; a given
+                // binding stores nothing, so the check runs here for it too.
+                *restored.borrow_mut() = match bind.reborrow().validity(&target) {
+                    Validity::Fix(fixed) => Some(fixed),
+                    Validity::Refuse(_) => None,
+                    _ => Some(target.clone()),
+                };
                 let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(current), target, name.clone(), None));
                 if let Some(restore) = on_reset.as_mut() {
                     restore(cx);
@@ -677,7 +690,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         };
         let mut dialog = Dialog::new(title)
             .closable(closable)
-            .close_unchanged(close_unchanged)
+            .close_unchanged(close_unchanged && !own_reset)
             .close_on_enter(enter_confirms && if no_ok { enter_extra } else { ok_enabled })
             .initial_focus(initial_focus)
             .outer_gesture(outer_gesture)

@@ -10,7 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   button in the footer, after the extra buttons of its role (`Other`). It does what holding Alt and pressing Cancel does: it sets the values of
   `reset_to` or `reset_with`, or the values from when the dialog opened, and keeps the dialog open.
 - `FormOutput::value` and `ParamDialogOutput::values` report the restored values in the pass that picks Reset, so a
-  dialog whose bind does not write through can apply them.
+  dialog whose bind does not write through can apply them. They are the values the bind's check accepts; a reset the
+  check refuses reports none.
+- With `close_unchanged`, the Reset button stays beside Close while nothing changed.
 
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
