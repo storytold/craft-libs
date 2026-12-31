@@ -945,6 +945,11 @@ fn halves_that_are_not_one_stereo_source_stay_two_clips() {
     assert_eq!(channels(&moved), [[0], [1]], "a source offset of less than a frame");
     let rated = join(left, &right.replace(RATE, "<rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>"));
     assert_eq!(channels(&rated), [[0], [1]], "a clip rate of its own");
+    let named = join(left, &right.replace("<name>sfx</name>", "<name>sfx right</name>"));
+    assert_eq!(channels(&named), [[0], [1]], "a name of its own");
+    let label = |name: &str| format!("<labels><label2>{name}</label2></labels><sourcetrack>");
+    let labelled = join(&left.replace("<sourcetrack>", &label("Iris")), &right.replace("<sourcetrack>", &label("Caribbean")));
+    assert_eq!(channels(&labelled), [[0], [1]], "a label of its own");
 
     let nest =
         |id: &str| format!(r#"<sequence id="{id}"><name>{id}</name><duration>48</duration>{RATE}<media><audio><track/></audio></media></sequence>"#);

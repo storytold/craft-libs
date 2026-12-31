@@ -172,10 +172,10 @@ fn right_halves<'a>(left: Node<'a>, right: Node<'a>, files: &HashMap<String, Nod
     if !is_half(left, "0") || !is_half(right, "1") || ["enabled", "locked"].iter().any(|n| child_bool(left, n) != child_bool(right, n)) {
         return None;
     }
-    // What decides where a clip item sits and what it plays, as `clip_item` and `clip_media` read it.
+    // What a clip item is besides its channel, filters and markers, as `clip_item` and `clip_media` read it.
     let place = |c: Node| {
-        let times = ["start", "end", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
-        (times, read_rate(c), ["file", "sequence"].map(|n| child(c, n).map(node_key)))
+        let texts = ["name", "start", "end", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
+        (texts, path_text(c, &["labels", "label2"]).map(str::to_string), read_rate(c), ["file", "sequence"].map(|n| child(c, n).map(node_key)))
     };
     let is_two_channel = |c: Node<'a>| {
         let Some(file) = child(c, "file") else { return true };
