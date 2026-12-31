@@ -526,7 +526,6 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     panels: Titles,
     active: PanelKey,
     /// Only the header shows; the body and its drop spots are left out.
-    #[prop(flag)]
     minimized: bool,
     /// The open state the body step reads: closed while minimized, so no body runs.
     open: Bind<'a, bool>,
@@ -644,6 +643,23 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     reported: Reported,
 }
 
+impl<P: Clone + Hash + Send + Sync + 'static> DockGroup<'_, P> {
+    /// Shows only the header and leaves out the body and its drop spots.
+    #[must_use]
+    pub fn minimized(mut self) -> Self {
+        self.minimized = true;
+        self.tabs_hidden = false;
+        self.resolve_header()
+    }
+
+    /// Uses a bare header for a hidden tab strip with a panel strip.
+    fn resolve_header(mut self) -> Self {
+        let bare = self.strip.is_some().then(HeaderRegion::new);
+        self.props.header = self.header_region.and_then(|region| if self.tabs_hidden { bare } else { Some(region) });
+        self
+    }
+}
+
 impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<'a, P> {
     /// The group named by `anchor` (one of its panels) with its `panels`, `active` showing. The group is named by the
     /// active panel's title.
@@ -725,14 +741,6 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         self.resolve_header()
     }
 
-    /// The props' header: the group's own while the tab strip shows. Hidden, the group has none, or, with a
-    /// [`strip`](DockGroup::strip), a bare one that holds the strip alone.
-    fn resolve_header(mut self) -> Self {
-        let bare = self.strip.is_some().then(HeaderRegion::new);
-        self.props.header = self.header_region.and_then(|region| if self.tabs_hidden { bare } else { Some(region) });
-        self
-    }
-
     /// Centers the panel title over the whole group and puts Close at the trailing edge. When the host's items or the
     /// panel menu leave the row too little room to center the whole heading, it uses the row that remains, and when
     /// even that is too narrow it takes a line of its own under the controls.
@@ -781,10 +789,10 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
 
     /// Whether the tab strip is hidden: the group has no header, the shown panel's body takes the whole group, under the
     /// panel's [`strip`](DockGroup::strip) if it has one, and a small mark in its top start corner reports [`show_tabs`](DockGroupOutput::show_tabs) when clicked. The tab strip takes no tab drops
-    /// while hidden; the body's zones still do.
+    /// while hidden; the body's zones still do. A minimized group keeps its header.
     #[must_use]
     pub fn tabs_hidden(mut self, hidden: bool) -> Self {
-        self.tabs_hidden = hidden;
+        self.tabs_hidden = hidden && !self.minimized;
         self.resolve_header()
     }
 

@@ -48,7 +48,7 @@ use craft_host::target::WindowKind;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportId};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::mem::discriminant;
@@ -387,6 +387,8 @@ struct AreaMemory<P> {
     window_floor: u64,
     /// The group that last held key focus, by the panel it showed: the current group when the host names none.
     focused: Option<P>,
+    /// The anchors of floating groups drawn by the host in the last pass.
+    host_groups: HashSet<PanelKey>,
     /// How many passes ran each memoized column, by its first panel ([`Report::columns_ran`]). A stepped column's kept
     /// height ([`Pass::stepped_key`]) follows its own count, so the column is measured again after a run that may have
     /// changed what it shows (input reached it, or its version changed), and not after a run of another column.
@@ -623,6 +625,7 @@ impl<P> Default for AreaMemory<P> {
             ended_drag: None,
             window_floor: 0,
             focused: None,
+            host_groups: HashSet::new(),
             column_runs: HashMap::new(),
             docks_over: None,
         }
@@ -788,6 +791,7 @@ struct Report<P> {
 #[derive(Clone, Debug, PartialEq)]
 struct ShownGroup<P> {
     panel: P,
+    anchor: PanelKey,
     rect: Rect,
     id: Option<Id>,
 }
@@ -1068,6 +1072,7 @@ struct Scene<'s, P> {
     sizes: DockSizes,
     config: &'s DockConfig,
     layout: &'s Layout<P>,
+    host_groups: &'s HashSet<PanelKey>,
     /// The workspace's layout before the hidden-panel prune: the panels a close of a group acts on, hidden ones included.
     unpruned: &'s Layout<P>,
     /// The workspace shown, which takes the note of the heights its groups are drawn at.
@@ -2226,6 +2231,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         sizes,
         config,
         layout,
+        host_groups: &memory.host_groups,
         unpruned: current.layout(),
         workspace: current,
         floats: &floats,
@@ -2395,7 +2401,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     if started.as_ref().is_some_and(|moving| !prune.floating || !layout.floating.iter().any(|window| window.id == moving.window)) {
         memory.moving = None;
     }
+    let first_window_group = pass.report.shown.len();
     let moved = if prune.floating { pass.windows(ui, body, &open, &mut memory.moving) } else { None };
+    let host_groups = pass.report.shown[first_window_group..].iter().filter(|group| group.id.is_none()).map(|group| group.anchor).collect();
     if let Some(removed) = started.filter(|_| memory.moving.is_none()) {
         // A window the host hid or moved to an OS window goes back to where its gesture began. A closed one is gone.
         let (cancel, restores) = removed_window(edit.landed().unwrap_or(current), &removed, &shown_width);
@@ -2404,6 +2412,11 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     pass.fit_icon_drag(ui, body);
     let mut report = pass.report;
+    // A measuring run reports no groups.
+    if !crate::runtime::measure::active(ctx) && memory.host_groups != host_groups {
+        memory.host_groups = host_groups;
+        crate::runtime::frame::request_repaint(ctx);
+    }
     for first in std::mem::take(&mut report.columns_ran) {
         let runs = memory.column_runs.entry(first).or_insert(0);
         *runs = runs.wrapping_add(1);
@@ -2992,11 +3005,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
-    /// The rows of the menu of `panel`'s group, and whether the host gave any ([`panel_menu_rows`]).
-    fn menu_rows(&mut self, body: &BodyCx<'_>, panel: &P) -> (Vec<PanelRow>, bool) {
-        panel_menu_rows(self.scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), panel)
-    }
-
     /// Runs a panel command on `panel`: the event of a command the host carries out, else its actions. `source` is
     /// the size of the group the command runs from, which a float of it takes.
     fn run(&mut self, panel: &P, command: DockCommands, source: Option<Vec2>) {
@@ -3006,6 +3014,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// [`Self::run`] with floats going in `space`.
     fn run_in(&mut self, panel: &P, command: DockCommands, source: Option<Vec2>, space: &FloatSpace<P>) {
         let scene = self.scene;
+        if command == DockCommands::HideTabs && scene.tabs_hidden(panel).is_none() {
+            return;
+        }
         let permissions = |panel: &P| scene.permissions(panel);
         // The area's permissions are narrowed for a locked workspace already.
         let mut commands = DockScene::new(scene.layout, space, false, &permissions).floated(scene.floated);
@@ -3493,7 +3504,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let reports = crate::runtime::measure::effect(ui.ctx(), "dock::group_report");
         let at_shown = self.report.shown.len();
         if reports {
-            self.report.shown.push(ShownGroup { panel: shown.clone(), rect, id: None });
+            self.report.shown.push(ShownGroup { panel: shown.clone(), anchor: PanelKey::of(anchor), rect, id: None });
         }
         // One child `Ui` held to the group's rect. It takes the parent's next id, so a change of the group's first tab
         // keeps every id inside. The host's view runs first, held to the group's rect and clipped to it: it lays out in
@@ -5227,7 +5238,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
             let mut actions = Vec::new();
-            let (rows, _) = self.menu_rows(body, &active);
+            let (mut rows, _) = panel_menu_rows(scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), &active);
+            // The title menu is built before the window draws its groups.
+            let anchor_key = PanelKey::of(&anchor);
+            let host_drawn = scene.host_groups.contains(&anchor_key);
+            if host_drawn {
+                rows.retain(|row| !matches!(row, PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::HideTabs)));
+            }
             // A window that names its one panel shows that panel's menu button in its title row, where the panel's own
             // header showed it, keyed with the host's menu key.
             let asked = self.panels.borrow().panel_menu_button(&active);
@@ -5259,6 +5276,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The window is an instance of the group scope: its menu's command rows reach it, and run on its active
             // panel through the same path as a docked group's.
             let mut states = menu_states(scene, &**self.panels.borrow(), &active);
+            if host_drawn && let Some((_, state)) = states.iter_mut().find(|(command, _)| *command == DockCommands::HideTabs) {
+                *state = state.clone().enabled(false);
+            }
             body.env.get::<DockCommandNames>().retitle(&mut states, &body.words::<DockCommandWords>());
             let mut commands = Vec::new();
             let title_docks = scene.config.title_double_docks
@@ -5486,6 +5506,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // The window's commands run from its body, below the title row.
             let size = opening.rect.size() - Vec2::new(0.0, chrome);
+            if self.report.shown[first_group..].iter().any(|group| group.anchor == anchor_key && group.id.is_none()) {
+                commands.retain(|command| *command != DockCommands::HideTabs);
+            }
             self.run_window(ui, body, &active, commands, size);
             // The title row is the column's bar: its double arrow collapses or expands the column.
             if title_docks && output.title_double_pressed {

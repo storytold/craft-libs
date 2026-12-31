@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockConfig::lock_holds_sizes`, off by default, makes a locked workspace hold its sizes: the dividers and the edges of
   columns, flyouts and floating windows no longer move by the pointer, the keyboard or assistive technology. The panels
   keep working. Without it a locked workspace still resizes, as before.
-- The Size command does nothing on a layer that resizes by no edge. Before, it started a mode that took the arrow keys.
+- The Size command does nothing on a layer without a free edge to resize by. Before, it started a mode that took the
+  arrow keys. A layer that loses its last free edge during the mode keeps the size it has, and the mode ends.
 - For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
   `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
 

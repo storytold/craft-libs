@@ -478,7 +478,11 @@ impl BodyHooks<'_> {
     /// component under focus sees them. Each step is reported as a `PlacementKind::Keyboard` change.
     pub(super) fn window_keys(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let (id, ctx) = (core.id, core.ctx.clone());
-        let (Some(window), Some(overlay)) = (window_instance(props, id), overlay_of(props)) else { return };
+        let window = window_instance(props, id);
+        let Some(overlay) = overlay_of(props) else { return };
+        if window.is_none() && self.mode.kind != Some(WindowModeKind::Size) {
+            return;
+        }
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&ctx, id));
         let overlay = &*overlay;
         let mut limits = Limits::new(overlay, window_min(props, style_min));
@@ -503,18 +507,19 @@ impl BodyHooks<'_> {
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do.
         let unmovable = !overlay.movable && matches!(&overlay.place, Place::Anchored { .. });
-        // Size mode moves the edges the layer resizes by, so a layer that resizes by none has nothing for it to do.
-        let unsizable = overlay.resize.edges == ResizeEdges::NONE;
+        let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
+        let unsizable = (size_x, size_y) == (0, 0);
+        // Keep the size reached even if the layer no longer has a window command scope.
+        if unsizable && self.mode.kind == Some(WindowModeKind::Size) {
+            self.reports.push(step(mode_rect(WindowModeKind::Size, &current), GesturePhase::Commit));
+            self.mode = WindowMode::default();
+        }
+        let Some(window) = window else { return };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
             .map(|(command, _)| command)
             .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)))
             .filter(|command| !(unsizable && matches!(command, WindowCommand::Size)));
         let mut mode = self.mode.clone();
-        // A window that stops resizing during the mode keeps the size it has.
-        if unsizable && mode.kind == Some(WindowModeKind::Size) {
-            self.reports.push(step(mode_rect(WindowModeKind::Size, &current), GesturePhase::Commit));
-            mode = WindowMode::default();
-        }
         if let Some(command) = started {
             let kind = match command {
                 WindowCommand::Move => WindowModeKind::Move,
@@ -540,8 +545,6 @@ impl BodyHooks<'_> {
         }
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
-            // Size mode moves the edges whose grips stand at this pass's side of the anchor.
-            let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
             // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
             let remembered_size = current.size;

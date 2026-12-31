@@ -38,6 +38,21 @@ fn a_minimized_group_runs_no_body() {
     assert_eq!(body(true), (0, false), "a minimized group runs no body and leaves no node");
 }
 
+#[trial]
+fn a_minimized_group_keeps_its_tabs_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).minimized() } else { group.minimized().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |_, _| {});
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Color").is_some(), "the tab shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
 /// The top of the body's button in a group that `with` changes: under the header, or at the group's own top.
 fn body_top(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Option<f32> {
     let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];

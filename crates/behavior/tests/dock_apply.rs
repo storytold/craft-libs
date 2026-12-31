@@ -1811,6 +1811,39 @@ fn a_group_with_hidden_tabs_keeps_them_hidden_when_it_moves_to_a_split_or_an_edg
     }
 }
 
+#[test]
+fn hiding_tabs_requires_a_tab_group() {
+    let mut layout = Layout::new(Some(Node::stack(vec![StackEntry::new(1)])), Vec::new());
+    let before = layout.clone();
+    for (panel, error) in [(2, DockError::MissingPanel), (1, DockError::InvalidPlacement)] {
+        assert_eq!(layout.apply(Action::set_tabs_hidden(panel, true)), Err(error));
+        assert_eq!(layout, before, "a refused action leaves the layout unchanged");
+    }
+}
+
+#[test]
+fn a_sized_split_drop_keeps_hidden_tabs_only_for_a_single_group() {
+    for multiple in [false, true] {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2], 0));
+        let mut groups = vec![g(&[3, 4], 0)];
+        if multiple {
+            groups.push(g(&[5], 0));
+        }
+        let mut layout = Layout::new(Some(root), vec![Floating::stack(1, groups, window()).unwrap()]);
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        let placement = DockPlacement::split_sized(DockSide::Start, SplitSize::Ratio(0.5), SplitSize::Ratio(0.25));
+        layout.apply(Action::move_window(3, Target::at(2, placement))).unwrap();
+        assert!(layout.floating.is_empty(), "the window docked");
+        let place = layout.place(&3).expect("the moved tabs are in the split");
+        assert_eq!(layout.place(&4), Some(place.clone()), "the original group stays together");
+        if multiple {
+            assert_eq!(layout.place(&5), Some(place), "both groups merge into one tab strip");
+        }
+        assert_eq!(tabs_hidden(&layout, 3), !multiple, "only the original group keeps its hidden strip");
+        assert!(!tabs_hidden(&layout, 2), "the anchor's strip stays visible");
+    }
+}
+
 /// A split of the shown group of 1 and the group of 2 and 3, whose tabs are hidden.
 fn hidden_beside_shown() -> Layout<u32> {
     let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0))), Vec::new());
