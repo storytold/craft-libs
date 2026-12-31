@@ -51,7 +51,7 @@ impl Home {
     }
 
     fn run(&self, https_only: bool, stop: &AtomicBool, progress: impl FnMut(Option<f32>)) -> Result<(), DownloadError> {
-        let mut worker = Command::new(env!("CARGO_BIN_EXE_model-store-probe"));
+        let mut worker = Command::new(craft_testkit::bin_path!("model-store-probe"));
         worker.env("NO_PROXY", "127.0.0.1");
         let mut how = Download::new(worker, "model-store-test/1");
         how.https_only = https_only;

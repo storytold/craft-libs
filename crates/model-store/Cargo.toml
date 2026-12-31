@@ -28,4 +28,5 @@ sha2 = "0.10"
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 tempfile = "3"
