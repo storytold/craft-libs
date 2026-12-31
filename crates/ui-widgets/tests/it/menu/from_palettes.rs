@@ -232,7 +232,10 @@ fn a_menu_inside_a_palette_ignores_the_popup_region_of_the_main_window() {
         windows.send(palette, vec![event]);
         frame();
     }
-    let out = (0..PAST_THE_WAIT).map(|_| frame()).last().expect("frames ran");
+    for _ in 0..PAST_THE_WAIT {
+        frame();
+    }
+    let out = frame();
     let row = Palette::text(&out, palette, "Group").expect("the menu shows in the palette");
     assert!(place.contains_rect(row), "the menu's row is inside the palette: {row:?}");
 }

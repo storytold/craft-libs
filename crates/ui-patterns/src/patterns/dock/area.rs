@@ -31,6 +31,7 @@ use crate::runtime::Shift;
 use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_within};
 use crate::runtime::derived::derived;
 use crate::runtime::drag;
+use crate::runtime::egui::alloc;
 use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{Facts, Remember as _};
@@ -1005,6 +1006,16 @@ struct StackedRail {
 }
 
 impl StackedRail {
+    /// The ground of the rail's row `rect`: the rail paints its own under its buttons, and the rest of a flat row, with
+    /// the grip, has the same. The child takes its place among the ids in both shapes, so the view shown after it keeps
+    /// its ids as the rail turns.
+    fn ground(self, ui: &mut Ui, rect: Rect) {
+        let mut row = alloc::child(ui, UiBuilder::new().max_rect(rect));
+        if self.flat {
+            Stack::new().fill().surface(SurfaceKind::Chrome).pad(Pad::None).show(&mut row, |_, _| {});
+        }
+    }
+
     /// Measures the host view of the group `members` at the width of `view`, where the rail shows, and keeps the heights
     /// the rail takes there (`LeastWidths::note_rail`). It runs after the view, whose ids stay what they are, and paints
     /// nothing. The measure has no bound on its height: the row the rail shows in follows what it measures.
@@ -1020,7 +1031,7 @@ impl StackedRail {
         let Some(shown) = members.get(active) else { return };
         let ctx = ui.ctx().clone();
         let open = Rect::from_min_size(view.min, Vec2::new(view.width(), SizeLimits::BOUND));
-        let mut probe = ui.new_child(UiBuilder::new().max_rect(open).id_salt("rail measure").sizing_pass().invisible());
+        let mut probe = alloc::child(ui, UiBuilder::new().max_rect(open).sizing_pass().invisible());
         let height = crate::runtime::measure::run(&ctx, || {
             in_room(&mut probe, open, |ui| {
                 scene.hosted_measure(shown, ui, |ui| panels.borrow_mut().group_view(members, active, ui, GroupAt::Measure(view.width()), body))
@@ -1326,6 +1337,14 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
     fn stacked_rail(&self, panel: &P) -> Option<[f32; 2]> {
         let heights = self.spec(panel).rail_heights(&self.sizes)?;
         self.is_stacked(panel).then_some(heights)
+    }
+
+    /// The rail `panel` where it is one alone in a group of the docked tree above or below its neighbor, `width` wide
+    /// beside its grip.
+    fn rail_row(&self, panel: &P, width: f32) -> Option<StackedRail> {
+        let spec = self.spec(panel);
+        let grid = spec.rail_grid(&self.sizes).filter(|_| self.is_stacked(panel))?;
+        Some(StackedRail { grid, flat: spec.rail_row != RailRow::Group && grid.lies_flat(width) })
     }
 
     /// Whether `panel` is alone in a group of the docked tree that lies above or below its neighbor.
@@ -3642,11 +3661,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // group shows in its place. Both run every pass; the host memoizes inside its view, the group inside its
         // header and its bodies.
         let pressed = Cell::new(false);
-        let stacked = (grip > 0.0 && !look.in_window && look.flyout.is_none() && look.section.is_none())
-            .then(|| scene.spec(shown).rail_grid(&scene.sizes))
-            .flatten()
-            .filter(|_| scene.is_stacked(shown))
-            .map(|grid| StackedRail { grid, flat: scene.spec(shown).rail_row != RailRow::Group && grid.lies_flat(rect.width() - grip) });
+        let docked = grip > 0.0 && !look.in_window && look.flyout.is_none() && look.section.is_none();
+        let stacked = docked.then(|| scene.rail_row(shown, rect.width() - grip)).flatten();
         let flat = stacked.is_some_and(|rail| rail.flat);
         let (strip, view) = if flat {
             let (strip, rest) = Flow::new(rect, scene.rtl).take_start(grip.min(rect.width()));
@@ -3666,13 +3682,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let output = ui
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                // The rail paints its ground under its own buttons; the rest of its row, with the grip, has the same.
-                // The child takes its place among the ids in both shapes, so the view keeps its ids as the rail turns.
-                if stacked.is_some() {
-                    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("rail row"));
-                    if flat {
-                        Stack::new().fill().surface(SurfaceKind::Chrome).pad(Pad::None).show(&mut row, |_, _| {});
-                    }
+                if let Some(rail) = stacked {
+                    rail.ground(ui, rect);
                 }
                 // The view is a layout room of its own: a view that fills takes the whole group.
                 let taken = if apart {
