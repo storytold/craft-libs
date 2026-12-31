@@ -1,13 +1,15 @@
 [package]
 name = "craft-ipp"
-description = "A small IPP client for CUPS (list printers, default printer, print a PDF), pure Rust, no dependencies"
+description = "A small IPP client for CUPS (list printers, default printer, print a PDF), pure Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
+# The time limit of a connection to the server's socket.
+craft-unix-connect = { workspace = true }
 
 [lints]
 workspace = true

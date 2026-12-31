@@ -106,6 +106,16 @@ pub struct MacInset {
 }
 
 impl MacInset {
+    /// The inset in the points of an interface at `zoom`: AppKit does not scale the lights with the interface, so at a
+    /// zoom of 2 they take half as many of its points. A zoom that is not a positive number leaves it as it is.
+    pub fn at_zoom(mut self, zoom: f32) -> Self {
+        if zoom.is_finite() && zoom > 0.0 {
+            self.leading /= zoom;
+            self.centre_from_top /= zoom;
+        }
+        self
+    }
+
     /// The inset with the lights at the right end when `right`.
     pub fn with_lights_right(mut self, right: bool) -> Self {
         self.lights_right = right;

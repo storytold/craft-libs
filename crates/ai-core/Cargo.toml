@@ -11,9 +11,9 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-# History day/month grouping and ISO/CSV timestamps go through chrono (no hand-rolled calendar
-# code); std-only, so ai-core still compiles for wasm.
-chrono = { workspace = true }
+# History day/month grouping and ISO/CSV timestamps go through jiff (no hand-rolled calendar
+# code beyond the 400-year cycle); std-only, so ai-core still compiles for wasm.
+jiff = { workspace = true }
 
 [lints]
 workspace = true

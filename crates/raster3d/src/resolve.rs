@@ -182,6 +182,53 @@ fn mean_f64(t: &Target, k: usize, x: usize, y: usize) -> ([f32; 4], f32) {
     (acc.map(|v| (v / n) as f32), depth)
 }
 
+/// A row of colors as [`try_resolve`] gives it at a factor of 1: a sum of one sample starts at 0,
+/// so −0 becomes 0.
+fn single_samples(row: &mut [[f32; 4]]) {
+    for pixel in row {
+        *pixel = pixel.map(|v| 0.0 + v);
+    }
+}
+
+/// [`try_resolve`] for a target that is not used again. At a factor of 1 the target's buffers
+/// become the image and its depth, so nothing is allocated.
+fn resolve_owned(t: Target, k: u32) -> Result<(Image, Vec<f32>), RenderError> {
+    if k != 1 {
+        return try_resolve(&t, k);
+    }
+    let Target { width, height, mut color, mut depth } = t;
+    for_each_chunk_pair(&mut color, &mut depth, width as usize, |_, row, drow| {
+        single_samples(row);
+        for d in drow {
+            *d = if d.is_finite() { 0.0 + *d } else { f32::INFINITY };
+        }
+        Ok(())
+    })?;
+    Ok((Image { width, height, data: color }, depth))
+}
+
+/// [`try_resolve_aux`] for a target that is not used again, as [`resolve_owned`].
+fn resolve_aux_owned(t: AuxTarget, k: u32) -> Result<AuxImage, RenderError> {
+    if k != 1 {
+        return try_resolve_aux(&t, k);
+    }
+    let AuxTarget { target: Target { width, height, mut color, .. }, mut aux } = t;
+    let w = width as usize;
+    for_each_chunk(&mut color, w, |_, row| {
+        single_samples(row);
+        Ok(())
+    })?;
+    for_each_chunk_triple(&mut aux.depth, &mut aux.normal, &mut aux.part_id, w, |_, drow, nrow, prow| {
+        for ((d, n), p) in drow.iter_mut().zip(nrow).zip(prow) {
+            if !d.is_finite() {
+                (*d, *n, *p) = (f32::INFINITY, [0.0; 3], NO_PART);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(AuxImage { image: Image { width, height, data: color }, aux })
+}
+
 /// Convert premultiplied linear pixels to premultiplied sRGB-encoded pixels in place: each
 /// color channel is divided by alpha, encoded with [`linear_to_srgb`] and multiplied by alpha
 /// again. Alpha stays linear, and pixels with alpha of 1e-6 or less are left as they are.
@@ -222,31 +269,86 @@ pub fn try_encode(img: &mut Image) -> Result<(), RenderError> {
 
 /// Render a scene and resolve it by its supersampling factor ([`Scene::ssaa`], 0 read as 1):
 /// the premultiplied linear image at output size and its depth. A factor that does not divide
-/// the raster size is rejected before anything is rendered.
+/// the raster size is rejected before anything is rendered. A factor of 1 keeps the renderer's
+/// color and depth buffers instead of allocating new ones.
 pub fn try_render_cpu(s: &Scene, limits: &Limits) -> Result<(Image, Vec<f32>), RenderError> {
     let k = s.ssaa.max(1);
     if !s.width.is_multiple_of(k) || !s.height.is_multiple_of(k) {
         return Err(RenderError::BadFactor { k, width: s.width, height: s.height });
     }
-    try_resolve(&try_render(s, limits)?, k)
+    resolve_owned(try_render(s, limits)?, k)
 }
 
 /// [`try_render_with_aux`] and [`try_resolve_aux`] by the scene's supersampling factor, as
 /// [`try_render_cpu`]: the image is [`try_render_cpu`]'s, bit for bit. The resolve's output
 /// planes count toward the byte check of [`try_render_with_aux`], which runs before anything is
-/// rendered.
+/// rendered. They count at a factor of 1 too, where the renderer's buffers are kept and no output
+/// planes are allocated.
 pub fn try_render_cpu_with_aux(s: &Scene, limits: &Limits) -> Result<AuxImage, RenderError> {
     let k = s.ssaa.max(1);
     if !s.width.is_multiple_of(k) || !s.height.is_multiple_of(k) {
         return Err(RenderError::BadFactor { k, width: s.width, height: s.height });
     }
     limits.check_aux(s.width, s.height, Some(k))?;
-    try_resolve_aux(&try_render_with_aux(s, limits)?, k)
+    resolve_aux_owned(try_render_with_aux(s, limits)?, k)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AuxPlanes, AuxTarget, NO_PART, Target, resolve, try_resolve, try_resolve_aux};
+    use super::{AuxPlanes, AuxTarget, NO_PART, Target, resolve, resolve_aux_owned, resolve_owned, try_resolve, try_resolve_aux};
+
+    fn bits(pixels: &[[f32; 4]]) -> Vec<[u32; 4]> {
+        pixels.iter().map(|p| p.map(f32::to_bits)).collect()
+    }
+
+    /// A 4 × 2 target with colors and depths that a resolve by 1 changes: −0 and depths that are
+    /// not finite.
+    fn edge_values() -> Target {
+        let color = (0u8..8).map(|i| [-0.0, f32::from(i) * 0.1, f32::MAX, 1.0]).collect();
+        let depth = vec![0.5, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX, -3.0, f32::MIN_POSITIVE / 2.0];
+        Target { width: 4, height: 2, color, depth }
+    }
+
+    #[test]
+    fn an_owned_resolve_by_one_keeps_the_buffers_and_the_values() {
+        let t = edge_values();
+        let (want, want_depth) = try_resolve(&t, 1).unwrap();
+        assert_ne!(bits(&want.data), bits(&t.color), "the resolve turns −0 into 0");
+        let (color_at, depth_at) = (t.color.as_ptr(), t.depth.as_ptr());
+        let (image, depth) = resolve_owned(t, 1).unwrap();
+        assert_eq!((image.width, image.height), (4, 2));
+        assert_eq!(bits(&image.data), bits(&want.data));
+        let depth_bits = |d: &[f32]| d.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(depth_bits(&depth), depth_bits(&want_depth));
+        assert_eq!((image.data.as_ptr(), depth.as_ptr()), (color_at, depth_at), "the buffers are reused");
+        // Other factors resolve as the borrowed call does.
+        let (image, depth) = resolve_owned(edge_values(), 2).unwrap();
+        let (want, want_depth) = try_resolve(&edge_values(), 2).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!((bits(&image.data), depth_bits(&depth)), (bits(&want.data), depth_bits(&want_depth)));
+    }
+
+    #[test]
+    fn an_owned_auxiliary_resolve_by_one_keeps_the_buffers_and_the_values() {
+        let target = || {
+            let target = edge_values();
+            let aux = AuxPlanes { depth: target.depth.clone(), normal: vec![[0.0, -0.0, -1.0]; 8], part_id: (0..8).collect() };
+            AuxTarget { target, aux }
+        };
+        let t = target();
+        let want = try_resolve_aux(&t, 1).unwrap();
+        assert_eq!(want.aux.part_id, [0, 1, NO_PART, NO_PART, NO_PART, 5, 6, 7]);
+        let at = (t.target.color.as_ptr(), t.aux.depth.as_ptr(), t.aux.normal.as_ptr(), t.aux.part_id.as_ptr());
+        let got = resolve_aux_owned(t, 1).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(bits(&got.image.data), bits(&want.image.data));
+        let normal_bits = |normals: &[[f32; 3]]| normals.iter().map(|n| n.map(f32::to_bits)).collect::<Vec<_>>();
+        assert_eq!(normal_bits(&got.aux.normal), normal_bits(&want.aux.normal), "−0 stays −0");
+        let reused = (got.image.data.as_ptr(), got.aux.depth.as_ptr(), got.aux.normal.as_ptr(), got.aux.part_id.as_ptr());
+        assert_eq!(reused, at, "the buffers are reused");
+        // Other factors resolve as the borrowed call does.
+        assert_eq!(resolve_aux_owned(target(), 2).unwrap(), try_resolve_aux(&target(), 2).unwrap());
+    }
 
     #[test]
     fn a_color_only_resolve_does_not_allocate_mean_depth() {

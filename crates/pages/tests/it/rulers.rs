@@ -11,6 +11,7 @@ use craft_text::ui::DocUnit;
 use craft_text::ui::ruler::{RulerValues, TabAlign, TabLeader, TabStop, TextRulerWords};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::{Direction, UnitKind};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rangef, Rect, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -96,6 +97,24 @@ fn a_margin_drag_is_clamped_by_the_opposite_edge_and_a_mirrored_even_page_swaps_
     assert!(after.margins.right > 90.0, "it moves the stored right margin: {}", after.margins.right);
 }
 
+/// The last move of a quick drag can come in the frame of its release: the margin edge goes to where the button went up.
+#[trial]
+fn a_margin_edge_takes_the_move_that_comes_with_the_release() {
+    use craft_ui::testing::pointer;
+    let start = PageEdges::new(Margins { top: 72.0, bottom: 72.0, left: 72.0, right: 90.0 });
+    let left_name = MarginHandlesWords::default().left;
+    let by = vec2(40.0, 0.0);
+    let (mut slow, want) = margin_rig(start, false);
+    let from = slow.by_label(left_name.as_str()).expect("the left margin edge").center();
+    slow.drag_at(from, by);
+    let (mut quick, edges) = margin_rig(start, false);
+    quick.drag_hold_at(from, by / 2.0);
+    let (want, half) = (want.borrow().margins.left, edges.borrow().margins.left);
+    assert!(half > 72.0 && want > half, "the drag is half way: {half} of {want}");
+    quick.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
+    assert_eq!(edges.borrow().margins.left, want, "the edge is where the button went up");
+}
+
 /// The texts that show once the pointer rests at `at` for the tooltip delay.
 fn texts_added_by_rest(fixture: &mut Fixture, at: egui::Pos2) -> Vec<String> {
     let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
@@ -128,14 +147,17 @@ fn only_a_margin_edge_shows_a_tooltip_and_it_names_the_edge() {
 fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     let seen: Rc<RefCell<Vec<RowDrag>>> = Rc::new(RefCell::new(Vec::new()));
     let log = seen.clone();
+    let rows = Rc::new(Cell::new([100.0, 150.0]));
+    let shown_rows = rows.clone();
     let mut fixture = Fixture::new(move |ui| {
         let full = craft_ui::testing::stage(ui);
         let page = demo_placed(1, pos2(full.min.x + 40.0, full.min.y + 30.0)).remove(0);
+        let rows = shown_rows.get();
         let strip = Rect::from_min_size(full.min, vec2(40.0, full.height()));
         let out = VerticalRuler::new("Vertical", &page)
             .text(Rangef::new(72.0, 720.0))
             .unit(DocUnit::new(UnitKind::Inches, 96.0))
-            .rows(&[100.0, 150.0])
+            .rows(&rows)
             .show_at(ui, strip);
         if let Some(row) = out.row {
             log.borrow_mut().push(row);
@@ -174,6 +196,34 @@ fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     let nudge = *seen.borrow().last().expect("the arrow nudges the focused grip");
     assert_eq!(nudge.phase, GesturePhase::Commit, "a nudge is a lone Commit");
     assert!(nudge.position > 100.0, "Down moves the border down: {}", nudge.position);
+
+    // Assistive technology sets where a border is, no higher than the border above it; the place it has is no edit.
+    let borders: Vec<_> = fixture.by_role(Role::SPLITTER).into_iter().filter(|target| fixture.tree().numeric_of(target.node).is_some()).collect();
+    let shown = |place: f64| borders.iter().find(|border| fixture.tree().numeric_of(border.node).is_some_and(|number| number.value == Some(place)));
+    let (first, second) = (*shown(100.0).expect("the first border"), *shown(150.0).expect("the second border"));
+    let number = fixture.tree().numeric_of(second.node).expect("the second border has a range");
+    assert_eq!(number.range.start(), &100.0, "the second border starts at the first");
+    for (border, asked, expected) in [(first, 130.0, Some((0, 130.0))), (second, 20.0, Some((1, 100.0))), (second, 150.0, None)] {
+        seen.borrow_mut().clear();
+        fixture.access(AccessActionKind::SetValue(asked), &border).settle();
+        let rows: Vec<_> = seen.borrow().iter().map(|row| (row.phase, row.index, row.position)).collect();
+        assert_eq!(rows, expected.map(|(index, position)| (GesturePhase::Commit, index, position)).into_iter().collect::<Vec<_>>(), "{asked}");
+    }
+
+    fixture.drag_hold_at(grip.center(), vec2(0.0, 30.0));
+    seen.borrow_mut().clear();
+    fixture.access(AccessActionKind::SetValue(400.0), &second).settle();
+    assert!(seen.borrow().iter().all(|row| row.phase != GesturePhase::Commit), "a request during a drag is dropped: {:?}", seen.borrow());
+
+    fixture.release_at(grip.center() + vec2(0.0, 30.0)).settle();
+    rows.set([100.0, 80.0]);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    let number = fixture.tree().numeric_of(second.node).expect("the border has a range");
+    let shown = number.value.expect("the border has a position");
+    assert_eq!(shown, *number.range.start(), "a border above the previous one shows the lower limit");
+    fixture.access(AccessActionKind::SetValue(shown), &second).settle();
+    assert!(seen.borrow().is_empty());
 }
 
 /// Where the trial's left tab stop sits, points from the column's start edge.

@@ -9,7 +9,7 @@ use craft_ui::contract::{
     WordSetCx as _,
 };
 use craft_ui::primitives::{Draw, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
-use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, SurfaceKind, grown};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// The favourite star on the chip's corner.
@@ -43,45 +43,51 @@ impl Outcome for ThemeChipOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ThemeChipStyle {
+    /// The least size, and the padding: the shared one is room inside the outline, and what an app adds to it stands
+    /// around the outline.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The chip's size inside its padding. `Swatch`: a medium control's height across, a small control's height down.
-    /// `Sequencer`: the sum of its parts, the steps across and the strip, the well and the name line down.
-    size: Vec2,
+    pub focus: FocusLook,
+    /// `Swatch`: the chip's size inside its padding, a medium control's height across, a small control's height down. A
+    /// `Sequencer` is as large as its parts.
+    pub size: Vec2,
     /// The outline: the card border, the muted ink under the pointer, the accent when chosen.
-    outline: Stateful<StyleColor>,
+    pub outline: Stateful<StyleColor>,
     /// The corner radius of the outline and of the miniature.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The room between the outline and the miniature.
-    inset: f32,
+    pub inset: f32,
     /// The height of the chrome strip along the miniature's top.
-    strip: f32,
+    pub strip: f32,
     /// The diameter of the accent dot.
-    dot: f32,
+    pub dot: f32,
     /// `Sequencer`: the height of the well of steps.
-    well: f32,
+    pub well: f32,
     /// `Sequencer`: the corner radius of the well and of its steps, a sunken area's.
-    well_radius: CornerRadius,
+    pub well_radius: CornerRadius,
     /// `Sequencer`: the width of one step.
-    step: f32,
+    pub step: f32,
     /// `Sequencer`: the room between neighbouring steps, under the strip and above the name line.
-    step_gap: f32,
+    pub step_gap: f32,
     /// `Sequencer`: the room between the well's edge and its steps.
-    well_pad: f32,
+    pub well_pad: f32,
     /// `Sequencer`: the type role of the theme's name.
-    name: TypeRole,
-    /// The diameter of the favourite badge: a standard icon's side.
-    badge: f32,
-    /// The badge's fill, the raised surface, and its edge, the card border.
-    badge_fill: StyleColor,
-    badge_edge: StyleColor,
+    pub name: TypeRole,
+    /// The diameter of the favourite badge, and the side of its press area: a standard icon's side. It holds a `star` an
+    /// app enlarged.
+    pub badge: f32,
+    /// The badge's fill: the raised surface.
+    pub badge_fill: StyleColor,
+    /// The badge's edge: the card border.
+    pub badge_edge: StyleColor,
     /// The side of the star in the badge: a small icon's.
-    star: f32,
-    /// The star of a favourite (the accent) and of a theme that is not one (the muted ink).
-    star_on: StyleColor,
-    star_off: StyleColor,
+    pub star: f32,
+    /// The star of a favourite: the accent.
+    pub star_on: StyleColor,
+    /// The star of a theme that is not a favourite: the muted ink.
+    pub star_off: StyleColor,
 }
 
 /// The sampled theme's colours a miniature paints, resolved in the chip's mode: never the interface's own theme, so
@@ -168,6 +174,8 @@ pub struct ThemeChip<'a, V: Value + 'static = Option<ThemeId>> {
     can_favorite: bool,
     checked: bool,
     sampled: Miniature,
+    /// The outline's rect, from the parts step to the paint.
+    outline: Rect,
     star: Option<Rect>,
     toggled: bool,
 }
@@ -197,6 +205,7 @@ impl<'a, V: Value + 'static> ThemeChip<'a, V> {
             can_favorite: self.can_favorite,
             checked: false,
             sampled: self.sampled,
+            outline: self.outline,
             star: None,
             toggled: false,
         }
@@ -216,6 +225,7 @@ impl<'a> ThemeChip<'a> {
             can_favorite: true,
             checked: false,
             sampled: Miniature::default(),
+            outline: Rect::NOTHING,
             star: None,
             toggled: false,
         }
@@ -282,34 +292,25 @@ impl<V: Value + 'static> Component for ThemeChip<'_, V> {
         let disabled = cx.color(colors.text.disabled);
         let mut metrics = Metrics::new();
         metrics.padding = Insets::uniform(space.pad.control);
-        let name = TypeRole::Label;
-        let (step, step_gap, well_pad, well) = (size.control.sm, space.gap.stack, space.gap.item, size.thumb.lg);
-        let (chip_size, inset, strip) = match key.look {
-            ThemeChipLook::Swatch => (Vec2::new(size.control.md, size.control.sm), space.gap.tight, space.gap.inline),
-            ThemeChipLook::Sequencer => {
-                let (inset, strip) = (space.pad.chip, size.icon.md);
-                // Across: the steps with their gaps inside the well's pads. Down: the strip, the well and the name
-                // line, a step gap apart.
-                let across = STEPS as f32 * step + (STEPS - 1) as f32 * step_gap + 2.0 * well_pad;
-                let down = strip + step_gap + well + step_gap + tokens.typography.get(name).line_height;
-                (Vec2::new(across, down) + Vec2::splat(2.0 * inset), inset, strip)
-            }
+        let (inset, strip) = match key.look {
+            ThemeChipLook::Swatch => (space.gap.tight, space.gap.inline),
+            ThemeChipLook::Sequencer => (space.pad.chip, size.icon.md),
         };
         ThemeChipStyle {
             metrics,
             focus: cx.focus_look(),
-            size: chip_size,
+            size: Vec2::new(size.control.md, size.control.sm),
             outline: Stateful::new(rest).off(States::new(rest, muted, muted, disabled)).on(States::new(accent, accent, accent, disabled)),
             radius: cx.surface(SurfaceKind::Raised).radius,
             inset,
             strip,
             dot: size.handle.sm,
-            well,
+            well: size.thumb.lg,
             well_radius: cx.surface(SurfaceKind::Sunken).radius,
-            step,
-            step_gap,
-            well_pad,
-            name,
+            step: size.control.sm,
+            step_gap: space.gap.stack,
+            well_pad: space.gap.item,
+            name: TypeRole::Label,
             badge: size.icon.md,
             badge_fill: cx.color(colors.surface.raised),
             badge_edge: rest,
@@ -320,16 +321,30 @@ impl<V: Value + 'static> Component for ThemeChip<'_, V> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.style.size
+        let style = cx.style;
+        match self.look {
+            ThemeChipLook::Swatch => style.size,
+            ThemeChipLook::Sequencer => {
+                // Across: the steps with their gaps inside the well's pads. Down: the strip, the well and the name line,
+                // a step gap apart.
+                let across = STEPS as f32 * style.step + (STEPS - 1) as f32 * style.step_gap + 2.0 * style.well_pad;
+                let down = style.strip + style.step_gap + style.well + style.step_gap + cx.tokens.typography.get(style.name).line_height;
+                Vec2::new(across, down) + Vec2::splat(2.0 * style.inset)
+            }
+        }
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let (padding, own) = (cx.style.metrics.padding, cx.tokens.space.pad.control);
+        let added = |side: f32| (grown(side, own) - own).max(0.0);
+        let rect = cx.flow.inset(Insets::new(added(padding.start), added(padding.end), added(padding.top), added(padding.bottom)));
+        self.outline = rect;
         self.star = None;
         if !self.can_favorite || !(self.favorite || cx.hovered()) {
             return;
         }
-        // The badge sits in the chip's top end corner, inside its rect: overhanging it would reach into the next chip.
-        let side = cx.style.badge;
+        // The badge sits in the chip's top end corner, inside its outline: overhanging it would reach into the next chip.
+        let side = cx.style.badge.max(grown(cx.style.star, cx.tokens.size.icon.sm));
         let (slot, _) = Flow::new(rect, cx.flow.is_rtl()).take_end(side);
         let badge = Rect::from_min_size(Pos2::new(slot.min.x, rect.top()), Vec2::splat(side));
         let words = cx.words::<AppearanceWords>();
@@ -370,7 +385,7 @@ impl<V: Value + 'static> Component for ThemeChip<'_, V> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (style, rect) = (cx.style, cx.rect);
+        let (style, rect) = (cx.style, self.outline);
         let inner = rect.shrink(style.inset);
         let draw = ui.draw();
         match self.look {

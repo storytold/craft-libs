@@ -8,18 +8,22 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::store::{FakeStore, Installer, SuiteStore};
 use craft_font_manager::{Catalog, FontEnv};
 use craft_font_store::preview::{
-    Codepoints, DiskCache, Instance, MAX_CODEPOINTS, Preview, PreviewError, PreviewKey, PreviewStore, Previews, SampleHash, Subset,
+    Codepoints, DiskCache, Fetch, Instance, MAX_CODEPOINTS, Preview, PreviewError, PreviewKey, PreviewStore, Previews, SampleHash, Subset,
 };
-use craft_font_store::{Client, is_font};
+use craft_font_store::{Cancel, Client, FetchError, is_font};
+
+#[path = "support/reports.rs"]
+mod reports;
+
+use reports::{Reports, WatchedStore};
 
 const WOFF2: &[u8] = include_bytes!("data/Tiny-glyf.woff2");
 
@@ -150,25 +154,33 @@ enum Reply {
 struct Service {
     base: String,
     routes: Arc<Mutex<HashMap<String, Reply>>>,
-    /// The paths asked for, notified as each one arrives.
-    log: Arc<(Mutex<Vec<String>>, Condvar)>,
+    /// The paths asked for, each one reported to `reports` as it arrives.
+    log: Arc<Mutex<Vec<String>>>,
     gate: Arc<(Mutex<bool>, Condvar)>,
+    /// Also gets a report for each result of the pools made by [`Service::previews`].
+    reports: Arc<Reports>,
 }
 
 impl Service {
     fn start() -> Service {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let service = Service { base, routes: Arc::default(), log: Arc::default(), gate: Arc::default() };
-        let (routes, log, gate) = (service.routes.clone(), service.log.clone(), service.gate.clone());
+        let service = Service { base, routes: Arc::default(), log: Arc::default(), gate: Arc::default(), reports: Arc::default() };
+        let (routes, log, gate, reports) = (service.routes.clone(), service.log.clone(), service.gate.clone(), service.reports.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (routes, log, gate) = (routes.clone(), log.clone(), gate.clone());
-                std::thread::spawn(move || answer(stream, &routes, &log, &gate));
+                let (routes, log, gate, reports) = (routes.clone(), log.clone(), gate.clone(), reports.clone());
+                std::thread::spawn(move || answer(stream, &routes, &log, &gate, &reports));
             }
         });
         service
+    }
+
+    /// A pool over `store` that reports each result it delivers, with its workers watched.
+    fn previews(&self, store: &Arc<FakeStore>) -> Previews {
+        let reports = self.reports.clone();
+        Previews::new(Arc::new(WatchedStore::new(store.clone(), &self.reports))).on_ready(move || reports.report())
     }
 
     fn serve(&self, key: &PreviewKey, reply: Reply) {
@@ -176,14 +188,27 @@ impl Service {
     }
 
     fn requests(&self) -> Vec<String> {
-        self.log.0.lock().unwrap().clone()
+        self.log.lock().unwrap().clone()
     }
 
-    /// Waits until `n` requests have reached the service.
-    fn wait_for_requests(&self, n: usize) {
-        let log = self.log.0.lock().unwrap();
-        let (log, _) = self.log.1.wait_timeout_while(log, HANG, |log| log.len() < n).unwrap();
-        assert!(log.len() >= n, "{} of {n} requests reached the service", log.len());
+    /// Waits until `n` requests of `previews` have reached the service, and fails when it has none left before that.
+    fn wait_for_requests(&self, previews: &Previews, n: usize) {
+        self.reports.wait_until(|| previews.pending() == 0 || self.requests().len() >= n);
+        let came = self.requests().len();
+        assert!(came >= n, "{came} of {n} requests reached the service");
+    }
+
+    /// The results until `n` have come. Fails when `previews` has no requests left before that.
+    fn wait_for(&self, previews: &Previews, n: usize) -> Vec<Preview> {
+        let mut out = Vec::new();
+        self.reports.wait_until(|| {
+            // Read first: a request leaves the pending ones together with the delivery of its result.
+            let pending = previews.pending();
+            out.extend(previews.poll());
+            pending == 0 || out.len() >= n
+        });
+        assert!(out.len() >= n, "{} of {n} previews came", out.len());
+        out
     }
 
     fn release(&self) {
@@ -192,7 +217,7 @@ impl Service {
     }
 }
 
-fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &(Mutex<Vec<String>>, Condvar), gate: &(Mutex<bool>, Condvar)) {
+fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &Mutex<Vec<String>>, gate: &(Mutex<bool>, Condvar), reports: &Reports) {
     let mut head = Vec::new();
     let mut b = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -202,8 +227,8 @@ fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &(Mutex
         }
     }
     let path = String::from_utf8_lossy(&head).split_whitespace().nth(1).unwrap_or("/").to_string();
-    log.0.lock().unwrap().push(path.clone());
-    log.1.notify_all();
+    log.lock().unwrap().push(path.clone());
+    reports.report();
     let reply = routes.lock().unwrap().get(&path).cloned();
     let body = match reply {
         Some(Reply::Ok(body)) => body,
@@ -223,28 +248,90 @@ fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &(Mutex
     let _ = s.write_all(&body);
 }
 
-/// How long a test waits for a result or a request before it fails as hung. A result that comes does not depend on it.
-const HANG: Duration = Duration::from_secs(10);
+/// Panics for the preview of `sha(1)` and answers every other request with the fixture.
+struct PanickingFetch;
 
-/// `previews` and a channel that gets `()` after each result it delivers ([`Previews::on_ready`]).
-fn watched(previews: Previews) -> (Previews, Receiver<()>) {
-    let (ready, results) = channel();
-    let previews = previews.on_ready(move || {
-        let _ = ready.send(());
-    });
-    (previews, results)
+impl Fetch for PanickingFetch {
+    fn get(&self, url: &str, _: u64, _: &Cancel) -> Result<Vec<u8>, FetchError> {
+        assert!(!url.contains(&sha(1)), "the fetch fails");
+        Ok(WOFF2.to_vec())
+    }
 }
 
-/// The results until `n` have come.
-fn wait_for(previews: &Previews, ready: &Receiver<()>, n: usize) -> Vec<Preview> {
-    let mut out = previews.poll();
-    while out.len() < n {
-        if ready.recv_timeout(HANG).is_err() {
-            panic!("{} of {n} previews came", out.len());
-        }
-        out.extend(previews.poll());
+#[test]
+fn a_preview_whose_fetch_panics_fails_and_its_worker_loads_the_next() {
+    let service = Service::start();
+    let dir = temp("fetch-panic");
+    let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    store.set_preview_service(Some(&service.base)).unwrap();
+    let previews = service.previews(&store).with_fetcher(Arc::new(PanickingFetch)).with_workers(1);
+    let [panics, next] = [1, 2].map(|n| PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap());
+    // The failed one is asked for twice: it does not stay with the requests being fetched.
+    for _ in 0..2 {
+        previews.request(panics.clone(), 1);
+        let got = service.wait_for(&previews, 1);
+        assert_eq!(got.iter().map(|p| (&p.key, p.font.clone())).collect::<Vec<_>>(), [(&panics, Err(PreviewError::Stopped))]);
+        assert_eq!(previews.pending(), 0);
     }
-    out
+    previews.request(next.clone(), 1);
+    let got = service.wait_for(&previews, 1);
+    assert_eq!(got.iter().map(|p| (&p.key, p.font.is_ok())).collect::<Vec<_>>(), [(&next, true)]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_wake_that_panics_leaves_its_worker_loading() {
+    let service = Service::start();
+    let dir = temp("wake-panic");
+    // No service address, so each result comes without a request.
+    let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    let reports = service.reports.clone();
+    let previews = service.previews(&store).with_workers(1).on_ready(move || {
+        reports.report();
+        panic!("the wake fails");
+    });
+    for n in [1, 2] {
+        let key = PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap();
+        previews.request(key.clone(), 1);
+        assert_eq!(service.wait_for(&previews, 1).iter().map(|p| &p.key).collect::<Vec<_>>(), [&key]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_wait_fails_when_a_preview_worker_ends() {
+    let service = Service::start();
+    let dir = temp("worker-ends");
+    let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    store.set_preview_service(Some(&service.base)).unwrap();
+    let [first, held] = [1, 2].map(|n| PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap());
+    service.serve(&held, Reply::Held);
+    let ends = service.previews(&store).with_workers(1);
+    ends.request(first, 1);
+    service.wait_for(&ends, 1);
+    let previews = service.previews(&store).with_workers(1);
+    previews.request(held, 1);
+    service.wait_for_requests(&previews, 2);
+
+    // The worker of a dropped pool ends, while the other pool's request still waits for its answer.
+    drop(ends);
+    let waited = catch_unwind(AssertUnwindSafe(|| service.wait_for(&previews, 1)));
+    assert!(waited.is_err(), "the wait ended with the worker");
+    assert_eq!(previews.pending(), 1, "the request got no result");
+    service.release();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_wait_fails_when_no_request_is_left() {
+    let service = Service::start();
+    let dir = temp("no-request-left");
+    // No service address, so the one result comes without a request.
+    let previews = service.previews(&Arc::new(FakeStore::new(&dir, HashMap::new())));
+    previews.request(PreviewKey::new(&sha(1), Instance::List, Subset::Ascii).unwrap(), 1);
+    assert!(catch_unwind(AssertUnwindSafe(|| service.wait_for_requests(&previews, 1))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| service.wait_for(&previews, 2))).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -256,12 +343,12 @@ fn previews_come_from_the_service_then_the_cache_and_only_with_consent() {
     let broken = PreviewKey::new(&sha(2), Instance::List, Subset::Sample(SampleHash::of("Hello"))).unwrap();
     service.serve(&sample, Reply::Ok(WOFF2.to_vec()));
     service.serve(&broken, Reply::Ok(b"wOF2 but not really".to_vec()));
-    let (previews, ready) = watched(Previews::new(store.clone()));
+    let previews = service.previews(&store);
 
     // No service: nothing happens.
     assert!(!previews.available());
     previews.request(sample.clone(), 1);
-    let got = wait_for(&previews, &ready, 1);
+    let got = service.wait_for(&previews, 1);
     assert_eq!(got.first().map(|p| p.font.clone().unwrap_err()), Some(PreviewError::NoService));
 
     // A service, but previews off: no request.
@@ -269,7 +356,7 @@ fn previews_come_from_the_service_then_the_cache_and_only_with_consent() {
     store.set_previews_enabled(false).unwrap();
     assert!(!previews.available());
     previews.request(sample.clone(), 1);
-    let got = wait_for(&previews, &ready, 1);
+    let got = service.wait_for(&previews, 1);
     assert_eq!(got.first().map(|p| p.font.clone().unwrap_err()), Some(PreviewError::PreviewsOff));
     assert!(service.requests().is_empty());
 
@@ -278,7 +365,7 @@ fn previews_come_from_the_service_then_the_cache_and_only_with_consent() {
     assert!(previews.available() && !store.downloads_allowed());
     previews.request(sample.clone(), 1);
     previews.request(broken.clone(), 1);
-    let got = wait_for(&previews, &ready, 2);
+    let got = service.wait_for(&previews, 2);
     let font = |key: &PreviewKey| got.iter().find(|p| &p.key == key).map(|p| p.font.clone());
     assert!(font(&sample).unwrap().is_ok_and(|f| is_font(&f)));
     assert_eq!(font(&broken), Some(Err(PreviewError::NotAFont)));
@@ -288,9 +375,9 @@ fn previews_come_from_the_service_then_the_cache_and_only_with_consent() {
 
     // A new session reads the disk cache, even with previews off.
     store.set_previews_enabled(false).unwrap();
-    let (later, later_ready) = watched(Previews::new(store.clone()));
+    let later = service.previews(&store);
     later.request(sample.clone(), 1);
-    assert!(wait_for(&later, &later_ready, 1).first().is_some_and(|p| p.font.as_ref().is_ok_and(|f| is_font(f))));
+    assert!(service.wait_for(&later, 1).first().is_some_and(|p| p.font.as_ref().is_ok_and(|f| is_font(f))));
     assert_eq!(service.requests().len(), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -323,11 +410,24 @@ fn a_service_marked_down_gets_no_requests() {
     // The client is shared with, say, the store's installs, which found the service unreachable.
     let client = Client::default();
     client.mark_service_down(&service.base);
-    let (previews, ready) = watched(Previews::new(store.clone()).with_fetcher(Arc::new(client)));
-    previews.request(key, 1);
-    let got = wait_for(&previews, &ready, 1);
+    let previews = service.previews(&store).with_fetcher(Arc::new(client));
+    previews.request(key.clone(), 1);
+    let got = service.wait_for(&previews, 1);
     assert!(matches!(got.first().map(|p| p.font.clone()), Some(Err(PreviewError::Failed(_)))));
     assert!(service.requests().is_empty());
+
+    // The user asks again, before the panel took in another failure: that one is not the new request's.
+    previews.request(key.clone(), 1);
+    service.reports.wait_until(|| previews.pending() == 0);
+    previews.retry_service();
+    previews.request(key.clone(), 1);
+    assert!(service.wait_for(&previews, 1).first().is_some_and(|p| p.font.is_ok()));
+
+    // A preview that came before the user asks again is still there.
+    previews.request(key.clone(), 1);
+    service.reports.wait_until(|| previews.pending() == 0);
+    previews.retry_service();
+    assert_eq!(previews.poll().iter().map(|p| (&p.key, p.font.is_ok())).collect::<Vec<_>>(), [(&key, true)]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -344,10 +444,10 @@ fn highest_priority_first_and_cancelled_requests_deliver_nothing() {
     for key in [low, high, dropped] {
         service.serve(key, Reply::Ok(WOFF2.to_vec()));
     }
-    let (previews, ready) = watched(Previews::new(store.clone()).with_cache(None).with_workers(1));
+    let previews = service.previews(&store).with_cache(None).with_workers(1);
 
     previews.request(held.clone(), 9);
-    service.wait_for_requests(1);
+    service.wait_for_requests(&previews, 1);
     previews.request(low.clone(), 1);
     previews.request(dropped.clone(), 1);
     previews.request(high.clone(), 5);
@@ -357,7 +457,7 @@ fn highest_priority_first_and_cancelled_requests_deliver_nothing() {
     // The running request stops while the service still sends nothing.
     previews.cancel(held);
 
-    let got = wait_for(&previews, &ready, 2);
+    let got = service.wait_for(&previews, 2);
     assert_eq!(got.iter().map(|p| &p.key).collect::<Vec<_>>(), [high, low]);
     let path = |k: &PreviewKey| format!("/{}", k.path());
     assert_eq!(service.requests(), [path(held), path(high), path(low)]);
@@ -391,9 +491,9 @@ fn a_404_comes_back_as_not_found() {
     let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
     store.set_preview_service(Some(&service.base)).unwrap();
     let key = PreviewKey::new(&sha(1), Instance::List, Subset::Sample(SampleHash::of("Hello"))).unwrap();
-    let (previews, ready) = watched(Previews::new(store.clone()));
+    let previews = service.previews(&store);
     previews.request(key, 1);
-    let got = wait_for(&previews, &ready, 1);
+    let got = service.wait_for(&previews, 1);
     assert_eq!(got.first().map(|p| p.font.clone().unwrap_err()), Some(PreviewError::NotFound));
     let _ = std::fs::remove_dir_all(dir);
 }

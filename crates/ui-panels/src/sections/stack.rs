@@ -42,8 +42,9 @@ impl StackSlot {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SectionStackStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a stack reports: its response and the moves of this pass, one per drop or stacking key.

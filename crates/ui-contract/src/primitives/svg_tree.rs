@@ -21,7 +21,7 @@ fn admit_icon(svg: &[u8]) -> Result<(), String> {
 }
 
 /// Bounded, checked UTF-8 text for rewriting without retaining an obsolete encoding declaration.
-pub(crate) fn icon_text(svg: &[u8]) -> Result<String, String> {
+fn icon_text(svg: &[u8]) -> Result<String, String> {
     let limits = icon_limits();
     admit_icon(svg)?;
     let text = svgz::decode(svg).map_err(|e| e.to_string())?;
@@ -76,6 +76,91 @@ pub(super) fn classified_runs(svg: &[u8]) -> Result<Vec<(Class, String)>, String
     Ok(documents)
 }
 
+/// Checks that an added icon has a square view box and canvas and uses only allowed elements and attributes.
+/// Rejects state classes and limits the run count and the bytes repeated for each run.
+pub(super) fn check_added(text: &str) -> Result<(), String> {
+    let text = icon_text(text.as_bytes())?;
+    let checked = tree::preflight(&text, &icon_limits()).map_err(|e| e.to_string())?;
+    for (index, element) in checked.elements().enumerate() {
+        let root = index == 0;
+        let name = element.tag_name().name();
+        let allowed =
+            if root { name == "svg" } else { matches!(name, "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") };
+        if !allowed {
+            return Err(format!("an added icon does not allow the element <{name}> here"));
+        }
+        for attribute in element.attributes() {
+            if attribute.namespace().is_some() || !added_attribute(attribute.name(), root) {
+                let attribute = text.get(attribute.range_qname()).unwrap_or(attribute.name());
+                let location = if root { "the root " } else { "" };
+                return Err(format!("an added icon does not allow the attribute `{attribute}` on {location}<{name}>"));
+            }
+        }
+        if root && !element.attribute("viewBox").is_some_and(square_added_view_box) {
+            return Err(ADDED_VIEW_BOX_ERROR.to_owned());
+        }
+    }
+    let parts = checked.top_level_parts();
+    let (mut runs, mut last) = (0, None);
+    for part in &parts {
+        let classes = part.class.into_iter().chain(part.descendant_classes.iter().copied());
+        // The style sheet of a color run splits class names at spaces only.
+        if classes.clone().any(|names| names.contains(|c: char| c.is_ascii_whitespace() && c != ' ')) {
+            return Err("an added icon separates class names with spaces".to_owned());
+        }
+        if classes.flat_map(str::split_ascii_whitespace).any(|class| matches!(class, "on" | "off")) {
+            return Err("an added icon cannot use the classes `on` or `off`".to_owned());
+        }
+        let class = Class::root(part.class)?;
+        runs += usize::from(last.replace(class) != Some(class));
+    }
+    if runs > MAX_ADDED_RUNS {
+        return Err(format!("an added icon can have at most {MAX_ADDED_RUNS} color runs"));
+    }
+    if let (Some(first), Some(last_part)) = (parts.first(), parts.last())
+        && (first.span.start + (text.len() - last_part.span.end)).saturating_mul(runs) > MAX_REPEATED_BYTES
+    {
+        return Err(format!("text repeated for each color run exceeds {MAX_REPEATED_BYTES} bytes"));
+    }
+    let size = checked.parse(&icon_options(None)).map_err(|e| e.to_string())?.size();
+    if size.width() != size.height() {
+        return Err(ADDED_VIEW_BOX_ERROR.to_owned());
+    }
+    Ok(())
+}
+
+/// Whether an unqualified attribute is allowed on the root or one of its descendants.
+fn added_attribute(name: &str, root: bool) -> bool {
+    match name {
+        "viewBox" | "version" | "preserveAspectRatio" => root,
+        "class" | "opacity" | "d" | "points" | "x" | "y" | "rx" | "ry" | "cx" | "cy" | "r" | "x1" | "y1" | "x2" | "y2" | "pathLength" => !root,
+        "id" | "role" | "width" | "height" | "transform" | "color" | "fill" | "fill-opacity" | "fill-rule" | "stroke" | "stroke-width"
+        | "stroke-opacity" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "stroke-dasharray" | "stroke-dashoffset" => true,
+        _ => name.starts_with("aria-") || name.starts_with("data-"),
+    }
+}
+
+/// Checks that the view box has four SVG numbers and forms a positive square at the renderer's precision.
+fn square_added_view_box(value: &str) -> bool {
+    let comma_parts = value.split(',');
+    if comma_parts.clone().any(|part| part.trim().is_empty()) {
+        return false;
+    }
+    let mut numbers = comma_parts.flat_map(str::split_ascii_whitespace).map(str::parse::<f32>);
+    let (Some(Ok(x)), Some(Ok(y)), Some(Ok(width)), Some(Ok(height)), None) =
+        (numbers.next(), numbers.next(), numbers.next(), numbers.next(), numbers.next())
+    else {
+        return false;
+    };
+    width == height && usvg::NonZeroRect::from_xywh(x, y, width, height).is_some()
+}
+
+/// The error for an invalid view box or a canvas that would stretch to fill the texture.
+const ADDED_VIEW_BOX_ERROR: &str = "an added icon needs a square view box (viewBox) and a square canvas with finite, positive dimensions";
+/// The maximum number of color runs in an added icon. Each run gets its own texture.
+const MAX_ADDED_RUNS: usize = 256;
+/// The total byte limit for the text before and after the parts, counted once per color run.
+const MAX_REPEATED_BYTES: usize = 4 << 20;
 /// Elements and text nodes an icon SVG may have; a glyph has a handful.
 const MAX_NODES: u32 = 10_000;
 /// The first bytes of a gzip stream.
@@ -111,12 +196,25 @@ pub fn parse(svg: &[u8]) -> Result<usvg::Tree, String> {
 #[doc(hidden)]
 pub fn parse_styled(svg: &[u8], style_sheet: Option<&str>) -> Result<usvg::Tree, String> {
     admit_icon(svg)?;
-    let options = usvg::Options {
+    tree::parse(svg, &icon_limits(), &icon_options(style_sheet)).map_err(|e| e.to_string())
+}
+
+/// [`parse_styled`] with the `stroke-width` attributes multiplied by `factor`.
+pub(super) fn parse_scaled(svg: &[u8], style_sheet: Option<&str>, factor: f32) -> Result<usvg::Tree, String> {
+    admit_icon(svg)?;
+    let limits = icon_limits();
+    let text = svgz::text(svg, limits.bytes).map_err(|e| e.to_string())?;
+    let checked = tree::preflight(&text, &limits).map_err(|e| e.to_string())?;
+    checked.parse_with_scaled_strokes(&icon_options(style_sheet), factor).map_err(|e| e.to_string())
+}
+
+/// The parser's options for an icon under `style_sheet`: no `<image>` is loaded.
+fn icon_options(style_sheet: Option<&str>) -> usvg::Options<'static> {
+    usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) },
         style_sheet: style_sheet.map(str::to_owned),
         ..usvg::Options::default()
-    };
-    tree::parse(svg, &icon_limits(), &options).map_err(|e| e.to_string())
+    }
 }
 
 /// The longest side, in physical pixels, a full-colour picture rasterises at; past it nothing is drawn.

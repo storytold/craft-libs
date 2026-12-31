@@ -48,29 +48,34 @@ impl Outcome for RecorderOutput {
     }
 }
 
-/// The style of the field: a well, the text in the normal ink and an accent well while recording.
+/// The style of the recorder's field: a well, the text in the normal ink and an accent well while recording.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub struct FieldStyle {
+pub struct ChordRecorderStyle {
+    /// Padding, on top of `pad`, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
-    /// Around the text.
+    pub text: TextLook,
+    /// The room the field keeps beside, over and under its text.
+    #[style(closed = "it widens the field past the end of the text, which stands at the start; `metrics.padding` moves both")]
     pad: f32,
 }
 
-fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
+fn field_style(cx: &StyleCx<'_>, recording: bool) -> ChordRecorderStyle {
     let well = cx.surface(SurfaceKind::Well);
     let fill = if recording { cx.tone_fill(craft_theme::variant::Tone::Accent) } else { cx.color(cx.tokens.color.surface.sunken) };
     let control = cx.control();
     // The accent well reads in the ink the theme pairs with the accent fill.
     let ink = if recording { cx.tone_on_fill(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
-    FieldStyle {
+    ChordRecorderStyle {
         metrics: Metrics::new().min_size(Vec2::splat(control.height)),
         surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Well).radius(well.radius),
         focus: cx.focus_look(),
@@ -105,19 +110,19 @@ impl Component for ChordRecorder {
     const ROLE: Role = Role::BUTTON;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer);
-    type Style = FieldStyle;
+    type Style = ChordRecorderStyle;
     type Output = RecorderOutput;
 
     fn keys(&self) -> KeyUse {
         if self.recording { KeyUse::RECORDER.with_keep(KeepKeys::Tab).with_claims(ESCAPE) } else { Self::KEYS }
     }
 
-    fn style(cx: &StyleCx<'_>, key: ChordRecorderStyleKey) -> FieldStyle {
+    fn style(cx: &StyleCx<'_>, key: ChordRecorderStyleKey) -> ChordRecorderStyle {
         field_style(cx, key.recording)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(self.shown.as_str()).role(cx.style.text.role).wrap(Wrap::Line)).size();
+        let text = cx.layout(&TextRun::new(self.shown.as_str()).look(&cx.style.text).wrap(Wrap::Line)).size();
         text + Vec2::splat(cx.style.pad * 2.0)
     }
 
@@ -155,7 +160,7 @@ impl Component for ChordRecorder {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(self.shown.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
+        let run = TextRun::new(self.shown.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
         ui.draw().text(cx.content_rect, &run);
     }
 
@@ -181,8 +186,8 @@ impl ChordRecorder {
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.
-    pub(crate) fn width<C: Component>(mut self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
-        cx.child(key, &mut self, Proposal::Ideal).x
+    pub(crate) fn width<C: Component>(self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
+        cx.built_child(key, self, Proposal::Ideal).x
     }
 
     /// Shows the field as a child of a component's paint at `rect`. Idle and recording share `key`, so focus

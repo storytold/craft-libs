@@ -198,3 +198,8 @@ for sample in samples {                  // one temporal unit (MP4 / Matroska sa
 }
 let rest = dec.flush();                  // pictures still in flight at the end
 ```
+
+For stills, `decode_first` returns a chunk's first picture and reads nothing after it, and `reset`
+forgets the stream so that the same decoder, with its threads, reads the next still.
+`set_frame_budget` caps the luma samples of all the frames decoded from then on, hidden ones
+included.

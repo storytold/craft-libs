@@ -6,7 +6,7 @@
 //! fall in fitness classes more than one apart (a tight line next to a loose one).
 //!
 //! - **Justified** lines: word spacing, letter spacing and glyph scaling may stretch and shrink
-//!   within the paragraph's Justification options (each glyph's [`Flexibility`](crate::composer::Flexibility)); the badness comes from
+//!   within the paragraph's Justification options (each glyph's [`Flexibility`]); the badness comes from
 //!   the stretch/shrink ratio, so loose lines are traded for evenly spaced ones.
 //! - **Ragged** lines (left/centre/right aligned): spaces keep their width, so a line never
 //!   shrinks (it must fit). The badness comes from the line's leftover space measured against a

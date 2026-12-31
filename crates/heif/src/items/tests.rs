@@ -165,6 +165,19 @@ fn the_xmp_packet_is_the_rdf_mime_item() {
     assert_eq!(read(&heic(&items, 1, false)).unwrap(), (Some(TIFF.to_vec()), Some("<x:xmpmeta/>".into())));
 }
 
+/// An XMP item that is not UTF-8 gives way to a later one that is, and is repaired when it is alone.
+#[test]
+fn a_valid_xmp_item_wins_over_an_earlier_damaged_one() {
+    let packet = |data: &[u8]| Entry { kind: b"mime", content_type: "application/rdf+xml", data: data.to_vec() };
+    let xmp = |items: &[Entry<'_>]| read(&heic(items, 1, false)).unwrap().1;
+    assert_eq!(xmp(&[packet(b"<a\xff/>"), packet(b"<b/>\0")]).as_deref(), Some("<b/>"));
+    assert_eq!(xmp(&[packet(b"<a\xff/>\0"), packet(b"<b\xff/>")]).as_deref(), Some("<a\u{fffd}/>"));
+    // The items share one limit on the bytes copied: 5 of the first, 4 of the second.
+    let file = heic(&[packet(b"<a\xff/>"), packet(b"<b/>")], 1, false);
+    assert_eq!(read_within(&file, 9).unwrap().1.as_deref(), Some("<b/>"));
+    assert_eq!(read_within(&file, 8).unwrap().1.as_deref(), Some("<a\u{fffd}/>"));
+}
+
 /// The `Exif` item's leading offset may point past padding, not only straight at the TIFF header.
 #[test]
 fn the_exif_items_tiff_header_offset_is_honoured() {
@@ -260,6 +273,7 @@ fn the_scan_byte_budget() {
     assert_eq!(found[1].data, Err(Unreadable::TooLarge));
     let found: Vec<Item> = scan_within(&f, first + 12).unwrap().collect();
     assert_eq!(found[1].data.as_deref(), Ok(b"<x:xmpmeta/>".as_slice()));
+    assert_eq!(read_within(&f, first.max(12)).unwrap(), (Some(TIFF.to_vec()), Some("<x:xmpmeta/>".into())));
 }
 
 /// The box walk stops after MAX_BOXES boxes: a `meta` box after that many is not found.
@@ -305,8 +319,103 @@ fn agrees_with_the_decoders_read_metadata() {
     for file in files {
         assert_eq!(read(&file), crate::read_metadata(&file));
     }
+    let mime = ("application/rdf+xml", "");
+    let damaged = Heif::new()
+        .item(2, b"hvc1", b"thumbnail".to_vec(), Store::File, 1)
+        .xmp(10, mime, b"<thumb/>".to_vec())
+        .xmp(12, mime, b"<bad\xff/>".to_vec())
+        .cdsc(10, &[2])
+        .cdsc(12, &[1]);
+    assert_eq!(crate::read_metadata(&damaged.build()).unwrap().1, None);
+    let file = damaged.xmp(13, mime, b"<primary/>\0".to_vec()).cdsc(13, &[1]).build();
+    assert_eq!(crate::read_metadata(&file).unwrap().1.as_deref(), Some("<primary/>"));
+    assert_eq!(read(&file), crate::read_metadata(&file));
     let sequence = b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc";
     assert_eq!(read(sequence), crate::read_metadata(sequence));
+}
+
+/// The decoder's search for a valid XMP packet goes on past an item that can't be read, and the
+/// items share its limits on bytes and on extents.
+#[cfg(feature = "decode")]
+#[test]
+fn the_decoders_xmp_search_is_bounded() {
+    let mime = ("application/rdf+xml", "");
+    let damaged = b"<bad\xff/>";
+    let file = Heif::new().xmp(10, mime, damaged.to_vec()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]).build();
+    let ctx = heic_rs::context::Context::open(&file).unwrap();
+    let search = |mut visits: usize, bytes: usize| crate::xmp_packet(&ctx, &mut visits, bytes);
+    assert_eq!(search(0, damaged.len() + 1).as_deref(), Some("<good/>"));
+    assert_eq!(search(0, damaged.len()), None);
+    assert_eq!(search(crate::MAX_ITEM_VISITS - 2, usize::MAX).as_deref(), Some("<good/>"));
+    assert_eq!(search(crate::MAX_ITEM_VISITS - 1, usize::MAX), None);
+
+    // The first item has no extents, which is an error to read.
+    let file = Heif::new().xmp(10, mime, Vec::new()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]).build();
+    assert_eq!(crate::read_metadata(&file).unwrap().1.as_deref(), Some("<good/>"));
+}
+
+/// The decoder's XMP packet of `file` when the search stops after `bytes` bytes.
+#[cfg(feature = "decode")]
+fn xmp_within(file: &[u8], bytes: usize) -> Option<String> {
+    crate::xmp_packet(&heic_rs::context::Context::open(file).unwrap(), &mut 0, bytes)
+}
+
+/// Where `bytes` is in `file`, which has it once.
+#[cfg(feature = "decode")]
+fn only_place(file: &[u8], bytes: &[u8]) -> usize {
+    let places: Vec<usize> = (0..file.len()).filter(|&at| file[at..].starts_with(bytes)).collect();
+    assert_eq!(places.len(), 1, "{bytes:?} at {places:?}");
+    places[0]
+}
+
+/// An XMP item whose first extent is read before a later one fails counts against the limit of the
+/// decoder's search, and an extent that is outside the file costs nothing.
+#[cfg(feature = "decode")]
+#[test]
+fn an_xmp_item_that_fails_after_some_bytes_counts_them() {
+    let mime = ("application/rdf+xml", "");
+    let mut heif = Heif::new().xmp(10, mime, b"abcdEFGH".to_vec()).xmp(11, mime, b"<good/>".to_vec()).cdsc(10, &[1]).cdsc(11, &[1]);
+    heif.items[1].extents = 2;
+    let mut file = heif.build();
+    // An extent: its offset and its length, 4 bytes each.
+    let extent = |data: usize| [(data as u32).to_be_bytes(), 4_u32.to_be_bytes()].concat();
+    let data = only_place(&file, b"abcdEFGH");
+    let (first, second) = (only_place(&file, &extent(data)), only_place(&file, &extent(data + 4)));
+    file[second + 4..second + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(xmp_within(&file, 5).as_deref(), Some("<good/>"));
+    assert_eq!(xmp_within(&file, 4), None, "the 4 bytes of the first extent use up the limit");
+
+    // The second extent is the whole file, which makes the item larger than that.
+    file[second..second + 8].fill(0);
+    assert_eq!(xmp_within(&file, 5).as_deref(), Some("<good/>"), "an extent that is too much is not read");
+    assert_eq!(xmp_within(&file, 4), None);
+
+    file[first + 4..first + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(xmp_within(&file, 1).as_deref(), Some("<good/>"), "nothing was read before the failure");
+}
+
+/// An XMP item built from another item counts the bytes of both.
+#[cfg(feature = "decode")]
+#[test]
+fn an_xmp_item_built_from_another_item_counts_both() {
+    let mime = ("application/rdf+xml", "");
+    let source = b"<bad\xff/>";
+    let mut heif = Heif::new()
+        .item(10, b"hvc1", source.to_vec(), Store::File, 1)
+        .xmp(11, mime, b"unused".to_vec())
+        .xmp(12, mime, b"<good/>".to_vec())
+        .cdsc(11, &[1])
+        .cdsc(12, &[1]);
+    heif.iloc = (1, [4, 4, 0, 4]);
+    let mut file = heif.build();
+    // Item 11 in `iloc`: id, construction method, data reference and extent count of 2 bytes each,
+    // then the extent's index, offset and length.
+    let at = only_place(&file, &[0, 11, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    file[at + 3] = 2;
+    file[at + 11] = 10;
+    file[at + 12..at + 20].fill(0);
+    assert_eq!(xmp_within(&file, 2 * source.len() + 1).as_deref(), Some("<good/>"));
+    assert_eq!(xmp_within(&file, 2 * source.len()), None);
 }
 
 // -- A builder with a primary image, references and every `iloc` layout ----------------------------

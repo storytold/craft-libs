@@ -1,7 +1,7 @@
 //! The readout: values beside the pointer during a canvas gesture ("W 120 px", "Angle 15 deg").
 
 use super::words::CanvasWords;
-use crate::contract::ghost::ReadoutCorner;
+use crate::contract::ghost::{ReadoutCorner, ReadoutLead};
 use crate::contract::{CxCore, ghost};
 use crate::runtime::env::{Env, EnvValue, Label, Units};
 use egui::{Context, Pos2};
@@ -25,6 +25,14 @@ pub fn readout(cx: &CxCore<'_>, at: Pos2, rows: &[(Label, String)]) {
         return;
     }
     ghost::readout_at(&cx.ctx, &cx.env, at, rows, corner(&cx.ctx));
+}
+
+/// [`readout`] for rows that start with a label or an icon ([`ghost::readout_rows_at`]).
+pub fn readout_rows(cx: &CxCore<'_>, at: Pos2, rows: &[(ReadoutLead, String)]) {
+    if !shown(&cx.ctx) {
+        return;
+    }
+    ghost::readout_rows_at(&cx.ctx, &cx.env, at, rows, corner(&cx.ctx));
 }
 
 /// The root env's [`ReadoutCorner`]: where the value readouts the Show Transformation Values gate lets paint sit from

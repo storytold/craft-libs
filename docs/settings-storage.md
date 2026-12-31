@@ -53,7 +53,8 @@ mount), the store opens read-only and says so at startup.
 ## Files in the folder
 
 - `config.toml`: starts with `schema_version = N`, then one `[section]` per settings area.
-  Written on first launch so people can find it. `0600` on Unix.
+  Written on first launch so people can find it. `0600` on Unix; on Windows an
+  access list of the user and SYSTEM only, on a volume that keeps access lists.
 - `config.toml.bak`: the previous version, refreshed before every save.
 - `config.broken-<unix-ts>.toml`: a file that was not valid TOML, moved aside and never deleted.
 

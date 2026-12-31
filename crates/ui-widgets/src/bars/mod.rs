@@ -17,7 +17,7 @@ pub use bar::{Bar, BarBackgroundPress, BarCommands, BarEdge, BarGroup, BarKind, 
 pub use breadcrumb::{BreadcrumbBar, BreadcrumbBarStyle, BreadcrumbLook, BreadcrumbOutput, path_crumbs};
 pub use constraint_fields::{ConstraintFields, ConstraintFieldsOutput};
 pub use craft_behavior::fit::FitKeep;
-pub use items::{BarItem, BarItems, BarItemsOutput, BarItemsStyle, ItemDisplay, MoreMenu};
+pub use items::{BarItem, BarItems, BarItemsOutput, BarItemsStyle, ItemDisplay, MoreMenu, PanelGroup};
 pub use lead::{BarHome, BarTool, BarToolOutput};
 pub use status::{StatusMessage, StatusMessageLook, StatusProgress, StatusProgressLayout, StatusProgressOutput};
 pub use status_readout::{StatusItem, StatusReadout, StatusReadoutOutput, StatusValues};

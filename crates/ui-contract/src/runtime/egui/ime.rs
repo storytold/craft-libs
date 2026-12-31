@@ -10,7 +10,12 @@ pub(crate) enum Raw {
         text: String,
         cursor_chars: Option<std::ops::Range<usize>>,
     },
-    Commit(String),
+    /// `waited` is whether the key stage held the event from an earlier frame (`Arrived::past_ime`), so the keys of the
+    /// frame after it arrived come no later than this event does.
+    Commit {
+        text: String,
+        waited: bool,
+    },
     /// The input method deletes characters around the caret or the marked text.
     DeleteSurrounding {
         before: usize,
@@ -32,36 +37,39 @@ pub(crate) enum Raw {
 
 /// Removes the IME events `take` names from `events`, and the other events `drop` names, and returns the IME events
 /// in order, each with its place: how many of the events left in `events` arrived before it. The key stage numbers the
-/// events it reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived.
+/// events it reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived. `drop`
+/// is asked once for each event, in the frame it first comes here: one the key stage then holds for the next frame, as
+/// after an Undo, is not the key that confirmed a commit before it.
 pub(crate) fn take_events(events: &mut Vec<Arrived>, take: impl Fn(&Event) -> bool, drop: impl Fn(&Event) -> bool) -> Vec<(Arrived, usize)> {
     let mut taken = Vec::new();
     let mut kept = 0;
-    events.retain(|arrived| {
+    events.retain_mut(|arrived| {
         let event = &arrived.event;
-        if take(event) && raw_of(event).is_some() {
+        if take(event) && raw_of(arrived).is_some() {
             taken.push((arrived.clone(), kept));
             return false;
         }
-        let keep = !drop(event);
+        let keep = arrived.past_ime || !drop(event);
+        arrived.past_ime = true;
         kept += usize::from(keep);
         keep
     });
     taken
 }
 
-/// The IME event `event` is, as the engine reads it, for the engine to follow an app's own editor through the events
+/// The IME event `arrived` is, as the engine reads it, for the engine to follow an app's own editor through the events
 /// it leaves to egui.
-pub(crate) fn read(event: &Event) -> Option<Raw> {
-    raw_of(event).flatten()
+pub(crate) fn read(arrived: &Arrived) -> Option<Raw> {
+    raw_of(arrived).flatten()
 }
 
-/// What the IME engine reads from `event`: `None` for an event that is not the engine's, `Some(None)` for one it takes
+/// What the IME engine reads from `arrived`: `None` for an event that is not the engine's, `Some(None)` for one it takes
 /// and ignores.
-fn raw_of(event: &Event) -> Option<Option<Raw>> {
-    let raw = match event {
+fn raw_of(arrived: &Arrived) -> Option<Option<Raw>> {
+    let raw = match &arrived.event {
         Event::Ime(ime) => match ime {
             ImeEvent::Preedit { text, active_range_chars } => Some(Raw::Preedit { text: text.clone(), cursor_chars: active_range_chars.clone() }),
-            ImeEvent::Commit(text) => Some(Raw::Commit(text.clone())),
+            ImeEvent::Commit(text) => Some(Raw::Commit { text: text.clone(), waited: arrived.past_ime }),
             ImeEvent::DeleteSurrounding { before_chars, after_chars } => Some(Raw::DeleteSurrounding { before: *before_chars, after: *after_chars }),
             ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes } => {
                 Some(Raw::DeleteSurroundingBytes { before: *before_bytes, after: *after_bytes })

@@ -39,45 +39,115 @@ pub struct Embedded {
     pub xmp_extended_error: Option<String>,
 }
 
-/// Sniff the container and collect its metadata blocks. Unknown containers yield an empty result.
+/// Sniff the container and collect its owned metadata blocks. Unknown containers yield an empty
+/// result. For TIFF-based files this copies the entire input. Use [`embedded_ref`] to borrow it.
 pub fn embedded(bytes: &[u8]) -> Embedded {
+    embedded_ref(bytes).into_owned()
+}
+
+/// Metadata blocks whose Exif may borrow the input file.
+#[derive(Debug, Default)]
+pub struct EmbeddedRef<'a> {
+    tiff_exif: Option<&'a [u8]>,
+    pub(crate) blocks: Embedded,
+}
+
+impl EmbeddedRef<'_> {
+    /// TIFF-structured Exif block (without the `Exif\0\0` prefix).
+    pub fn exif(&self) -> Option<&[u8]> {
+        self.tiff_exif.or(self.blocks.exif.as_deref())
+    }
+
+    /// Standard XMP packet.
+    pub fn xmp(&self) -> Option<&str> {
+        self.blocks.xmp.as_deref()
+    }
+
+    /// Reassembled Extended XMP packet (JPEG only).
+    pub fn xmp_extended(&self) -> Option<&str> {
+        self.blocks.xmp_extended.as_deref()
+    }
+
+    /// GUID shared by the reassembled Extended XMP segments.
+    pub fn xmp_extended_guid(&self) -> Option<&str> {
+        self.blocks.xmp_extended_guid.as_deref()
+    }
+
+    /// Why the linked Extended XMP could not be read.
+    pub fn xmp_extended_error(&self) -> Option<&str> {
+        self.blocks.xmp_extended_error.as_deref()
+    }
+
+    /// ICC profile.
+    pub fn icc(&self) -> Option<&[u8]> {
+        self.blocks.icc.as_deref()
+    }
+
+    /// IPTC-IIM stream.
+    pub fn iptc(&self) -> Option<&[u8]> {
+        self.blocks.iptc.as_deref()
+    }
+
+    /// True when the PNG/WebP chunk stream could not be fully inspected.
+    pub fn chunk_walk_incomplete(&self) -> bool {
+        self.blocks.chunk_walk_incomplete
+    }
+
+    /// Take ownership of the blocks, copying the input when Exif borrows it.
+    pub fn into_owned(mut self) -> Embedded {
+        if let Some(exif) = self.tiff_exif {
+            self.blocks.exif = Some(exif.to_vec());
+        }
+        self.blocks
+    }
+}
+
+impl From<Embedded> for EmbeddedRef<'_> {
+    fn from(blocks: Embedded) -> Self {
+        Self { tiff_exif: None, blocks }
+    }
+}
+
+/// Sniff the container and collect its metadata blocks. For TIFF-based files the Exif block
+/// borrows the entire input because offsets are relative to the start of the file.
+/// Unknown containers yield an empty result.
+pub fn embedded_ref(bytes: &[u8]) -> EmbeddedRef<'_> {
     if bytes.starts_with(b"FUJIFILMCCD-RAW") {
         // Fujifilm RAF: metadata lives in the embedded JPEG whose (offset, length) are big-endian u32s at byte 84
         let be = |i: usize| bytes.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize);
         return match (be(84), be(88)) {
             (Some(o), Some(l)) if o > 0 => bytes.get(o..o.saturating_add(l).min(bytes.len())).map(jpeg_segments).unwrap_or_default(),
             _ => Embedded::default(),
-        };
+        }
+        .into();
     }
     if let Some(c) = crate::cr3::parse_cr3(bytes) {
-        return Embedded { exif: crate::cr3::merged_exif(&c), xmp: c.xmp.map(|b| String::from_utf8_lossy(b).into_owned()), ..Default::default() };
+        return Embedded { exif: crate::cr3::merged_exif(&c), xmp: c.xmp.map(|b| String::from_utf8_lossy(b).into_owned()), ..Default::default() }
+            .into();
     }
     if crate::jxl::is_jxl_container(bytes) {
-        return crate::jxl::metadata(bytes);
+        return crate::jxl::metadata(bytes).into();
     }
     if bytes.starts_with(&[0xff, 0xd8]) {
-        jpeg_segments(bytes)
+        jpeg_segments(bytes).into()
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_chunks(bytes)
+        png_chunks(bytes).into()
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        webp_chunks(bytes)
+        webp_chunks(bytes).into()
     } else if let Ok(t) = Tiff::parse(bytes) {
         let ifd0 = &t.ifds[0];
-        Embedded {
-            exif: Some(bytes.to_vec()),
+        let blocks = Embedded {
             xmp: ifd0.bytes(tags::XMP).map(|b| String::from_utf8_lossy(b).into_owned()),
-            xmp_extended: None,
-            xmp_extended_guid: None,
             icc: ifd0.bytes(tags::ICC_PROFILE).map(|b| b.to_vec()),
             iptc: ifd0.value(tags::IPTC_NAA).map(|v| match v {
                 craft_tiff::Value::Byte(b) | craft_tiff::Value::Undefined(b) => b.clone(),
                 other => craft_tiff::writer::encode(t.order, other),
             }),
-            chunk_walk_incomplete: false,
-            xmp_extended_error: None,
-        }
+            ..Default::default()
+        };
+        EmbeddedRef { tiff_exif: Some(bytes), blocks }
     } else {
-        Embedded::default()
+        EmbeddedRef::default()
     }
 }
 
@@ -942,6 +1012,34 @@ mod tests {
         let t = sample_exif(ByteOrder::Big);
         assert_eq!(crate::extract(&t).model.as_deref(), Some("Model X"));
         assert_eq!(embedded(b"not an image"), Embedded::default());
+    }
+
+    #[test]
+    fn tiff_exif_borrows_the_whole_input_and_preserves_metadata() {
+        let xmp = crate::write_xmp(&crate::Metadata { rating: Some(4), ..Default::default() });
+        let iptc = b"\x1c\x02\x05\0\x03IIM";
+        let mut ifd = IfdBuilder::new();
+        ifd.set(tags::MODEL, Value::Ascii("Camera".into()));
+        ifd.set(tags::XMP, Value::Byte(xmp.as_bytes().to_vec()));
+        ifd.set(tags::ICC_PROFILE, Value::Undefined(b"profile".to_vec()));
+        ifd.set(tags::IPTC_NAA, Value::Long(vec![0x1c02_0500, 0x0349_494d]));
+        let mut bytes = TiffWriter::new(ByteOrder::Big, false).write(&[ifd]).unwrap();
+        bytes.extend_from_slice(b"trailing image data");
+
+        let borrowed = crate::embedded_ref(&bytes);
+        assert!(std::ptr::eq(borrowed.exif().unwrap(), bytes.as_slice()));
+        assert_eq!(borrowed.xmp(), Some(xmp.as_str()));
+        assert_eq!(borrowed.icc(), Some(b"profile".as_slice()));
+        assert_eq!(borrowed.iptc(), Some(iptc.as_slice()));
+
+        let owned = embedded(&bytes);
+        assert_eq!(owned.exif.as_deref(), Some(bytes.as_slice()));
+        assert_eq!(owned, borrowed.into_owned());
+        let extracted = crate::extract(&bytes);
+        assert_eq!(extracted, crate::from_embedded(&owned));
+        assert_eq!(extracted.model.as_deref(), Some("Camera"));
+        assert_eq!(extracted.title.as_deref(), Some("IIM"));
+        assert_eq!(extracted.rating, Some(4));
     }
 
     #[test]
