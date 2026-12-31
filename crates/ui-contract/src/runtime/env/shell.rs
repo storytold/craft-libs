@@ -323,10 +323,10 @@ impl ShellCx {
         self.inner.mode == BodyMode::Only && self.inner.dock_flipped
     }
 
-    /// A dock shows in normal mode or during the Tab reveal when panels and chrome are visible, on its own edge
-    /// reveal for `Start` and `End`, or at `Start` whenever the docks are flipped in body-only mode.
-    /// With docks flipped and no Tab reveal, all docks show. The host hides tools and shows only the panels.
-    /// During the Tab reveal, flipping hides the other docks unless an edge reveal shows them.
+    /// With docks flipped in body-only mode, all docks show except during Tab reveal, when only `Start` shows,
+    /// while unflipped docks show with visible panels and chrome in normal mode or during Tab reveal, or on their
+    /// own `Start` or `End` edge reveal.
+    /// An edge reveal applies only outside Tab reveal, in body-only mode or with panels or chrome hidden.
     pub fn dock_visible(&self, edge: super::PaneEdge) -> bool {
         let inner = &*self.inner;
         let base = !inner.panels_hidden && !inner.chrome_hidden && (inner.mode == BodyMode::Normal || inner.tab_reveal);

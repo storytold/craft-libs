@@ -662,8 +662,8 @@ impl WindowHost {
         self.place(viewport).map(|place| self.stacked_at(place.to_desktop(at))).unwrap_or_default()
     }
 
-    /// Whether another window of this app covers `at` in `viewport`, the window is minimized or hidden, or the point
-    /// lies outside every window. Returns `false` if the window reports no desktop position (Wayland).
+    /// Returns `false` without a reported desktop position (Wayland or the web), otherwise `true` if another window
+    /// of this app covers `at` in `viewport`, the window is minimized or hidden, or the point lies outside every window.
     pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool {
         self.facts(viewport).is_some() && self.viewports_under(viewport, at).first() != Some(&viewport)
     }
