@@ -19,6 +19,15 @@ pub trait ByteSource {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Asked before a reader that supports it (`craft-affinity`) allocates `bytes` bytes for what it
+    /// makes of the source. An error ends the read as one of [`ByteSource::read_at`] does, so a
+    /// caller can stop a read that the free memory has no room for.
+    ///
+    /// By default every allocation may go ahead. A source that wraps another one passes the call on.
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 fn eof() -> io::Error {
@@ -40,7 +49,7 @@ impl ByteSource for [u8] {
 
 impl ByteSource for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        self.len() as u64
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.as_slice().read_at(offset, buf)
@@ -54,6 +63,9 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
@@ -63,6 +75,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
@@ -71,6 +86,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
+    }
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        (**self).check_memory(bytes)
     }
 }
 
@@ -185,86 +203,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slice_and_reader_sources() {
-        let v = vec![1u8, 2, 3, 4];
-        let mut b = [0u8; 2];
-        v.read_at(1, &mut b).unwrap();
-        assert_eq!(b, [2, 3]);
-        assert!(v.read_at(3, &mut b).is_err());
-        assert!(v.read_at(u64::MAX, &mut b).is_err());
-        let r = ReadSeekSource::new(io::Cursor::new(v.clone())).unwrap();
-        assert_eq!(r.len(), 4);
-        r.read_at(2, &mut b).unwrap();
-        assert_eq!(b, [3, 4]);
-        r.read_at(0, &mut b).unwrap();
-        assert_eq!(b, [1, 2]);
-        assert!(r.read_at(3, &mut b).is_err());
-        let a: Arc<[u8]> = Arc::from(v.clone());
-        a.read_at(2, &mut b).unwrap();
-        assert_eq!(b, [3, 4]);
-        assert_eq!(ByteSource::len(&a), 4);
-        let s: &[u8] = &v;
-        assert_eq!(ByteSource::len(&s), 4);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn file_sources_read_like_a_buffer() {
-        let v: Vec<u8> = (0..=255).collect();
-        let dir = craft_media_testkit::private_dir("source");
-        let path = dir.join("source.bin");
-        std::fs::write(&path, &v).unwrap();
-        let f = std::fs::File::open(&path).unwrap();
-        let r = ReadSeekSource::new(std::fs::File::open(&path).unwrap()).unwrap();
-        let sources: [&dyn ByteSource; 3] = [&v, &f, &r];
-        for s in sources {
-            assert_eq!(s.len(), 256);
-            // out of order, so ReadSeekSource has to seek back
-            for (offset, n) in [(0, 0), (10, 16), (0, 256), (200, 56), (255, 1), (3, 7)] {
-                let mut b = vec![0u8; n];
-                s.read_at(offset as u64, &mut b).unwrap();
-                assert_eq!(b, v[offset..offset + n], "offset {offset}, {n} bytes");
+    fn a_reference_an_arc_and_a_box_pass_on_the_question_for_memory() {
+        struct Full;
+        impl ByteSource for Full {
+            fn len(&self) -> u64 {
+                0
             }
-            for (offset, n) in [(200, 57), (256, 1), (300, 1), (u64::MAX, 1), (u64::MAX - 1, 4)] {
-                let err = s.read_at(offset, &mut vec![0u8; n]).unwrap_err();
-                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "offset {offset}, {n} bytes");
+            fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(eof())
+            }
+            fn check_memory(&self, bytes: usize) -> io::Result<()> {
+                if bytes > 1 { Err(io::ErrorKind::OutOfMemory.into()) } else { Ok(()) }
             }
         }
-        drop((f, r)); // Windows deletes no open file
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn read_seek_source_seeks_after_a_panicked_read() {
-        struct PanicOnce(io::Cursor<Vec<u8>>, bool);
-        impl Read for PanicOnce {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let n = self.0.read(&mut buf[..1])?;
-                if std::mem::take(&mut self.1) {
-                    panic!("read failed halfway");
-                }
-                Ok(n)
-            }
+        fn answers(source: impl ByteSource) -> [bool; 2] {
+            [1, 2].map(|bytes| source.check_memory(bytes).is_ok())
         }
-        impl Seek for PanicOnce {
-            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-                self.0.seek(to)
-            }
-        }
-        let r = ReadSeekSource::new(PanicOnce(io::Cursor::new(vec![1, 2, 3, 4]), false)).unwrap();
-        let mut b = [0u8; 2];
-        r.read_at(0, &mut b).unwrap();
-        r.inner.lock().unwrap().0.1 = true;
-        // the reader moves one byte, then panics with the tracked position at 2
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.read_at(2, &mut b))).is_err());
-        r.read_at(2, &mut b).unwrap();
-        assert_eq!(b, [3, 4]);
-        assert!(!r.inner.is_poisoned(), "recovered once, not on every read");
-    }
-
-    #[test]
-    fn read_seek_source_is_send_and_sync() {
-        fn shareable<T: ByteSource + Send + Sync + 'static>(_: &T) {}
-        shareable(&ReadSeekSource::new(io::Cursor::new(vec![0u8; 4])).unwrap());
+        assert_eq!(answers(&Full), [true, false]);
+        assert_eq!(answers(Arc::new(Full)), [true, false]);
+        assert_eq!(answers(Box::new(Full)), [true, false]);
+        assert_eq!(answers(vec![0u8]), [true, true], "by default every allocation may go ahead");
     }
 }

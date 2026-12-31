@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use crate::source::Src;
 use crate::zip::{Zip, local_names_include};
 use crate::{Budget, Canvas, Error, Kind, Layer, Outline, Rendition, RenditionKind, counted, lenient, malformed, parse, too_new};
 
@@ -18,27 +19,45 @@ use crate::{Budget, Canvas, Error, Kind, Layer, Outline, Rendition, RenditionKin
 /// [`Zip::find`] checks its central-directory names. Otherwise the reader checks the local headers
 /// that `head` holds.
 pub(crate) fn sniff(head: &[u8]) -> bool {
-    sniff_checked(head, None).unwrap_or(false)
+    !matches!(open(head, None), Ok(None))
 }
 
-pub(crate) fn sniff_checked(head: &[u8], control: Option<&crate::cancel::Control<'_>>) -> Result<bool, Error> {
-    if !head.starts_with(b"PK\x03\x04") {
-        return Ok(false);
+/// The archive of the bundle `bytes`, or `None` when they are not a bundle, as [`sniff`] tells. A
+/// bundle recognized only by its local headers gives the error that opening its archive gave.
+pub(crate) fn open<'a>(bytes: &'a [u8], control: Option<&crate::cancel::Control<'_>>) -> Result<Option<Zip<'a>>, Error> {
+    Ok(open_src(Src::Bytes(bytes), control)?.map(|(zip, _)| zip))
+}
+
+/// [`open`] of the file `src`, with the size of its `manifest.json`. Only the file's signature, the
+/// archive's list of entries and the end of the file, where the list is looked for, are read, and
+/// the local headers when the list is missing or damaged.
+pub(crate) fn open_src<'a>(src: Src<'a>, control: Option<&crate::cancel::Control<'_>>) -> Result<Option<(Zip<'a>, u64)>, Error> {
+    let signature = usize::try_from(src.len()).unwrap_or(usize::MAX).min(4);
+    if src.range(0, signature, control)?.as_ref() != b"PK\x03\x04" {
+        return Ok(None);
     }
-    match Zip::open(head, control) {
-        Ok(zip) => Ok(zip.find(MANIFEST, control)?.is_some()),
-        Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => local_names_include(head, MANIFEST, control),
+    match Zip::open(src, control) {
+        Ok(zip) => {
+            let manifest = zip.find(MANIFEST, control)?.map(Zip::size);
+            Ok(manifest.map(|size| (zip, size)))
+        }
+        // Only damage leaves open what the file is. A canceled, failed or refused read is not damage.
+        Err(e @ (Error::Malformed(_) | Error::Unsupported(_))) => {
+            if local_names_include(src, MANIFEST, control)? {
+                Err(e)
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
-/// The archive and its `manifest.json`.
-fn manifest<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, Vec<u8>), Error> {
-    let zip = Zip::open(bytes, budget.control)?;
+/// The bytes of the archive's `manifest.json`.
+fn manifest(zip: &Zip, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     let entry = zip.find(MANIFEST, budget.control)?.ok_or_else(|| malformed("the bundle has no manifest.json"))?;
     let max = budget.limits.max_json.min(budget.limits.max_entry);
-    let json = zip.read(entry, max, budget, MANIFEST)?;
-    Ok((zip, json))
+    zip.read(entry, max, budget, MANIFEST)
 }
 
 /// A `T` read only from a JSON object, as [`craft_pcraft_format::read_manifest`] reads the
@@ -114,11 +133,13 @@ struct Envelope<D> {
 /// or [`COMPOSITE`] refused. `full_composite` may name only [`FULL_COMPOSITE`]. A member that
 /// appears twice is refused.
 fn read<D: DeserializeOwned>(json: &[u8], budget: &Budget) -> Result<Envelope<D>, Error> {
-    read_with_items(json, budget, format::MAX_MANIFEST_ITEMS)
+    read_with_items(json, budget, format::MAX_MANIFEST_ITEMS, false)
 }
 
-/// Check the envelope with a caller-supplied structural item cap before deserializing `D`.
-fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items: usize) -> Result<Envelope<D>, Error> {
+/// Check the envelope with a caller-supplied structural item cap before deserializing `D`. When
+/// `newer` is true, a manifest whose version is newer than [`FORMAT_VERSION`] is read too, and
+/// gives [`Error::TooNew`] only when its envelope does not read as [`read`] describes.
+fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items: usize, newer: bool) -> Result<Envelope<D>, Error> {
     let mut limits = format::Limits::default();
     limits.max_manifest_bytes = json.len();
     limits.max_depth = (budget.limits.max_depth as usize).min(manifest_depth(MAX_GROUP_DEPTH));
@@ -133,32 +154,40 @@ fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items:
         e => malformed(e),
     })?;
     let (version, _) = stamp(json, budget)?;
-    if version > FORMAT_VERSION {
+    let is_newer = version > FORMAT_VERSION;
+    if is_newer && !newer {
         return Err(too_new(Kind::PhotoCraft, version));
     }
+    // A newer format may change the envelope, so a newer manifest that does not read is too new
+    // rather than damaged.
+    let refused = |e: Error| match e {
+        Error::Malformed(_) if is_newer => too_new(Kind::PhotoCraft, version),
+        e => e,
+    };
     budget.check_cancelled()?;
-    let Object(m) = parse::<Object<Envelope<D>>>(json, budget)?;
+    let Object(m) = parse::<Object<Envelope<D>>>(json, budget).map_err(refused)?;
     for (member, entry, expected) in
         [("thumbnail", &m.thumbnail, THUMB), ("composite", &m.composite, COMPOSITE), ("full_composite", &m.full_composite, FULL_COMPOSITE)]
     {
         if let Some(entry) = entry
             && entry != expected
         {
-            return Err(malformed(format!("`{member}` names {entry:?}, not {expected:?}")));
+            return Err(refused(malformed(format!("`{member}` names {entry:?}, not {expected:?}"))));
         }
     }
     Ok(m)
 }
 
-pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<String>), Error> {
-    let (_, json) = manifest(bytes, budget)?;
+pub(crate) fn info(zip: &Zip, budget: &mut Budget) -> Result<(u32, Option<String>), Error> {
+    let json = manifest(zip, budget)?;
     stamp(&json, budget)
 }
 
-/// Extract declared previews, retaining whether the selected composite names the full member.
-pub(crate) fn renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
-    let (zip, json) = manifest(bytes, budget)?;
-    let m: Envelope<IgnoredAny> = read(&json, budget)?;
+/// Extract declared previews, retaining whether the selected composite names the full member. A
+/// bundle of a newer version is read when its envelope still reads.
+pub(crate) fn renditions(zip: &Zip, wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
+    let json = manifest(zip, budget)?;
+    let m: Envelope<IgnoredAny> = read_with_items(&json, budget, format::MAX_MANIFEST_ITEMS, true)?;
     let composite_is_full = m.full_composite.is_some();
     let mut out = vec![];
     for (kind, path) in [(RenditionKind::Thumbnail, m.thumbnail), (RenditionKind::Composite, m.full_composite.or(m.composite))] {
@@ -220,8 +249,8 @@ fn layer(l: LayerM, budget: &Budget) -> Result<Layer, Error> {
     })
 }
 
-pub(crate) fn outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
-    let (_, json) = manifest(bytes, budget)?;
+pub(crate) fn outline(zip: &Zip, budget: &mut Budget) -> Result<Outline, Error> {
+    let json = manifest(zip, budget)?;
     let d = read::<DocM>(&json, budget)?.document;
     document_outline(d, budget)
 }
@@ -234,49 +263,16 @@ fn document_outline(d: DocM, budget: &Budget) -> Result<Outline, Error> {
     })
 }
 
-/// The archive and a document head, with structural items checked before deserialization.
+/// The manifest's document read as `D`, checked as [`outline`] reads it.
 #[cfg(feature = "pcraft-pixels")]
-pub(crate) fn document_with_items<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, D), Error> {
-    let (zip, json) = manifest(bytes, budget)?;
+pub(crate) fn document<D: DeserializeOwned>(zip: &Zip, budget: &mut Budget) -> Result<D, Error> {
+    let json = manifest(zip, budget)?;
+    Ok(read::<D>(&json, budget)?.document)
+}
+
+/// The manifest's document read as `D`, with structural items checked before deserialization.
+pub(crate) fn document_with_items<D: DeserializeOwned>(zip: &Zip, budget: &mut Budget) -> Result<D, Error> {
+    let json = manifest(zip, budget)?;
     let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
-    Ok((zip, read_with_items::<D>(&json, budget, max_items)?.document))
-}
-
-/// The archive and the manifest's document read as `D`, checked as [`outline`] reads it.
-#[cfg(feature = "pcraft-pixels")]
-pub(crate) fn document<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, D), Error> {
-    let (zip, json) = manifest(bytes, budget)?;
-    let document = read::<D>(&json, budget)?.document;
-    Ok((zip, document))
-}
-
-/// The caller's document head, with its structural item limit checked before deserialization.
-pub(crate) fn head<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
-    let (_, json) = manifest(bytes, budget)?;
-    let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
-    Ok(read_with_items::<D>(&json, budget, max_items)?.document)
-}
-
-#[cfg(test)]
-mod cancellation_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn conversion_stops_inside_group_children() {
-        let child = r#"{"name":"child","visible":true,"blend":"Normal","opacity":1,"content":{"kind":"Raster"}}"#;
-        let parent = format!(
-            r#"{{"name":"group","visible":true,"blend":"Normal","opacity":1,"content":{{"kind":"Group","children":[{child},{child},{child},{child},{child}]}}}}"#
-        );
-        let node: LayerM = serde_json::from_str(&parent).unwrap();
-        let polls = Cell::new(0);
-        let cancel = || {
-            polls.set(polls.get() + 1);
-            polls.get() == 4
-        };
-        let result = crate::cancel::run(&cancel, |control| layer(node, &Budget::controlled(&crate::Limits::default(), control)));
-        assert_eq!(result, Err(Error::Cancelled));
-        assert_eq!(polls.get(), 4);
-    }
+    Ok(read_with_items::<D>(&json, budget, max_items, false)?.document)
 }

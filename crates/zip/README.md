@@ -50,7 +50,8 @@ assert_eq!(zip.budget().used(), 4);
 `Writer::add(name, data, Compression::Stored | Deflated | Level(n))`, then `finish()`. Entries
 keep their order (a stored `mimetype` goes first by being added first). Every entry has the same
 1980 timestamp, so equal input gives equal bytes. An entry of 2 GiB or more is written in the
-ZIP64 form. A repeated name is an error.
+ZIP64 form. A repeated name is an error. `Writer::to_writer(destination)` writes to a seekable
+destination, which gets no more calls once one has failed.
 
 ## Strict preflight
 
@@ -70,3 +71,22 @@ calls it first.
 `preflight`, `read_entry` and `Budget`: the ZIP half of the craft-archive proposal (#126, #129).
 `check_entry_count`: craft-opc's `guard`. Duplicate detection: craft-penpot's rule, made exact
 by walking the directory. The writer: craft-opc's `ZipOut`.
+
+## Seekable indexing
+
+`MetadataReader::new(reader, metadata_bytes)` wraps a `Read + Seek` source without loading its
+payload into memory. During ZIP indexing it admits reads only from the last `metadata_bytes`
+bytes and charges repeated reads against twice that number. Call `Indexing::finish` on the
+returned handle after the ZIP index has been parsed to permit normal streaming payload reads.
+The caller must still enforce entry-count, declared-size and overlap limits: the wrapper only
+bounds metadata reads and does not validate the archive.
+
+## Lenient reading (feature `lenient`)
+
+`craft_zip::lenient` reads an archive from its raw bytes without the `zip` crate, for inspectors
+(Craft Anything) that must list and describe damaged, prepended, split or oddly encoded archives
+instead of refusing them. Only the central directory is trusted for the listing; entry reads are
+bounded, checked against the declared size and CRC-32, and decode stored and DEFLATE entries, plus
+bzip2 (`lenient-bzip2`), ZIP LZMA and XZ (`lenient-lzma`) and Zstandard (`lenient-zstd`).
+`lenient::file::read_named_entry` reads one entry from a seekable file without loading the
+archive. With `serde`, the listing types are `Serialize`.

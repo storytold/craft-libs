@@ -27,11 +27,23 @@ caller chooses what to show.
 
 ## Hostile input
 
-`Options` bounds the package (`craft-odf`), cells (1,000,000), merged ranges (100,000), text
-(64 MiB, repeats counted) and one cell's text or attribute (1 MiB), all over the whole
+`Options` bounds the package (`craft-odf`), cells (1,000,000), merged ranges (100,000), the
+strings cells keep (text, value, formula, style and currency: 64 MiB, repeats counted) and one cell's text or attribute (1 MiB), all over the whole
 workbook. Repeats and spans are checked against the 1,048,576 × 16,384 grid before anything is
 expanded; blank padding past the grid's edge is clipped, data past it is an error. The XML is read strictly
 (unbalanced markup, a document type declaration or an undefined entity fails the read), with
 `craft-xml`'s depth and attribute limits. At most 1024 tables.
 
 `Options::only_sheet` keeps one sheet's cells and lists the others by name.
+
+`Options::truncate_text` keeps the cells read before the text passes `max_text`, leaves out
+every cell after that point and sets `Workbook::text_truncated`, so the caller can warn instead
+of failing. Rows and cells after the cell that passes it are not read. The one-cell limit still
+applies to every cell read, that cell included; the cell and merged-range limits count the cells
+kept.
+
+## Features
+
+- `test-support` enables `testing`, which builds small `.ods` packages in code (`spreadsheet`,
+  `content`, `package`) for the tests of crates that read spreadsheets. It is not a general
+  spreadsheet writer.

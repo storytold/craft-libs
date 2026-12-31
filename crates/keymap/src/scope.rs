@@ -29,10 +29,12 @@ impl Scope {
         Scope(APP.to_string())
     }
 
+    /// Whether this is the application scope.
     pub fn is_app(&self) -> bool {
         self.0 == APP
     }
 
+    /// The scope name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -51,10 +53,41 @@ impl<'de> Deserialize<'de> for Scope {
     }
 }
 
+/// A scope named at compile time: the scope of a command set and of a container instance that receives its
+/// commands. [`CommandScope::APP`] is the application scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CommandScope(&'static str);
+
+impl CommandScope {
+    /// The application scope.
+    pub const APP: CommandScope = CommandScope(APP);
+
+    /// The scope named `name`; [`CommandScope::scope`] is `None` for a name [`Scope::new`] refuses.
+    pub const fn new(name: &'static str) -> CommandScope {
+        CommandScope(name)
+    }
+
+    /// The scope name.
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+
+    /// Whether this is the application scope.
+    pub fn is_app(self) -> bool {
+        self.0 == APP
+    }
+
+    /// The matching [`Scope`], `None` when the name is not a valid scope name.
+    pub fn scope(self) -> Option<Scope> {
+        Scope::new(self.0)
+    }
+}
+
 /// What kind of scope a name is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScopeKind {
+    /// Works whatever has the keyboard.
     Application,
     /// Works while the panel has the keyboard. Names that are not registered count as panels.
     Panel,
@@ -68,12 +101,14 @@ pub struct Scopes {
     panels: Vec<String>,
     contexts: Vec<String>,
     shares: Vec<(String, String)>,
+    /// The panels shown under a label other than their name: (name, label).
+    labels: Vec<(String, String)>,
     panel_fallthrough: bool,
 }
 
 impl Default for Scopes {
     fn default() -> Scopes {
-        Scopes { panels: Vec::new(), contexts: Vec::new(), shares: Vec::new(), panel_fallthrough: true }
+        Scopes { panels: Vec::new(), contexts: Vec::new(), shares: Vec::new(), labels: Vec::new(), panel_fallthrough: true }
     }
 }
 
@@ -81,8 +116,11 @@ impl Default for Scopes {
 /// being typed in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Active<'a> {
+    /// The focused panel, if any.
     pub panel: Option<&'a str>,
+    /// The active contexts.
     pub contexts: &'a [&'a str],
+    /// Whether a text field is being typed in.
     pub typing: bool,
 }
 
@@ -90,12 +128,14 @@ impl<'a> Active<'a> {
     /// No panel focused, no context, not typing.
     pub const NONE: Active<'static> = Active { panel: None, contexts: &[], typing: false };
 
+    /// Only `panel` focused: no context, not typing.
     pub const fn panel(panel: &'a str) -> Active<'a> {
         Active { panel: Some(panel), contexts: &[], typing: false }
     }
 }
 
 impl Scopes {
+    /// An empty registry; panel fallthrough is on.
     pub fn new() -> Scopes {
         Scopes::default()
     }
@@ -108,6 +148,24 @@ impl Scopes {
         self
     }
 
+    /// Registers a panel shown as `label`, an English catalog key the editor translates, apart from its name: the
+    /// name stays the scope's id, which bindings and saved shortcuts keep, and the label is what the shortcuts editor
+    /// shows and searches (a panel renamed for its users, as FilmCraft's Script panel is "Lined Script").
+    pub fn with_labelled_panel(mut self, name: &str, label: &str) -> Scopes {
+        self = self.with_panel(name);
+        match self.labels.iter_mut().find(|(n, _)| n == name) {
+            Some((_, l)) => *l = label.to_string(),
+            None => self.labels.push((name.to_string(), label.to_string())),
+        }
+        self
+    }
+
+    /// The label a scope is shown as: the one [`Scopes::with_labelled_panel`] gave it, else its name.
+    pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.labels.iter().find(|(n, _)| n == name).map_or(name, |(_, l)| l.as_str())
+    }
+
+    /// Registers a context.
     pub fn with_context(mut self, name: &str) -> Scopes {
         if !self.contexts.iter().any(|c| c == name) {
             self.contexts.push(name.to_string());
@@ -131,14 +189,17 @@ impl Scopes {
         self
     }
 
+    /// The registered panels.
     pub fn panels(&self) -> &[String] {
         &self.panels
     }
 
+    /// The registered contexts.
     pub fn contexts(&self) -> &[String] {
         &self.contexts
     }
 
+    /// Whether panel fallthrough is on: see [`Scopes::with_panel_fallthrough`].
     pub fn panel_fallthrough(&self) -> bool {
         self.panel_fallthrough
     }
@@ -152,6 +213,7 @@ impl Scopes {
             || self.shares.iter().any(|(a, b)| a == name || b == name)
     }
 
+    /// The kind of `scope`: application, a registered context, else a panel.
     pub fn kind(&self, scope: &Scope) -> ScopeKind {
         self.kind_of(scope.as_str())
     }
@@ -184,6 +246,26 @@ impl Scopes {
                 Some(p) if p == name => Some(1),
                 Some(p) if self.shares(p, name) => Some(2),
                 _ => self.panel_fallthrough.then_some(4),
+            },
+        }
+    }
+
+    /// [`rank`](Self::rank) for a focus inside nested panels: `outer` lists the panels around the focused one,
+    /// innermost first, which claim a chord after it and before the panels that share with it. An active
+    /// context 0, the focused panel 1, an enclosing panel 2 plus its place in `outer` (the nearer one first),
+    /// a panel sharing with the focused one 252, the application 253, any other panel 254 with fallthrough on.
+    pub fn rank_nested(&self, scope: &Scope, active: &Active, outer: &[&str]) -> Option<u8> {
+        let name = scope.as_str();
+        // shortcut: panels nested deeper than 249 rank alike, far past any real dock
+        let enclosing = outer.iter().position(|each| *each == name).map(|at| 2 + u8::try_from(at.min(249)).unwrap_or(249));
+        match self.kind_of(name) {
+            ScopeKind::Context => active.contexts.contains(&name).then_some(0),
+            ScopeKind::Application => Some(253),
+            ScopeKind::Panel => match active.panel {
+                Some(p) if p == name => Some(1),
+                _ if enclosing.is_some() => enclosing,
+                Some(p) if self.shares(p, name) => Some(252),
+                _ => self.panel_fallthrough.then_some(254),
             },
         }
     }

@@ -27,21 +27,29 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | Feature | Provides | Pulls in |
 |---|---|---|
 | `decode` | `decode`, `probe`, `Decoder`, `tracks`, `TrackDecoder`; every format in [Format support](#format-support) | `decode-native`, `symphonia` |
-| `decode-native` | the same, native formats only (others are `Unsupported`); `wav_pcm`, `aiff_pcm` (a file's integer PCM bit for bit, as `RawPcm`) | the six decoders below, craft-media `isobmff`/`matroska`/`ogg`, `log` |
+| `decode-native` | the same, native formats only (others are `Unsupported`); `wav_pcm`, `aiff_pcm` (a file's integer PCM bit for bit, as `RawPcm`) | the seven decoders below, craft-media `isobmff`/`matroska`/`ogg`, `log` |
 | `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, symphonia |
-| `encode` | every encoder: the WAV, AIFF and FLAC file writers, and the AAC, ALAC, AC-3/E-AC-3, MP3 and Opus encoders | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode` |
+| `encode` | every encoder, and every format of `encode` and `FileEncoder` | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode`, `vorbis-encode` |
 | `lossless-encode` | WAV, AIFF and FLAC writing | `pcm-encode`, `flac-encode` |
-| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`; `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
+| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`, `wav_float_header_with_bwf`; `repair_wav` (size fields of a WAV left unfinished by a crash); `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
+| `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still uses symphonia for FLAC files | none |
 | `flac-encode` | `encode`, `FileEncoder` for FLAC; `flac::Encoder`, the packet encoder for callers that mux FLAC themselves | craft-media `bitstream` |
-| `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams) | craft-media `bitstream` |
+| `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
 | `alac-decode` | `alac::Decoder` | none |
-| `alac-encode` | `alac::Encoder` | none |
-| `opus-decode`, `opus-encode` | `opus::Decoder`/`StreamDecoder`, `opus::Encoder` | none |
+| `alac-encode` | `alac::Encoder`; `encode`, `FileEncoder` for ALAC in M4A; `PacketEncoder` for ALAC | craft-media `isobmff` |
+| `opus-decode`, `opus-encode` | `opus::Decoder`/`StreamDecoder`, `opus::Encoder`; with `opus-encode`, `PacketEncoder` for Opus | none |
+| `vorbis-encode` | `vorbis::encoder::Encoder` (pure Rust); `encode_ogg_vorbis`, `encode_ogg` and `encode` for Ogg Vorbis files (whole buffer; not `FileEncoder`) | craft-media `ogg` |
+| `vorbis-decode` | `vorbis::decoder::Decoder` (packets), `vorbis::decoder::decode_ogg` (whole Ogg Vorbis files); native Vorbis I: floors 0 and 1, residues 0 to 2, channel coupling, both block sizes. `decode` and `Decoder` use it for Ogg Vorbis files | craft-media `ogg` |
 | `ac3-decode` | `ac3::Decoder`, `ac3::ProgrammeDecoder` | craft-media `bitstream` |
-| `ac3-encode`, `eac3-encode` | `ac3::encoder::Encoder` | craft-media `bitstream` |
+| `ac3-encode`, `eac3-encode` | `ac3::encoder::Encoder`; `encode`, `FileEncoder` for AC-3 and E-AC-3 streams; `PacketEncoder` for them | craft-media `bitstream` |
 | `mpa-decode` | `mpa::Decoder` | craft-media `bitstream` |
 | `mp3-decode` | `mp3::Decoder`, `mp3::InfoTag` | `mpa-decode` |
-| `mp3-encode` | `mp3::Encoder` | craft-media `bitstream` |
+| `mp3-encode` | `mp3::Encoder`; `encode`, `FileEncoder` for MP3; `PacketEncoder` for MP3 | craft-media `bitstream` |
+| `mpa-encode` | `mpa::encoder::Encoder` (Layer II / MP2 frames) | `mpa-decode`, `mp3-encode` |
+| `adpcm` | `adpcm::{ima, ms, yamaha, swf}`: decoders and encoders for IMA WAV, Microsoft, Yamaha and Flash ADPCM | craft-media `bitstream` |
+| `s302m` | `s302m::{decode, Encoder}`: SMPTE ST 302M packets (AES3 audio in MPEG-2 transport streams), 2 to 8 channels of 16, 20 or 24 bits | none |
+| `gsm-decode`, `gsm-encode` (`gsm`) | `gsm::Decoder`, `gsm::Encoder`, `gsm::decode`, `gsm::encode`: GSM 06.10 full-rate speech, bit-exact, raw `.gsm` and WAV (GSM 6.10) packings | none |
+| `vmd-decode` | `vmd::Decoder`: Sierra VMD sound (8-bit PCM and 16-bit DPCM), frame by frame from `craft_media::vmd` | none |
 | `peaks` | `peaks::Peaks` | none |
 | `rayon` | parallel AAC encoding (with `aac-encode`) | `rayon` |
 | `serde` | `Serialize`/`Deserialize` on the shared types | `serde` |
@@ -178,6 +186,12 @@ network drop) returns `AudioError::Io` from `next_block` instead, and that packe
 retry it, keep the position: start from the frame the last `seek` returned (0 without one), add
 each block's frames, and `seek` to that position.
 
+Ogg decoding clamps backward packet positions to the previous packet's end and fills missing
+pages with silence. An Opus packet with an invalid duration uses the previous packet's duration,
+or 960 samples before the first packet. A readable Opus TOC sets the concealment length even if
+the framing is malformed. A Vorbis stream containing only a primer packet returns
+an error even after seeking to frame 0.
+
 ### Decode packets from your own demuxer
 
 `TrackDecoder` takes a track's `CodecParams` and the first packets. The parameters come from any
@@ -207,9 +221,13 @@ packet. Opus with empty `extradata` and 1 or 2 channels (RTP, MPEG-TS) needs no 
 To seek: position your demuxer at the packet that starts `preroll()` frames or more before the
 target, call `reset()`, decode from there, and drop the output before the target.
 
-The codec modules are also usable on their own. `aac::Decoder` and `opus::Decoder` return the
-codec's channel order; `aac::wav_order(channel_config)` and `opus::wav_order(channels)` map it to
-WAV order. `ac3::Decoder` and `mpa::Decoder` output WAV order.
+The codec modules are also usable on their own. `aac::Decoder`, `opus::Decoder` and
+`vorbis::decoder::Decoder` return the codec's channel order; `aac::wav_order(channel_config)`,
+`opus::wav_order(channels)` and `vorbis::wav_order(channels)` map it to WAV order, and
+`vorbis::layout(channels)` gives the speakers of the result. `opus::wav_order` applies only to
+mapping family 1. Family 0 is mono or stereo, which is already in WAV order. For other families,
+`TrackDecoder` assigns no conventional speaker mapping and leaves channels in stream order.
+`ac3::Decoder` and `mpa::Decoder` output WAV order.
 
 ### Encode a file
 
@@ -230,17 +248,150 @@ let wav = encode(&surround, &EncodeOptions::default().with_layout(ChannelLayout:
 let mut enc = FileEncoder::new(std::fs::File::create("take.wav")?, &EncodeOptions::default(), 48_000, 2)?;
 enc.write(&buf.channels, buf.frames())?;   // one slice (or Vec) per channel
 enc.finish()?;
+
+// The coded formats go the same way: AAC in M4A at 192 kbit/s, 5.1 as E-AC-3, 16-bit ALAC.
+let m4a = encode(&buf, &EncodeOptions::new(EncodeFormat::Aac).with_bitrate(192_000))?;
+let eac3 = encode(&surround, &EncodeOptions::new(EncodeFormat::Eac3).with_layout(ChannelLayout::SURROUND_5_1_SIDE))?;
+let alac = encode(&buf, &EncodeOptions::new(EncodeFormat::Alac).with_bit_depth(BitDepth::Int16))?;
 ```
 
 `EncodeOptions::default()` is 24-bit WAV. `with_bwf` adds a BWF `bext` chunk and
 `with_force_rf64` writes RF64 below 4 GiB; both apply to WAV only. `encode_format_for("aiff")`
-maps an extension to an `EncodeFormat`, and `ENCODE_EXTENSIONS` lists the extensions the enabled
-features can write. `EncodeFormat::ALL` lists the formats; `extension()` is the extension a new
-file gets and `mime_type()` its media type. `write` refuses a block without one slice per channel, or with a slice
-shorter than `frames`, and writes nothing. After a write fails for another reason, every later
+maps an extension to an `EncodeFormat` (`"m4a"` to AAC; `"alac"` names ALAC), and `ENCODE_EXTENSIONS` lists the extensions the enabled
+features can write. `EncodeFormat::ALL` lists the formats and `is_built()` says whether this build
+writes one; `extension()` is the extension a new file gets and `mime_type()` its media type.
+`write` refuses a block without one slice per channel, or with a slice shorter than `frames`, and
+writes nothing. After a write fails for another reason, every later
 `write` and `finish` returns an error.
 
-### Encode AAC
+| `EncodeFormat` | File | Audio | Options used |
+|---|---|---|---|
+| `Wav`, `Aiff`, `Flac` | WAV / BWF / RF64, AIFF / AIFF-C, FLAC | any rate; FLAC up to 8 channels | `bit_depth`, `dither`, `layout` (WAV, FLAC), `bwf`, `force_rf64` (WAV) |
+| `Alac` | M4A | 1–8 channels, any rate | `bit_depth` (16, 24, 32), `dither`, `layout` |
+| `Aac` | M4A | AAC-LC, 1–8 channels, the 13 AAC rates (7350–96000 Hz) | `rate_control`, `layout` |
+| `Mp3` | `.mp3` stream | mono or stereo; 32, 44.1, 48 kHz or 16, 22.05, 24 kHz | `rate_control` (bit rate), `layout` |
+| `Ac3`, `Eac3` | `.ac3` / `.eac3` stream | up to 5.1 (E-AC-3: 7.1); 32, 44.1, 48 kHz | `rate_control` (bit rate), `layout` |
+
+`with_bitrate(bits_per_second)` sets a constant bit rate for all channels together. A rate the
+stream cannot carry is moved to the nearest one it can: MP3 and AC-3 use the highest rate of their
+tables not above it, AAC and E-AC-3 keep it inside their range (AAC from 6 kbit/s or a quarter of
+the sample rate per channel, whichever is more: from about half of that down the encoder codes
+silence). `with_quality(0.0..=1.0)` is AAC's
+constant quality (VBR); the other lossy formats return `Unsupported` for it. Without either, AAC
+is written at 64 kbit/s per channel, MP3 at 96 kbit/s per channel, and AC-3 and E-AC-3 at
+96 kbit/s per full-bandwidth channel (the LFE not counted).
+
+The audio is in WAV channel order for every format; `layout` (the usual layout for the channel
+count when unset) names the speakers, and the channels are reordered into the codec's own order.
+Each coded format has a fixed set of layouts, and audio with other speakers is `Unsupported`
+rather than written to the wrong ones:
+
+- AAC: C; L R; L R C; L R C Cb; L R C Ls Rs; 5.1; 6.1; and for 8 channels L R C LFE Lb Rb Lc Rc
+  (a front pair left and right of centre, mask `0xFF`). ALAC: the same, with 6.1's back centre last.
+  WAV 7.1 (backs and sides) is not that 7.1, and quad (the usual 4-channel layout) has no centre:
+  both need another format.
+- AC-3 and E-AC-3: the layout picks the coding mode (1/0 to 3/2, with or without LFE; E-AC-3 also
+  7.1 with backs and sides).
+- A surround pair is a surround pair: side and back surrounds are interchangeable where the format
+  has one pair.
+
+Before a file is created, the options and the format say what will happen:
+
+```rust
+let opts = EncodeOptions::new(EncodeFormat::Ac3).with_layout(info.layout).with_bitrate(200_000);
+opts.check(info.sample_rate, info.channels)?;                // the error FileEncoder::new would return, nothing written
+let bps = opts.bitrate(info.sample_rate, info.channels)?;    // Some(192_000): the rate actually used; None when lossless or by quality
+
+EncodeFormat::Ac3.sample_rates();                 // Some(&[32_000, 44_100, 48_000]); None when any rate will do
+EncodeFormat::Ac3.max_channels();                 // 6
+EncodeFormat::Ac3.fixed_layouts(3);               // L R C, L R Cb, L R LFE; None for WAV, AIFF and FLAC (any layout)
+EncodeFormat::Ac3.supports_layout(&info.layout);  // one of those, sides and backs standing for each other
+EncodeFormat::Ac3.supports_quality();             // false: AAC only
+```
+
+`FileEncoder::bitrate()` gives the rate of a file being written. The `EncodeFormat` queries answer
+for a format whose feature is off too; `check` and `EncodeOptions::bitrate` (there with any
+encoder feature) return `Unsupported` for it.
+
+The layout `decode` reports (`AudioInfo::layout`) can be passed to `with_layout` as it is. When a
+coded format refuses it (2.1 or quad into AAC, a single channel tagged as left, channels with no
+speaker assignment), the choices are another format, or audio rearranged into one of the layouts
+above with that layout set; leaving `layout` unset declares the usual layout for the count. This
+crate's decoder returns 7- and 8-channel AAC without a speaker assignment, in AAC order, so such a
+file needs that step before it is written again.
+
+An M4A's edit list skips the AAC encoder's priming (1024 frames) and ends at the last frame
+written, so the file decodes to the length that went in. An MP3, AC-3 or E-AC-3 stream has no
+place for that (see [Limits](#limits)). For a container of your own, use `PacketEncoder` below.
+
+### Encode packets for your own container
+
+`PacketEncoder` is the encode-side counterpart of `TrackDecoder`: one interface over the AAC-LC,
+ALAC, MP3, AC-3, E-AC-3 and Opus encoders for an app that muxes the audio itself (a video export
+to MP4, Matroska or MXF). It returns packets and writes no file; `FileEncoder` writes its coded
+formats through it.
+
+```rust
+use craft_audio::{CodecId, EncodeFormat, EncodeOptions, PacketEncoder};
+
+let opts = EncodeOptions::new(EncodeFormat::Aac).with_layout(info.layout).with_bitrate(384_000);
+let mut enc = PacketEncoder::new(CodecId::Aac, &opts, 48_000, 6)?;
+for block in blocks {                                    // planar f32 in WAV order, any length
+    for p in enc.encode(&block.channels, block.frames())? {
+        mux.write(p.pts, p.duration, &p.data)?;          // pts and duration in samples at the rate
+    }
+}
+for p in enc.finish()? {
+    mux.write(p.pts, p.duration, &p.data)?;
+}
+let params = enc.codec_params();  // codec, rate, channels, extradata: what TrackDecoder::new takes
+let priming = enc.priming();      // decoded samples before the first input frame
+let padding = enc.padding();      // decoded samples after the last one
+```
+
+It takes the `EncodeOptions` of `FileEncoder` and reads `rate_control`, `layout`, and for ALAC
+`bit_depth` and `dither`; `format` is ignored, so `EncodeOptions::default()` with a bit rate will
+do for any codec. Input is planar `f32` in WAV channel order. `layout` names the speakers, the
+channels are reordered into the codec's order, and ALAC's samples are quantized to the bit depth.
+`layout()` reports the speakers the stream carries, in WAV order: the codec's layout for the count
+(AAC's 5.1 has side surrounds, ALAC's back surrounds), or the AC-3 coding mode the layout chose.
+
+| `CodecId` | Feature | Frames per packet | `extradata()` | `priming()` |
+|---|---|---|---|---|
+| `Aac` (LC) | `aac-encode` | 1024 | `AudioSpecificConfig` | 1024 |
+| `Alac` | `alac-encode` | 4096, the last one shorter | `alac` box payload / CodecPrivate | 0 |
+| `Mp3` | `mp3-encode` | 1152 (576 below 32 kHz), one frame per packet | empty | 1057 |
+| `Ac3`, `Eac3` | `ac3-encode`, `eac3-encode` | 1536 | empty | 256 |
+| `Opus` | `opus-encode` | 960 (20 ms) | `OpusHead` | the pre-skip |
+
+The sample rates, channel counts and layouts are those of the `EncodeFormat` of the same name;
+Opus takes 48 kHz mono or stereo at a constant bit rate, 64 kbit/s per channel by default. A codec
+with no encoder here, and one whose feature is off, are `Unsupported`; settings a codec cannot take
+get the error `EncodeOptions::check` gives for the format.
+
+Timing: a packet's `pts` is where its decoded audio starts, counted from the first decoded sample,
+so input frame `n` is at `n + priming()`. `finish` pads the end with silence until a decoder
+returns every input frame, and the durations add up to `priming() + frames() + padding()`. With no
+input there are no packets: the durations add up to 0 and `padding()` is 0, while `priming()` still
+reports the codec's delay. A muxer
+skips the priming (MP4: `TrackConfig::media_start` or an edit list; Matroska: `CodecDelay`; Opus:
+the pre-skip, which `OpusHead` already holds) and trims the padding (the end of an MP4 edit,
+Matroska's `DiscardPadding`). ALAC's `extradata` records the largest packet and the average bit
+rate, so read it after `finish`. `bitrate()` is the constant rate used (`None` for ALAC and AAC by
+quality); `bit_depth()` is ALAC's.
+
+`encode` refuses a block without one slice per channel, or with a slice shorter than `frames`,
+and encodes nothing; the encoder stays usable, so the caller can correct the block and call again.
+After `finish`, or after encoding itself failed (the block's packets are lost), every call returns
+an error.
+E-AC-3 7.1 is encoded as 7.1, and this crate's `TrackDecoder` plays its 5.1 substream (see
+[Limits](#limits)).
+
+### Encode AAC packets
+
+For an `.m4a` file, use `EncodeFormat::Aac` above, and for packets in WAV channel order,
+`PacketEncoder`. `aac::Encoder` is the codec's own encoder behind both, with the settings
+`EncodeOptions` does not have (bandwidth, TNS, M/S stereo, window shape, ADTS):
 
 ```rust
 use craft_audio::AudioError;
@@ -286,8 +437,12 @@ let pre_skip = enc.pre_skip();  // samples the player drops at the start
 
 The encoder takes 48 kHz only, and craft-audio has no resampler.
 
-craft-media has no Ogg muxer, so `.opus` files cannot be written yet; Opus goes into
-Matroska/WebM or MP4:
+Opus goes into Ogg, Matroska/WebM or MP4:
+
+- **Ogg (`.opus`):** `craft_media::ogg::PageWriter` with `head` and `opus_tags` as the two header
+  packets, each packet's granule position the samples decoded so far (pre-skip included, as
+  the input above starts with it), and `finish(Some(pre_skip + length))` to trim the end
+  (RFC 7845 §4).
 
 - **Matroska/WebM:** `head` is the track's `CodecPrivate`, and the pre-skip goes in
   `TrackSpec::codec_delay_ns` (in nanoseconds at 48 kHz). The Matroska muxer cannot write
@@ -298,6 +453,27 @@ Matroska/WebM or MP4:
   `Edit` instead, which replaces the edit `media_start` makes: `media_time` the pre-skip (track
   timescale), `segment_duration` the audio's length (movie timescale), `media_rate`
   `0x0001_0000`.
+
+### Encode Ogg Vorbis
+
+```rust
+use craft_audio::{OggVorbisOptions, encode_ogg_vorbis};
+
+// 1–8 channels in Vorbis order (5.1: L C R Ls Rs LFE), any sample rate.
+let opts = OggVorbisOptions::new(6.0).with_tag("TITLE", "Take 3").with_tag("ARTIST", "Me");
+let ogg: Vec<u8> = encode_ogg_vorbis(&buf, &opts)?;
+```
+
+The encoder is pure Rust (`vorbis::encoder`, from FilmCraft #4481) and builds for wasm32. Quality
+runs from -1 to 10 at a variable bit rate: about 18 kbit/s per channel at -1, 100 at 6 and 140
+at 10 on music. `encode` with `EncodeFormat::Ogg` takes a WAV-order layout and writes it in
+Vorbis order; its `RateControl::Bitrate` (64–500 kbit/s) picks the quality whose nominal rate
+that is (`quality_for_bitrate`), and `RateControl::Quality` 0.0–1.0 is quality -1 to 10. For
+streaming, feed `vorbis::encoder::Encoder` and write its packets with `craft_media::ogg::PageWriter`
+(identification, `vorbis_comment`, setup, then the audio with each packet's granule position).
+
+Not yet: short blocks (transients may pre-echo), channel coupling (stereo costs
+about twice mono) and bit-rate management.
 
 ### Waveform overviews
 
@@ -343,21 +519,22 @@ match craft_audio::decode(&bytes, None) {
 | WAV, BWF, RF64/BW64 | native | native |
 | AIFF, AIFF-C | native | native |
 | FLAC | symphonia | native |
-| AAC-LC | native | native |
+| AAC-LC | native | native; M4A through `encode` / `FileEncoder`, packets through `aac::Encoder` |
 | HE-AAC v1 | native (SBR) | — |
 | HE-AAC v2 | native, without parametric stereo (see [Limits](#limits)) | — |
-| ALAC | native | native, packets (`alac::Encoder`; no file writer) |
+| ALAC | native | native; M4A through `encode` / `FileEncoder`, packets through `alac::Encoder` |
 | MP1, MP2 (MPEG audio Layer I/II) | native | — |
-| MP3 (Layer III) | native | native, frames (`mp3::Encoder`; the frames in a row are an `.mp3` file) |
-| Opus | native | native |
-| AC-3, E-AC-3 | native | native packet encoder |
-| Vorbis, ADPCM, A-law, µ-law | symphonia | — |
+| MP3 (Layer III) | native | native; `.mp3` through `encode` / `FileEncoder`, frames through `mp3::Encoder` |
+| Opus | native | native, packets (`opus::Encoder`; no file writer) |
+| AC-3, E-AC-3 | native | native; `.ac3` / `.eac3` through `encode` / `FileEncoder`, packets through `ac3::encoder::Encoder` |
+| Vorbis | native in Ogg; symphonia in Matroska | native, Ogg Vorbis files (`encode_ogg_vorbis`) |
+| ADPCM, A-law, µ-law | symphonia | — |
 
 | Container | Demuxer | Timing |
 |---|---|---|
 | MP4, M4A, MOV | `craft_media::isobmff` for native codecs; symphonia for the others (FLAC) | edit lists (AAC priming, Opus pre-skip) |
 | Matroska, WebM | `craft_media::matroska` for native codecs; symphonia for the others (Vorbis, FLAC) | `CodecDelay`, `DiscardPadding` |
-| Ogg | `craft_media::ogg` (Opus); symphonia (Vorbis, FLAC) | pre-skip, end trimming |
+| Ogg | `craft_media::ogg` (Opus, Vorbis); symphonia (FLAC) | Opus pre-skip and end trimming; Vorbis start and end trimming |
 | Raw ADTS AAC, AC-3, E-AC-3, MP1/MP2 | native frame sync | — |
 | Raw MP3 | native frame sync; symphonia for the free format | Xing / Info / VBRI frame skipped; LAME tag encoder delay and padding |
 | FLAC | symphonia | — |
@@ -375,6 +552,11 @@ match craft_audio::decode(&bytes, None) {
   that changes the stream's sample rate, profile or channel configuration.
 - A seek into AAC with PNS gives the same samples each time, but its noise differs from a continuous
   decode's, at the same band energy.
+- A seek into Opus decodes 320 ms before its target (RFC 7845 §4.6 asks for at least 80 ms), as
+  CELT predicts each band's energy from the frame before. A seek so near the start that the
+  pre-roll would reach before it decodes from the start, and gives the same samples as a continuous
+  decode. Later seeks may differ slightly from it: by about 90 dB below the signal, as measured on
+  noise and tones in 20 ms CELT frames.
 - MP4 gapless information outside an edit list is not read: a file from Apple's encoders with
   `iTunSMPB` and no `elst` decodes with its priming and padding.
 - A Matroska track with no block durations (AAC from ffmpeg 6) ends at its `DURATION` tag, when
@@ -383,10 +565,18 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3: `ac3::Decoder` and `TrackDecoder` retain independent-substream decoding, so a
-  7.1 programme is presented as its 5.1 compatibility downmix. Use `ac3::ProgrammeDecoder`
-  with an explicit expected layout for complete six-block 7.1 access units; see below.
-  Adaptive hybrid transform and enhanced coupling return `Unsupported`.
+- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+  core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
+  readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
+  A packet of several access units decodes unit by unit. A unit the programme decoder cannot
+  assemble (for example one without its dependent substream) decodes its core as before, placed
+  in the same eight channels with the missing speakers silent; the other units keep their rear
+  pair. A decoder that did not take the previous unit starts its overlap clean. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
+  dependent channel maps keep independent-substream decoding, so they are presented as the
+  core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
+  dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
+  return `Unsupported`.
 - E-AC-3 with syncframes of fewer than six blocks: a seek decodes from the start of the stream,
   because such syncframes may reuse exponents from any syncframe before them. A seek in Matroska
   E-AC-3 reads the syncframe headers of the packets before its target to find the packets' places.
@@ -407,13 +597,29 @@ match craft_audio::decode(&bytes, None) {
 - `ChannelLayout::unordered` is written to FLAC as mask `0x0000`, as RFC 9639 §8.6.2 allows, but
   ffmpeg and `flac -d` ignore that mask and use their default layout for the channel count.
 - Not decoded at all: Speex.
-- `TrackDecoder` returns `Unsupported` for FLAC and Vorbis; `decode` and `Decoder` read
-  those through symphonia. ALAC in CAF still goes through symphonia (craft-media has no CAF
+- `TrackDecoder` returns `Unsupported` for FLAC; `decode` and `Decoder` read it through
+  symphonia. Vorbis in Matroska and ALAC in CAF also go through symphonia (craft-media has no CAF
   demuxer).
-- ALAC: `EncodeFormat` has no ALAC entry; `alac::Encoder` writes packets and the configuration,
-  and the caller muxes them (MP4 `alac` box, Matroska `A_ALAC`). craft-media's MP4 muxer writes no
-  `chan` box, so an MP4 of more than two channels carries no explicit layout; decoders then use the
-  standard ALAC layout for the count.
+- ALAC: craft-media's MP4 muxer writes no `chan` box, so an M4A of more than two channels (from
+  `EncodeFormat::Alac` or muxed from `alac::Encoder` packets) carries no explicit layout; decoders
+  then use the standard ALAC layout for the count, which is the one written.
+- `EncodeFormat::Mp3`, `Ac3` and `Eac3` write raw streams, which cannot signal the codec's delay or
+  the length: the file decodes with 1057 (MP3) or 256 (AC-3, E-AC-3) frames of delay in front and
+  padded to whole frames at the end. MP3 gets no Xing / Info frame. `EncodeFormat::Aac` and `Alac`
+  (M4A) decode to the length written.
+- An AAC M4A's length is in the edit list and the last packet's duration. This crate, Apple's
+  decoders and ffmpeg 9 end the audio there; ffmpeg 8 skips the priming but plays the last
+  packet's padding (under 1024 frames of near silence).
+- `EncodeFormat::Aac` and `Alac` write the `moov` box after the audio (no fast start), and no
+  metadata. Raw ADTS AAC is not a file format of `encode`; `aac::EncoderConfig::with_adts` gives
+  the frames.
+- This crate's file reader plays a raw E-AC-3 7.1 stream as its 5.1 independent substream.
+- `EncodeFormat::Aac` with 8 channels is AAC channel configuration 7 (C, Lc Rc, L R, Ls Rs, LFE),
+  which Apple's decoders read as written. ffmpeg assumes such a stream is a mislabelled 7.1 with
+  backs and sides and moves the channels accordingly, unless run with `-strict 1`.
+- A file with no audio: MP3, AC-3 and E-AC-3 are then zero bytes, which nothing can probe. An
+  empty AAC M4A (a track with no samples) is read by ffmpeg; this crate's native reader passes it
+  on, so `decode-native` alone refuses it and symphonia reads only some as zero frames.
 - ALAC 32-bit streams: ffmpeg does not decode their uncompressed (escaped) stereo frames, which
   Apple's encoder and this one write for audio that does not compress; Apple's decoder and this
   one do.
@@ -453,9 +659,38 @@ Each codec module's rustdoc lists the coding tools it implements.
 | Opus (`opus`) | RFC 6716, 8251, 7845 | decoder: SILK, hybrid, CELT, all frame sizes, PLC and FEC, multistream (`Decoder`) and single stream (`StreamDecoder`), 8–48 kHz output; encoder (`Encoder`): SILK, hybrid, CELT, 48 kHz, 20 ms frames, mono or stereo | all 36 RFC 8251 conformance cases; encoder output through ffmpeg's two Opus decoders |
 | AC-3/E-AC-3 (`ac3`) | decoder: ATSC A/52:2012; encoder/programme API: ETSI TS 102 366 V1.4.1 | single-syncframe and complete-programme decoding; packet encoding through discrete 7.1 (see below) | decoder comparisons and encoder output through ffmpeg, CRC/channel/timing/bit-budget regressions; synthetic quality limitations below |
 | MP1/MP2 (`mpa`) | ISO/IEC 11172-3, 13818-3 | Layer I and II, MPEG-1/2/2.5, 8–48 kHz; also the Layer II rate/mode pairs the spec disallows (ffmpeg's default mono 384 kbit/s); no free format | ffmpeg-encoded streams, 73–84 dB SNR |
+| MP2 encoder (`mpa::encoder`) | ISO/IEC 11172-3 (§2.4, Annex B and C), 13818-3 | Layer II, constant bit rate, mono or stereo (no joint stereo), 32/44.1/48 kHz at the spec's rate/mode pairs and 16/22.05/24 kHz at 8–160 kbit/s; no CRC | our decoder and ffmpeg decode the frames; SNR of 20–37 dB on tone mixes, and the 481-sample filter delay matches |
 | MP3 decoder (`mp3`) | ISO/IEC 11172-3, 13818-3 | Layer III, MPEG-1/2/2.5, 8–48 kHz, every bit rate, CBR and VBR; mono, stereo, dual channel, joint stereo (mid/side and intensity); long, short and mixed blocks; bit reservoir; CRC read, not checked; Xing / Info / VBRI and LAME tags; no free format (read through symphonia) | ffmpeg's float decoder: 127–131 dB SNR on LAME streams of every sampling frequency (CBR, VBR, CRC, no reservoir, transients with short blocks) and on this crate's encoder's; intensity stereo and mixed blocks through LAME frames edited to use them (112–131 dB) |
 | MP3 encoder (`mp3`) | ISO/IEC 11172-3, 13818-3 | Layer III, constant bit rate: 32–320 kbit/s at 32/44.1/48 kHz, 8–160 kbit/s at 16/22.05/24 kHz; mono, stereo, joint stereo (mid/side); bit reservoir; long blocks only; no Xing/Info tag, VBR, CRC or free format | ffmpeg decodes every Huffman code as intended; full encodes at every sampling frequency checked with ffprobe and by SNR of ffmpeg's decode |
-| ALAC (`alac`) | Apple's reference implementation | decode and encode, 1–8 channels, 16/20/24/32 bits (decode: any depth 1–32), fast mode, magic cookie in MP4/Matroska and CAF form | Apple's reference: same packets from the encoder, same samples from both decoders on 766 configurations; ffmpeg: bit-exact both ways |
+| ALAC (`alac`) | Apple's reference implementation | decode and encode, 1–8 channels, 16/20/24/32 bits (decode: any depth 1–32), fast mode, magic cookie in MP4/Matroska and CAF form | Apple's reference: same packets from the encoder (except 24- and 32-bit packets quiet enough to shift off fewer low bytes, such as silence), same samples from both decoders on 766 configurations; ffmpeg: bit-exact both ways |
+
+### ALAC encoding
+
+Apple's reference encoder stores the low byte (24-bit) or low two bytes (32-bit) of every sample
+uncompressed. This encoder shifts off fewer bytes, per element and per packet, when the samples
+allow it: at 24 bits a packet that peaks below −54 dBFS keeps no uncompressed byte; at 32 bits one
+below −54 dBFS keeps one, and a mono or LFE element below −102 dBFS none (a 32-bit pair always keeps
+one). Other packets are the same as the reference's, and decoders need no change.
+
+Stream sizes in MB (10⁶ bytes) for 4 minutes at 48 kHz in 4096-frame packets. "Reference" is this
+encoder with the reference's fixed shift; Apple's `afconvert` gives the same sizes for the 24-bit stereo rows. The
+music is synthetic (decaying harmonic notes over a noise floor, peaking at −3 dBFS); a stem plays
+5 or 10 seconds in every 20.
+
+| Material | Depth / ch | PCM | Reference | This encoder | Saved |
+|---|---|---|---|---|---|
+| Music throughout | 24 / 2 | 69.1 | 45.5 | 45.5 | 0% |
+| Music, 2 s of digital silence at each end | 24 / 2 | 69.1 | 45.1 | 44.7 | 0.8% |
+| Stem playing half the time, digital silence between | 24 / 2 | 69.1 | 34.3 | 22.8 | 33% |
+| Stem playing a quarter of the time, digital silence between | 24 / 2 | 69.1 | 28.7 | 11.5 | 60% |
+| The same, noise at −110 dBFS in place of silence | 24 / 2 | 69.1 | 32.6 | 25.1 | 23% |
+| Quiet music, peaking at −60 dBFS | 24 / 2 | 69.1 | 27.7 | 20.1 | 27% |
+| Digital silence | 24 / 2 | 69.1 | 23.1 | 0.09 | 99.6% |
+| 5.1: music in front, surrounds a quarter of the time, silent LFE | 24 / 6 | 207.4 | 108.7 | 79.9 | 26% |
+| Stem playing a quarter of the time, digital silence between | 32 / 1 | 46.1 | 25.9 | 8.7 | 66% |
+| Stem playing a quarter of the time, digital silence between | 32 / 2 | 92.2 | 51.7 | 34.5 | 33% |
+| Quiet music, peaking at −60 dBFS | 32 / 2 | 92.2 | 50.7 | 43.2 | 15% |
+| Digital silence | 32 / 2 | 92.2 | 46.2 | 23.1 | 50% |
 
 ### MP3 encoding
 
@@ -481,7 +716,7 @@ finite count as silence and the rest are clamped to ±4, so no input makes an in
   decoder's 7680-bit input buffer.
 - Not yet: block switching (short blocks; transients pre-echo), `scfsi` and `preflag`, intensity
   stereo, a tonality-aware model, VBR/ABR, the Xing/Info and LAME gapless tags (the delay is not
-  signalled), CRC, free format, and an `EncodeFormat` entry for `encode`/`FileEncoder`.
+  signalled), CRC and free format.
 
 ### AC-3 and E-AC-3 encoding
 
@@ -507,14 +742,21 @@ Dual mono is an unordered layout of programme 1, programme 2 and optional LFE. M
 and other intermediate modes retain their distinct speaker masks rather than using only a
 channel count.
 
-The encoder performs windowed long/short transforms with transient switching, adaptive
-D15/D25/D45 exponent grouping and reuse, standardized masking/bit allocation, grouped and
-asymmetric mantissa quantization, and CRC generation. Rate control enforces both AC-3
-regional bit budgets as well as the total frame size; sparse frames use bounded skip fields
-so auxiliary padding cannot violate the final-three-eighths constraint. LFE receives a
-stateful six-pole 120 Hz low-pass before analysis. The initial implementation does not use
-channel coupling, stereo rematrixing, AHT, spectral extension, enhanced coupling or VBR;
-these are optional coding tools whose absence limits efficiency, particularly at low rates.
+The encoder performs windowed long/short transforms with transient switching (the §7.2.2
+detector: 8 kHz high-pass, peak ratios at three time scales), adaptive D15/D25/D45 exponent
+grouping and reuse, stereo rematrixing, standardized masking/bit allocation (fast gain code 0;
+in short blocks the whole band with delta bit allocation lowering the top bands' masking
+curve), dither for zero-bit mantissas except in a short block and the block after it, grouped
+and asymmetric mantissa quantization, and CRC generation. At 48 kHz the coded band ends near
+12 kHz below 48 kbit/s per channel, 16 kHz below 64, 20 kHz below 96, 22 kHz below 160 and at
+the top of the format (23.7 kHz) from 160. At the lower sample rates the same steps stop at the top of the format:
+21.8 kHz at 44.1 kHz (from 96 kbit/s per channel) and 15.8 kHz at 32 kHz (from 48).
+Rate control enforces both AC-3 regional bit budgets as well as the total frame size; sparse
+frames use bounded skip fields so auxiliary padding cannot violate the final-three-eighths
+constraint. A frame that cannot hold its short blocks' whole band codes them to the band end
+of its long blocks. LFE receives a stateful six-pole 120 Hz low-pass before analysis. The encoder
+does not use channel coupling, AHT, spectral extension, enhanced coupling or VBR; these are
+optional coding tools whose absence limits efficiency, particularly at low rates.
 The emitted dialogue normalization is 31 and no dynamic-range gain processing is requested.
 
 A 7.1 E-AC-3 packet contains an independent 5.1 compatibility downmix followed by a dependent
@@ -619,6 +861,7 @@ the full tests with ffmpeg and the vectors required.
 | MP3 encoder | FilmCraft `filmcraft-mp3enc` [4bec22b](https://github.com/storytold/filmcraft/commit/4bec22bd03bd1d995c9cf72e02a284f96d3d72cd) |
 | ALAC | Apple's reference implementation [macosforge/alac@c38887c](https://github.com/macosforge/alac/tree/c38887c5c5e64a4b31108733bd79ca9b2496d987/codec), Copyright © 2011 Apple Inc., Apache-2.0; ported to Rust and modified (see the `alac` module docs and [NOTICE](../../NOTICE)) |
 | Opus encoder | EffectCraft `effectcraft-opusenc` [c618429](https://github.com/storytold/effectcraft/commit/c618429252587525a2a6d4b5bccbe4ec5261e1b9) |
+| Vorbis encoder | FilmCraft `filmcraft-vorbis` by @JordyUSA ([storytold/filmcraft#4481](https://github.com/storytold/filmcraft/pull/4481)), with partitions of whole sample frames so libvorbis reads surround |
 
 Where apps had overlapping implementations, the one that measured better was kept, with the
 tests of both:
@@ -676,3 +919,8 @@ The codec modules' public items keep their names, so apps can re-export them
   CAF.
   MP4 and Matroska files decode to presentation length. A packet that fails is concealed, not
   dropped. A failed source read is `AudioError::Io`.
+
+WAV timestamps use `bext` when present, including a zero timestamp. Otherwise a bounded iXML
+`BWFXML/BEXT` time reference supplies the timestamp (two unsigned 32-bit words; an omitted high
+word is zero). Only the first iXML chunk is considered. Invalid or oversized optional XML is
+ignored without rejecting the audio. This works for byte-backed and streaming sources.

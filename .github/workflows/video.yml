@@ -3,13 +3,26 @@ name: Shared video
 on:
   push:
     branches: [main]
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   pull_request:
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A fraction of the fuzz-style cases, as in the Workspace gate; nightly.yml runs them in full.
+env:
+  CRAFT_HOSTILE_DIVISOR: "8"
+  PROPTEST_CASES: "64"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
 
 concurrency:
   group: shared-video-${{ github.ref }}
@@ -18,11 +31,12 @@ concurrency:
 jobs:
   lint:
     timeout-minutes: 20
-    name: Video lint, feature sets, docs, WASM
+    # fmt and clippy with all features run in the Workspace gate on every OS.
+    name: Video feature sets, docs, WASM
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,36 +45,30 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: "1.95"
-          components: rustfmt, clippy
+          components: clippy
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
-        with:
-          key: craft-video-lint
-      - run: cargo fmt -p craft-video --check
       # Each feature on its own, so code that needs another feature fails here.
       - name: Clippy, each feature alone
         run: |
-          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 threads; do
+          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 mjpeg threads; do
             echo "::group::features: ${f:-none}"
             cargo clippy -p craft-video --all-targets --locked --no-default-features ${f:+--features "$f"} -- -D warnings
             echo "::endgroup::"
           done
-      - run: cargo clippy -p craft-video --all-targets --locked --all-features -- -D warnings
       - run: cargo doc -p craft-video --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo check -p craft-video --all-features --locked --target wasm32-unknown-unknown
   test:
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    name: Video tests (${{ matrix.os }})
+    # About 11 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
+    # "Ubuntu packages in CI").
+    timeout-minutes: 50
+    # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it.
+    runs-on: ubuntu-latest
+    name: Video tests with ffmpeg
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,12 +77,8 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: "1.95"
-      - uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
+      - name: Install FFmpeg
+        uses: storytold/craft-common-actions/actions/install-apt-packages@main
         with:
-          key: craft-video-${{ matrix.os }}
-      - name: Install ffmpeg (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          packages: ffmpeg
       - run: cargo test -p craft-video --all-features --locked

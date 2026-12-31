@@ -4,8 +4,8 @@
 //! Not encrypted, per the spec: the `/Encrypt` dictionary itself, cross-reference streams, the
 //! trailer `/ID`, objects inside object streams (the object stream is encrypted as a whole),
 //! the `/Contents` of signature dictionaries, and metadata streams when `/EncryptMetadata` is
-//! false. Streams naming a crypt filter (`/Crypt` in `/Filter`) use that filter; embedded files
-//! use `/EFF`.
+//! false. Streams naming a crypt filter (`/Crypt` in `/Filter`) use that filter; embedded files,
+//! with `/Type /EmbeddedFile` or referred to from a file specification's `/EF`, use `/EFF`.
 
 use std::cell::Cell;
 
@@ -20,7 +20,7 @@ use crate::cos::{Dict, Document, Object, PdfString, Stream};
 /// file could make one read a tree of them, each object read again once the cache has let it go.
 /// An object takes a few of these, and two dozen if every part of it is given by reference; past
 /// this they read as absent. The parameters of an object stream, read together, count as one.
-const MAX_FOLLOWED: u32 = 32;
+pub(crate) const MAX_FOLLOWED: u32 = 32;
 
 std::thread_local! {
     /// How many [`FollowScope`]s this thread is inside.
@@ -58,7 +58,21 @@ pub(crate) fn following<T>(spent: T, f: impl FnOnce() -> T) -> T {
         return spent;
     }
     FOLLOWED.set(FOLLOWED.get() + 1);
+    #[cfg(test)]
+    {
+        let all = ALL_FOLLOWED.replace(ALL_FOLLOWED.get().saturating_add(1)).saturating_add(1);
+        let limit = ALL_FOLLOWED_LIMIT.get();
+        assert!(all <= limit, "{all} references followed, more than the {limit} allowed");
+    }
     f()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The references followed on this thread, in every [`FollowScope`].
+    pub(crate) static ALL_FOLLOWED: Cell<usize> = const { Cell::new(0) };
+    /// The most references a test lets this thread follow: one more fails the test at once.
+    pub(crate) static ALL_FOLLOWED_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// `o`, or the object it refers to, for what decides how a stream or dictionary is treated. Past
@@ -82,31 +96,28 @@ pub(crate) fn encrypt_dict(doc: &Document, d: &Dict) -> EncryptDict {
     if let Some(cf) = d.get(b"CF").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()) {
         for (k, v) in cf.iter() {
             let Some(f) = doc.resolve(v).as_dict().cloned() else { continue };
-            let method = match name(&f, b"CFM").as_deref() {
-                Some(b"V2") => Method::Rc4,
-                Some(b"AESV2") => Method::Aes128,
-                Some(b"AESV3") => Method::Aes256,
-                _ => Method::Identity,
+            // ISO 32000-2 Table 25: `None` (the default) leaves data as it is to the standard
+            // handler; values other than these four are an algorithm the file can't be read with.
+            let cfm = f.get(b"CFM").map(|m| doc.resolve(m));
+            let method = match cfm.as_deref() {
+                None | Some(Object::Null) => Method::Identity,
+                Some(m) => match m.as_name() {
+                    Some(b"None") => Method::Identity,
+                    Some(b"V2") => Method::Rc4,
+                    Some(b"AESV2") => Method::Aes128,
+                    Some(b"AESV3") => Method::Aes256,
+                    _ => Method::Unsupported,
+                },
             };
             crypt_filters.push((k.clone(), method));
         }
     }
     let v = int(b"V", 0);
-    // V4: the key length comes from the standard crypt filter's /Length (bytes, or bits in
-    // some files); /Length on the dictionary is often a stale 40. A length that isn't
-    // positive means nothing and reads as if absent.
-    let cf_len = d
-        .get(b"CF")
-        .map(|c| doc.resolve(c))
-        .and_then(|c| c.as_dict().and_then(|c| c.get(b"StdCF").map(|f| doc.resolve(f))))
-        .and_then(|f| f.as_dict().and_then(|f| f.get(b"Length").map(|n| doc.resolve(n))))
-        .and_then(|n| n.as_int())
-        .filter(|n| *n > 0);
-    let length_bits = match (v, cf_len) {
-        (5.., _) => 256,
-        (4, Some(n)) if n <= 32 => n * 8,
-        (4, Some(n)) => n,
-        (4, None) => 128,
+    let length_bits = match v {
+        5.. => 256,
+        4 => v4_length_bits(doc, d),
+        // Table 20: "1 ... with a file encryption key length of 40 bits".
+        1 => 40,
         _ => int(b"Length", 40),
     };
     EncryptDict {
@@ -125,6 +136,34 @@ pub(crate) fn encrypt_dict(doc: &Document, d: &Dict) -> EncryptDict {
         stm_f: name(d, b"StmF").unwrap_or_else(|| b"Identity".to_vec()),
         str_f: name(d, b"StrF").unwrap_or_else(|| b"Identity".to_vec()),
         ef_f: name(d, b"EFF").unwrap_or_default(),
+    }
+}
+
+/// The file key length of a `/V 4` handler, in bits, from the crypt filter strings and streams
+/// use (`/StmF`, else `/StrF`, whichever encrypts: `/CFM /None` leaves data as it is; else
+/// `/StdCF`): 128 for `AESV2` and `AESV3`, which take a 128-bit key at `/V 4` (Table 25;
+/// §7.6.4.1); for `V2` (RC4) the filter's `/Length` (in bytes, or bits in
+/// some files), else the dictionary's `/Length`, else 128. The dictionary's `/Length` is often a
+/// stale 40 next to an AES filter, so it counts only for RC4 without a length of its own, as MuPDF
+/// and PDFium read it. A length that isn't positive reads as absent.
+fn v4_length_bits(doc: &Document, d: &Dict) -> i64 {
+    let int = |o: &Object| doc.resolve(o).as_int().filter(|n| *n > 0);
+    let cf = d.get(b"CF").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned());
+    let filter = |name: &[u8]| cf.as_ref().and_then(|cf| cf.get(name)).and_then(|f| doc.resolve(f).as_dict().cloned());
+    let encrypts = |f: &Dict| matches!(f.get(b"CFM").map(|m| doc.resolve(m)).as_deref().and_then(Object::as_name), Some(b"V2" | b"AESV2" | b"AESV3"));
+    let named = |key: &[u8]| {
+        d.get(key).and_then(|n| doc.resolve(n).as_name().map(<[u8]>::to_vec)).filter(|n| n != b"Identity").and_then(|n| filter(&n)).filter(encrypts)
+    };
+    let Some(f) = named(b"StmF").or_else(|| named(b"StrF")).or_else(|| filter(b"StdCF")) else {
+        return d.get(b"Length").and_then(int).unwrap_or(128);
+    };
+    if matches!(f.get(b"CFM").map(|m| doc.resolve(m)).as_deref().and_then(Object::as_name), Some(b"AESV2" | b"AESV3")) {
+        return 128;
+    }
+    match f.get(b"Length").and_then(int) {
+        Some(n) if n <= 32 => n * 8,
+        Some(n) => n,
+        None => d.get(b"Length").and_then(int).unwrap_or(128),
     }
 }
 
@@ -151,21 +190,43 @@ pub(crate) fn efopen_only(doc: &Document, d: &Dict) -> bool {
     !encrypting.is_empty()
 }
 
-/// Whether `s`, read from a document whose handler has no file key, holds data that handler would
-/// decrypt, which therefore reads as stored: still encrypted.
-pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, s: &Stream) -> bool {
-    if h.has_key() {
+/// Whether `s` holds encrypted data that reads as stored: still encrypted. Either the handler has
+/// no file key and would decrypt it, or the stream names a crypt filter whose method the handler
+/// can't decrypt (ISO 32000-2 Table 25). `source` is the stream's object number in `doc`, when it
+/// is one (see [`stream_kind`]).
+pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
+    if h.has_key() && !h.dict().crypt_filters.iter().any(|(_, m)| *m == Method::Unsupported) {
         return false;
     }
+    kind_is(doc, source, s, |kind| if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) })
+}
+
+/// Whether `h` has the file key and the data of `s` is encrypted with a method that `h` can decrypt, so
+/// that reading it took that key. `source` is as for [`stream_reads_as_stored`].
+pub(crate) fn stream_is_encrypted(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
+    h.has_key() && kind_is(doc, source, s, |kind| h.decrypts(kind) && !h.cannot_decrypt(kind))
+}
+
+/// What `test` says of the [`stream_kind`] of `s`, its `/Type` and `/Filter` followed.
+fn kind_is(doc: &Document, source: Option<u32>, s: &Stream, test: impl FnOnce(StreamKind) -> bool) -> bool {
     let _scope = FollowScope::enter();
     let named = named_crypt_filter(doc, &s.dict);
     let ty = s.dict.get(b"Type").map(|t| followed(doc, t));
-    let kind = match (&named, ty.as_deref().and_then(Object::as_name)) {
+    test(stream_kind(doc, named.as_deref(), ty.as_deref().and_then(Object::as_name), source))
+}
+
+/// Which crypt filter a stream's data uses: the one it names (`named`), else `/EFF` for an
+/// embedded file, else `/StmF`. An embedded file stream says `/Type /EmbeddedFile`, or leaves it
+/// out (it is optional, ISO 32000-2 Table 44): what makes it one is a file specification's `/EF`
+/// referring to it (§7.11.4), which [`Document::is_embedded_file_stream`] knows for `source`, its
+/// object number in `doc`.
+fn stream_kind<'n>(doc: &Document, named: Option<&'n [u8]>, ty: Option<&[u8]>, source: Option<u32>) -> StreamKind<'n> {
+    match (named, ty) {
         (Some(n), _) => StreamKind::Named(n),
         (None, Some(b"EmbeddedFile")) => StreamKind::EmbeddedFile,
+        _ if source.is_some_and(|n| doc.is_embedded_file_stream(n)) => StreamKind::EmbeddedFile,
         _ => StreamKind::Normal,
-    };
-    h.decrypts(kind)
+    }
 }
 
 /// Whether `f`, an entry of a `/Filter` chain or its only filter, is `/Crypt`.
@@ -298,8 +359,10 @@ pub(crate) enum Pass {
 /// dictionary's `/Contents` (see [`is_signature_dict`]).
 ///
 /// `o` is as `doc` holds it: what a stream's dictionary gives by reference is read from `doc`, so
-/// its references have to be the document's, not a save's renumbered ones.
-pub(crate) fn transform(doc: &Document, h: &SecurityHandler, o: &Object, num: u32, generation: u16, pass: Pass) -> Object {
+/// its references have to be the document's, not a save's renumbered ones. `source` is its number
+/// in `doc`, which tells an embedded file stream (see [`stream_kind`]); `num` is the one it is
+/// encrypted or decrypted with, a save's renumbered one when writing.
+pub(crate) fn transform(doc: &Document, h: &SecurityHandler, o: &Object, source: u32, num: u32, generation: u16, pass: Pass) -> Object {
     let _scope = FollowScope::enter();
     let decrypt = pass == Pass::Decrypt;
     let strings = |s: &PdfString| {
@@ -311,7 +374,7 @@ pub(crate) fn transform(doc: &Document, h: &SecurityHandler, o: &Object, num: u3
     // which overflowed the stack on a 10 KB file. A stream can't be nested, and a dictionary that
     // is reads as it says directly.
     match o {
-        Object::Stream(s) => stream(doc, s, &strings, h, num, generation, pass),
+        Object::Stream(s) => stream(doc, s, &strings, h, (source, num), generation, pass),
         Object::Dict(d) if is_signature_dict(Some(doc), d) => signature_dict(d, &strings),
         o => walk(o, &strings),
     }
@@ -344,7 +407,7 @@ fn stream(
     s: &Stream,
     strings: &dyn Fn(&PdfString) -> PdfString,
     h: &SecurityHandler,
-    num: u32,
+    (source, num): (u32, u32),
     generation: u16,
     pass: Pass,
 ) -> Object {
@@ -366,11 +429,7 @@ fn stream(
         named = None;
     }
     let dict = walked(dropped.as_ref().unwrap_or(&s.dict));
-    let kind = match (&named, ty) {
-        (Some(n), _) => StreamKind::Named(n),
-        (None, Some(b"EmbeddedFile")) => StreamKind::EmbeddedFile,
-        _ => StreamKind::Normal,
-    };
+    let kind = stream_kind(doc, named.as_deref(), ty, Some(source));
     let raw = if decrypt { h.decrypt_stream(num, generation, &s.raw, kind) } else { h.encrypt_stream(num, generation, &s.raw, kind) };
     Object::Stream(Stream { dict, raw: raw.into() })
 }

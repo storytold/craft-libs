@@ -51,7 +51,8 @@ pub struct Text {
     /// Text space to picture space as affine coefficients `[a, b, c, d, e, f]` (`x' = a·x + c·y + e`,
     /// `y' = b·x + d·y + f`, kurbo's order). Text space has x along the baseline and y down, in the
     /// metafile's logical units, with the reference point at the origin. Escapement and the
-    /// mapping are folded in; glyphs are never mirrored.
+    /// mapping are folded in. WMF, EMF and EMF+ glyphs are never mirrored; CGM text follows its VDC
+    /// extent, so an extent that turns the picture over mirrors its text too.
     pub transform: [f64; 6],
     pub text: String,
     /// Advance after each character of `text`, in text units (the dx array). Empty when the file

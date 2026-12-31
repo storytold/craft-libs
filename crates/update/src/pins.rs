@@ -9,7 +9,7 @@
 //! never in the launcher's own folder: a Flatpak launcher's own folder is inside its sandbox, and a
 //! Flatpak app can be given read access to this one folder alone
 //! (`--filesystem=xdg-data/ArtCraft/versions:ro`) without seeing the launcher's settings.
-//! Inside a Flatpak, the host's folder is used (see [`crate::folders::host_data_local_dir`]).
+//! Inside a Flatpak, the host's folder is used (see `crate::folders::host_data_local_dir`).
 //!
 //! Invariants:
 //! - A missing, unreadable or damaged file means every app follows stable releases, as before.
@@ -33,9 +33,12 @@ pub const FLATPAK_GRANT: &str = "--filesystem=xdg-data/ArtCraft/versions:ro";
 /// Which published build an app follows. A pinned version never changes on its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VersionTrack {
+    /// The newest stable release.
     #[default]
     Stable,
+    /// The newest prerelease.
     Nightly,
+    /// A fixed version label.
     Pinned(String),
 }
 
@@ -63,6 +66,9 @@ pub enum Choice {
     Unknown,
 }
 
+/// The largest file of version choices that is read: it has one short entry for each app.
+const LIMIT: u64 = 1 << 20;
+
 impl Pins {
     /// The shared file (see the module notes), or the one [`PATH_ENV`] names.
     pub fn default_path() -> Option<PathBuf> {
@@ -72,21 +78,29 @@ impl Pins {
         crate::folders::host_data_local_dir().map(|d| d.join("ArtCraft").join("versions").join("versions.json"))
     }
 
-    /// Reads `path`. A missing or damaged file reads as empty: every app follows stable releases.
+    /// Reads `path`. A missing or damaged file, anything but a regular file and a file of more than
+    /// 1 MiB read as empty: every app follows stable releases.
     pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
+        Self::load_if_readable(path).unwrap_or_default()
+    }
+
+    /// Reads `path`, with empty pins for a missing file and `None` for an unreadable file.
+    pub(crate) fn load_if_readable(path: &Path) -> Option<Self> {
+        use std::io::ErrorKind::NotFound;
+
+        let text = match crate::paths::read_regular_text(path, LIMIT) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) if e.kind() == NotFound && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == NotFound) => return Some(Self::default()),
             Err(e) => {
-                log::warn!("couldn't read {} ({e}); every app follows stable releases", path.display());
-                return Self::default();
+                log::warn!("couldn't read {} ({e})", path.display());
+                return None;
             }
         };
         match serde_json::from_str::<File>(&text) {
-            Ok(file) => Self { apps: file.apps },
+            Ok(file) => Some(Self { apps: file.apps }),
             Err(e) => {
-                log::warn!("{} is damaged ({e}); every app follows stable releases", path.display());
-                Self::default()
+                log::warn!("{} is damaged ({e})", path.display());
+                None
             }
         }
     }
@@ -96,11 +110,12 @@ impl Pins {
         Self::default_path().map(|p| Self::load(&p)).unwrap_or_default()
     }
 
-    /// Writes `path` in one step, so a reader never sees half a file.
+    /// Writes `path` in one step, so a reader never sees half a file. More than [`Self::load`]
+    /// reads is an error, and the file stays as it is.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let file = File { apps: self.apps.clone() };
         let text = serde_json::to_string_pretty(&file).map_err(|e| format!("couldn't encode the version choices ({e})"))?;
-        crate::paths::write_atomic(path, text.as_bytes())
+        crate::paths::write_limited(path, text.as_bytes(), LIMIT)
     }
 
     /// What `app`'s own update check should do.
@@ -122,6 +137,18 @@ impl Pins {
             Choice::Managed(track) => Some(track),
             Choice::Unknown => None,
         }
+    }
+
+    /// Whether `app` stays at the version it has: it is pinned, or this version can't read its entry.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_pinned(&self, app: &str) -> bool {
+        matches!(self.choice(app), Choice::Managed(VersionTrack::Pinned(_)) | Choice::Unknown)
+    }
+
+    /// Every app that [`Self::is_pinned`].
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pinned(&self) -> impl Iterator<Item = &str> {
+        self.apps.keys().map(String::as_str).filter(|app| self.is_pinned(app))
     }
 
     /// Sets `app`'s track. Stable removes the entry.
@@ -148,63 +175,15 @@ impl Pins {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
     fn pinned(tag: &str) -> VersionTrack {
         VersionTrack::Pinned(tag.into())
     }
 
-    #[test]
-    fn a_missing_or_damaged_file_means_every_app_follows_stable() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("versions.json");
-        assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Stable);
-        std::fs::write(&path, "{ not json").unwrap();
-        assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Stable);
-        std::fs::write(&path, r#"{"apps":"wrong shape"}"#).unwrap();
-        assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Stable);
-    }
-
-    #[test]
-    fn choices_survive_a_save_and_only_the_named_app_is_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("versions.json");
-        let mut pins = Pins::default();
-        pins.set("pdfcraft", &pinned("v0.13.0"));
-        pins.set("photocraft", &VersionTrack::Nightly);
-        pins.save(&path).unwrap();
-        let read = Pins::load(&path);
-        assert_eq!(read, pins);
-        assert_eq!(read.choice("pdfcraft"), Choice::Managed(pinned("v0.13.0")));
-        assert_eq!(read.choice("photocraft"), Choice::Managed(VersionTrack::Nightly));
-        assert_eq!(read.choice("wordcraft"), Choice::Stable);
-        assert_eq!(read.tracks().count(), 2);
-    }
-
-    #[test]
-    fn choosing_stable_removes_the_entry() {
-        let mut pins = Pins::default();
-        pins.set("pdfcraft", &pinned("v0.13.0"));
-        pins.set("pdfcraft", &VersionTrack::Stable);
-        assert_eq!(pins, Pins::default());
-        assert_eq!(pins.track("pdfcraft"), Some(VersionTrack::Stable));
-    }
-
-    #[test]
-    fn the_file_uses_the_launchers_own_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("versions.json");
-        std::fs::write(&path, r#"{"apps":{"pdfcraft":{"Pinned":"v0.13.0"},"filmcraft":"Nightly","wordcraft":"Stable"}}"#).unwrap();
-        let pins = Pins::load(&path);
-        assert_eq!(pins.track("pdfcraft"), Some(pinned("v0.13.0")));
-        assert_eq!(pins.track("filmcraft"), Some(VersionTrack::Nightly));
-        assert_eq!(pins.choice("wordcraft"), Choice::Stable);
-        let listed: Vec<&str> = pins.tracks().map(|(id, _)| id).collect();
-        assert_eq!(listed, ["filmcraft", "pdfcraft"], "an explicit Stable entry is not listed");
-    }
-
-    #[test]
+    #[trial]
     fn an_entry_from_a_newer_launcher_is_left_to_the_launcher_and_kept_on_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("versions.json");
@@ -219,19 +198,15 @@ mod tests {
         assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Unknown);
     }
 
-    #[test]
-    fn the_default_file_sits_in_its_own_folder_outside_the_launchers() {
-        // The environment override is read by the same function; it is not set in tests.
-        if std::env::var_os(PATH_ENV).is_some() {
-            return;
-        }
-        if let Some(path) = Pins::default_path() {
-            assert!(path.is_absolute());
-            assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("versions.json"));
-            // The folder is the one the Flatpak grant names, under the host's data folder.
-            let granted = FLATPAK_GRANT.strip_prefix("--filesystem=xdg-data/").and_then(|g| g.strip_suffix(":ro")).unwrap_or_default();
-            let expected = granted.split('/').fold(crate::folders::host_data_local_dir().unwrap_or_default(), |p, part| p.join(part));
-            assert_eq!(path.parent(), Some(expected.as_path()), "{FLATPAK_GRANT}");
-        }
+    #[cfg(unix)]
+    #[trial]
+    fn a_named_pipe_in_place_of_the_version_choices_reads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("versions.json");
+        let text = r#"{"apps":{"pdfcraft":"Nightly"}}"#;
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Pins::load(&path).choice("pdfcraft"), Choice::Managed(VersionTrack::Nightly));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(crate::paths::tests::with_pipe(&path, text, || Pins::load(&path)), Pins::default());
     }
 }

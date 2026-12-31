@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use craft_wordmodel::{Document, PartKind};
 
-use super::{Body, Ev, FBlock, Pages, SectionProps, Styles, events, get, model};
+use super::limits::RepeatBudget;
+use super::xml::events_at;
+use super::{Body, Ev, FBlock, Pages, SectionProps, Styles, get, model};
 
 /// Most XML events kept for all headers and footers together; a slot past it is left out.
 const MAX_EVENTS: usize = 1 << 20;
@@ -70,7 +72,8 @@ impl Parts {
 /// [`add`] puts those parts into the document.
 /// `objects`: the package's entry names and manifest media types, for embedded objects.
 /// `spaces_left` is the document's [`MAX_EXTRA_SPACES`] budget, which the body read after them
-/// goes on with.
+/// goes on with; `repeat_budget` is likewise what is left of the document's repeat weight and
+/// cell budgets for repeated table rows and cells.
 pub(super) fn read(
     xml: &[u8],
     styles: &Styles,
@@ -78,14 +81,15 @@ pub(super) fn read(
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     objects: (&[String], &std::collections::HashMap<String, String>),
     spaces_left: &mut usize,
+    repeat_budget: &mut RepeatBudget,
 ) -> Parts {
-    let mut found: Vec<(String, Slot, Vec<Ev>)> = Vec::new();
+    let mut found: Vec<(String, Slot, Vec<(Ev, usize)>)> = Vec::new();
     let mut master: Option<String> = None;
     // The slot being read, its nesting depth and whether it is kept.
     let mut slot: Option<(usize, bool)> = None;
     let mut seen = HashSet::new();
     let mut room = MAX_EVENTS;
-    events(xml, |ev| {
+    events_at(xml, |ev, at| {
         if let Some((depth, keep)) = &mut slot {
             match &ev {
                 Ev::End(_) if *depth == 0 => {
@@ -102,7 +106,7 @@ pub(super) fn read(
             }
             if *keep && let Some((.., evs)) = found.last_mut() {
                 room -= 1;
-                evs.push(ev);
+                evs.push((ev, at.1));
             }
             return;
         }
@@ -130,10 +134,14 @@ pub(super) fn read(
         reader.in_text = true;
         (reader.entries, reader.manifest) = (objects.0, Some(objects.1));
         reader.spaces_left = *spaces_left;
-        for ev in evs {
+        reader.repeat_budget = *repeat_budget;
+        reader.markup = xml;
+        for (ev, end) in evs {
+            reader.tag_end = end;
             reader.feed(ev);
         }
         *spaces_left = reader.spaces_left;
+        *repeat_budget = reader.repeat_budget;
         out.watermark = out.watermark.take().or(reader.watermark.take());
         out.parts.push((if kind.footer() { PartKind::Footer } else { PartKind::Header }, reader.take_blocks()));
         if let Some(sec) = pages.masters.get_mut(&name) {

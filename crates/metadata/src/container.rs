@@ -39,67 +39,198 @@ pub struct Embedded {
     pub xmp_extended_error: Option<String>,
 }
 
-/// Sniff the container and collect its metadata blocks. Unknown containers yield an empty result.
+/// Sniff the container and collect its owned metadata blocks. Unknown containers yield an empty
+/// result. For TIFF-based files this copies the entire input. Use [`embedded_ref`] to borrow it.
 pub fn embedded(bytes: &[u8]) -> Embedded {
+    embedded_ref(bytes).into_owned()
+}
+
+/// Metadata blocks whose Exif may borrow the input file.
+#[derive(Debug, Default)]
+pub struct EmbeddedRef<'a> {
+    tiff_exif: Option<&'a [u8]>,
+    pub(crate) blocks: Embedded,
+}
+
+impl EmbeddedRef<'_> {
+    /// TIFF-structured Exif block (without the `Exif\0\0` prefix).
+    pub fn exif(&self) -> Option<&[u8]> {
+        self.tiff_exif.or(self.blocks.exif.as_deref())
+    }
+
+    /// Standard XMP packet.
+    pub fn xmp(&self) -> Option<&str> {
+        self.blocks.xmp.as_deref()
+    }
+
+    /// Reassembled Extended XMP packet (JPEG only).
+    pub fn xmp_extended(&self) -> Option<&str> {
+        self.blocks.xmp_extended.as_deref()
+    }
+
+    /// GUID shared by the reassembled Extended XMP segments.
+    pub fn xmp_extended_guid(&self) -> Option<&str> {
+        self.blocks.xmp_extended_guid.as_deref()
+    }
+
+    /// Why the linked Extended XMP could not be read.
+    pub fn xmp_extended_error(&self) -> Option<&str> {
+        self.blocks.xmp_extended_error.as_deref()
+    }
+
+    /// ICC profile.
+    pub fn icc(&self) -> Option<&[u8]> {
+        self.blocks.icc.as_deref()
+    }
+
+    /// IPTC-IIM stream.
+    pub fn iptc(&self) -> Option<&[u8]> {
+        self.blocks.iptc.as_deref()
+    }
+
+    /// True when the PNG/WebP chunk stream could not be fully inspected.
+    pub fn chunk_walk_incomplete(&self) -> bool {
+        self.blocks.chunk_walk_incomplete
+    }
+
+    /// Take ownership of the blocks, copying the input when Exif borrows it.
+    pub fn into_owned(mut self) -> Embedded {
+        if let Some(exif) = self.tiff_exif {
+            self.blocks.exif = Some(exif.to_vec());
+        }
+        self.blocks
+    }
+}
+
+impl From<Embedded> for EmbeddedRef<'_> {
+    fn from(blocks: Embedded) -> Self {
+        Self { tiff_exif: None, blocks }
+    }
+}
+
+/// Sniff the container and collect its metadata blocks. For TIFF-based files the Exif block
+/// borrows the entire input because offsets are relative to the start of the file.
+/// Unknown containers yield an empty result.
+pub fn embedded_ref(bytes: &[u8]) -> EmbeddedRef<'_> {
     if bytes.starts_with(b"FUJIFILMCCD-RAW") {
         // Fujifilm RAF: metadata lives in the embedded JPEG whose (offset, length) are big-endian u32s at byte 84
         let be = |i: usize| bytes.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize);
         return match (be(84), be(88)) {
             (Some(o), Some(l)) if o > 0 => bytes.get(o..o.saturating_add(l).min(bytes.len())).map(jpeg_segments).unwrap_or_default(),
             _ => Embedded::default(),
-        };
+        }
+        .into();
     }
     if let Some(c) = crate::cr3::parse_cr3(bytes) {
-        return Embedded { exif: crate::cr3::merged_exif(&c), xmp: c.xmp.map(|b| String::from_utf8_lossy(b).into_owned()), ..Default::default() };
+        return Embedded { exif: crate::cr3::merged_exif(&c), xmp: c.xmp.map(|b| String::from_utf8_lossy(b).into_owned()), ..Default::default() }
+            .into();
     }
     if crate::jxl::is_jxl_container(bytes) {
-        return crate::jxl::metadata(bytes);
+        return crate::jxl::metadata(bytes).into();
     }
     if bytes.starts_with(&[0xff, 0xd8]) {
-        jpeg_segments(bytes)
+        jpeg_segments(bytes).into()
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_chunks(bytes)
+        png_chunks(bytes).into()
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        webp_chunks(bytes)
+        webp_chunks(bytes).into()
     } else if let Ok(t) = Tiff::parse(bytes) {
         let ifd0 = &t.ifds[0];
-        Embedded {
-            exif: Some(bytes.to_vec()),
+        let blocks = Embedded {
             xmp: ifd0.bytes(tags::XMP).map(|b| String::from_utf8_lossy(b).into_owned()),
-            xmp_extended: None,
-            xmp_extended_guid: None,
             icc: ifd0.bytes(tags::ICC_PROFILE).map(|b| b.to_vec()),
             iptc: ifd0.value(tags::IPTC_NAA).map(|v| match v {
                 craft_tiff::Value::Byte(b) | craft_tiff::Value::Undefined(b) => b.clone(),
                 other => craft_tiff::writer::encode(t.order, other),
             }),
-            chunk_walk_incomplete: false,
-            xmp_extended_error: None,
-        }
+            ..Default::default()
+        };
+        EmbeddedRef { tiff_exif: Some(bytes), blocks }
     } else {
-        Embedded::default()
+        EmbeddedRef::default()
     }
 }
 
 const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
+/// JPEG frame, marker and metadata details collected before the first scan.
+#[derive(Debug, Default)]
+pub struct JpegInspection {
+    /// Stored frame width.
+    pub width: u32,
+    /// Stored frame height.
+    pub height: u32,
+    /// Number of frame components.
+    pub components: u8,
+    /// Sample precision.
+    pub precision: u8,
+    /// Start-of-frame marker byte.
+    pub sof: u8,
+    /// Components in the first scan.
+    pub first_scan_components: u8,
+    /// Number of APP1 segments.
+    pub app1: u32,
+    /// First EXIF TIFF payload.
+    pub exif: Option<Vec<u8>>,
+    /// Offset of the EXIF TIFF payload.
+    pub exif_offset: usize,
+    /// First standard XMP packet.
+    pub xmp: Option<String>,
+    /// Reassembled ICC profile.
+    pub icc: Option<Vec<u8>>,
+    /// ICC chunks were malformed or inconsistent.
+    pub icc_invalid: bool,
+    /// Adobe APP14 transform byte.
+    pub adobe_transform: Option<u8>,
+    /// MPF TIFF offset and payload.
+    pub mpf: Option<(usize, Vec<u8>)>,
+    /// ISO gain-map APP2 payload following its identifier.
+    pub iso_gainmap: Option<Vec<u8>>,
+    valid: bool,
+}
+
+impl JpegInspection {
+    /// Whether metadata identifies this image as a gain map.
+    pub fn is_gain_map(&self) -> bool {
+        self.iso_gainmap.as_ref().is_some_and(|p| p.len() > 4) || self.xmp.as_deref().is_some_and(|x| x.contains("hdrgm:GainMapMax"))
+    }
+}
+
+/// Inspect markers before the first scan, tolerating garbage between segments and truncated
+/// final payloads. Returns `None` for a missing SOI or an invalid segment length.
+pub fn inspect_jpeg(b: &[u8]) -> Option<JpegInspection> {
+    if !b.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let (embedded, _, mut inspection) = jpeg_segments_inner(b, false, true);
+    if !inspection.valid {
+        return None;
+    }
+    inspection.exif = embedded.exif;
+    inspection.xmp = embedded.xmp.map(|x| x.trim_end_matches('\0').to_string());
+    inspection.icc = embedded.icc;
+    Some(inspection)
+}
+
 /// Walk JPEG markers up to SOS and collect APP1 Exif / XMP, APP2 ICC and APP13 IPTC.
 pub fn jpeg_segments(b: &[u8]) -> Embedded {
-    jpeg_segments_inner(b, false).0
+    jpeg_segments_inner(b, false, false).0
 }
 
 /// Walk JPEG metadata and return every ordinary XMP APP1 packet in segment order, along with the
 /// usual [`Embedded`] projection (which retains only the first ordinary packet).
 pub fn jpeg_segments_with_all_xmp(b: &[u8]) -> (Embedded, Vec<String>) {
-    jpeg_segments_inner(b, true)
+    let (embedded, packets, _) = jpeg_segments_inner(b, true, false);
+    (embedded, packets)
 }
 
-fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String>) {
+fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool, inspect: bool) -> (Embedded, Vec<String>, JpegInspection) {
     let mut out = Embedded::default();
     let mut xmp_packets = Vec::new();
+    let mut inspection = JpegInspection { valid: true, ..Default::default() };
     if !b.starts_with(&[0xff, 0xd8]) {
-        return (out, xmp_packets);
+        return (out, xmp_packets, inspection);
     }
     let mut icc_parts: [Option<&[u8]>; 255] = [None; 255];
     let mut icc_total = None;
@@ -110,6 +241,10 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
     let mut i = 2usize;
     while i + 4 <= b.len() {
         if b[i] != 0xff {
+            if inspect {
+                i += 1;
+                continue;
+            }
             break;
         }
         let marker = b[i + 1];
@@ -122,10 +257,14 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
             continue;
         }
         if marker == 0xd9 || marker == 0xda {
+            if inspect && marker == 0xda {
+                inspection.first_scan_components = b.get(i + 4).copied().unwrap_or(0);
+            }
             break;
         }
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
         if len < 2 {
+            inspection.valid = false;
             break;
         }
         let Some(start) = i.checked_add(4) else { break };
@@ -133,8 +272,13 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
         let complete = declared_end <= b.len();
         let end = declared_end.min(b.len());
         let Some(payload) = b.get(start..end) else { break };
+        if inspect {
+            inspect_marker(&mut inspection, marker, payload, start, out.exif.is_none());
+        }
         match marker {
-            0xe1 if payload.starts_with(b"Exif\0") && out.exif.is_none() => out.exif = Some(payload.get(6..).unwrap_or(&[]).to_vec()),
+            0xe1 if payload.starts_with(if inspect { b"Exif\0\0" } else { b"Exif\0" }) && out.exif.is_none() => {
+                out.exif = Some(payload.get(6..).unwrap_or(&[]).to_vec())
+            }
             0xe1 if payload.starts_with(XMP_SIG) && out.xmp.is_none() => {
                 let packet = String::from_utf8_lossy(&payload[XMP_SIG.len()..]).into_owned();
                 if collect_all_xmp {
@@ -145,7 +289,7 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
             0xe1 if payload.starts_with(XMP_SIG) && collect_all_xmp => {
                 xmp_packets.push(String::from_utf8_lossy(&payload[XMP_SIG.len()..]).into_owned());
             }
-            0xe1 if payload.starts_with(XMP_EXT_SIG) => {
+            0xe1 if !inspect && payload.starts_with(XMP_EXT_SIG) => {
                 // GUID (32) + full length (4) + offset (4) + data
                 let p = &payload[XMP_EXT_SIG.len()..];
                 if p.len() >= 40 {
@@ -156,35 +300,9 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
                 }
             }
             0xe2 if payload.starts_with(b"ICC_PROFILE\0") => {
-                if !complete || payload.len() < 14 {
-                    icc_invalid = true;
-                } else if let Some(header) = payload.get(12..14) {
-                    let (Some(&sequence), Some(&total)) = (header.first(), header.get(1)) else {
-                        icc_invalid = true;
-                        i = end;
-                        continue;
-                    };
-                    if sequence == 0 || total == 0 || sequence > total || icc_total.is_some_and(|expected| expected != total) {
-                        icc_invalid = true;
-                    } else {
-                        icc_total = Some(total);
-                        if let Some(slot) = icc_parts.get_mut(usize::from(sequence - 1)) {
-                            if slot.is_some() {
-                                icc_invalid = true;
-                            } else if let Some(data) = payload.get(14..) {
-                                *slot = Some(data);
-                            } else {
-                                icc_invalid = true;
-                            }
-                        } else {
-                            icc_invalid = true;
-                        }
-                    }
-                } else {
-                    icc_invalid = true;
-                }
+                collect_icc_part(payload, complete, &mut icc_parts, &mut icc_total, &mut icc_invalid);
             }
-            0xed if payload.starts_with(b"Photoshop 3.0\0") && out.iptc.is_none() => out.iptc = photoshop_iptc(&payload[14..]),
+            0xed if !inspect && payload.starts_with(b"Photoshop 3.0\0") && out.iptc.is_none() => out.iptc = photoshop_iptc(&payload[14..]),
             _ => {}
         }
         i = end;
@@ -214,8 +332,61 @@ fn jpeg_segments_inner(b: &[u8], collect_all_xmp: bool) -> (Embedded, Vec<String
             out.icc = Some(profile);
         }
     }
-    attach_extension(&mut out, b, ext, &ext_headers);
-    (out, xmp_packets)
+    inspection.icc_invalid = icc_invalid;
+    if !inspect {
+        attach_extension(&mut out, b, ext, &ext_headers);
+    }
+    (out, xmp_packets, inspection)
+}
+
+fn collect_icc_part<'a>(payload: &'a [u8], complete: bool, parts: &mut [Option<&'a [u8]>; 255], total: &mut Option<u8>, invalid: &mut bool) {
+    if !complete || payload.len() < 14 {
+        *invalid = true;
+        return;
+    }
+    let (sequence, count) = (payload[12], payload[13]);
+    if sequence == 0 || count == 0 || sequence > count || total.is_some_and(|expected| expected != count) {
+        *invalid = true;
+        return;
+    }
+    *total = Some(count);
+    let Some(slot) = parts.get_mut(usize::from(sequence - 1)) else {
+        *invalid = true;
+        return;
+    };
+    if slot.is_some() {
+        *invalid = true;
+    } else {
+        *slot = payload.get(14..);
+    }
+}
+
+fn inspect_marker(info: &mut JpegInspection, marker: u8, payload: &[u8], start: usize, needs_exif: bool) {
+    if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) && payload.len() >= 6 && info.components == 0 {
+        info.precision = payload[0];
+        info.sof = marker;
+        info.height = u32::from(u16::from_be_bytes([payload[1], payload[2]]));
+        info.width = u32::from(u16::from_be_bytes([payload[3], payload[4]]));
+        info.components = payload[5];
+    }
+    if marker == 0xe1 {
+        info.app1 = info.app1.saturating_add(1);
+    }
+    if marker == 0xe1 && payload.starts_with(b"Exif\0\0") && needs_exif {
+        info.exif_offset = start + 6;
+    }
+    if marker == 0xe2 && payload.starts_with(b"MPF\0") && info.mpf.is_none() {
+        info.mpf = Some((start + 4, payload[4..].to_vec()));
+    }
+    if marker == 0xe2
+        && info.iso_gainmap.is_none()
+        && let Some(data) = payload.strip_prefix(b"urn:iso:std:iso:ts:21496:-1\0")
+    {
+        info.iso_gainmap = Some(data.to_vec());
+    }
+    if marker == 0xee && payload.starts_with(b"Adobe") && payload.len() >= 12 {
+        info.adobe_transform = Some(payload[11]);
+    }
 }
 
 /// Put the Extended XMP of JPEG `b` into `out`: when the standard packet links one, only that GUID's
@@ -844,6 +1015,34 @@ mod tests {
     }
 
     #[test]
+    fn tiff_exif_borrows_the_whole_input_and_preserves_metadata() {
+        let xmp = crate::write_xmp(&crate::Metadata { rating: Some(4), ..Default::default() });
+        let iptc = b"\x1c\x02\x05\0\x03IIM";
+        let mut ifd = IfdBuilder::new();
+        ifd.set(tags::MODEL, Value::Ascii("Camera".into()));
+        ifd.set(tags::XMP, Value::Byte(xmp.as_bytes().to_vec()));
+        ifd.set(tags::ICC_PROFILE, Value::Undefined(b"profile".to_vec()));
+        ifd.set(tags::IPTC_NAA, Value::Long(vec![0x1c02_0500, 0x0349_494d]));
+        let mut bytes = TiffWriter::new(ByteOrder::Big, false).write(&[ifd]).unwrap();
+        bytes.extend_from_slice(b"trailing image data");
+
+        let borrowed = crate::embedded_ref(&bytes);
+        assert!(std::ptr::eq(borrowed.exif().unwrap(), bytes.as_slice()));
+        assert_eq!(borrowed.xmp(), Some(xmp.as_str()));
+        assert_eq!(borrowed.icc(), Some(b"profile".as_slice()));
+        assert_eq!(borrowed.iptc(), Some(iptc.as_slice()));
+
+        let owned = embedded(&bytes);
+        assert_eq!(owned.exif.as_deref(), Some(bytes.as_slice()));
+        assert_eq!(owned, borrowed.into_owned());
+        let extracted = crate::extract(&bytes);
+        assert_eq!(extracted, crate::from_embedded(&owned));
+        assert_eq!(extracted.model.as_deref(), Some("Camera"));
+        assert_eq!(extracted.title.as_deref(), Some("IIM"));
+        assert_eq!(extracted.rating, Some(4));
+    }
+
+    #[test]
     fn raf_reads_its_embedded_jpeg() {
         let j = sample_jpeg();
         let mut raf = b"FUJIFILMCCD-RAW 0201FF000000TEST".to_vec();
@@ -863,5 +1062,47 @@ mod tests {
         for n in 0..j.len() {
             let _ = crate::extract(&j[..n]);
         }
+    }
+}
+
+#[cfg(test)]
+mod jpeg_inspection_tests {
+    use super::*;
+    fn segment(out: &mut Vec<u8>, marker: u8, data: &[u8]) {
+        out.extend_from_slice(&[0xff, marker]);
+        out.extend_from_slice(&((data.len() as u16) + 2).to_be_bytes());
+        out.extend_from_slice(data);
+    }
+    #[test]
+    fn reports_mpf_gainmap_and_adobe_transform() {
+        let mut b = vec![0xff, 0xd8];
+        segment(&mut b, 0xe2, b"MPF\0IIabc");
+        segment(&mut b, 0xe2, b"urn:iso:std:iso:ts:21496:-1\0abcde");
+        segment(&mut b, 0xee, b"Adobe\0\0\0\0\0\0\x02");
+        b.extend_from_slice(&[0xff, 0xd9]);
+        let info = inspect_jpeg(&b).unwrap();
+        let (offset, data) = info.mpf.unwrap();
+        assert_eq!(&b[offset..offset + data.len()], data);
+        assert_eq!(info.iso_gainmap.as_deref(), Some(&b"abcde"[..]));
+        assert_eq!(info.adobe_transform, Some(2));
+    }
+
+    #[test]
+    fn tolerant_walk_keeps_offsets_frame_and_icc_chunks() {
+        let mut b = vec![0xff, 0xd8, 0x44];
+        segment(&mut b, 0xe1, b"Exif\0\0II");
+        segment(&mut b, 0xe2, b"ICC_PROFILE\0\x02\x02B");
+        segment(&mut b, 0xe2, b"ICC_PROFILE\0\x01\x02A");
+        segment(&mut b, 0xc0, &[8, 0, 2, 0, 3, 3]);
+        b.extend_from_slice(&[0xff, 0xda, 0, 3, 3]);
+        let info = inspect_jpeg(&b).unwrap();
+        assert_eq!((info.width, info.height, info.components, info.first_scan_components), (3, 2, 3, 3));
+        assert_eq!(info.app1, 1);
+        assert_eq!(&b[info.exif_offset..info.exif_offset + 2], b"II");
+        assert_eq!(info.icc.as_deref(), Some(&b"AB"[..]));
+        assert!(!info.icc_invalid);
+        // The existing strict API still stops at the garbage byte.
+        assert!(jpeg_segments(&b).exif.is_none());
+        assert!(inspect_jpeg(&[0xff, 0xd8, 0xff, 0xe1, 0, 1]).is_none());
     }
 }

@@ -154,8 +154,36 @@ impl Cr3ImageArea {
 impl Cr3Track {
     /// Decode this track's image coding descriptor without reading its pixel data.
     pub fn compression(&self, bytes: &[u8]) -> Option<Cr3Compression> {
+        Cr3Compression::parse(self.compression_bytes(bytes)?)
+    }
+
+    /// Whether this track's CMP1 descriptor sets the extension flag.
+    pub fn has_extended_compression(&self, bytes: &[u8]) -> bool {
+        self.compression_bytes(bytes).and_then(|payload| payload.get(32)).is_some_and(|flags| flags & 0x80 != 0)
+    }
+
+    fn compression_bytes<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
         let Cr3TrackKind::Raw { cmp1: Some((at, len)), .. } = self.kind else { return None };
-        Cr3Compression::parse(bytes.get(at..at.checked_add(len)?)?)
+        bytes.get(at..at.checked_add(len)?)
+    }
+
+    /// Number of samples when this raw track's size and chunk tables agree.
+    /// This is independent of how many samples the parser exposes.
+    pub fn raw_sample_count(&self, bytes: &[u8]) -> Option<u32> {
+        if !is_cr3(bytes) || self.data.is_none() || self.compression_bytes(bytes).is_none() {
+            return None;
+        }
+        let mut budget = MAX_BOXES;
+        for movie in boxes(bytes, 0, bytes.len(), &mut budget).into_iter().filter(|b| &b.kind == b"moov") {
+            for track in boxes(bytes, movie.body, movie.end, &mut budget).into_iter().filter(|b| &b.kind == b"trak") {
+                if let Some((parsed, tables)) = trak(bytes, &track, &mut budget)
+                    && &parsed == self
+                {
+                    return tables?.sample_count();
+                }
+            }
+        }
+        None
     }
 
     pub fn image_area(&self, bytes: &[u8]) -> Option<Cr3ImageArea> {
@@ -325,7 +353,7 @@ fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) 
                 }
             }
             b"trak" => {
-                if let Some(t) = trak(bytes, &b, budget) {
+                if let Some((t, _)) = trak(bytes, &b, budget) {
                     out.tracks.push(t);
                 }
             }
@@ -334,9 +362,34 @@ fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) 
     }
 }
 
+struct SampleTables<'a> {
+    sizes: u32,
+    chunks: u32,
+    mapping: &'a [u8],
+}
+
+impl SampleTables<'_> {
+    fn sample_count(&self) -> Option<u32> {
+        let (mut first_chunk, mut samples_per_chunk) = (0, 0);
+        let mut total = 0u64;
+        for entry in self.mapping.as_chunks::<12>().0 {
+            let chunk = be32(entry, 0)?;
+            let samples = be32(entry, 4)?;
+            if chunk <= first_chunk || chunk > self.chunks || samples == 0 || be32(entry, 8)? == 0 {
+                return None;
+            }
+            total += u64::from(chunk - first_chunk) * u64::from(samples_per_chunk);
+            (first_chunk, samples_per_chunk) = (chunk, samples);
+        }
+        total += (u64::from(self.chunks - first_chunk) + 1) * u64::from(samples_per_chunk);
+        (total == u64::from(self.sizes)).then_some(self.sizes)
+    }
+}
+
 /// Descend `trak` → `mdia` → `minf` → `stbl` and read its sample entry and first sample's location.
-fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
+fn trak<'a>(bytes: &'a [u8], t: &BoxRef, budget: &mut usize) -> Option<(Cr3Track, Option<SampleTables<'a>>)> {
     let mut stbl = None;
+    let mut unique_tables = true;
     let mut stack = vec![(t.body, t.end, 0usize)];
     while let Some((from, to, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
@@ -345,37 +398,66 @@ fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
         for b in boxes(bytes, from, to, budget) {
             match &b.kind {
                 b"mdia" | b"minf" => stack.push((b.body, b.end, depth + 1)),
-                b"stbl" => stbl = Some(b),
+                b"stbl" => unique_tables &= stbl.replace(b).is_none(),
                 _ => {}
             }
         }
     }
     let stbl = stbl?;
-    let (mut kind, mut size, mut offset) = (None, None, None);
-    for b in boxes(bytes, stbl.body, stbl.end, budget) {
+    let (mut kind, mut mapping, mut sizes, mut offsets) = (None, None, None, None);
+    let children = boxes(bytes, stbl.body, stbl.end, budget);
+    unique_tables &= children.last().is_some_and(|b| b.end == stbl.end);
+    for b in children {
         let body = bytes.get(b.body..b.end)?;
-        match &b.kind {
+        let table = match &b.kind {
             // full box: version/flags, entry count, entries
-            b"stsd" if be32(body, 4)? > 0 => kind = boxes(bytes, b.body + 8, b.end, budget).first().map(|e| sample_entry(bytes, e, budget)),
-            // version/flags, sample_size (0 = per-sample table), count, sizes
-            b"stsz" => {
-                size = match be32(body, 4)? {
-                    0 if be32(body, 8)? > 0 => be32(body, 12),
-                    0 => None,
-                    n if be32(body, 8)? > 0 => Some(n),
-                    _ => None,
-                }
+            b"stsd" if be32(body, 4)? > 0 => {
+                kind = boxes(bytes, b.body + 8, b.end, budget).first().map(|e| sample_entry(bytes, e, budget));
+                continue;
             }
-            b"co64" if be32(body, 4)? > 0 => offset = be64(body, 8).and_then(|v| usize::try_from(v).ok()),
-            b"stco" if be32(body, 4)? > 0 => offset = be32(body, 8).map(|v| v as usize),
-            _ => {}
-        }
+            b"stsc" => &mut mapping,
+            b"stsz" => &mut sizes,
+            b"co64" | b"stco" => &mut offsets,
+            _ => continue,
+        };
+        unique_tables &= table.replace((b.kind, body)).is_none();
     }
-    let data = match (offset, size) {
-        (Some(o), Some(s)) if o.checked_add(s as usize).is_some_and(|e| e <= bytes.len()) => Some((o, s as usize)),
-        _ => None,
-    };
-    Some(Cr3Track { kind: kind?, data })
+
+    // Malformed tables can deny sample access without hiding the track's identity
+    // and accidentally causing the raw decoder to select a reduced image.
+    let sample = (|| {
+        let (_, mapping) = mapping?;
+        let (_, sizes) = sizes?;
+        let (offset_kind, offsets) = offsets?;
+        let entries = be32(mapping, 4)? as usize;
+        if be32(mapping, 0)? != 0 || entries == 0 || entries > mapping.len().saturating_sub(8) / 12 {
+            return None;
+        }
+        let mapping = mapping.get(8..8 + entries * 12)?;
+        let count = be32(sizes, 8)?;
+        // Chunk 1 must use the first sample description, which is what we parsed.
+        if be32(mapping, 0)? != 1 || be32(mapping, 8)? != 1 || !(1..=count).contains(&be32(mapping, 4)?) {
+            return None;
+        }
+        let size = match be32(sizes, 4)? {
+            0 if count as usize <= sizes.len().saturating_sub(12) / 4 => be32(sizes, 12)?,
+            n if n > 0 && u64::from(n) * u64::from(count) <= bytes.len() as u64 => n,
+            _ => return None,
+        } as usize;
+        let chunks = be32(offsets, 4)?;
+        let stride = if &offset_kind == b"co64" { 8 } else { 4 };
+        if chunks == 0 || chunks as usize > offsets.len().saturating_sub(8) / stride {
+            return None;
+        }
+        let offset = if stride == 8 { usize::try_from(be64(offsets, 8)?).ok()? } else { be32(offsets, 8)? as usize };
+        if offset.checked_add(size)? > bytes.len() {
+            return None;
+        }
+        let tables = (unique_tables && be32(sizes, 0)? == 0 && be32(offsets, 0)? == 0).then_some(SampleTables { sizes: count, chunks, mapping });
+        Some(((offset, size), tables))
+    })();
+    let (data, tables) = sample.map_or((None, None), |(data, tables)| (Some(data), tables));
+    Some((Cr3Track { kind: kind?, data }, tables))
 }
 
 fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
@@ -495,14 +577,30 @@ mod tests {
         bx(b"CRAW", &b)
     }
     fn trak(entry: Vec<u8>, offset: u64, size: u32) -> Vec<u8> {
-        let mut stsd = 1u32.to_be_bytes().to_vec();
-        stsd.extend(entry);
+        let stsc = [1u32, 1, 1, 1].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+        trak_with_mapping(entry, offset, size, &stsc)
+    }
+    fn trak_with_mapping(entry: Vec<u8>, offset: u64, size: u32, mapping: &[u8]) -> Vec<u8> {
+        trak_with_table(entry, offset, size, b"stsc", mapping)
+    }
+    fn trak_with_table(entry: Vec<u8>, offset: u64, size: u32, table: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut stsz = 0u32.to_be_bytes().to_vec();
         stsz.extend(1u32.to_be_bytes());
         stsz.extend(size.to_be_bytes());
         let mut co64 = 1u32.to_be_bytes().to_vec();
         co64.extend(offset.to_be_bytes());
-        let stbl = [full(b"stsd", &stsd), full(b"stsz", &stsz), full(b"co64", &co64)].concat();
+        let stsc = [1u32, 1, 1, 1].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+        let offsets = if table == b"stco" { full(b"stco", payload) } else { full(b"co64", if table == b"co64" { payload } else { &co64 }) };
+        let tables =
+            [full(b"stsc", if table == b"stsc" { payload } else { &stsc }), full(b"stsz", if table == b"stsz" { payload } else { &stsz }), offsets];
+        trak_with_tables(entry, &tables)
+    }
+    fn trak_with_tables(entry: Vec<u8>, tables: &[Vec<u8>]) -> Vec<u8> {
+        let stsd = [1u32.to_be_bytes().to_vec(), entry].concat();
+        let mut stbl = full(b"stsd", &stsd);
+        for table in tables {
+            stbl.extend(table);
+        }
         bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl))))
     }
     fn tiff_with(tag: u16, v: craft_tiff::Value) -> Vec<u8> {
@@ -541,6 +639,133 @@ mod tests {
         assert_eq!((width, height, len), (60, 40, 4));
         assert_eq!(&f[at..at + 2], &[0xff, 0x10]);
         assert_eq!(c.tracks[1].data, Some((4112, 32)));
+    }
+
+    #[test]
+    fn first_sample_requires_a_complete_valid_sample_to_chunk_mapping() {
+        let file = |track: Vec<u8>| {
+            let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+            file.extend(bx(b"moov", &track));
+            file.resize(4112, 0);
+            file
+        };
+        let valid = trak(craw(16, 16, &bx(b"JPEG", &[0; 4])), 4096, 16);
+        assert_eq!(parse_cr3(&file(valid.clone())).unwrap().tracks[0].data, Some((4096, 16)));
+        let at = valid.windows(4).position(|bytes| bytes == b"stsc").unwrap();
+        // Missing table, impossible first chunk, zero samples, a different
+        // description and a count that extends beyond this box all deny data.
+        for (field, value) in [(0, u32::from_be_bytes(*b"xxxx")), (8, 0), (8, 2), (12, 0), (12, 2), (16, 0), (16, 2), (4, u32::MAX)] {
+            let mut damaged = valid.clone();
+            let offset = if field == 0 { at } else { at + 4 + field };
+            damaged[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+            let bytes = file(damaged);
+            let parsed = parse_cr3(&bytes).unwrap();
+            assert_eq!(parsed.tracks.len(), 1, "invalid mapping must not erase an identifiable track");
+            assert_eq!(parsed.tracks[0].kind, Cr3TrackKind::Jpeg);
+            assert!(parsed.tracks[0].data.is_none());
+        }
+        for entry in [craw(16, 16, &[]), craw(16, 16, &bx(b"CMP1", &[0xff, 0x10, 0, 0x30]))] {
+            let bytes = file(trak(entry, 4096, 16));
+            let parsed = parse_cr3(&bytes).unwrap();
+            assert!(!matches!(parsed.tracks[0].kind, Cr3TrackKind::Jpeg));
+        }
+    }
+
+    #[test]
+    fn truncated_sample_mapping_preserves_larger_raw_track_identity_and_valid_reduced_track() {
+        let reduced = trak(craw(4, 4, &bx(b"CMP1", &compression_payload(0))), 4096, 16);
+        for table in [b"stsc", b"stsz", b"co64", b"stco"] {
+            for payload in [Vec::new(), vec![0; 4], 1u32.to_be_bytes().to_vec()] {
+                // full() supplies version/flags; an empty payload leaves only
+                // those four bytes, with the table's required count missing.
+                let main = trak_with_table(craw(8, 4, &bx(b"CMP1", &compression_payload(0))), 4112, 32, table, &payload);
+                for main_first in [false, true] {
+                    let tracks = if main_first { [main.clone(), reduced.clone()].concat() } else { [reduced.clone(), main.clone()].concat() };
+                    let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+                    file.extend(bx(b"moov", &tracks));
+                    file.resize(4144, 0);
+                    let parsed = parse_cr3(&file).unwrap();
+                    assert_eq!(parsed.tracks.len(), 2, "truncated {table:?} cannot hide the larger track");
+                    let (main, reduced) = if main_first { (&parsed.tracks[0], &parsed.tracks[1]) } else { (&parsed.tracks[1], &parsed.tracks[0]) };
+                    assert!(matches!(reduced.kind, Cr3TrackKind::Raw { width: 4, height: 4, .. }));
+                    assert_eq!(reduced.data, Some((4096, 16)));
+                    assert!(matches!(main.kind, Cr3TrackKind::Raw { width: 8, height: 4, cmp1: Some(_), .. }));
+                    assert!(main.data.is_none());
+                    assert!(main.compression(&file).is_some(), "only sample location is invalid");
+                }
+            }
+            let mut offsets = 1u32.to_be_bytes().to_vec();
+            offsets.extend(4112u64.to_be_bytes());
+            let valid = match table {
+                b"stsc" => [1u32, 1, 1, 1].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>(),
+                b"stsz" => [0u32, 1, 32].into_iter().flat_map(u32::to_be_bytes).collect(),
+                b"stco" => [1u32, 4112].into_iter().flat_map(u32::to_be_bytes).collect(),
+                _ => offsets,
+            };
+            let main = trak_with_table(craw(8, 4, &bx(b"CMP1", &compression_payload(0))), 4112, 32, table, &valid);
+            for main_first in [false, true] {
+                let tracks = if main_first { [main.clone(), reduced.clone()].concat() } else { [reduced.clone(), main.clone()].concat() };
+                let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+                file.extend(bx(b"moov", &tracks));
+                file.resize(4144, 0);
+                let parsed = parse_cr3(&file).unwrap();
+                assert_eq!(parsed.tracks.len(), 2);
+                let main = &parsed.tracks[if main_first { 0 } else { 1 }];
+                assert_eq!(main.data, Some((4112, 32)), "complete valid {table:?} stays usable");
+            }
+        }
+    }
+
+    #[test]
+    fn first_sample_size_requires_a_complete_bounded_sample_table() {
+        let valid = trak(craw(16, 16, &bx(b"JPEG", &[0; 4])), 4096, 16);
+        let at = valid.windows(4).position(|bytes| bytes == b"stsz").unwrap();
+        for (constant, count, accepted) in [(0u32, 1u32, true), (16, 1, true), (0, 2, false), (0, u32::MAX, false), (16, u32::MAX, false)] {
+            let mut track = valid.clone();
+            track[at + 8..at + 12].copy_from_slice(&constant.to_be_bytes());
+            track[at + 12..at + 16].copy_from_slice(&count.to_be_bytes());
+            let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+            file.extend(bx(b"moov", &track));
+            file.resize(4112, 0);
+            let parsed = parse_cr3(&file).unwrap();
+            assert_eq!(parsed.tracks[0].data, accepted.then_some((4096, 16)), "size {constant}, count {count}");
+        }
+    }
+
+    #[test]
+    fn raw_sample_count_requires_unambiguous_size_and_chunk_tables() {
+        let table = |kind, fields: &[u32]| bx(kind, &fields.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>());
+        let mapping = table(b"stsc", &[0, 1, 1, 1, 1]);
+        let size = table(b"stsz", &[0, 0, 1, 16]);
+        let offset = table(b"stco", &[0, 1, 4096]);
+        let wide_offset = table(b"co64", &[0, 1, 0, 4096]);
+        let two_sizes = table(b"stsz", &[0, 16, 2]);
+        let two_offsets = table(b"stco", &[0, 2, 4096, 4112]);
+        let two_mappings = table(b"stsc", &[0, 2, 1, 1, 1, 2, 1, 1]);
+        let cases = [
+            (vec![mapping.clone(), size.clone(), offset.clone()], Some(1)),
+            (vec![mapping.clone(), size.clone(), wide_offset.clone()], Some(1)),
+            (vec![two_mappings.clone(), two_sizes.clone(), two_offsets.clone()], Some(2)),
+            (vec![mapping.clone(), two_sizes, size.clone(), offset.clone()], None),
+            (vec![mapping.clone(), size.clone(), offset.clone(), offset.clone()], None),
+            (vec![mapping.clone(), size.clone(), offset.clone(), wide_offset], None),
+            (vec![mapping.clone(), mapping.clone(), size.clone(), offset.clone()], None),
+            (vec![mapping.clone(), table(b"stsz", &[1 << 24, 0, 1, 16]), offset.clone()], None),
+            (vec![mapping.clone(), table(b"stsz", &[1, 0, 1, 16]), offset.clone()], None),
+            (vec![mapping.clone(), size.clone(), table(b"stco", &[1, 1, 4096])], None),
+            (vec![mapping, size.clone(), two_offsets], None),
+            (vec![two_mappings, size, offset], None),
+        ];
+        for (tables, expected) in cases {
+            let entry = craw(16, 16, &bx(b"CMP1", &compression_payload(0)));
+            let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+            file.extend(bx(b"moov", &trak_with_tables(entry, &tables)));
+            file.resize(4128, 0);
+            let parsed = parse_cr3(&file).unwrap();
+            let track = &parsed.tracks[0];
+            assert_eq!(track.data, Some((4096, 16)), "first sample remains accessible");
+            assert_eq!(track.raw_sample_count(&file), expected);
+        }
     }
 
     #[test]
@@ -661,6 +886,25 @@ mod tests {
     }
 
     #[test]
+    fn track_reports_cmp1_extension_flag_without_optional_precision() {
+        let mut descriptor = compression_payload(0x33);
+        descriptor.resize(84, 0);
+        descriptor[52..56].copy_from_slice(&32u32.to_be_bytes());
+        for flags in [0x40, 0x80] {
+            descriptor[32] = flags;
+            let entry = craw(16, 16, &bx(b"CMP1", &descriptor));
+            let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+            file.extend(bx(b"moov", &trak(entry, 4096, 16)));
+            file.resize(4112, 0);
+            let parsed = parse_cr3(&file).unwrap();
+            let track = &parsed.tracks[0];
+            assert_eq!(track.compression(&file).unwrap().median_bit_depth, None);
+            assert_eq!(track.has_extended_compression(&file), flags == 0x80);
+            assert!(!track.has_extended_compression(&file[..12]));
+        }
+    }
+
+    #[test]
     fn raw_track_reads_distinct_active_area_and_default_crop() {
         let mut area = vec![0u8; 48];
         for (at, value) in [
@@ -714,7 +958,10 @@ mod tests {
         let mut file = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
         file.extend(bx(b"moov", &bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl))))));
         file.resize(512, 0);
-        assert!(parse_cr3(&file).unwrap().tracks.is_empty());
+        let parsed = parse_cr3(&file).unwrap();
+        assert_eq!(parsed.tracks.len(), 1, "a truncated table must not hide the identifiable raw track");
+        assert!(matches!(parsed.tracks[0].kind, Cr3TrackKind::Raw { width: 16, height: 16, .. }));
+        assert!(parsed.tracks[0].data.is_none(), "the empty stsz must not borrow size bytes from the following co64 box");
     }
 
     #[test]

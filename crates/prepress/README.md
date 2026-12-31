@@ -9,6 +9,9 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   PDF names: `/Gold#20Foil` and `Gold Foil` are one ink. `to_pdf_color` writes an `InkColor`
   as a krilla color for export.
 - `plates`: one 8-bit plane per ink (255 = 100% ink) rendered from a PDF page.
+- `density`: ink neutral density for trapping: `Process::neutral_density` (the process
+  defaults), `neutral_density_from_l` (a solid's L\* to a density) and `checked_neutral_density`
+  (a user's value, range-checked and rounded to three decimals).
 - `coverage`: ink coverage at a pixel and over a page, total area coverage (TAC) per pixel,
   and the pixels and regions over a TAC limit.
 - `composite`: an sRGB preview of chosen plates.
@@ -132,6 +135,7 @@ toggles: inks past its end count, so `&[]` counts every ink. Values are percent 
 | `tac(enabled)` | TAC per pixel, row-major |
 | `stats(enabled)` | `Stats`: per ink `InkStats { max, mean, area }`; the page's highest TAC, where, and its mean |
 | `above(limit, enabled)` | `Above`: a mask of the pixels over `limit` and their `count`; `regions()` lists connected regions with bounding boxes, largest first (at most `MAX_REGIONS`); `paint(rgb, color)` marks them on a preview |
+| `rich_black(black_start, enabled)` | `Above`: the rich-black pixels, where Black is at or above `black_start` with any Cyan, Magenta or Yellow under it (spot inks don't count; a 0 start still needs some Black) |
 
 ## Composite preview
 
@@ -163,7 +167,9 @@ let worst = over.regions().first().copied();
 
 `Plates::composite_to(enabled, &output)` returns the enabled inks in an output profile, for a
 print or a proof. `Output::new(press, output, intent, bpc)` takes the press's CMYK profile
-(`CmsConversion::profile`) and a gray, RGB or CMYK output profile:
+(`CmsConversion::profile`) and a gray, RGB or CMYK output profile. `press_profile(pdf, page,
+&opts)` returns the press a page's plates separate through (its output intent's profile, else
+the fallback's; `None` for the device formulas), so the composite converts from the same one:
 
 - the process plates convert from the press straight to the output (CMYK to PCS to output),
   not through sRGB, at `intent`, with black point compensation when `bpc`. Relative
@@ -245,7 +251,8 @@ if let Some(color) = to_pdf_color(&printed, &inks, &cms) {
   in memory, `plates(pdf, 0, dpi, &Options::default())` at the zoom's resolution, then
   `composite(enabled, &cms)` for the canvas. The panel lists `p.inks` with a toggle per row
   feeding `enabled`, each row's percentage from `coverage_at` under the pointer
-  (`pixel_at`), and the TAC mode from `above(limit, enabled)` with `paint`. Single-plate view
+  (`pixel_at`), and the TAC and rich-black modes from `above(limit, enabled)` and
+  `rich_black(black_start, enabled)` with `paint`. Single-plate view
   shows `p.plane(id)` as gray film. It would replace VectorCraft's `proof.rs`, which
   recolors the document and draws overprint as Darken.
 - **Ink Manager** (DesignCraft's `InkManager` aliases and convert-to-process, VectorCraft's

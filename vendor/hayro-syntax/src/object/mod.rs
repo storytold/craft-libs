@@ -32,7 +32,11 @@ pub mod dict;
 pub mod stream;
 
 /// A trait for PDF objects.
-pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {}
+pub(crate) trait ObjectLike<'a>: TryFrom<Object<'a>> + Readable<'a> + Debug + Clone {
+    /// PdfCraft patch (32): whether this is several items of an array, read one by one (a tuple).
+    /// Such a thing can't itself be given by reference, so one at its start is its first item's.
+    const GROUP: bool = false;
+}
 
 /// A trait for PDF objects that can be borrowed directly from an [`Object`].
 pub(crate) trait ObjectRefLike<'a>: Sized {
@@ -393,7 +397,9 @@ mod tests {
         assert_eq!(size_of::<Name<'_>>(), 32);
         assert_eq!(size_of::<Null>(), 0);
         assert_eq!(size_of::<Number>(), 16);
-        assert_eq!(size_of::<Stream<'_>>(), 24);
+        // Craft patch: a stream also records whether its `endstream` was verified; `Object` keeps
+        // its size.
+        assert_eq!(size_of::<Stream<'_>>(), 32);
         assert_eq!(size_of::<String<'_>>(), 32);
     }
 }

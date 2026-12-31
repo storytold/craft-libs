@@ -1,4 +1,5 @@
 use super::*;
+use craft_geom::signed_area;
 use kurbo::Shape;
 
 #[test]
@@ -184,10 +185,10 @@ fn presets_with_adjust_values_expose_handles() {
 #[test]
 fn rect_area_and_ellipse_area() {
     let g = build("rect", 100.0, 50.0, &[]).unwrap();
-    assert!((g.paths[0].path.area().abs() - 5000.0).abs() < 1e-6);
+    assert!((signed_area(&g.paths[0].path).abs() - 5000.0).abs() < 1e-6);
     let e = build("ellipse", 100.0, 50.0, &[]).unwrap();
     let expect = std::f64::consts::PI * 50.0 * 25.0;
-    assert!((e.paths[0].path.area().abs() - expect).abs() / expect < 0.01);
+    assert!((signed_area(&e.paths[0].path).abs() - expect).abs() / expect < 0.01);
 }
 
 #[test]
@@ -371,7 +372,7 @@ fn brackets_and_braces_fill_out_to_their_straight_side() {
         let filled: Vec<_> = g.paths.iter().filter(|p| p.fill != FillMode::None).collect();
         assert_eq!(filled.len(), 1, "{name}");
         assert!(!filled[0].stroke, "{name}: the filled area is not outlined");
-        let area = filled[0].path.area().abs();
+        let area = signed_area(&filled[0].path).abs();
         assert!(area > 40.0 * 100.0 * 0.4 && area < 40.0 * 100.0, "{name}: {area}");
         assert!(g.paths.iter().any(|p| p.stroke && p.fill == FillMode::None), "{name}: the curve is outlined");
     }
@@ -452,6 +453,17 @@ fn the_three_and_four_bend_elbows_follow_their_adjust_values() {
     let g = build("bentConnector5", 200.0, 100.0, &[25000.0, 75000.0, 60000.0]).unwrap();
     let pos: Vec<(f64, f64)> = g.handles.iter().map(|h| (h.pos.x, h.pos.y)).collect();
     assert_eq!(pos, [(50.0, 37.5), (85.0, 75.0), (120.0, 87.5)]);
+    // A handle dragged far out keeps the value: the spec's range is ±2147483647, and PowerPoint's
+    // routing gives a thin connector box values well beyond ±1000000 (a leg 50 pt beside a 1 pt
+    // wide box is 5000000).
+    for name in ["bentConnector3", "bentConnector4", "bentConnector5"] {
+        let g = build(name, 200.0, 100.0, &[]).unwrap();
+        for h in &g.handles {
+            for v in [5_000_000.0, -5_000_000.0] {
+                assert_eq!(h.value_at(h.origin + h.dir * v), v, "{name} handle {}", h.index);
+            }
+        }
+    }
 }
 
 // curvedConnector2 is one cubic (l,t)…(r,b) through (wd2,t) and (r,hd2); 4 and 5 bend at the same

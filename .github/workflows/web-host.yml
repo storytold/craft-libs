@@ -3,49 +3,52 @@ name: Shared web host
 on:
   push:
     branches: [main]
-    paths: ["crates/web-host/**", "Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
+    paths: ["crates/web-host/**", "crates/host/**", "crates/platform/**", "crates/settings/**", "crates/ui-contract/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml","Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
   pull_request:
-    paths: ["crates/web-host/**", "Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
+    paths: ["crates/web-host/**", "crates/host/**", "crates/platform/**", "crates/settings/**", "crates/ui-contract/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml","Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
 concurrency:
-  # Pull requests share one group per branch, so a newer push cancels the older run. Every other
-  # run (main, manual) gets its own group: it is never cancelled or replaced while queued, so it
-  # always gets to save the cache.
-  group: shared-web-host-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
+  # too, since the newest run checks everything before it.
+  group: shared-web-host-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
-    timeout-minutes: 20
-    name: Web host lint, tests, WASM tests
+    timeout-minutes: 30
+    # fmt, native clippy and the native tests run in the Workspace gate.
+    name: Web host WASM lint and tests
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # Seconds a test executable has to load and finish in the browser; the runner's default is 20.
+      WASM_BINDGEN_TEST_TIMEOUT: 120
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: clippy
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
-        with:
-          key: craft-web-host
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt -p craft-web-host --check
-      - run: cargo clippy -p craft-web-host --all-targets --locked -- -D warnings
       - run: cargo clippy -p craft-web-host --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
-      - run: cargo test -p craft-web-host --locked
       - name: Read the wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
         shell: bash
@@ -53,10 +56,50 @@ jobs:
           runner_version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           echo "version=$runner_version" >> "$GITHUB_OUTPUT"
       - name: Install the matching WASM test runner
+        id: runner
         # A prebuilt, checksum-verified binary instead of building it from source on every run.
         # A version the pinned action does not list yet falls back to `cargo install --locked`.
-        uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
+        uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
           fallback: cargo-install
       - run: cargo test -p craft-web-host --locked --target wasm32-unknown-unknown
+      # The other crates' wasm32-only test files; the job below has one more. scripts/test-wasm-test-targets.py fails when one is missing here.
+      # Each runs even when an earlier one fails, so one run names every broken file.
+      - run: cargo test -p craft-settings --lib --locked --target wasm32-unknown-unknown
+        if: ${{ !cancelled() && steps.runner.outcome == 'success' }}
+      - run: cargo test -p craft-platform --lib --features browser --locked --target wasm32-unknown-unknown
+        if: ${{ !cancelled() && steps.runner.outcome == 'success' }}
+  web-access:
+    timeout-minutes: 30
+    name: UI access tree WASM tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      WASM_BINDGEN_TEST_TIMEOUT: 120
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: |
+          runner_version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "version=$runner_version" >> "$GITHUB_OUTPUT"
+      # As in the job above.
+      - name: Install the matching WASM test runner
+        uses: step-security/taiki-e-install-action@v2.90.11
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+          fallback: cargo-install
+      # The Workspace gate's build profiles.
+      - run: cargo test -p craft-ui-contract --test web_access --locked --target wasm32-unknown-unknown --config .config/cargo-dev.toml --config .config/cargo-ci.toml

@@ -22,12 +22,18 @@ pub(crate) fn cstr(b: &[u8], at: usize, max: usize) -> Option<String> {
 
 /// The text of a fixed-size name field (solid and footage names in `opti`, parameter names in
 /// `pard`). After Effects writes these in the encoding of the system that saved the file, not
-/// always UTF-8: a Japanese-language After Effects on Windows writes solid names as UTF-8 but
-/// footage names (and, in a 2025 save, parameter names) as Shift_JIS, so reading every byte as
-/// Latin-1 garbled both. Valid UTF-8 is read as UTF-8, else valid Shift_JIS as Shift_JIS, else
-/// Latin-1 (the encoding of the Western files the corpus was made with). When `filled` (the text
-/// runs to the end of its field, with no NUL after it), a character cut by the end of the field is
-/// dropped; a NUL-terminated text was not cut, so it keeps every byte.
+/// always UTF-8, and the file does not say which: a Japanese-language After Effects on Windows
+/// writes solid names as UTF-8 but footage names (and, in a 2025 save, parameter names) as
+/// Shift_JIS. Valid UTF-8 is read as UTF-8, else valid Shift_JIS as Shift_JIS when it holds a byte
+/// 0x81-0x9F, else Latin-1 (the encoding of the Western files the corpus was made with).
+///
+/// Being valid Shift_JIS is not enough: `Première` is, and so are many names in GBK. Bytes
+/// 0x81-0x9F are control codes in Latin-1, so no name that reads correctly as Latin-1 has one,
+/// while nearly every Japanese character starts with one (not half-width katakana, and not the
+/// kanji that start with 0xE0-0xFC: a name of only those stays Latin-1).
+///
+/// When `filled` (the text runs to the end of its field, with no NUL after it), a character cut by
+/// the end of the field is dropped; a NUL-terminated text was not cut, so it keeps every byte.
 pub(crate) fn legacy_text(b: &[u8], filled: bool) -> String {
     let latin1 = |b: &[u8]| b.iter().map(|c| char::from(*c)).collect::<String>();
     if b.is_ascii() {
@@ -44,6 +50,9 @@ pub(crate) fn legacy_text(b: &[u8], filled: bool) -> String {
             }
         }
         Err(_) => {}
+    }
+    if !b.iter().any(|c| matches!(c, 0x81..=0x9f)) {
+        return latin1(b);
     }
     let sjis = |b: &[u8]| encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(b).map(|s| s.into_owned());
     // A Shift_JIS lead byte (0x81-0x9F, 0xE0-0xFC) at the very end is half a cut character.
@@ -74,6 +83,10 @@ pub(crate) fn be_i32(b: &[u8], at: usize) -> Option<i32> {
     array::<4>(b, at).map(i32::from_be_bytes)
 }
 
+pub(crate) fn le_u16(b: &[u8], at: usize) -> Option<u16> {
+    array::<2>(b, at).map(u16::from_le_bytes)
+}
+
 pub(crate) fn le_u32(b: &[u8], at: usize) -> Option<u32> {
     array::<4>(b, at).map(u32::from_le_bytes)
 }
@@ -101,7 +114,7 @@ mod tests {
         // Solid names of a Japanese-language save: UTF-8.
         assert_eq!(legacy_text("赤い平面 2".as_bytes(), false), "赤い平面 2");
         // Footage names (and the parameter names of a 2025 save): Shift_JIS, which is not UTF-8.
-        for name in ["背景の素材.png", "テスト用の名前", "円の中心", "ﾊﾝｶｸ"] {
+        for name in ["背景の素材.png", "テスト用の名前", "円の中心", "ﾊﾝｶｸの名前"] {
             let bytes = shift_jis(name);
             assert!(std::str::from_utf8(&bytes).is_err(), "{name}");
             assert_eq!(legacy_text(&bytes, false), name);
@@ -109,6 +122,22 @@ mod tests {
         // Western names stay Latin-1.
         assert_eq!(legacy_text(b"Caf\xe9 n\xb0 1", false), "Café n° 1");
         assert_eq!(legacy_text(b"Ambient Occlusion", false), "Ambient Occlusion");
+    }
+
+    #[test]
+    fn names_that_are_shift_jis_only_by_chance_stay_latin1() {
+        for name in ["Première", "Lumière", "Château", "Fenêtre", "São Paulo", "Matériel", "Köln", "Größe", "Señor"] {
+            let bytes: Vec<u8> = name.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+            assert!(!encoding_rs::SHIFT_JIS.decode_without_bom_handling(&bytes).1, "{name} is valid Shift_JIS");
+            assert_eq!(legacy_text(&bytes, false), name);
+        }
+        // Parameter names of a Chinese-language save (GBK) are not turned into katakana.
+        for name in ["波浪类型", "固定", "用于垂直置换", "用于水平置换", "用于遮罩", "置换图特性"] {
+            let (bytes, _, _) = encoding_rs::GBK.encode(name);
+            assert_eq!(legacy_text(&bytes, false), bytes.iter().map(|c| char::from(*c)).collect::<String>(), "{name}");
+        }
+        // Half-width katakana alone has no byte that tells it from Latin-1.
+        assert_eq!(legacy_text(&shift_jis("ﾊﾝｶｸ"), false), "\u{ca}\u{dd}\u{b6}\u{b8}");
     }
 
     #[test]
@@ -139,5 +168,7 @@ mod tests {
         assert_eq!(cstr(b"\xc3\xa9\xe3\0", 0, 32).as_deref(), Some("\u{c3}\u{a9}\u{e3}"));
         // Filling the field, a last byte that cannot start a Shift_JIS character is not dropped.
         assert_eq!(cstr(b"Ha\xff", 0, 3).as_deref(), Some("Ha\u{ff}"));
+        // Nor is the last letter of a Western name, though 0xe9 can start one.
+        assert_eq!(cstr(b"Caf\xe9", 0, 4).as_deref(), Some("Caf\u{e9}"));
     }
 }

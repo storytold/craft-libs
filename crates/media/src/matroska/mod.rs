@@ -12,6 +12,7 @@
 
 mod codec;
 mod demux;
+mod dolby_vision;
 pub mod ebml;
 mod error;
 mod ids;
@@ -22,6 +23,7 @@ mod mux;
 #[cfg(test)]
 mod synthetic_tests;
 mod track;
+mod vp9_features;
 
 pub use crate::source::{ByteSource, ReadSeekSource};
 pub use codec::Codec;
@@ -30,8 +32,9 @@ pub use error::{Error, Result};
 pub use meta::{
     Attachment, Chapter, ChapterDisplay, ClusterInfo, CuePoint, CuePosition, Edition, SeekEntry, SegmentInfo, SimpleTag, Tag, TagTargets,
 };
-pub use mux::{LacingMode, MkvWriter, MuxOptions, TrackSpec};
+pub use mux::{BlockAdditionMapping, LacingMode, MkvWriter, MuxOptions, TrackSpec, write_colour};
 pub use track::{AudioInfo, Color, ContentEncoding, MasteringMetadata, Projection, Sample, Track, TrackKind, VideoInfo};
+pub use vp9_features::{Vp9Features, vp9_features};
 
 /// Element IDs used by the demuxer (marker bits included), for callers inspecting raw elements.
 pub mod element_ids {

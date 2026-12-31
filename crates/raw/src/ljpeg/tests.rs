@@ -125,6 +125,121 @@ fn roundtrip_extremes_and_restarts() {
     }
 }
 
+/// Re-label an encoded stream as `precision` bits with point transform `pt`: the encoder codes the samples at
+/// `precision - pt` bits, which is what a transformed scan holds.
+fn with_point_transform(mut enc: Vec<u8>, precision: u8, pt: u8) -> Vec<u8> {
+    enc[6] = precision; // SOF3 precision follows SOI, marker and length
+    let sos = enc.windows(2).position(|w| w == [0xff, 0xda]).unwrap();
+    let seg_len = u16::from_be_bytes([enc[sos + 2], enc[sos + 3]]) as usize;
+    enc[sos + 2 + seg_len - 1] = pt;
+    enc
+}
+
+#[test]
+fn roundtrip_point_transform_all_predictors() {
+    for pred in 1..=7u8 {
+        for comps in [1usize, 2, 3] {
+            for (bits, pt) in [(12u8, 1u8), (14, 2), (16, 4), (8, 3)] {
+                let (w, h) = (11, 6);
+                let data = noise(w * h * comps, (bits - pt) as u32, pred as u64 * 17 + comps as u64);
+                let enc = with_point_transform(encode(&data, w, h, comps, bits - pt, pred, 0), bits, pt);
+                let f = decode(&enc, usize::MAX).unwrap();
+                assert_eq!((f.precision, f.point_transform, f.predictor), (bits, pt, pred));
+                let want: Vec<u16> = data.iter().map(|&v| v << pt).collect();
+                assert_eq!(f.data, want, "pred {pred} comps {comps} bits {bits} pt {pt}");
+            }
+        }
+    }
+    // with restart intervals that end mid-row
+    let data = noise(20 * 9 * 2, 10, 9);
+    for rst in [3usize, 7, 20] {
+        let enc = with_point_transform(encode(&data, 20, 9, 2, 10, 4, rst), 12, 2);
+        let want: Vec<u16> = data.iter().map(|&v| v << 2).collect();
+        assert_eq!(decode(&enc, usize::MAX).unwrap().data, want, "restart {rst}");
+    }
+}
+
+#[test]
+fn roundtrip_skewed_categories_with_long_codes() {
+    // category k with probability 2^-(k+1): the table gets codes longer than the lookup, rare 16-bit differences
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut last = 0u32;
+    let data: Vec<u16> = (0..256 * 256)
+        .map(|_| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let r = (s >> 32) as u32;
+            let cat = r.trailing_zeros().min(16);
+            let mag = (((s >> 8) as u32) & ((1u32 << cat) - 1)) | (1 << cat) >> 1;
+            let d = if s & 1 == 0 { mag } else { 0u32.wrapping_sub(mag) };
+            last = last.wrapping_add(d) & 0xffff;
+            last as u16
+        })
+        .collect();
+    for pred in [1u8, 4, 7] {
+        let enc = encode(&data, 256, 256, 1, 16, pred, 0);
+        assert_eq!(decode(&enc, usize::MAX).unwrap().data, data, "pred {pred}");
+    }
+}
+
+/// Canonical decoding from the code lengths alone, bit by bit (T.81 Annex F, Figure F.16): the reference for the
+/// lookup tables.
+fn canonical_symbol(br: &mut BitReader, lens: &[u8]) -> Option<u8> {
+    let window = br.peek(16);
+    let (mut first, mut index) = (0u32, 0usize);
+    for len in 1..=16u8 {
+        let code = window >> (16 - len);
+        let n = lens.iter().filter(|&&l| l == len).count() as u32;
+        if code < first + n {
+            br.consume(len as u32);
+            return Some((index + (code - first) as usize) as u8);
+        }
+        index += n as usize;
+        first = (first + n) << 1;
+    }
+    None
+}
+
+/// `decode_diff` against canonical decoding and `diff_value`, for tables with codes inside and beyond the lookup
+/// and with `len + category` equal to the lookup width.
+#[test]
+fn decode_diff_matches_canonical_decoding() {
+    let tables: [[u8; 17]; 3] = [
+        [2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12, 12, 12],
+        [2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 16],
+        [2, 3, 3, 5, 5, 5, 6, 5, 4, 7, 8, 9, 10, 11, 12, 12, 12],
+    ];
+    for lens in tables {
+        let mut counts = [0u8; 16];
+        for &l in &lens {
+            counts[l as usize - 1] += 1;
+        }
+        // symbols in code order: by length, ties by symbol
+        let mut values: Vec<u8> = (0..17).collect();
+        values.sort_by_key(|&v| (lens[v as usize], v));
+        let sorted: Vec<u8> = values.iter().map(|&v| lens[v as usize]).collect();
+        let t = Huffman::new(&counts, &values).unwrap();
+        let mut s = 77u64;
+        let src: Vec<u8> = (0..6000)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((s >> 40) as u8).min(0xfe)
+            })
+            .collect();
+        let (mut a, mut b) = (BitReader::new(&src), BitReader::new(&src));
+        for n in 0..8000 {
+            let want = canonical_symbol(&mut a, &sorted).map(|i| diff_value(&mut a, values[i as usize]));
+            let got = t.decode_diff(&mut b, false);
+            assert_eq!(got.ok(), want, "symbol {n}");
+            assert_eq!(a.peek(32), b.peek(32), "symbol {n}");
+            if want.is_none() {
+                // step past the invalid code so the walk goes on
+                a.consume(1);
+                b.consume(1);
+            }
+        }
+    }
+}
+
 #[test]
 fn constant_image_single_symbol_table() {
     let data = vec![1234u16; 16 * 4];
@@ -308,4 +423,109 @@ fn code_lengths_are_limited_to_16() {
     assert_eq!(counts.iter().map(|&c| c as usize).sum::<usize>(), 17);
     assert_eq!(values.len(), 17);
     assert!(Huffman::new(&counts, &values).is_ok());
+}
+
+/// Hand-built SOF3 scan. Two-bit codes 00, 01 and 10 denote categories 0, 16 and 1.
+fn category_16_scan(width: u8, fields: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 16, 0, 1, 0, width, 1, 1, 0x11, 0];
+    out.extend_from_slice(&[0xff, 0xc4, 0, 22, 0, 0, 3]);
+    out.extend([0; 14]);
+    out.extend_from_slice(&[0, 16, 1, 0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = BitWriter { out, acc: 0, n: 0 };
+    for &(value, len) in fields {
+        bits.put(value, len);
+    }
+    bits.flush();
+    bits.out.extend_from_slice(&[0xff, 0xd9]);
+    bits.out
+}
+
+#[test]
+fn category_16_prefers_standard_even_when_payload_would_decode() {
+    let standard = category_16_scan(2, &[(1, 2), (0, 2)]);
+    assert_eq!(decode(&standard, 2).unwrap().data, [0, 0]);
+    // The 01 prefix of 0x7fff gives another category 16 under T.81. A payload would give [0, 0].
+    let ambiguous = category_16_scan(2, &[(1, 2), (0x7fff, 16), (0, 2)]);
+    assert_eq!(decode(&ambiguous, 2).unwrap().data, [0, 32768]);
+    assert_eq!(crate::ljpeg_lines::decode(&ambiguous, 2).unwrap().samples, [0, 32768]);
+}
+
+#[test]
+fn category_16_payloads_restore_alignment_and_sign() {
+    // 0, -32768, +65535, 0. Without the payloads, 0x7fff starts with 01 then the invalid code 11.
+    let scan = category_16_scan(4, &[(0, 2), (1, 2), (0x7fff, 16), (1, 2), (0xffff, 16), (0, 2)]);
+    let expected = [32768, 0, 65535, 65535];
+    assert_eq!(decode(&scan, 4).unwrap().data, expected);
+    assert_eq!(crate::ljpeg_lines::decode(&scan, 4).unwrap().samples, expected);
+}
+
+#[test]
+fn category_16_retry_rejects_truncated_payload() {
+    // The invalid prefix 11 triggers a retry, but only six real payload bits precede EOI.
+    let scan = category_16_scan(2, &[(1, 2), (3, 2)]);
+    assert!(decode(&scan, 2).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 2).is_err());
+}
+
+#[test]
+fn category_16_retry_checks_padding_at_restarts_and_eoi() {
+    // Two identical three-pixel rows, each starting from the initial predictor.
+    let mut scan = category_16_scan(3, &[(1, 2), (0x7fff, 16), (0, 4)]);
+    scan[8] = 2; // SOF3 height
+    let start = parse_header(&scan).unwrap().scan_start;
+    let second = scan[start..].to_vec();
+    scan.truncate(scan.len() - 2);
+    scan.extend([0xff, 0xd0]);
+    scan.extend(second);
+    scan.splice(2..2, [0xff, 0xdd, 0, 4, 0, 3]);
+    assert_eq!(decode(&scan, 6).unwrap().data, [0; 6]);
+    let mut flipped = scan.clone();
+    let rst = flipped.windows(2).position(|w| w == [0xff, 0xd0]).unwrap();
+    flipped[rst + 1] ^= 1; // RST0 becomes RST1.
+    assert!(matches!(decode(&flipped, 6), Err(RawError::Corrupt(m)) if m == "lossless JPEG: invalid Huffman code"));
+    assert!(matches!(crate::ljpeg_lines::decode(&flipped, 6), Err(crate::ljpeg_lines::Error::Malformed("lossless JPEG: bad Huffman code"))));
+    let end = scan.len() - 3;
+    scan[end] &= !1;
+    assert!(decode(&scan, 6).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_extra_bytes_after_partial_padding() {
+    let mut scan = category_16_scan(3, &[(1, 2), (0x7fff, 16), (0, 4)]);
+    // Two fill bits already complete the byte. Another stuffed byte is excess data.
+    let end = scan.len() - 2;
+    scan.splice(end..end, [0xff, 0]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_impossible_signed_payload() {
+    // Flipping the low bit of 0x7fff changes -32768 to -32769. From the
+    // initial predictor this would produce -1, silently wrapping to 65535.
+    let scan = category_16_scan(3, &[(1, 2), (0x7ffe, 16), (0, 4)]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
+}
+
+#[test]
+fn category_16_line_retry_after_entropy_exhaustion() {
+    // Canonical codes 0, 10, 110, 1110. Reading the second difference
+    // without its payload loses alignment and eventually consumes fill.
+    let mut out = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 16, 0, 1, 0, 48, 1, 1, 0x11, 0];
+    out.extend([0xff, 0xc4, 0, 23, 0, 1, 1, 1, 1]);
+    out.extend([0; 12]);
+    out.extend([14, 16, 0, 1, 0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = BitWriter { out, acc: 0, n: 0 };
+    bits.put(1216, 15);
+    bits.put(2, 2);
+    bits.put(47934, 16);
+    for _ in 0..46 {
+        bits.put(6, 3);
+    }
+    bits.flush();
+    bits.out.extend([0xff, 0xd9]);
+    let full = decode(&bits.out, 48).unwrap();
+    assert_eq!(&full.data[..2], &[17601, 65535]);
+    assert_eq!(crate::ljpeg_lines::decode(&bits.out, 48).unwrap().samples, full.data);
 }

@@ -52,10 +52,24 @@ pub enum Error {
     Xml(String),
 }
 
+/// Errors returned by presentation model editing helpers.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("no slide {0}")]
+    NoSlide(String),
+    #[error("no shape {0}")]
+    NoShape(ShapeId),
+    #[error("no layout {0}")]
+    NoLayout(LayoutId),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type ModelResult<T> = std::result::Result<T, ModelError>;
+
 /// What the caller supplies where a file or a presentation leaves something out. The reader asks
 /// for a master when a file has none it can read, and for the theme of a master that names none;
-/// the writer for a master when the presentation has none, and for the text styles a master or
-/// the presentation leaves empty.
+/// the writer for a master when the presentation has none, and for fallback text styles.
 pub trait Defaults {
     /// A slide master for slides of `size`, with at least one layout. Its ids (master, layouts,
     /// shapes) are above `after`; returns the master and the largest id it used.
@@ -64,7 +78,8 @@ pub trait Defaults {
     fn theme(&self) -> Theme {
         Theme::default()
     }
-    /// The title, body and other text styles written for a master whose own are empty.
+    /// Fallback title and other styles for empty values, plus the body style for a newly authored
+    /// or older master model with no information about its original body style.
     fn master_styles(&self) -> (text::ListStyle, text::ListStyle, text::ListStyle) {
         Default::default()
     }
@@ -112,6 +127,12 @@ pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presenta
     read::import_checked(bytes, defaults)
 }
 
+/// [`import_checked`], plus warnings for content the file had that was cut to fit a limit (a
+/// table past the cell cap keeps its leading rows).
+pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
+    read::import_report(bytes, defaults)
+}
+
 /// [`import`] with a lower presentation-wide chart point budget, so tests reach the over-budget
 /// path without a multi-million-point chart.
 #[doc(hidden)]
@@ -124,21 +145,37 @@ pub fn import_theme(bytes: &[u8]) -> Result<(Theme, Vec<MediaItem>), Error> {
     read::import_theme(bytes)
 }
 
+/// Which comment parts to write in a presentation package.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentExport {
+    /// Write threaded comments and a flattened copy for legacy readers.
+    #[default]
+    LegacyAndModern,
+    /// Write only threaded comments, for readers that support the modern format.
+    ModernOnly,
+}
+
 /// Writes a `.pptx` package that PowerPoint opens without repair. `defaults` fills in what the
 /// presentation leaves out (see [`Defaults`]).
 pub fn export(p: &Presentation, defaults: &dyn Defaults) -> Result<Vec<u8>, Error> {
-    write::export(p, defaults, write::CT_PRES)
+    export_as(p, defaults, "pptx")
 }
 
 /// Writes a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
 /// the main part's content type.
 pub fn export_as(p: &Presentation, defaults: &dyn Defaults, ext: &str) -> Result<Vec<u8>, Error> {
+    export_as_with_comments(p, defaults, ext, CommentExport::default())
+}
+
+/// Writes a package as in [`export_as`], with an explicit choice of comment format.
+pub fn export_as_with_comments(p: &Presentation, defaults: &dyn Defaults, ext: &str, comments: CommentExport) -> Result<Vec<u8>, Error> {
     let ct = match ext {
         "potx" => write::CT_TEMPLATE,
         "ppsx" => write::CT_SHOW,
         _ => write::CT_PRES,
     };
-    write::export(p, defaults, ct)
+    write::export(p, defaults, ct, comments)
 }
 
 /// Content type for a file name's extension.
@@ -435,6 +472,17 @@ pub enum ShapeKind {
     },
 }
 
+/// The DrawingML aspect-ratio restriction of an imported shape or picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum AspectLock {
+    /// The source picture had no aspect-ratio restriction attribute.
+    Omitted,
+    /// An explicit `noChangeAspect` value on the source object.
+    Explicit(bool),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shape {
@@ -453,6 +501,9 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
+    /// An independent aspect restriction. `None` uses the writer's default for this kind of shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_lock: Option<AspectLock>,
     /// Text box (`txBox="1"`): no fill, autosize, wrap off by default.
     pub text_box: bool,
     /// Alt text.
@@ -488,6 +539,7 @@ impl Default for Shape {
             text: None,
             hidden: false,
             locked: false,
+            aspect_lock: None,
             text_box: false,
             descr: String::new(),
             title: String::new(),
@@ -688,6 +740,9 @@ pub struct Slide {
     pub animations: Vec<Animation>,
     /// Speaker notes.
     pub notes: TextBody,
+    /// Whether the slide has an associated notes slide even if its text is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_notes_slide: bool,
     pub comments: Vec<Comment>,
     /// `clrMapOvr`: a colour map replacing the layout's or master's (`bg1`→`dk1`…); None follows
     /// the layout.
@@ -714,6 +769,7 @@ impl Default for Slide {
             transition: None,
             animations: vec![],
             notes: TextBody::default(),
+            has_notes_slide: false,
             comments: vec![],
             color_map: None,
             tags: vec![],
@@ -840,6 +896,10 @@ pub struct Master {
     pub background: Option<Background>,
     pub title_style: text::ListStyle,
     pub body_style: text::ListStyle,
+    /// Whether the imported slide master contained `p:bodyStyle`. An explicit empty style and an
+    /// omitted style behave differently. Authored masters and older models can leave this unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_style_present: Option<bool>,
     pub other_style: text::ListStyle,
     pub layouts: Vec<Layout>,
     /// `bg1`→`lt1` etc. Default mapping when empty.
@@ -1058,6 +1118,8 @@ pub struct Presentation {
     pub next_id: u32,
     /// Embedded fonts. The face bytes live in [`Self::media`].
     pub embedded_fonts: Vec<EmbeddedFont>,
+    /// Whether the next save should keep only the characters used by embedded fonts.
+    pub save_subset_fonts: bool,
     /// Table styles defined in the file (`ppt/tableStyles.xml`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<table::TableStyleDef>,
@@ -1106,6 +1168,7 @@ impl Default for Presentation {
             first_slide_number: 1,
             next_id: 0,
             embedded_fonts: vec![],
+            save_subset_fonts: false,
             table_styles: vec![],
             tags: vec![],
             kept_parts: vec![],

@@ -1,0 +1,15 @@
+[package]
+name = "craft-gzip"
+description = "Streaming gzip writer and bounded deflate/zlib/gzip codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+thiserror = { workspace = true }

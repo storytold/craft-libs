@@ -51,6 +51,8 @@ pub(crate) struct EmbedWriter<'d> {
     scrubbed: HashMap<String, Vec<u8>>,
     /// A chart past the chart limits has been written (and the loss logged, once per save).
     chart_cut: bool,
+    /// The font table kept from a file, when it is written back (see [`Self::font_table`]).
+    font_table: Option<String>,
 }
 
 impl<'d> EmbedWriter<'d> {
@@ -74,6 +76,15 @@ impl<'d> EmbedWriter<'d> {
         .map(ToString::to_string)
         .collect();
         taken.insert(VBA_PROJECT_PART.to_ascii_lowercase());
+        // The font table kept from a file is written back only when it is XML. Otherwise the
+        // writer's own takes the usual name, and a copy of the kept one that another kept part
+        // relates to is renamed.
+        let font_table = crate::package::font_table_key(&doc.passthrough)
+            .filter(|k| doc.passthrough.get(*k).is_some_and(|t| xml::well_formed(t)))
+            .map(str::to_string);
+        if font_table.is_none() {
+            taken.insert(crate::package::FONT_TABLE_PART.to_ascii_lowercase());
+        }
         // The bibliography writer uses these names when sources are present (#532).
         if !doc.sources.is_empty() {
             taken.extend(["customxml/item1.xml".into(), "customxml/itemprops1.xml".into()]);
@@ -98,16 +109,20 @@ impl<'d> EmbedWriter<'d> {
             drop_glossary: false,
             scrubbed: HashMap::new(),
             chart_cut: false,
+            font_table,
         }
     }
 
     /// Write the font table kept from a file, with the fonts it embeds, relating it from `rels`.
-    pub fn font_table(&mut self, rels: &mut PartRels) {
+    /// Whether there was one to write: a table that isn't well-formed XML isn't written back
+    /// (saved as read, the package would hold a part that isn't XML), and the writer makes its
+    /// own instead, under the name [`Self::new`] keeps for it.
+    pub fn font_table(&mut self, rels: &mut PartRels) -> bool {
         let mut written = Vec::new();
-        let Some(root) = crate::package::font_table_key(self.passthrough).map(str::to_string) else { return };
-        if let Some(name) = self.copy_tree(&root, &mut HashMap::new(), &mut written) {
-            rels.add(rt::FONT_TABLE, &relative(STORY_PART, &name), false);
-        }
+        let Some(root) = self.font_table.clone() else { return false };
+        let Some(name) = self.copy_tree(&root, &mut HashMap::new(), &mut written) else { return false };
+        rels.add(rt::FONT_TABLE, &relative(STORY_PART, &name), false);
+        true
     }
 
     /// Reserve the names of the media files this writer writes.
@@ -341,7 +356,16 @@ impl super::Writer<'_> {
     /// the object's current size and position into its own markup (a chart or diagram's frame is
     /// written by the caller). `None` when it can't be written back (its parts are gone).
     pub(super) fn embedded_xml(&mut self, src: &Embedded, rels: &mut PartRels, resize: Option<(f32, f32, &Float, &str)>) -> Option<String> {
-        self.embedded_tree(src, rels, resize).map(|root| root.to_xml())
+        let mut root = self.embedded_tree(src, rels, resize)?;
+        // read_object prefers a direct VML preview. Its signed z-index is not modeled, so a
+        // coexisting retained DrawingML frame cannot safely be assigned the model's order.
+        let vml_preview = root.els().any(|e| e.name.starts_with("v:") && e.local() != "shapetype");
+        if let Some((_, _, float, _)) = resize
+            && !vml_preview
+        {
+            self.retained_anchor_order(&mut root, float, &mut None, 0);
+        }
+        Some(root.to_xml())
     }
 
     /// The same bounded preservation operation, retaining the parsed tree for a caller that
@@ -480,6 +504,27 @@ impl super::Writer<'_> {
     /// Write an OLE object's size (and position, when floating), rotation and flips into its VML
     /// shape and DrawingML picture, with the effect extent covering the rotated bounds as for
     /// other drawings, its alt text into both, and give its drawing a fresh `wp:docPr` id.
+    /// Retained DrawingML frames of one OLE object share one allocated order.
+    /// This does not normalize VML z-index: its signed order is not represented by the reader.
+    /// Stop at each outer anchor or inline frame: nested drawings have their own placement.
+    fn retained_anchor_order(&mut self, e: &mut El, float: &Float, order: &mut Option<u32>, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        if e.name == "wp:inline" {
+            return;
+        }
+        if e.name == "wp:anchor" {
+            let z = *order.get_or_insert_with(|| self.drawing_order(float));
+            set_attr(e, "relativeHeight", &z.to_string());
+            return;
+        }
+        for child in &mut e.kids {
+            if let xml::Node::El(child) = child {
+                self.retained_anchor_order(child, float, order, depth + 1);
+            }
+        }
+    }
     fn resize_object(&mut self, e: &mut El, w: f32, h: f32, float: &Float, alt: &str, depth: usize) {
         if depth > MAX_DEPTH {
             return;
@@ -499,9 +544,9 @@ impl super::Writer<'_> {
                 }
             }
             "wp:effectExtent" => {
-                // Word's effect extent also covers a rotated object's overhang (its rotated bounds),
+                // Word's effect extent also covers a rotated object's overhang (`Float::effect_spin_pad`),
                 // unless the file it came from kept none.
-                let (px, py) = if float.is_bare_turn() { (0.0, 0.0) } else { float.spin_pad(w, h) };
+                let (px, py) = if float.is_bare_turn() { (0.0, 0.0) } else { float.effect_spin_pad(w, h) };
                 let [el, et, er, eb] = float.effect_extent();
                 let ext = [el + px, et + py, er + px, eb + py].map(emu);
                 e.attrs.retain(|(k, _)| !matches!(k.as_str(), "l" | "t" | "r" | "b"));
@@ -884,10 +929,11 @@ mod tests {
             let spec = ChartSpec {
                 kind: ChartType::Column,
                 categories: vec!["a".into(), "b".into()],
-                series: (0..series).map(|i| ChartSeries { name: format!("S{i}"), values: vec![Some(1.0); 2] }).collect(),
+                series: (0..series).map(|i| ChartSeries { name: format!("S{i}"), values: vec![Some(1.0); 2], ..Default::default() }).collect(),
                 title: None,
                 legend: None,
                 data_labels: false,
+                ..Default::default()
             };
             let graphic = Graphic { kind: GraphicKind::Chart, w: 100.0, h: 100.0, chart: Some(Arc::new(spec)), ..Default::default() };
             InlineObject::Graphic { w: 100.0, h: 100.0, alt: String::new(), float: Default::default(), graphic: Arc::new(graphic) }

@@ -3,7 +3,7 @@
 //! Timing and frame production remain the caller's choice. This module owns the GIF-specific
 //! encoding rules: palette quantization, loop extension, transparency and disposal metadata.
 
-use std::io::Write;
+use std::io::{self, Write};
 
 /// Disposal behavior to write for every frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,9 +112,48 @@ fn dimensions(width: u32, height: u32) -> Result<(u16, u16), Error> {
     Ok((width as u16, height as u16))
 }
 
+/// The caller's output, which gets no more calls once one has failed: `gif::Encoder` writes the trailer when it is dropped,
+/// after a failed write too.
+struct Latch<W> {
+    output: W,
+    failed: bool,
+}
+
+impl<W> Latch<W> {
+    fn check(&self) -> io::Result<()> {
+        if self.failed { Err(io::Error::other("an earlier write to the output failed")) } else { Ok(()) }
+    }
+}
+
+impl<W: Write> Write for Latch<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.check()?;
+        let written = self.output.write(bytes);
+        self.failed = match &written {
+            // An output that takes no bytes is full, which `write_all` reports as an error.
+            Ok(count) => *count == 0 && !bytes.is_empty(),
+            // `write_all` makes an interrupted write again.
+            Err(error) => error.kind() != io::ErrorKind::Interrupted,
+        };
+        written
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.check()?;
+        self.output.write_all(bytes).inspect_err(|_| self.failed = true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.check()?;
+        self.output.flush().inspect_err(|_| self.failed = true)
+    }
+}
+
 /// A writer that appends encoded frames to an output incrementally.
+///
+/// An output that fails gets no more calls: every later frame and [`Self::finish`] return an error.
 pub struct AnimationWriter<W: Write> {
-    encoder: gif::Encoder<W>,
+    encoder: gif::Encoder<Latch<W>>,
     width: u16,
     height: u16,
     options: Options,
@@ -132,7 +171,7 @@ impl<W: Write> AnimationWriter<W> {
         }
         let width = width as u16;
         let height = height as u16;
-        let mut encoder = gif::Encoder::new(output, width, height, &[]).map_err(Error::from)?;
+        let mut encoder = gif::Encoder::new(Latch { output, failed: false }, width, height, &[]).map_err(Error::from)?;
         encoder.set_repeat(if options.loop_forever { gif::Repeat::Infinite } else { gif::Repeat::Finite(0) }).map_err(Error::from)?;
         Ok(Self { encoder, width, height, options, frames_written: 0 })
     }
@@ -143,6 +182,8 @@ impl<W: Write> AnimationWriter<W> {
         if frame.pixels.len() != expected {
             return Err(Error::FrameLength { index: self.frames_written, actual: frame.pixels.len(), expected });
         }
+        // Quantizing a large frame takes long, and a failed output takes no more of them.
+        self.encoder.get_ref().check().map_err(gif::EncodingError::from)?;
         let prepared =
             prepare_frame(u32::from(self.width), u32::from(self.height), frame.pixels.to_vec(), self.options.speed).map_err(|error| match error {
                 Error::FrameLength { actual, expected, .. } => Error::FrameLength { index: self.frames_written, actual, expected },
@@ -174,7 +215,7 @@ impl<W: Write> AnimationWriter<W> {
 
     /// Finish the GIF and return the underlying output.
     pub fn finish(self) -> Result<W, Error> {
-        self.encoder.into_inner().map_err(Error::from)
+        self.encoder.into_inner().map(|latch| latch.output).map_err(Error::from)
     }
 }
 
@@ -194,9 +235,50 @@ pub fn animation(width: u32, height: u32, frames: &[RgbaFrame<'_>], options: Opt
     writer.finish()
 }
 
+/// Encode a single pre-quantized indexed-color frame as a GIF89a image.
+///
+/// `palette` holds 1 to 256 RGB triplets; `indices` is `width * height` row-major palette indices.
+/// When `interlaced` is true, rows are reordered into GIF's 4-pass interlaced order before writing.
+pub fn encode_indexed(
+    width: u32,
+    height: u32,
+    palette: &[[u8; 3]],
+    indices: &[u8],
+    transparent: Option<u8>,
+    interlaced: bool,
+) -> Result<Vec<u8>, Error> {
+    let (w, h) = dimensions(width, height)?;
+    let expected = usize::from(w) * usize::from(h);
+    if indices.len() != expected {
+        return Err(Error::FrameLength { index: 0, actual: indices.len(), expected });
+    }
+    if palette.is_empty() || palette.len() > 256 {
+        return Err(Error::Encode("GIF palette must hold 1 to 256 entries".into()));
+    }
+    let flat_palette: Vec<u8> = palette.iter().flat_map(|c| *c).collect();
+    let buffer = if interlaced { std::borrow::Cow::Owned(interlace(indices, usize::from(w))) } else { std::borrow::Cow::Borrowed(indices) };
+    let mut enc = gif::Encoder::new(Vec::new(), w, h, &flat_palette).map_err(Error::from)?;
+    let frame = gif::Frame { width: w, height: h, buffer, transparent, interlaced, ..gif::Frame::default() };
+    enc.write_frame(&frame).map_err(Error::from)?;
+    enc.into_inner().map_err(Error::from)
+}
+
+/// The rows of a `width`-wide image in GIF's interlaced order: every 8th row from 0, every 8th
+/// from 4, every 4th from 2, then every 2nd from 1.
+fn interlace(px: &[u8], width: usize) -> Vec<u8> {
+    let rows: Vec<&[u8]> = px.chunks(width.max(1)).collect();
+    [(0, 8), (4, 8), (2, 4), (1, 2)]
+        .into_iter()
+        .flat_map(|(start, step)| rows.iter().skip(start).step_by(step))
+        .flat_map(|r| r.iter().copied())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::io::{self, Write};
 
     use super::{Disposal, Options, RgbaFrame, animation, prepare_frame};
 
@@ -247,6 +329,70 @@ mod tests {
         assert_eq!(bytes.last(), Some(&b';'));
     }
 
+    /// An output whose call number `fail_at` fails, by an error or by taking no bytes. Later calls succeed and are counted.
+    /// Every write is interrupted once first.
+    struct FailsOnce {
+        fail_at: usize,
+        takes_no_bytes: bool,
+        interrupted: bool,
+        calls: usize,
+        calls_after_the_failure: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl FailsOnce {
+        fn new(fail_at: usize, takes_no_bytes: bool) -> Self {
+            Self { fail_at, takes_no_bytes, interrupted: false, calls: 0, calls_after_the_failure: 0, bytes: Vec::new() }
+        }
+    }
+
+    impl Write for FailsOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.calls_after_the_failure += usize::from(self.calls > self.fail_at);
+            self.calls += 1;
+            match self.calls - 1 == self.fail_at {
+                true if self.takes_no_bytes => Ok(0),
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => self.bytes.write(bytes),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Writes two frames, going on after a frame that failed, and finishes the animation.
+    fn two_frames(output: &mut FailsOnce) -> Result<(), super::Error> {
+        let mut writer = super::AnimationWriter::new(output, 1, 1, Options::default())?;
+        let first = writer.write_frame(RgbaFrame { pixels: &[255, 0, 0, 255], delay_cs: 3 });
+        let second = writer.write_frame(RgbaFrame { pixels: &[0, 0, 255, 255], delay_cs: 5 });
+        if first.is_err() {
+            assert!(second.is_err(), "a frame after one that failed is refused");
+        }
+        writer.finish().map(drop)
+    }
+
+    #[test]
+    fn an_output_that_failed_gets_no_more_calls() {
+        let mut whole = FailsOnce::new(usize::MAX, false);
+        two_frames(&mut whole).unwrap();
+        let frames = [RgbaFrame { pixels: &[255, 0, 0, 255], delay_cs: 3 }, RgbaFrame { pixels: &[0, 0, 255, 255], delay_cs: 5 }];
+        assert_eq!(whole.bytes, animation(1, 1, &frames, Options::default()).unwrap(), "an interrupted write is made again");
+
+        for takes_no_bytes in [false, true] {
+            for fail_at in 0..whole.calls {
+                let mut output = FailsOnce::new(fail_at, takes_no_bytes);
+                assert!(matches!(two_frames(&mut output), Err(super::Error::Encode(_))), "call {fail_at}");
+                assert_eq!(output.calls_after_the_failure, 0, "call {fail_at} failed, takes no bytes: {takes_no_bytes}");
+            }
+        }
+    }
+
     #[cfg(feature = "frames")]
     #[test]
     fn prepared_frames_stream_without_changing_decoded_pixels() {
@@ -287,5 +433,18 @@ mod tests {
         let decoded = crate::frames::read_frames(&bytes, &crate::frames::FrameLimits::default()).unwrap();
         assert_eq!(decoded.frames[0].rgba, red);
         assert_eq!(decoded.frames[1].rgba, blue);
+    }
+
+    #[test]
+    fn encode_indexed_validates_and_writes_gif() {
+        let palette = [[255, 0, 0], [0, 255, 0]];
+        let indices = [0u8, 1, 1, 0, 0, 1, 1, 0, 0];
+        let bytes = super::encode_indexed(3, 3, &palette, &indices, Some(1), true).unwrap();
+        let info = crate::scan(&bytes, 4).unwrap();
+        assert_eq!((info.width, info.height), (3, 3));
+        assert_eq!(info.frames.len(), 1);
+        assert_eq!(info.frames[0].transparent, Some(1));
+        assert!(super::encode_indexed(2, 2, &[], &[0; 4], None, false).is_err());
+        assert!(super::encode_indexed(2, 2, &palette, &[0; 3], None, false).is_err());
     }
 }

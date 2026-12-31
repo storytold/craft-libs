@@ -188,6 +188,10 @@ fn string(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
 }
 
 fn hex(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
+    hex_with_limit(srcs, src, MAX_TOKEN)
+}
+
+fn hex_with_limit(srcs: &mut Sources, src: usize, max: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut hi: Option<u8> = None;
     loop {
@@ -205,20 +209,21 @@ fn hex(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
             _ => return Err("bad hex string".into()),
         };
         match hi.take() {
-            Some(h) => out.push(h << 4 | v),
+            Some(h) => append_string_bytes(&mut out, &[h << 4 | v], max)?,
             None => hi = Some(v),
-        }
-        if out.len() > MAX_TOKEN {
-            return Err("string too long".into());
         }
     }
     if let Some(h) = hi {
-        out.push(h << 4);
+        append_string_bytes(&mut out, &[h << 4], max)?;
     }
     Ok(out)
 }
 
 fn ascii85(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
+    ascii85_with_limit(srcs, src, MAX_TOKEN)
+}
+
+fn ascii85_with_limit(srcs: &mut Sources, src: usize, max: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut group = [0u64; 5];
     let mut n = 0;
@@ -228,13 +233,18 @@ fn ascii85(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
             continue;
         }
         if c == b'~' {
-            if srcs.read(src) != Some(b'>') {
+            // Whitespace is ignored here too: a line may end between the `~` and the `>`.
+            let mut end = srcs.read(src);
+            while end.is_some_and(is_ws) {
+                end = srcs.read(src);
+            }
+            if end != Some(b'>') {
                 return Err("bad ASCII85 end".into());
             }
             break;
         }
         if c == b'z' && n == 0 {
-            out.extend([0; 4]);
+            append_string_bytes(&mut out, &[0; 4], max)?;
             continue;
         }
         if !(b'!'..=b'u').contains(&c) {
@@ -246,22 +256,33 @@ fn ascii85(srcs: &mut Sources, src: usize) -> Result<Vec<u8>, String> {
         n += 1;
         if n == 5 {
             let v = group.iter().fold(0u64, |a, d| a * 85 + d);
-            out.extend(u32::try_from(v).map_err(|_| "ASCII85 overflow")?.to_be_bytes());
+            append_string_bytes(&mut out, &u32::try_from(v).map_err(|_| "ASCII85 overflow")?.to_be_bytes(), max)?;
             n = 0;
         }
-        if out.len() > MAX_TOKEN {
-            return Err("string too long".into());
-        }
+    }
+    // A single left-over digit can't be a byte.
+    if n == 1 {
+        return Err("bad ASCII85 string".into());
     }
     if n > 1 {
         for g in group.iter_mut().skip(n) {
             *g = 84;
         }
-        let v = group.iter().fold(0u64, |a, d| a * 85 + d).min(u64::from(u32::MAX));
-        let v = u32::try_from(v).unwrap_or(u32::MAX);
-        out.extend(v.to_be_bytes().iter().take(n - 1));
+        let v = group.iter().fold(0u64, |a, d| a * 85 + d);
+        let v = u32::try_from(v).map_err(|_| "ASCII85 overflow")?;
+        append_string_bytes(&mut out, v.to_be_bytes().get(..n - 1).unwrap_or_default(), max)?;
     }
     Ok(out)
+}
+
+// Check before every decoded append: zero shorthand and final partial groups can
+// produce bytes without passing through the ordinary complete-group branch.
+fn append_string_bytes(out: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(), String> {
+    if bytes.len() > max.saturating_sub(out.len()) {
+        return Err("string too long".into());
+    }
+    out.extend_from_slice(bytes);
+    Ok(())
 }
 
 /// An integer, radix number (`16#FF`) or real; None for anything else.
@@ -282,10 +303,12 @@ pub fn number(t: &[u8]) -> Option<Obj> {
     }
     let digits_only = s.strip_prefix(['+', '-']).unwrap_or(s);
     if !digits_only.is_empty() && digits_only.bytes().all(|b| b.is_ascii_digit()) {
-        return Some(match s.parse::<i64>() {
-            Ok(i) if i32::try_from(i).is_ok() => Obj::Int(i),
-            _ => Obj::Real(s.parse::<f64>().ok()?),
-        });
+        return match s.parse::<i64>() {
+            Ok(i) if i32::try_from(i).is_ok() => Some(Obj::Int(i)),
+            // Integer-looking tokens can overflow f64 too. Apply the same finite
+            // policy as decimal/exponent reals before constructing an object.
+            _ => s.parse::<f64>().ok().filter(|value| value.is_finite()).map(Obj::Real),
+        };
     }
     // Reals: digits with a point and/or an exponent; nothing else (`1e` or `.` alone are names).
     let mut seen_digit = false;
@@ -322,6 +345,86 @@ mod tests {
     }
 
     #[test]
+    fn encoded_strings_obey_the_decoded_budget_at_every_append() {
+        fn decode(input: &[u8], max: usize, ascii85: bool) -> Result<Vec<u8>, String> {
+            let mut sources = Sources::default();
+            let id = sources.add(Source::bytes(input.to_vec()));
+            if ascii85 { ascii85_with_limit(&mut sources, id, max) } else { hex_with_limit(&mut sources, id, max) }
+        }
+        for (input, expected) in [
+            (b"~>".as_slice(), vec![]),
+            (b"z~>", vec![0; 4]),
+            (b"zz~>", vec![0; 8]),
+            (b"!!!!!~>", vec![0; 4]),
+            (b"z!!~>", vec![0; 5]),
+            (b"!!!!!!!!~>", vec![0; 6]),
+            (b"!!!!~>", vec![0; 3]),
+            (b"!!!!~\n>", vec![0; 3]),
+            (b"z~ \0\r\n>", vec![0; 4]),
+        ] {
+            assert_eq!(decode(input, expected.len(), true).unwrap(), expected);
+            if !expected.is_empty() {
+                assert_eq!(decode(input, expected.len() - 1, true).unwrap_err(), "string too long");
+            }
+        }
+        for (input, expected) in [(b">".as_slice(), vec![]), (b"41>", vec![0x41]), (b"414>", vec![0x41, 0x40]), (b"4>", vec![0x40])] {
+            assert_eq!(decode(input, expected.len(), false).unwrap(), expected);
+            if !expected.is_empty() {
+                assert_eq!(decode(input, expected.len() - 1, false).unwrap_err(), "string too long");
+            }
+        }
+    }
+
+    /// The last group of an ASCII85 string follows the rules of `craft_eps::ascii85::decode`,
+    /// whether its end mark is on one line or split over two.
+    #[test]
+    fn a_damaged_last_ascii85_group_is_an_error() {
+        for end in ["~>", "~\n>"] {
+            for (digits, expected) in [
+                ("!", Err("bad ASCII85 string")),
+                ("z!", Err("bad ASCII85 string")),
+                ("9jqo^9", Err("bad ASCII85 string")),
+                // Two, three and four digits: the last value that fits 32 bits, and the next one.
+                ("s7", Ok(vec![0xff])),
+                ("s8", Err("ASCII85 overflow")),
+                ("s8V", Ok(vec![0xff; 2])),
+                ("s8W", Err("ASCII85 overflow")),
+                ("s8W,", Ok(vec![0xff; 3])),
+                ("s8W-", Err("ASCII85 overflow")),
+                ("uu", Err("ASCII85 overflow")),
+            ] {
+                let text = format!("{digits}{end}");
+                let mut sources = Sources::default();
+                let id = sources.add(Source::bytes(text.as_bytes().to_vec()));
+                let decoded = ascii85(&mut sources, id);
+                assert_eq!(decoded.as_deref().ok(), craft_eps::ascii85::decode(text.as_bytes(), 8).as_deref(), "{text:?}");
+                assert_eq!(decoded, expected.map_err(String::from), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_integer_promotion_never_constructs_nonfinite_reals() {
+        for text in ["2147483647", "-2147483648"] {
+            assert!(matches!(number(text.as_bytes()), Some(Obj::Int(_))));
+        }
+        for text in ["2147483648", "-2147483649", "9223372036854775808"] {
+            assert!(matches!(number(text.as_bytes()), Some(Obj::Real(value)) if value.is_finite()));
+        }
+        let finite = "9".repeat(308);
+        assert!(matches!(number(finite.as_bytes()), Some(Obj::Real(value)) if value.is_finite()));
+        for sign in ["", "+", "-"] {
+            let overflow = format!("{sign}{}", "9".repeat(309));
+            assert!(number(overflow.as_bytes()).is_none());
+            // Follow the existing overflowing-real policy: leave the token as an
+            // executable name rather than introducing infinity into the interpreter.
+            assert!(matches!(&all(overflow.as_bytes())[..], [Obj::Name(name, true)] if name.as_ref() == overflow.as_bytes()));
+        }
+        assert!(number(b"1e309").is_none());
+        assert!(matches!(number(b"16#ffffffff"), Some(Obj::Int(-1))));
+    }
+
+    #[test]
     fn scans_the_token_kinds() {
         let t = all(b"12 -3.5 1e3 16#FF /lit name (a\\(b\\)\\101\\\n c) <41 42> <~87cURDZ~> {1 {2} add} //x [ ] << >> % note\n.5 1.e2 -.");
         let kinds: Vec<String> = t
@@ -354,7 +457,7 @@ mod tests {
 
     #[test]
     fn malformed_input_is_an_error() {
-        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x"] {
+        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x", b"<~ab~\nx>", b"<~ab~\n"] {
             let mut s = Sources::default();
             let id = s.add(Source::bytes(bad.to_vec()));
             let mut r = Ok(None);

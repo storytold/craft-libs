@@ -33,11 +33,15 @@ pub struct Lexer<'a> {
     pub pos: usize,
     /// Objects built by the current top-level [`Lexer::object`] call.
     nodes: usize,
+    /// Maximum objects one top-level [`Lexer::object`] call may build.
+    max_nodes: usize,
+    /// Whether the current top-level [`Lexer::object`] call reached [`MAX_DEPTH`].
+    too_deep: bool,
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos: pos.min(data.len()), nodes: 0 }
+        Self { data, pos: pos.min(data.len()), nodes: 0, max_nodes: MAX_NODES, too_deep: false }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -90,15 +94,24 @@ impl<'a> Lexer<'a> {
     /// Parse one direct object. References `N G R` are recognised.
     pub fn object(&mut self) -> Result<Object, CosError> {
         self.nodes = 0;
+        self.too_deep = false;
         self.object_depth(0)
     }
 
     fn over_budget(&self) -> bool {
-        self.nodes > MAX_NODES
+        self.nodes > self.max_nodes
+    }
+
+    /// Whether the last [`Lexer::object`] call failed because the object nests deeper than the
+    /// parser follows. Such an object is refused as soon as it passes the limit, not skipped byte
+    /// by byte as junk, so reading it costs at most the limit's worth of bytes.
+    pub fn too_deep(&self) -> bool {
+        self.too_deep
     }
 
     fn object_depth(&mut self, depth: usize) -> Result<Object, CosError> {
         if depth > MAX_DEPTH {
+            self.too_deep = true;
             return Err(self.err("nesting too deep"));
         }
         self.nodes = self.nodes.saturating_add(1);
@@ -136,10 +149,18 @@ impl<'a> Lexer<'a> {
                             break;
                         }
                         _ => {
+                            // A keyword that is no object, as the `R` of `[219 0 R 0 R << >>]`
+                            // whose reference lost its object number, is left out and the rest
+                            // of the array read (ISO 32000-2 §7.3.6: an array holds objects).
+                            if let Some(end) = self.stray_keyword_end() {
+                                self.pos = end;
+                                note_syntax_repair(STRAY_KEYWORD);
+                                continue;
+                            }
                             let before = self.pos;
                             match self.object_depth(depth + 1) {
                                 Ok(o) => items.push(o),
-                                Err(e) if self.over_budget() => return Err(e),
+                                Err(e) if self.over_budget() || self.too_deep => return Err(e),
                                 // Tolerate junk inside arrays by skipping one byte.
                                 Err(_) if self.pos == before => self.pos += 1,
                                 Err(e) => return Err(e),
@@ -283,8 +304,9 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'/') => {
                     self.pos += 1;
-                    let key = self.name_body();
+                    let mut key = self.name_body();
                     self.skip_ws();
+                    self.spaced_key_words(&mut key);
                     // A key directly followed by `>>` has no value: treat as null. (A following
                     // `/` is a name *value*, so it cannot signal a missing value.)
                     if self.peek() == Some(b'>') && self.data.get(self.pos + 1) == Some(&b'>') {
@@ -297,9 +319,14 @@ impl<'a> Lexer<'a> {
                 Some(_) => {
                     // Tolerate garbage between entries (seen in damaged files): skip a token.
                     let before = self.pos;
-                    let _ = self.object_depth(depth + 1);
+                    let skipped = self.object_depth(depth + 1);
                     if self.over_budget() {
                         return Err(self.err("object too large"));
+                    }
+                    if let Err(e) = skipped
+                        && self.too_deep
+                    {
+                        return Err(e);
                     }
                     if self.pos == before {
                         self.pos += 1;
@@ -308,6 +335,56 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+
+    /// The rest of a key written with raw spaces, as in `/Universal PDF(...)` (seen in Info
+    /// dictionaries). Bare words join the key only when a string follows them: before a name,
+    /// number or keyword they are more likely a value missing its slash, and the dictionary
+    /// fails as before. At most [`Self::KEY_WORDS`] words.
+    fn spaced_key_words(&mut self, key: &mut Vec<u8>) {
+        let start = self.pos;
+        let mut words = Vec::new();
+        while words.len() < Self::KEY_WORDS && self.peek().is_some_and(|b| is_regular(b) && !matches!(b, b'+' | b'-' | b'.' | b'0'..=b'9')) {
+            let at = self.pos;
+            if matches!(self.token(), b"true" | b"false" | b"null" | b"R" | b"obj" | b"endobj" | b"stream" | b"endstream") {
+                self.pos = at;
+                break;
+            }
+            self.pos = at;
+            words.push(self.name_body());
+            self.skip_ws();
+        }
+        if words.is_empty() || !matches!(self.peek(), Some(b'(' | b'<')) {
+            self.pos = start;
+            return;
+        }
+        for word in words {
+            key.push(b' ');
+            key.extend(word);
+        }
+        note_syntax_repair(SPACED_KEY);
+    }
+
+    /// Where a keyword at the cursor ends, when it is no PDF object (`true`, `false` and `null`
+    /// are) and no keyword of the file's structure. `endobj`, `stream`, `obj`, `xref` and the
+    /// like say the array was never closed: skipping them would read on into the next object, so
+    /// the array fails as before. Nothing is consumed.
+    fn stray_keyword_end(&self) -> Option<usize> {
+        let first = self.peek()?;
+        if !is_regular(first) || matches!(first, b'+' | b'-' | b'.' | b'0'..=b'9') {
+            return None;
+        }
+        let rest = self.data.get(self.pos..)?;
+        let len = rest.iter().position(|b| !is_regular(*b)).unwrap_or(rest.len());
+        let keyword = rest.get(..len)?;
+        let not_stray = [&b"true"[..], b"false", b"null", b"obj", b"endobj", b"stream", b"endstream", b"xref", b"trailer", b"startxref"];
+        if not_stray.contains(&keyword) {
+            return None;
+        }
+        self.pos.checked_add(len)
+    }
+
+    /// The most bare words [`Self::spaced_key_words`] joins to one key.
+    const KEY_WORDS: usize = 8;
 
     fn number_or_ref(&mut self) -> Result<Object, CosError> {
         let start = self.pos;
@@ -386,6 +463,37 @@ fn real_prefix_len(s: &[u8]) -> usize {
         }
     }
     at
+}
+
+thread_local! {
+    /// The syntax repairs [`Lexer`] made on this thread, a set of the repair bits such as
+    /// [`SPACED_KEY`] (see [`swap_syntax_repairs`]).
+    static SYNTAX_REPAIRS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// A dictionary key written with raw spaces was joined into one key ([`Lexer::spaced_key_words`]).
+pub(crate) const SPACED_KEY: u8 = 1;
+/// A keyword in an array that is no object was left out ([`Lexer::stray_keyword_end`]).
+pub(crate) const STRAY_KEYWORD: u8 = 2;
+
+fn note_syntax_repair(repair: u8) {
+    let _ = SYNTAX_REPAIRS.try_with(|c| c.set(c.get() | repair));
+}
+
+/// Set the syntax repairs made on this thread, returning the set it replaces: a reader swaps in
+/// none before parsing an object and the old set back after, so the set it gets is that object's
+/// alone, objects parsed meanwhile included only through their own swaps.
+pub(crate) fn swap_syntax_repairs(repairs: u8) -> u8 {
+    SYNTAX_REPAIRS.try_with(|c| c.replace(repairs)).unwrap_or(0)
+}
+
+/// What the repairs in `repairs` did, for a repaired-object note; empty for none.
+pub(crate) fn syntax_repair_reasons(repairs: u8) -> String {
+    let reasons = [
+        (SPACED_KEY, "a dictionary key written with spaces was read as one key"),
+        (STRAY_KEYWORD, "a keyword in an array that is no object was left out"),
+    ];
+    reasons.iter().filter(|(bit, _)| repairs & bit != 0).map(|(_, reason)| *reason).collect::<Vec<_>>().join("; ")
 }
 
 #[cfg(test)]
@@ -594,6 +702,73 @@ fn find_endstream(data: &[u8], from: usize, endstreams: Option<&EndstreamIndex>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key written with raw spaces reads as one key, and the rest of the dictionary reads.
+    #[test]
+    fn a_key_with_raw_spaces_keeps_the_dictionary() {
+        let Ok(Object::Dict(d)) =
+            Lexer::new(b"<< /Title (Report) /Universal PDF(Acme) /A B  C#41 <4B> /T x\n<< /K 1 >> /Author (Ken) /On true /Off null >>", 0).object()
+        else {
+            panic!("the dictionary did not parse")
+        };
+        let text = |k: &[u8]| d.get(k).and_then(|v| v.as_string().map(|s| s.to_text()));
+        assert_eq!(text(b"Title").as_deref(), Some("Report"));
+        assert_eq!(text(b"Universal PDF").as_deref(), Some("Acme"));
+        assert_eq!(text(b"A B CA").as_deref(), Some("K"));
+        assert!(matches!(d.get(b"T x"), Some(Object::Dict(_))), "a dictionary value");
+        assert_eq!(text(b"Author").as_deref(), Some("Ken"));
+        assert_eq!(d.get(b"On"), Some(&Object::Bool(true)), "true is a value");
+        assert_eq!(d.get(b"Off"), Some(&Object::Null), "null is a value");
+        assert_eq!(d.len(), 7);
+    }
+
+    /// A bare word before a name, a number or a keyword is a value missing its slash, not part of
+    /// the key: the dictionary fails as before, for the file's own repair, rather than read
+    /// with entries silently moved.
+    #[test]
+    fn a_bare_word_that_is_not_a_key_still_fails_the_dictionary() {
+        for bad in [
+            &b"<< /Type Catalog /Pages 2 0 R >>"[..],
+            b"<< /Length 10 /Filter FlateDecode >>",
+            b"<< /Contents endobj 4 0 obj (x) >>",
+            b"<< /S Span >> BDC",
+            b"<< /K a b c d e f g h i (x) >>",
+        ] {
+            assert!(Lexer::new(bad, 0).object().is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// A keyword in an array that is no object, as the `R` of a reference that lost its object
+    /// number, is left out and the rest of the array kept: before, the whole array failed.
+    #[test]
+    fn a_stray_keyword_in_an_array_is_left_out() {
+        let _ = swap_syntax_repairs(0);
+        let Ok(Object::Array(items)) = Lexer::new(b"[ 219 0 R 0 R << /Obj 12 0 R /Type /OBJR >> foo true null [1 R] ]", 0).object() else {
+            panic!("the array did not parse")
+        };
+        assert_eq!(items.len(), 6, "{items:?}");
+        assert_eq!(items[0], Object::Ref(ObjRef::new(219, 0)));
+        assert_eq!(items[1], Object::Int(0));
+        assert!(items[2].as_dict().is_some_and(|d| d.name(b"Type") == Some(&b"OBJR"[..])), "{items:?}");
+        assert_eq!(items[3..5], [Object::Bool(true), Object::Null]);
+        assert_eq!(items[5], Object::Array(vec![Object::Int(1)]));
+        assert_eq!(swap_syntax_repairs(0), STRAY_KEYWORD, "the repair is recorded");
+        assert_eq!(syntax_repair_reasons(STRAY_KEYWORD), "a keyword in an array that is no object was left out");
+    }
+
+    /// A keyword of the file's structure in an array says it was never closed: the array fails
+    /// as before rather than reading on into the next object, even one a `]` ends. A sound array
+    /// records no repair.
+    #[test]
+    fn a_structure_keyword_still_fails_an_unclosed_array() {
+        for keyword in ["obj", "endobj", "stream", "endstream", "xref", "trailer", "startxref"] {
+            let bad = format!("[1 2 {keyword}\n2 0 obj\n3 ]");
+            assert!(Lexer::new(bad.as_bytes(), 0).object().is_err(), "{bad}");
+        }
+        let _ = swap_syntax_repairs(0);
+        assert!(Lexer::new(b"[1 0 R true false null /R (R)]", 0).object().is_ok());
+        assert_eq!(swap_syntax_repairs(0), 0);
+    }
 
     #[test]
     fn numbers_with_multibyte_garbage_do_not_panic() {
@@ -860,19 +1035,53 @@ mod tests {
     }
 
     #[test]
+    fn an_object_nested_past_the_limit_is_refused_where_it_passes_it() {
+        // Not skipped byte by byte as junk to the end of the data: the bytes after it are unread.
+        for (open, width) in [("[", 1), ("<<", 2), ("<< /A [", 7)] {
+            let deep = open.repeat(10_000);
+            let mut lx = Lexer::new(deep.as_bytes(), 0);
+            assert!(lx.object().is_err());
+            assert!(lx.too_deep(), "{open}");
+            assert!(lx.pos <= (MAX_DEPTH + 2) * width, "{open}: read to {}", lx.pos);
+        }
+        // A new object starts with the flag clear.
+        let mut lx = Lexer::new(b"[[1]]", 0);
+        assert!(lx.object().is_ok());
+        assert!(!lx.too_deep());
+    }
+
+    #[test]
     fn one_object_has_a_node_budget() {
-        // A wide array (from a tiny compressed object stream) must not grow without bound.
-        let wide = |n: usize| format!("[{}]", "0 ".repeat(n));
-        let at_cap = Lexer::new(wide(MAX_NODES - 1).as_bytes(), 0).object();
-        assert!(matches!(at_cap, Ok(Object::Array(ref items)) if items.len() == MAX_NODES - 1));
-        assert!(Lexer::new(wide(MAX_NODES).as_bytes(), 0).object().is_err());
-        // The same inside a dictionary value and behind tolerated junk.
-        assert!(Lexer::new(format!("<< /A {} >>", wide(MAX_NODES)).as_bytes(), 0).object().is_err());
-        assert!(Lexer::new(format!("[[{}] ]", "0 ".repeat(MAX_NODES)).as_bytes(), 0).object().is_err());
-        // The budget is per top-level object: a lexer reused for many operands keeps working.
-        let two = wide(MAX_NODES - 1).repeat(2);
-        let mut lx = Lexer::new(two.as_bytes(), 0);
-        assert!(lx.object().is_ok() && lx.object().is_ok());
+        fn capped(data: &[u8], max: usize) -> Lexer<'_> {
+            let mut lx = Lexer::new(data, 0);
+            if max != MAX_NODES {
+                lx.max_nodes = max;
+            }
+            lx
+        }
+
+        assert_eq!(MAX_NODES, 1 << 22);
+        // Exercise every budget path with small inputs in the gate; nightly also keeps the real cap.
+        // wasm32 has no divisor and always runs the gate's part.
+        #[cfg(not(target_arch = "wasm32"))]
+        let full = craft_testkit::hostile::divisor() == 1;
+        #[cfg(target_arch = "wasm32")]
+        let full = false;
+        let caps = [1000].into_iter().chain(full.then_some(MAX_NODES));
+        for max in caps {
+            // A wide array (from a tiny compressed object stream) must not grow without bound.
+            let wide = |n: usize| format!("[{}]", "0 ".repeat(n));
+            let at_cap = capped(wide(max - 1).as_bytes(), max).object();
+            assert!(matches!(at_cap, Ok(Object::Array(ref items)) if items.len() == max - 1));
+            assert!(capped(wide(max).as_bytes(), max).object().is_err());
+            // The same inside a dictionary value and a nested array.
+            assert!(capped(format!("<< /A {} >>", wide(max)).as_bytes(), max).object().is_err());
+            assert!(capped(format!("[[{}] ]", "0 ".repeat(max)).as_bytes(), max).object().is_err());
+            // The budget is per top-level object: a lexer reused for many operands keeps working.
+            let two = wide(max - 1).repeat(2);
+            let mut lx = capped(two.as_bytes(), max);
+            assert!(lx.object().is_ok() && lx.object().is_ok());
+        }
     }
 
     /// A plain real is read without a cleaned copy of its token; the forms that need one read

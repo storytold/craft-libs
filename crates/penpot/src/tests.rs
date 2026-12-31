@@ -372,7 +372,9 @@ fn media_is_read_through_its_record_within_the_callers_budget() {
     assert_eq!(a.media(FILE, MEDIA, 10).map(|b| b.len()), Some(10));
     assert_eq!(a.media(FILE, MEDIA, 9), None, "larger than the caller allows");
     assert_eq!(a.media(FILE, SHAPE, 100), None, "no such media record");
-    assert_eq!(a.media("../..", MEDIA, 100), None);
+    let parent_folders = include_str!("testdata/parent-folders.txt").trim_end();
+    assert!(!parent_folders.is_empty());
+    assert_eq!(a.media(parent_folders, MEDIA, 100), None);
     assert_eq!(a.media(FILE, "../../manifest", 100), None);
     // A record naming an object that isn't a UUID, or a type whose file isn't there.
     let mut all = members();
@@ -437,4 +439,24 @@ fn mangled_archives_never_panic() {
 fn an_archive_declaring_too_many_members_is_refused_before_it_is_indexed() {
     let bomb = craft_zip::zip64_entry_count_sample(MAX_ENTRIES as u64 + 1);
     assert_eq!(Archive::open(&bomb).err(), Some(Error::Corrupt("too many ZIP members".into())));
+}
+
+#[test]
+fn incremental_writer_keeps_members_and_rejects_ambiguous_paths() {
+    let all = members();
+    let mut writer = Writer::new();
+    for (name, bytes) in &all {
+        writer.add(name, bytes).unwrap();
+    }
+    let output = writer.finish().unwrap();
+    assert_eq!(output, write_archive(all.iter().map(|(n, b)| (n.as_str(), b.as_slice()))).unwrap());
+    let mut archive = Archive::open(&output).unwrap();
+    assert_eq!(archive.names().first().map(String::as_str), Some("manifest.json"));
+    assert_eq!(archive.page_shapes(FILE, PAGE).unwrap().len(), 2);
+    for bad in ["../x", "/abs", "a/./b", "a\\b", "", "a\u{1}b"] {
+        assert!(Writer::new().add(bad, b"x").is_err());
+    }
+    let mut duplicate = Writer::new();
+    duplicate.add("a", b"first").unwrap();
+    assert!(duplicate.add("a", b"second").is_err());
 }

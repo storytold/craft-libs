@@ -1,0 +1,41 @@
+config_version = 1
+
+[[exception]]
+name = "pointer-art-sides"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-contract/src/primitives/pointer_art.rs"
+reason = "Painted pointers are drawn in points around the hotspot like an OS cursor bitmap; their sides are art data, not layout sizes."
+count = 1
+
+[[exception]]
+name = "icon-fixed-layer-tint"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-contract/src/primitives/icon.rs"
+reason = "A fixed layer keeps the colours it is drawn in: a white tint leaves them unchanged."
+count = 1
+
+[[exception]]
+name = "pointer-art-monochrome-ink"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-contract/src/primitives/pointer_art.rs"
+reason = "The monochrome drawing cursor, a brush ring toned by its backdrop and a black-on-white brush ring use fixed black and white to contrast with arbitrary artwork."
+count = 4
+
+[[exception]]
+name = "text-run-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-contract/src/primitives/text.rs"
+reason = "`TextRun::look` is where a run takes a look apart."
+count = 1
+
+[[exception]]
+name = "text-options-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-contract/src/primitives/text_input.rs"
+reason = "`TextOptions::set_in` takes a look apart for the text editor, as `TextRun::look` does for a run."
+count = 1

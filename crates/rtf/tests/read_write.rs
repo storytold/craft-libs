@@ -103,8 +103,8 @@ fn pictures_and_objects_are_counted_not_read() {
 }
 
 #[test]
-fn out_of_range_unicode_wraps_and_hyphens_are_text() {
-    assert_eq!(text(br"{\rtf1 a\u4294967361?b}"), "a\u{FFFF}b", "clamped to i32, then modulo 65536");
+fn invalid_unicode_and_hyphens_are_compatible() {
+    assert_eq!(text(br"{\rtf1 a\u4294967361?b}"), "ab", "out-of-range signed parameters are dropped");
     assert_eq!(text(br"{\rtf1\ansi Rock\emdash-roll, x\tab-y, a\li-720 b}"), "Rock\u{2014}-roll, x\t-y, ab");
     assert_eq!(text(br"{\rtf1 {\b A\'4}B}"), "AB");
     assert_eq!(text(br"{\rtf1 a\'+fb}"), "a+fb");
@@ -132,9 +132,15 @@ fn nul_is_not_text() {
 #[test]
 fn surrogate_pairs() {
     assert_eq!(text(br"{\rtf1\ansi\uc1 A\u-10179?\u-8704?B \u-10174?\u-8265?\u30000?}"), "A\u{1F600}B \u{20BB7}\u{7530}");
-    assert_eq!(text(br"{\rtf1 A\u-10179?B\u-8704?C}"), "A\u{FFFD}B\u{FFFD}C", "half a pair is U+FFFD, as in Word");
-    assert_eq!(text(br"{\rtf1 A\u-10179?\par\u-8704?C}"), "A\u{FFFD}\n\u{FFFD}C", "a pair does not span a paragraph end");
-    assert_eq!(text(br"{\rtf1 A\u-10179?}"), "A\u{FFFD}");
+    assert_eq!(text(br"{\rtf1 A\u-10179?B\u-8704?C}"), "ABC", "unpaired surrogates are dropped, as in the previous DesignCraft reader");
+    assert_eq!(text(br"{\rtf1 A\u-10179?\par\u-8704?C}"), "A\nC", "a pair does not span a paragraph end");
+    assert_eq!(text(br"{\rtf1 A\u-10179?}"), "A");
+}
+
+#[test]
+fn out_of_range_unicode_escapes_are_dropped() {
+    assert_eq!(text(br"{\rtf1 a\u4294967361?b}"), "ab");
+    assert_eq!(text(br"{\rtf1 a\u-4294967231?b}"), "ab");
 }
 
 #[test]
@@ -149,6 +155,12 @@ fn code_pages() {
     // The font's charset decides, then the default font's, then the document's.
     let rtf = br"{\rtf1\ansi\ansicpg1252\deff1{\fonttbl{\f0\fcharset204 Arial Cyr;}{\f1\fcharset161 Greek;}{\f2\cpg1250 CE;}{\f3 Plain;}}\'e1 \f0\'e1 \f2\'b3 \f3\'e1 \plain\'e1}";
     assert_eq!(text(rtf), "α б ł α α");
+}
+
+#[test]
+fn the_oem_font_charset_decodes_multilingual_dos_text() {
+    let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset255 OEM;}{\f1\fcharset254 PC;}{\f2\fcharset255\cpg437 Named;}{\f3\cpg437\fcharset255 Other;}}\'9b\f1\'9b\f2\'9b\f3\'9b}";
+    assert_eq!(text(rtf), "ø¢¢¢");
 }
 
 /// A symbol font (`\fcharset2`: Symbol, Wingdings) has no letters: a byte from 0x80 is the font's
@@ -441,4 +453,29 @@ fn damaged_files_do_not_panic() {
             let _ = read(&damaged);
         }
     }
+}
+
+/// Whether a table runs right to left after an RTF round trip through the word model (RTF 1.9.1
+/// `\taprtl`, "Table direction is right to left").
+#[cfg(feature = "doc")]
+fn reopened_rtl(rtl: bool) -> bool {
+    use craft_wordmodel::{Block, Document, Table};
+    let mut doc = Document::from_text("");
+    let mut t = Table::new(2, 3, 400.0);
+    t.props.bidi_visual = rtl;
+    doc.body.push(std::sync::Arc::new(Block::Table(t)));
+    let back = craft_rtf::doc::import(craft_rtf::doc::export(&doc).as_bytes()).unwrap();
+    back.body.iter().find_map(|b| b.as_table()).expect("a table").props.bidi_visual
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_right_to_left_table_stays_right_to_left() {
+    assert!(reopened_rtl(true));
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_left_to_right_table_stays_left_to_right() {
+    assert!(!reopened_rtl(false));
 }

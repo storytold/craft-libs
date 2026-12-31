@@ -37,6 +37,12 @@ use labels::{
     TC_709, TC_HLG, TC_PQ, element_key, essence_container, op1a, partition_key, set_key,
 };
 
+// Bytes the OP1a writer has shifted to the front of its sound buffers on this thread.
+#[cfg(test)]
+thread_local! {
+    static SOUND_BYTES_MOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A SMPTE ST 330 basic UMID (32 bytes): package identifiers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Umid(pub [u8; 32]);
@@ -60,6 +66,20 @@ impl Umid {
         u[16..].copy_from_slice(&hash128(seed));
         Umid(u)
     }
+    /// Alternate lookup key for legacy basic UMIDs whose material label appears
+    /// first in AAF and last in some OP-Atom files. Keep the original for storage.
+    /// Require exactly one labeled half so ambiguous numbers only match exactly.
+    pub fn legacy_alternate(self) -> Option<Self> {
+        const LEGACY: [u8; 13] = [6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19];
+        const LABEL: [u8; 6] = [6, 14, 43, 52, 127, 127];
+        let mut bytes = self.0;
+        if !bytes.starts_with(&LEGACY) || bytes[16..].starts_with(&LABEL) == bytes[24..].starts_with(&LABEL) {
+            return None;
+        }
+        bytes[16..].rotate_left(8);
+        Some(Self(bytes))
+    }
+
     /// The material number (bytes 16..32).
     pub fn material_number(&self) -> [u8; 16] {
         self.0[16..].try_into().unwrap_or([0; 16])
@@ -107,6 +127,10 @@ pub enum PictureCoding {
     ProRes { profile: u8 },
     /// H.264 / AVC Annex B byte stream; `profile_idc` from the SPS (66, 77, 100, …).
     Avc { profile_idc: u8, intra: bool },
+    /// CinemaDNG: one DNG dataset per picture (CinemaDNG specification §7), frame-wrapped only,
+    /// with an RGBA descriptor of the decoded 16-bit RGB image. `linear_raw`: the pictures are
+    /// LinearRaw (PhotometricInterpretation 34892) rather than CFA (32803).
+    CinemaDng { linear_raw: bool },
 }
 
 impl PictureCoding {
@@ -116,9 +140,10 @@ impl PictureCoding {
             _ => true,
         }
     }
-    /// Picture essence coding label.
-    fn coding_label(&self) -> [u8; 16] {
-        match *self {
+    /// Picture essence coding label (None: CinemaDNG, which has no registered one, §7.2.2.2).
+    fn coding_label(&self) -> Option<[u8; 16]> {
+        Some(match *self {
+            PictureCoding::CinemaDng { .. } => return None,
             PictureCoding::Vc3 { cid } => {
                 let code = if (1235..=1234 + 0x7F).contains(&cid) { (cid - 1234) as u8 } else { 0 };
                 [0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x0A, 0x04, 0x01, 0x02, 0x02, 0x71, code, 0x00, 0x00]
@@ -145,7 +170,7 @@ impl PictureCoding {
                 };
                 [0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x0A, 0x04, 0x01, 0x02, 0x02, 0x01, b13, b14, 0x01]
             }
-        }
+        })
     }
     /// (essence container label, element type) for frame or clip wrapping.
     fn container(&self, clip: bool) -> ([u8; 16], u8) {
@@ -154,6 +179,12 @@ impl PictureCoding {
             PictureCoding::Vc3 { .. } => (essence_container(0x0A, 0x11, w, 0x00), if clip { 0x0D } else { 0x0C }),
             PictureCoding::ProRes { .. } => (essence_container(0x0D, 0x1C, w, 0x00), if clip { 0x18 } else { 0x17 }),
             PictureCoding::Avc { .. } => (essence_container(0x0A, 0x10, 0x60, w), if clip { 0x16 } else { 0x15 }),
+            // CinemaDNG §7.2.1 (provisional label) and §7.1.1.2 (element type 42h); always frame
+            // wrapped (`MxfWriter::new` refuses clip wrapping)
+            PictureCoding::CinemaDng { linear_raw } => (
+                [0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x01, 0x0F, 0x0A, 0x0D, 0x0B, 0x02, 0x7F, if *linear_raw { 0x02 } else { 0x01 }, 0x00],
+                0x42,
+            ),
         }
     }
 }
@@ -202,6 +233,8 @@ impl PictureDesc {
                 if matches!(cid, 1235 | 1241 | 1250 | 1256 | 1270 | 1271) { 10 } else { 8 },
                 if matches!(cid, 1256 | 1270) { (1, 1) } else { (2, 1) },
             ),
+            // §7.2.2.3: the decoded image is described as 16 bits per component
+            PictureCoding::CinemaDng { .. } => (16, (1, 1)),
         };
         PictureDesc {
             coding,
@@ -255,24 +288,18 @@ impl StartTimecode {
     }
 }
 
-/// Unix seconds → (proleptic Gregorian year, the same wall-clock instant moved into chrono's range
-/// by whole 400-year cycles). The Gregorian calendar repeats every 400 years (146_097 days), so
-/// month, day and time of day come from chrono and only the year is carried, which keeps every
-/// `i64` exact instead of collapsing out-of-range years to the epoch.
-fn utc_parts(secs: i64) -> (i64, chrono::NaiveDateTime) {
-    use chrono::Datelike;
-    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let (cycles, rest) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    // `rest + 719_163` (1970-01-01 is CE day 719_163) is always a valid CE day, and `sod` < 86_400.
-    let date = i32::try_from(rest + 719_163).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt);
-    let time = u32::try_from(sod).ok().and_then(|s| chrono::NaiveTime::from_num_seconds_from_midnight_opt(s, 0));
-    match (date, time) {
-        (Some(d), Some(t)) => {
-            let y = i128::from(d.year()) + i128::from(cycles) * 400;
-            (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), d.and_time(t))
-        }
-        _ => (1970, chrono::NaiveDateTime::default()), // unreachable
-    }
+/// Seconds in a 400-year Gregorian cycle (146_097 days), after which the calendar repeats.
+const CYCLE_SECS: i64 = 146_097 * 86_400;
+
+/// Unix seconds → (proleptic Gregorian year, the same wall-clock instant moved into the years 1970
+/// to 2369 by whole 400-year cycles). Month, day and time of day come from jiff, which holds the
+/// years up to 9999, and only the year is carried, which keeps every `i64` exact instead of
+/// collapsing out-of-range years to the epoch.
+fn utc_parts(secs: i64) -> (i64, jiff::civil::DateTime) {
+    // Always in jiff's range, so the default is never taken.
+    let in_cycle = jiff::Timestamp::from_second(secs.rem_euclid(CYCLE_SECS)).unwrap_or_default();
+    let at = jiff::tz::Offset::UTC.to_datetime(in_cycle);
+    (i64::from(at.year()) + secs.div_euclid(CYCLE_SECS) * 400, at)
 }
 
 /// An MXF timestamp (UTC).
@@ -288,11 +315,9 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
-    /// From seconds since the Unix epoch (proleptic Gregorian, UTC). Years far outside chrono's own
-    /// range are preserved (the old hand-rolled conversion kept them) with month, day and time
-    /// intact; only the `year` is clamped to the MXF `u16` field, exactly as the old code did.
+    /// From seconds since the Unix epoch (proleptic Gregorian, UTC). Every `i64` keeps its month, day
+    /// and time; only the `year` is clamped to the MXF `u16` field.
     pub fn from_unix(secs: i64) -> Timestamp {
-        use chrono::{Datelike, Timelike};
         let (y, t) = utc_parts(secs);
         Timestamp {
             year: y.clamp(0, 65535) as u16,
@@ -589,6 +614,19 @@ impl<W: Write + Seek> MxfWriter<W> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PCM sound description"));
         }
         let clip = cfg.pattern == Pattern::OpAtom;
+        if clip && matches!(cfg.picture.as_ref().map(|p| p.coding), Some(PictureCoding::CinemaDng { .. })) {
+            // CinemaDNG §7.1.1: a TIFF dataset has no length field, so DNG pictures can't be clip wrapped
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CinemaDNG pictures are frame wrapped only (this writer's OP-Atom is clip wrapped)",
+            ));
+        }
+        if let Some(p) = &cfg.picture {
+            // CinemaDNG §7.2.2.3 fixes the decoded image at 16 bits per component
+            if matches!(p.coding, PictureCoding::CinemaDng { .. }) && p.depth != 16 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "CinemaDNG pictures are described at 16 bits per component"));
+            }
+        }
         let mut tracks = Vec::new();
         let mut id = cfg.first_track_id.max(2);
         if let Some(p) = &cfg.picture {
@@ -850,6 +888,8 @@ impl<W: Write + Seek> MxfWriter<W> {
                     buf.clear();
                     *rd = 0;
                 } else if *rd >= 4096 && *rd * 2 >= buf.len() {
+                    #[cfg(test)]
+                    SOUND_BYTES_MOVED.with(|m| m.set(m.get() + (buf.len() - *rd) as u64));
                     buf.drain(..*rd);
                     *rd = 0;
                 }
@@ -985,7 +1025,8 @@ impl<W: Write + Seek> MxfWriter<W> {
                 TrackKind::Picture => {
                     // Picture tracks exist only with a picture configuration.
                     let Some(p) = cfg.picture.as_ref() else { continue };
-                    let mut s = Set::new(0x28, uid);
+                    let rgba = matches!(p.coding, PictureCoding::CinemaDng { .. });
+                    let mut s = Set::new(if rgba { 0x29 } else { 0x28 }, uid);
                     if multiple {
                         s.u32(0x3006, t.id);
                     }
@@ -1020,8 +1061,21 @@ impl<W: Write + Seek> MxfWriter<W> {
                         // field dominance: the temporally first field (1 top, 2 bottom)
                         s.u8(0x3212, if p.bottom_field_first { 2 } else { 1 });
                     }
-                    s.p(0x3201, &p.coding.coding_label())
-                        .p(0x3210, &tcl)
+                    if let Some(label) = p.coding.coding_label() {
+                        s.p(0x3201, &label);
+                    }
+                    if rgba {
+                        // RGBA descriptor (ST 377-1 G.2.40): pixel layout R, G, B of 16 bits each and
+                        // the component reference levels. CinemaDNG §7.2.2.3 fixes the decoded
+                        // image at 16 bits; `MxfWriter::new` rejects any other `PictureDesc::depth`.
+                        let mut layout = [0u8; 16];
+                        layout[..6].copy_from_slice(&[b'R', 16, b'G', 16, b'B', 16]);
+                        let max = u32::from(u16::MAX);
+                        s.p(0x3401, &layout).u32(0x3406, max).u32(0x3407, 0);
+                        s.write(&mut out);
+                        continue;
+                    }
+                    s.p(0x3210, &tcl)
                         .p(0x321A, &ce)
                         .p(0x3219, &cp)
                         .u32(0x3301, depth)

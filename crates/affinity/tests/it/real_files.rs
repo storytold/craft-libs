@@ -22,8 +22,69 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn samples() -> Option<PathBuf> {
-    let pinned = corpus::pinned();
-    std::env::var_os("AFFINITY_SAMPLES").map(PathBuf::from).or(pinned)
+    folder(std::env::var_os("AFFINITY_SAMPLES"), corpus::pinned)
+}
+
+/// The `AFFINITY_SAMPLES` folder when one is given, without reading the pinned corpus; otherwise
+/// the pinned corpus.
+fn folder(samples: Option<std::ffi::OsString>, pinned: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    samples.map(PathBuf::from).or_else(pinned)
+}
+
+#[test]
+fn a_samples_folder_is_used_without_the_pinned_corpus() {
+    assert_eq!(folder(Some("samples".into()), || panic!("the pinned corpus was read")), Some(PathBuf::from("samples")));
+    assert_eq!(folder(None, || Some(PathBuf::from("pinned"))), Some(PathBuf::from("pinned")));
+    assert_eq!(folder(None, || None), None);
+}
+
+#[test]
+fn the_pinned_manifest_is_well_formed() {
+    let rows = corpus::rows(corpus::MANIFEST).unwrap();
+    assert!(rows.names().filter(|name| name.ends_with(".af")).count() >= 4);
+}
+
+#[test]
+fn the_manifest_check_rejects_malformed_rows() {
+    let digest = "0".repeat(64);
+    let url = "https://example.com/a.af";
+    let row = |name: &str| format!("{digest}\t{name}\tMIT\t{url}\n");
+    // Two names may share a digest.
+    assert!(corpus::rows(&(row("a.af") + &row("dir/b.af"))).is_ok());
+    for (bad, why) in [
+        (row("a.af") + &row("a.af"), "already listed on line 1"),
+        (format!("{digest}\ta.af\n"), "no license"),
+        (format!("{digest}\ta.af\tMIT\n"), "https"),
+        (format!("{digest}\ta.af\tMIT\t{url}\textra\n"), "5 tab-separated columns"),
+        (format!("{}\ta.af\tMIT\t{url}\n", "0".repeat(63)), "not 64 hexadecimal digits"),
+        (format!("{}\ta.af\tMIT\t{url}\n", "g".repeat(64)), "not 64 hexadecimal digits"),
+        (row("../a.af"), "the path"),
+        (row("/a.af"), "the path"),
+        (row("dir//a.af"), "the path"),
+        (row("dir\\a.af"), "the path"),
+        (row("C:a.af"), "the path"),
+        (format!("{digest}\ta.af\t \t{url}\n"), "no license"),
+        (format!("{digest}\ta.af\tMIT\thttp://example.com/a.af\n"), "https"),
+        (format!("{digest}\ta.af\tMIT\thttps://\n"), "https"),
+    ] {
+        match corpus::rows(&bad) {
+            Ok(_) => panic!("accepted {bad:?}"),
+            Err(e) => assert!(e.contains(why), "{bad:?}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn the_manifest_check_skips_comment_rows() {
+    let row = format!("{}\ta.af\tMIT\thttps://example.com/a.af\n", "0".repeat(64));
+    for manifest in [format!("# Public Affinity documents\n{row}"), format!("{row}  # a later note\n"), format!("\t#\n{row}")] {
+        assert!(corpus::rows(&manifest).is_ok(), "{manifest:?}");
+    }
+}
+
+#[test]
+fn the_manifest_check_refuses_an_oversized_manifest() {
+    assert!(corpus::rows(&"\n".repeat(1024 * 1024 + 1)).is_err());
 }
 
 #[test]
@@ -92,6 +153,7 @@ fn affinity3_feature_retention_matches_pinned_signatures() {
     for line in expected.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
         let (name, signature) = line.split_once('\t').expect("signature row must have a tab");
         assert!(checked.insert(name), "duplicate fixture {name}");
+        assert!(corpus::names().any(|pinned| pinned == name), "{name} is not listed in corpus.tsv");
         let bytes = std::fs::read(dir.join(name)).unwrap();
         let doc = craft_affinity::read(&bytes, Limits::default()).unwrap();
         assert_eq!(

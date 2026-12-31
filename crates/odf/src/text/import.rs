@@ -1,5 +1,5 @@
 use super::body::Body;
-use super::limits::{MAX_ENTRY, MAX_EXTRA_SPACES, MAX_SECTIONS};
+use super::limits::{MAX_ENTRY, MAX_EXTRA_SPACES, MAX_SECTIONS, RepeatBudget};
 use super::styles::{Styles, column_sep, columns_of};
 use super::xml::{Attrs, Ev, events, get, length, local};
 use super::{Columns, Document, FBlock, Flow, HashMap, Meta, Para, SectionProps, model, page_parts};
@@ -286,6 +286,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             keep_next: look.keep_next.then_some(true),
             borders: look.borders,
             shading: look.shading,
+            shading_auto: look.shading_auto,
             // LibreOffice measures tabs from the indent (`TabsRelativeToIndent`); Word from the
             // margin.
             tabs: look.tabs.clone().map(|mut tabs| {
@@ -338,8 +339,8 @@ fn turned_off(mut chr: craft_wordmodel::props::CharProps, off: [bool; 4]) -> cra
 }
 
 /// Give the document's style for paragraph kind `kind` the look the file gives its own: its text
-/// formatting, spacing, alignment and keep with next replace WordCraft's (a heading the file
-/// leaves black isn't blue). Its outline level and other settings stay.
+/// formatting, spacing, alignment, keep with next and background replace WordCraft's (a heading
+/// the file leaves black isn't blue). Its outline level and other settings stay.
 fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaLook) {
     let id = match kind {
         model::Kind::Heading(n) => format!("Heading{}", n.clamp(1, 6)),
@@ -356,6 +357,8 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     (p.indent_left, p.indent_right, p.indent_first) = (sp.left, sp.right, sp.first);
     p.align = look.align;
     p.keep_next = look.keep_next.then_some(true);
+    p.shading = look.shading;
+    p.shading_auto = look.shading_auto;
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
     }
@@ -782,6 +785,8 @@ struct Parsed {
     size: Option<f32>,
     /// The document's default text colour.
     color: Option<craft_wordmodel::props::Rgb>,
+    /// Default/Standard paragraph background, retaining an explicit transparent value.
+    shading: Option<Option<craft_wordmodel::props::Rgb>>,
     /// The custom paragraph styles the paragraphs use, parents included, parents first.
     named: Vec<super::styles::NamedStyle>,
     /// Their ODF names, alongside.
@@ -823,8 +828,8 @@ struct Parsed {
     kept: super::parts::Kept,
     /// Hidden form controls, kept for the next save.
     hidden_controls: Vec<String>,
-    /// The page background picture's bytes and fill.
-    page_image: Option<(Vec<u8>, &'static str)>,
+    /// The page background picture's bytes, fill, and optional fill image name.
+    page_image: Option<(Vec<u8>, &'static str, Option<String>)>,
 }
 
 /// Hyphenation is a paragraph's in ODF (`fo:hyphenate`) and the document's in WordCraft (as in
@@ -875,6 +880,12 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         None if styles_xml.is_some() => EMPTY_CONTENT.as_bytes().to_vec(),
         None => return Err("ODT: content.xml is missing".into()),
     };
+    let file_orders = super::frames::read_orders(&content, styles_xml.as_deref())?;
+    // Normalize source values before both model parsing and retained-markup capture.
+    // Rewriting values only keeps unknown XML and the model on the same order scale.
+    let content = super::xml::remap_orders(&content, |raw| file_orders.file_order(raw))?;
+    let styles_normalized = styles_xml.as_deref().map(|xml| super::xml::remap_orders(xml, |raw| file_orders.file_order(raw))).transpose()?;
+    let styles_xml = styles_normalized;
     let mut styles = Styles::default();
     let mut pages = Pages::default();
     if let Some(s) = &styles_xml {
@@ -886,6 +897,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         pages.first = Some(unstated_page(paper));
     }
     styles.read(&content, true);
+    styles.resolve_relative_sizes();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -911,18 +923,35 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         // A frame may point at any entry, as often as it likes: `Pictures` keeps that bounded.
         pictures.get(&mut z, path)
     };
-    // The page background picture's bytes.
-    let page_image = pages.doc.page_image.clone().and_then(|(href, fill)| fetch(&href).map(|b| (b, fill)));
+    // The page background picture's bytes: modern draw:fill="bitmap" preferred when valid,
+    // falling back to legacy style:background-image if modern is missing or not an image.
+    let page_image = {
+        let modern = pages.doc.page_image.clone().and_then(|(href, fill, name)| {
+            let bytes = fetch(&href)?;
+            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, name)) } else { None }
+        });
+        modern.or_else(|| {
+            let (href, fill) = pages.doc.legacy_image.clone()?;
+            let bytes = fetch(&href)?;
+            if model::sniff_image(&bytes).is_some() { Some((bytes, fill, None)) } else { None }
+        })
+    };
     let objects = (entries.as_slice(), &manifest);
     // One `text:s` budget for the headers and footers and then the body.
     let mut spaces_left = MAX_EXTRA_SPACES;
-    let mut parts =
-        styles_xml.as_deref().map(|x| page_parts::read(x, &styles, &mut pages, &mut fetch, objects, &mut spaces_left)).unwrap_or_default();
+    let mut repeat_budget = RepeatBudget::full();
+    let mut parts = styles_xml
+        .as_deref()
+        .map(|x| page_parts::read(x, &styles, &mut pages, &mut fetch, objects, &mut spaces_left, &mut repeat_budget))
+        .unwrap_or_default();
     first_pages(&mut pages);
     let mut body = Body::new(&styles, &pages, &mut fetch);
+
     (body.entries, body.manifest) = (objects.0, Some(objects.1));
     body.raw = &content;
+    body.markup = &content;
     body.spaces_left = spaces_left;
+    body.repeat_budget = repeat_budget;
     super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
@@ -990,6 +1019,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         font: styles.doc_font(),
         size: styles.doc_size(),
         color: styles.doc_color(),
+        shading: styles.doc_shading(),
         spacing: styles.doc_spacing(),
         looks: styles.kind_looks(),
         named,
@@ -1000,7 +1030,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         outline: styles.outline.clone(),
         kern: styles.default_kern,
         widows: styles.stated_widows(),
-        scripts: styles.default_scripts.clone(),
+        scripts: styles.document_scripts(),
         default_lang: styles.document_lang(),
         default_tab: styles.default_tab,
         tabs_from_indent: styles.tabs_from_indent,
@@ -1036,6 +1066,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         font,
         size,
         color,
+        shading,
         spacing,
         looks,
         named,
@@ -1096,11 +1127,15 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     doc.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent });
     doc.settings.sum_paragraph_spacing = sum_spacing;
     // The page background picture (Design › Page Color › Fill Effects › Picture).
-    if let Some((bytes, fill)) = page_image
+    if let Some((bytes, fill, name)) = page_image
         && let Some(ext) = model::sniff_image(&bytes)
     {
         let media = doc.add_media(bytes, ext);
-        doc.settings.page_picture = Some(craft_wordmodel::PagePicture { media, fill_type: fill.to_string(), title: String::new() });
+        doc.settings.page_picture = Some(craft_wordmodel::PagePicture {
+            media,
+            fill_type: fill.to_string(),
+            title: name.map(|n| n.chars().take(255).collect()).unwrap_or_default(),
+        });
     }
     if let Some((fmt, props)) = page_doc.notes[0] {
         (doc.settings.footnote_format, doc.settings.footnote_pr) = (fmt, props);
@@ -1113,6 +1148,10 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     (d.indent_left, d.indent_right, d.indent_first) = (spacing.left, spacing.right, spacing.first);
     // Unstated: on, XSL's initial value of 2 lines (§20.312 and §20.244 refer to it), and Word's.
     d.widow_control = Some(widows.unwrap_or(true));
+    if let Some(bg) = shading {
+        d.shading = bg;
+        d.shading_auto = bg.is_none();
+    }
     for (kind, look) in &looks {
         apply_look(&mut doc, *kind, look);
     }
@@ -1143,11 +1182,16 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
             k.keep_file(path, bytes);
         }
         k.section_masters = section_masters;
+        // Which of the file's styles became which of the document's (by kept key): a save names
+        // an edited style's definition, parent and next style by the file's names for them.
+        let paras = named_odt.iter().map(|n| (format!("common:{n}"), super::styles::style_id(n)));
+        let texts = char_styles.iter().map(|(n, id)| (format!("common:{n}|text"), id.clone()));
+        k.style_ids = paras.chain(texts).collect();
     }
     doc.seal_kept();
-    let (fp, pages) = (craft_wordmodel::kept::styles_fingerprint(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
+    let (prints, pages) = (super::package::style_prints(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
     if let Some(k) = doc.kept.get_mut() {
-        (k.styles_fp, k.pages_fp) = (Some(fp), Some(pages));
+        (k.style_prints, k.pages_fp) = (prints, Some(pages));
     }
     Ok(doc)
 }
@@ -1172,9 +1216,11 @@ pub(super) struct Pages {
 #[derive(Clone, Default)]
 pub(super) struct PageDoc {
     pub(super) page_color: Option<craft_wordmodel::props::Rgb>,
-    /// The first page style's background picture (§17.3 `style:background-image`): its package
-    /// path and WordCraft's fill for its repeat (tiled, stretched, or centred at its size).
-    pub(super) page_image: Option<(String, &'static str)>,
+    /// The first page style's background picture (§17.3 `style:background-image` or §16.42
+    /// `draw:fill-image` with `draw:fill="bitmap"`): package path, fill, and optional fill name.
+    pub(super) page_image: Option<(String, &'static str, Option<String>)>,
+    /// Legacy fallback background picture from §17.3 `style:background-image`.
+    pub(super) legacy_image: Option<(String, &'static str)>,
     /// Footnotes', then endnotes', number format and options.
     pub(super) notes: [Option<(craft_wordmodel::section::NumFormat, craft_wordmodel::section::NoteProps)>; 2],
 }
@@ -1248,10 +1294,41 @@ struct Layout {
     attrs: Attrs,
     /// Its background picture: package path and fill (see [`PageDoc::page_image`]).
     image: Option<(String, &'static str)>,
+    /// Its bitmap fill image name (`draw:fill-image-name`).
+    image_name: Option<String>,
+    /// Its legacy background picture: package path and fill (§17.3 `style:background-image`).
+    legacy_image: Option<(String, &'static str)>,
     columns: Option<Columns>,
     column_specs: Vec<super::styles::ColumnSpec>,
     header: Band,
     footer: Band,
+}
+
+/// The background fill picture and its fill-image name from `page-layout-properties`
+/// attributes `a` when modern `draw:fill="bitmap"` is declared (§16.42).
+fn page_layout_fill(a: &super::xml::Attrs, fill_images: &HashMap<String, String>) -> Option<((String, &'static str), String)> {
+    if get(a, "draw:fill") != Some("bitmap") {
+        return None;
+    }
+    let name = get(a, "draw:fill-image-name")?;
+    let href = fill_images.get(name)?;
+    let fill = match get(a, "style:repeat").map(str::trim) {
+        Some("no-repeat") => "center",
+        Some("stretch") => "frame",
+        _ => "tile",
+    };
+    Some(((href.clone(), fill), name.to_string()))
+}
+
+/// The page background picture and fill from legacy `background-image` attributes `a` (§17.3).
+fn legacy_background_fill(a: &super::xml::Attrs) -> Option<(String, &'static str)> {
+    let href = get(a, "xlink:href").map(str::trim).filter(|h| !h.is_empty() && h.len() <= 1024)?;
+    let fill = match get(a, "style:repeat").map(str::trim) {
+        Some("no-repeat") => "center",
+        Some("stretch") => "frame",
+        _ => "tile",
+    };
+    Some((href.trim_start_matches("./").to_string(), fill))
 }
 
 /// A page stating nothing, `paper` (width, height) in size: no margins (§20.206–20.209 refer to
@@ -1271,6 +1348,7 @@ fn unstated_page(paper: (f32, f32)) -> SectionProps {
 
 fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
     let mut layouts: HashMap<String, Layout> = HashMap::new();
+    let mut fill_images: HashMap<String, String> = HashMap::new();
     let mut cur: Option<String> = None;
     // Inside a layout's footer style (else its header style).
     let mut in_footer = false;
@@ -1289,6 +1367,12 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                 }
             }
             "linenumbering-configuration" if q.starts_with("text:") => lines = line_numbering(&a),
+            // Modern ODF 1.2/1.3 fill image definitions (§16.42 `draw:fill-image` in `office:styles`).
+            "fill-image" if q.starts_with("draw:") => {
+                if let (Some(name), Some(href)) = (get(&a, "draw:name"), get(&a, "xlink:href")) {
+                    fill_images.insert(name.to_string(), href.trim_start_matches("./").to_string());
+                }
+            }
             "page-layout" if q.starts_with("style:") => {
                 cur = get(&a, "style:name").map(String::from);
                 // A layout stating nothing is still one: the defaults' page.
@@ -1300,16 +1384,14 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             }
             // A page background picture (§17.3, in `style:page-layout-properties`): §20.249
             // `style:repeat` (repeat is the default) as WordCraft's tile, stretch, or centre.
+            // Preserved as a fallback when modern `draw:fill="bitmap"` is missing or non-image.
             "background-image" if q.starts_with("style:") => {
-                if let (Some(l), Some(href)) =
-                    (cur.as_ref().and_then(|n| layouts.get_mut(n)), get(&a, "xlink:href").map(str::trim).filter(|h| !h.is_empty() && h.len() <= 1024))
-                {
-                    let fill = match get(&a, "style:repeat").map(str::trim) {
-                        Some("no-repeat") => "center",
-                        Some("stretch") => "frame",
-                        _ => "tile",
-                    };
-                    l.image = Some((href.trim_start_matches("./").to_string(), fill));
+                if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
+                    let leg = legacy_background_fill(&a);
+                    if l.image.is_none() {
+                        l.image = leg.clone();
+                    }
+                    l.legacy_image = leg;
                 }
             }
             // A band whose height isn't stated is LibreOffice's default, 0.5 cm (measured; see
@@ -1327,6 +1409,10 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
             }
             "page-layout-properties" => {
                 if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
+                    if let Some((img, name)) = page_layout_fill(&a, &fill_images) {
+                        l.image = Some(img);
+                        l.image_name = Some(name);
+                    }
                     l.attrs = a;
                 }
             }
@@ -1380,14 +1466,18 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
     });
     let mut pages = Pages { doc, next: nexts, ..Default::default() };
     for (name, layout, header, footer) in masters {
-        let Some(Layout { attrs: a, columns: cols, column_specs, header: hb, footer: fb, image }) = layouts.get(&layout) else { continue };
+        let Some(Layout { attrs: a, columns: cols, column_specs, header: hb, footer: fb, image, image_name, legacy_image }) = layouts.get(&layout)
+        else {
+            continue;
+        };
         // What a layout leaves unsaid: the default paper, and no margins.
         let mut sec = unstated_page(paper);
         apply_layout(a, &mut sec);
         sec.line_numbers.clone_from(&lines);
         if pages.first.is_none() {
             pages.doc.page_color = get(a, "fo:background-color").and_then(model::parse_color);
-            pages.doc.page_image.clone_from(image);
+            pages.doc.page_image = image.as_ref().map(|(href, fill)| (href.clone(), *fill, image_name.clone()));
+            pages.doc.legacy_image.clone_from(legacy_image);
         }
         // ODF starts a header at the page margin and the text after the header's band; Word
         // measures the header's distance and the text's margin from the edge. How the band's

@@ -312,12 +312,12 @@ fn timestamps() {
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (2023, 11, 14, 22, 13, 20));
     let t = Timestamp::from_unix(951_782_400); // 2000-02-29
     assert_eq!((t.year, t.month, t.day), (2000, 2, 29));
-    // Years far outside chrono's own range are preserved with month/day/time intact and only the
+    // Years far outside jiff's own range are preserved with month/day/time intact and only the
     // year clamped to the MXF `u16`, exactly as the old hand-rolled conversion did (not collapsed
     // to the epoch — reviewer FredApps). `10_000_000_000_000` s → 318857-05-20 17:46:40.
     let t = Timestamp::from_unix(10_000_000_000_000);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (65535, 5, 20, 17, 46, 40));
-    // Year 10000 (just past chrono's range) still fits the u16 field.
+    // Year 10000 (just past jiff's range) still fits the u16 field.
     let t = Timestamp::from_unix(253_402_300_800);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (10000, 1, 1, 0, 0, 0));
     // A negative year clamps to 0 but keeps its month/day/time.
@@ -328,6 +328,60 @@ fn timestamps() {
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (65535, 12, 4, 15, 30, 7));
     let t = Timestamp::from_unix(i64::MIN);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (0, 1, 27, 8, 29, 52));
+}
+
+/// Both sides of leap days, of the 400-year cycles counted from 1970, of the last second jiff holds and of the years a
+/// `u16` holds.
+#[test]
+fn timestamps_at_the_edges_of_the_calendar() {
+    for (secs, (year, month, day), (hour, minute, second)) in [
+        // The year -1 clamps to 0.
+        (-62_167_219_201, (0, 12, 31), (23, 59, 59)),
+        (-62_167_219_200, (0, 1, 1), (0, 0, 0)),
+        (-62_162_121_600, (0, 2, 29), (0, 0, 0)),
+        (-62_135_596_800, (1, 1, 1), (0, 0, 0)),
+        (-11_670_955_200, (1600, 2, 29), (12, 0, 0)),
+        (-2_203_891_201, (1900, 2, 28), (23, 59, 59)),
+        (-2_203_891_200, (1900, 3, 1), (0, 0, 0)),
+        (-1, (1969, 12, 31), (23, 59, 59)),
+        (2_147_483_648, (2038, 1, 19), (3, 14, 8)),
+        (4_107_542_399, (2100, 2, 28), (23, 59, 59)),
+        (4_107_542_400, (2100, 3, 1), (0, 0, 0)),
+        (12_622_780_799, (2369, 12, 31), (23, 59, 59)),
+        (12_622_780_800, (2370, 1, 1), (0, 0, 0)),
+        (253_402_207_200, (9999, 12, 30), (22, 0, 0)),
+        (253_402_207_201, (9999, 12, 30), (22, 0, 1)),
+        (253_402_300_799, (9999, 12, 31), (23, 59, 59)),
+        (253_407_398_400, (10_000, 2, 29), (0, 0, 0)),
+        (2_005_949_145_599, (65_535, 12, 31), (23, 59, 59)),
+        // The year 65536 clamps to 65535, which has no February 29.
+        (2_005_954_243_200, (65_535, 2, 29), (0, 0, 0)),
+    ] {
+        assert_eq!(Timestamp::from_unix(secs), Timestamp { year, month, day, hour, minute, second, millisecond: 0 }, "{secs}");
+    }
+}
+
+/// The preface, the identification and both packages store `modified` as a big-endian year and one byte per other field.
+#[test]
+fn a_file_stores_the_modified_date() {
+    let mut cfg = op1a_config(Rational::new(25, 1), PictureCoding::ProRes { profile: 3 });
+    cfg.sound.clear();
+    cfg.modified = Timestamp::from_unix(253_407_444_330); // 10000-02-29 12:45:30
+    let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
+    w.push_picture(&prores_like(0), FrameInfo::intra()).unwrap();
+    let f = w.finish().unwrap().into_inner();
+    // How often the file holds a tag, the length 8, then the year 0x2710, the month, day, hour, minute, second and
+    // quarter milliseconds.
+    let stored = |tag: u16| {
+        let [high, low] = tag.to_be_bytes();
+        let item = [high, low, 0, 8, 0x27, 0x10, 2, 29, 12, 45, 30, 0];
+        f.windows(item.len()).filter(|at| *at == item).count()
+    };
+    // The header and the footer each hold one preface, one identification, and a material and a file package.
+    assert_eq!(stored(0x3B02), 2, "preface");
+    assert_eq!(stored(0x3C06), 2, "identification");
+    assert_eq!(stored(0x4405), 4, "package created");
+    assert_eq!(stored(0x4404), 4, "package modified");
 }
 
 #[test]
@@ -401,21 +455,77 @@ fn long_pcm_reads_backed_by_the_file_are_not_capped() {
     assert!(m.read_pcm(&f, 0, 0, frames + (1 << 24)).is_err());
 }
 
+/// A TIFF-headed stand-in for a DNG dataset (the demuxer only carries the bytes).
+fn dng_like(i: usize) -> Vec<u8> {
+    let mut v = b"II*\0\x08\0\0\0".to_vec();
+    v.extend(std::iter::repeat_n(i as u8 ^ 0x33, 300 + 11 * i));
+    v
+}
+
+#[test]
+fn cinemadng_op1a_reads_back() {
+    for linear_raw in [false, true] {
+        let mut cfg = op1a_config(Rational::new(24, 1), PictureCoding::CinemaDng { linear_raw });
+        cfg.sound.truncate(1);
+        let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
+        for i in 0..6 {
+            w.push_picture(&dng_like(i), FrameInfo::intra()).unwrap();
+            w.push_sound(0, &pcm16(i * 2000, 2000)).unwrap();
+        }
+        let f = w.finish().unwrap().into_inner();
+        // CinemaDNG §7.1.1.2: picture element key 06.0E.2B.34.01.02.01.01.0D.01.03.01.15.01.42.01
+        let key = [0x06, 0x0E, 0x2B, 0x34, 0x01, 0x02, 0x01, 0x01, 0x0D, 0x01, 0x03, 0x01, 0x15, 0x01, 0x42, 0x01];
+        assert_eq!(f.windows(16).filter(|k| *k == key).count(), 6);
+        // §7.2.1: the essence container label of the content kind
+        let ec = [0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x01, 0x0F, 0x0A, 0x0D, 0x0B, 0x02, 0x7F, if linear_raw { 2 } else { 1 }, 0x00];
+        assert!(f.windows(16).any(|k| k == ec));
+        let m = open(&f).unwrap();
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        let v = m.track_of_kind(TrackKind::Picture).unwrap();
+        let t = &m.tracks[v];
+        assert_eq!(t.codec, Codec::CinemaDng);
+        assert_eq!(t.wrapping, Wrapping::Frame);
+        assert_eq!(t.samples.len(), 6);
+        let p = t.picture.as_ref().unwrap();
+        assert!(p.rgba, "RGBA picture essence descriptor (§7.2.2)");
+        assert_eq!(p.component_depth, 16);
+        assert_eq!(p.black_ref_level, Some(0));
+        assert_eq!(p.white_ref_level, Some(65_535));
+        assert!(p.full_range());
+        assert_eq!((p.frame_width(), p.frame_height()), (64, 36));
+        assert!(p.picture_coding.is_none());
+        for i in 0..6 {
+            assert!(t.samples[i].key);
+            assert_eq!(m.read_sample(&f, v, i).unwrap(), dng_like(i));
+        }
+        assert_eq!(m.timecode.unwrap().format(), "01:02:30:00");
+    }
+}
+
+#[test]
+fn cinemadng_is_never_clip_wrapped() {
+    let mut cfg = WriterConfig::new(Pattern::OpAtom, Rational::new(24, 1), PackageIds::from_seed("t", "T"));
+    cfg.picture = Some(PictureDesc::new(PictureCoding::CinemaDng { linear_raw: false }, 64, 36));
+    assert!(MxfWriter::new(Cursor::new(Vec::new()), cfg).is_err());
+}
+
 /// One `push_sound` of a long clip must not cost more than the clip itself: draining the buffered
-/// PCM from the front for every edit unit made this quadratic (about 16 s for 10 minutes).
+/// PCM from the front for every edit unit made this quadratic (about 16 s for 10 minutes). The
+/// writer may shift at most as many buffered bytes as the clip holds.
 #[test]
 fn long_sound_only_push_stays_linear() {
     let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("long", "Long Sound"));
     cfg.sound = vec![SoundDesc { sample_rate: 48_000, channels: 1, bits: 16 }];
     let frames = 600 * 48_000;
-    let pcm = (0..frames).flat_map(|k| ((k % 30_000) as i16).to_le_bytes()).collect::<Vec<u8>>();
+    let period = (0..30_000_i16).flat_map(i16::to_le_bytes).collect::<Vec<u8>>();
+    let pcm = period.repeat(frames / 30_000);
     let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
-    let t = std::time::Instant::now();
+    SOUND_BYTES_MOVED.with(|m| m.set(0));
     w.push_sound(0, &pcm).unwrap();
-    let pushed = t.elapsed();
+    let moved = SOUND_BYTES_MOVED.with(std::cell::Cell::get);
     assert_eq!(w.edit_units(), 600 * 25);
     let f = w.finish().unwrap().into_inner();
-    assert!(pushed < std::time::Duration::from_secs(3), "push_sound took {pushed:?}");
+    assert!(moved <= pcm.len() as u64, "push_sound shifted {moved} buffered bytes for a {}-byte clip", pcm.len());
     let m = open(&f).unwrap();
     let a = m.track_of_kind(TrackKind::Sound).unwrap();
     let got = m.read_pcm(&f, a, 0, frames).unwrap();

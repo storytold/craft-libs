@@ -503,7 +503,7 @@ fn generate_output_snapshot(path: PathBuf, correct: bool) -> Result<(), Failed> 
     let correctness = if correct { Correctness::ReallyCorrect } else { Correctness::GoodEnough };
     let top =
         Topology::<i32>::from_paths_with_correctness([(&bez, ())], eps, correctness).unwrap();
-    let contours = top.contours(|w| w % 2 == 0);
+    let contours = top.try_contours(|w| w % 2 == 0).unwrap();
 
     let pad = 2.0 * eps;
     let bbox = top.bounding_box();

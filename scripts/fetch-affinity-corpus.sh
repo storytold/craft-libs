@@ -11,8 +11,12 @@ cd "$(dirname "$0")/.."
 DEST=${1:-target/fixtures/affinity}
 mkdir -p "$DEST"
 while IFS=$'\t' read -r sha name _licence url; do
+    # Blank lines and lines whose first character other than a space or a tab is `#` are skipped,
+    # as the tests' manifest reader skips them.
+    case "${sha#"${sha%%[!$' \t']*}"}" in '' | '#'*) continue ;; esac
     out="$DEST/$name"
-    if ! echo "$sha  $out" | sha256sum -c --status 2>/dev/null; then
+    if ! echo "$sha  $out" | sha256sum -c --status >/dev/null 2>&1; then
+        mkdir -p "$(dirname "$out")"
         curl -fsSL --proto '=https' --retry 3 -o "$out" "$url"
         echo "$sha  $out" | sha256sum -c --status || { rm -f "$out"; echo "$name: SHA-256 does not match" >&2; exit 1; }
     fi

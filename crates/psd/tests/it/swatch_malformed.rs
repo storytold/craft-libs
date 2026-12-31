@@ -273,17 +273,17 @@ fn aco_cmyk_is_stored_inverted_and_reads_back_as_ink() {
 
 #[test]
 fn grd_unrepresentable_numbers_follow_the_documented_policy() {
-    // The *second* transparency stop carries opacity 0.25; the first is already 1.0, so patching
-    // it could not tell "fell back to the default" from "the patch had no effect".
-    let patch = |key: &[u8], v: f64| {
+    // The 25% payload identifies Sunset's second transparency stop. The later noise gradient
+    // also has Opct fields because an empty opacity list is written as two opaque endpoints.
+    let patch = |field: &[u8], original: f64, v: f64| {
         let mut b = sample_grd();
-        let at = b.windows(4).rposition(|w| w == key).expect("the sample stores the key");
-        let skip = match &b[at + 4..at + 8] {
-            b"doub" => 8usize,
-            b"UntF" => 12usize,
-            other => panic!("stored as {other:?}"),
-        };
-        b[at + skip..at + skip + 8].copy_from_slice(&v.to_be_bytes());
+        let payload = original.to_be_bytes();
+        let at = b
+            .windows(field.len() + payload.len())
+            .position(|window| window.starts_with(field) && window.ends_with(&payload))
+            .expect("the sample stores the requested field and value")
+            + field.len();
+        b[at..at + payload.len()].copy_from_slice(&v.to_be_bytes());
         grd::parse(&b).expect("still parses")
     };
     // Opacity. A NaN is the only truly absent value, so it alone falls back to the 100 % default.
@@ -298,7 +298,7 @@ fn grd_unrepresentable_numbers_follow_the_documented_policy() {
         (3.0e38, 1.0),            // finite as f32 -> clamps up
         (-3.0e38, 0.0),           // finite as f32 -> clamps down
     ] {
-        let got = patch(b"Opct", v)[0].opacity[1].1;
+        let got = patch(b"OpctUntF#Prc", 25.0, v)[0].opacity[1].1;
         assert_eq!(got, expected, "Opct = {v} must read back as {expected}, got {got}");
     }
     // A colour channel has its own default (zero) for the absent case, and the same monotonic
@@ -313,7 +313,7 @@ fn grd_unrepresentable_numbers_follow_the_documented_policy() {
         (3.0e38, 1.0),            // finite as f32 -> clamps up
         (-3.0e38, 0.0),           // finite as f32 -> clamps down
     ] {
-        let f = patch(b"Bl  ", v);
+        let f = patch(b"Bl  doub", 0.0, v);
         let GrdColor::Rgb([_, _, b]) = f[0].stops[0].color else { panic!("expected an RGB stop") };
         assert_eq!(b, expected, "a blue component of {v} must be {expected}, got {b}");
     }

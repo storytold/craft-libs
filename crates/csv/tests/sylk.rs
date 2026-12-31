@@ -50,6 +50,30 @@ fn reads_values_formulas_formats_and_widths() {
 }
 
 #[test]
+fn reads_decimal_comma_values_without_converting_quoted_text() {
+    // Handwritten SYLK records for storytold/gridcraft#4483.
+    let file = b"ID;P\nP;P0%\nF;P0;Y2;X2\nC;Y2;X2;K0,125\n\
+        C;Y3;X4;K\"0,125\"\nC;Y4;X2;K0.125\nC;Y5;X2;K125\n\
+        C;Y6;X2;K-1,25E+2\nC;Y7;X2;K1,2,3\nC;Y8;X2;K1.234,5\nC;Y9;X2;K1,0E999\n\
+        C;Y10;X2;K1,234\nC;Y11;X2;K-12,500\nC;Y12;X2;K,5\nC;Y13;X2;K1,\nE\n";
+    let sheet = read(file).unwrap();
+    let cell = |address| &sheet.cells[&at(address)];
+    assert_eq!(cell("B2").value, Value::Number(0.125));
+    assert_eq!(cell("B2").format.as_deref(), Some("0%"));
+    assert_eq!(cell("D3").value, Value::Text("0,125".into()));
+    assert_eq!(cell("B4").value, Value::Number(0.125));
+    assert_eq!(cell("B5").value, Value::Number(125.0));
+    assert_eq!(cell("B6").value, Value::Number(-125.0));
+    assert_eq!(cell("B7").value, Value::Text("1,2,3".into()));
+    assert_eq!(cell("B8").value, Value::Text("1.234,5".into()));
+    assert_eq!(cell("B9").value, Value::Text("1,0E999".into()));
+    // Thousands grouping, or a comma without a digit on each side, stays as written.
+    for (address, text) in [("B10", "1,234"), ("B11", "-12,500"), ("B12", ",5"), ("B13", "1,")] {
+        assert_eq!(cell(address).value, Value::Text(text.into()));
+    }
+}
+
+#[test]
 fn r1c1_formulas_become_a1() {
     for (r1c1, a1) in [
         ("RC", "B2"),
@@ -113,5 +137,60 @@ fn survives_huge_relative_offsets_and_width_floods() {
         let _ = read(&b);
         b[cut] = 0xFF;
         let _ = read(&b);
+    }
+}
+
+#[test]
+fn decodes_excels_character_escapes_in_text() {
+    // storytold/gridcraft#4321: Excel writes `Größe für Köln` with `ESC N` escapes (ISO 6937 codes
+    // less 0x80: `H` is the diaeresis, put on the next letter; `{` is ß).
+    let file = "ID;PWXL;N;E\r\nC;Y1;X1;K\"Gr\u{1b}NHo\u{1b}N{e f\u{1b}NHur K\u{1b}NHoln\"\r\nC;Y2;X1;K\"Plain ASCII 123\"\r\n\
+        C;Y3;X1;K\"\u{1b}NBe \u{1b}NAa \u{1b}NCa \u{1b}NKc \u{1b}NOs \u{1b}NMo \u{1b}NJa \u{1b}NDn\"\r\n\
+        C;Y4;X1;K\"\u{1b}NAa \u{1b}NAZ\"\r\nC;Y5;X1;K\"\u{1b}Nq \u{1b}NyStra\u{1b}N{e \u{1b}Na\u{1b}Ni\"\r\n\
+        C;Y6;X1;K\"\u{1b}NHq \u{1b}N\u{1b}NHo end\u{1b}N\"\r\nC;Y7;X1;K\"\u{1b}N\u{7f} \u{1b}NL \u{1b}X\"\r\nC;Y8;X1;K\"\u{1b}NH\u{1b}NHo \u{1b}NB\tx\"\r\n\
+        C;Y9;X1;K\"\u{1b}NB |\u{1b}NE |\u{1b}NF |\u{1b}NG |\u{1b}NH |\u{1b}NJ |\u{1b}NK |\u{1b}NM |\u{1b}NN |\u{1b}NO |\u{1b}NA |\u{1b}NC \"\r\nE\r\n";
+    let sh = read(file.as_bytes()).unwrap();
+    let value = |a: &str| sh.cells.get(&at(a)).map(|c| c.value.clone()).unwrap_or_default();
+    let text = |s: &str| Value::Text(s.into());
+    assert_eq!(value("A1"), text("Größe für Köln"));
+    assert_eq!(value("A2"), text("Plain ASCII 123"), "plain ASCII is unchanged");
+    // Acute, grave, circumflex, cedilla, caron, double acute, ring, tilde.
+    assert_eq!(value("A3"), text("é à â ç š ő å ñ"));
+    // A letter the mark has no precomposed form with keeps the combining mark.
+    assert_eq!(value("A4"), text("à Z\u{300}"));
+    // Spacing characters, one code each: `q` æ, `y` ø, `{` ß, `a` Æ, `i` Ø.
+    assert_eq!(value("A5"), text("æ øStraße ÆØ"));
+    // A diacritic on a letter with no precomposed form, and a stray `ESC N` before an escape.
+    assert_eq!(value("A6"), text("q\u{308} \u{1b}Nö end\u{1b}N"));
+    // Codes ISO 6937 doesn't define (0xFF, 0xCC) and an `ESC` without `N` stay as written.
+    assert_eq!(value("A7"), text("\u{1b}N\u{7f} \u{1b}NL \u{1b}X"));
+    // A diacritic followed by another escape (or a control character) is kept as written, and the
+    // next escape still decodes.
+    assert_eq!(value("A8"), text("\u{1b}NHö \u{1b}NB\tx"));
+    // A diacritic on a SPACE is the spacing accent: acute, macron, breve, dot above, diaeresis, ring,
+    // cedilla, double acute, ogonek, caron. The grave and circumflex have none (`` ` `` and `^` are
+    // ASCII), so they stay a space with the combining mark.
+    assert_eq!(value("A9"), text("´|¯|˘|˙|¨|˚|¸|˝|˛|ˇ| \u{300}| \u{302}"));
+}
+
+#[test]
+fn reads_the_date_system_from_the_options_record() {
+    // Excel writes the options record with `V4` for a workbook on the 1904 date system and `V0`
+    // for the 1900 one; the cells keep their serials either way.
+    let file = |options: &str| format!("ID;PWXL;N;E\r\n{options}\r\nC;Y1;X1;K42428.5\r\nE\r\n");
+    for (options, date_1904) in [
+        ("O;L;D;V4;K47;G100 0.001", true),
+        ("O;V4", true),
+        ("O;L;D;V0;K47;G100 0.001", false),
+        // A date system other than 0 or 4, a broken one and none at all are the 1900 one.
+        ("O;L;D;V7;K47;G100 0.001", false),
+        ("O;L;D;V;K47", false),
+        ("", false),
+        // `V` is the date system only in the options record.
+        ("F;V4;Y1;X1", false),
+    ] {
+        let sh = read(file(options).as_bytes()).unwrap();
+        assert_eq!(sh.date_1904, date_1904, "{options}");
+        assert_eq!(sh.cells.get(&at("A1")).map(|c| c.value.clone()), Some(Value::Number(42428.5)), "{options}");
     }
 }
