@@ -96,6 +96,56 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
         self.assertTrue(valid.exists() and bad.exists())
 
+    def test_invalid_fragment_identity_metadata_and_symlink_are_refused(self):
+        valid = self.write("valid", note())
+        cases = [
+            ("Uppercase", note(), "lowercase kebab-case"),
+            ("bad-field", note().replace("Credit: Example contributor\n", ""), "missing or unknown metadata"),
+            ("bad-category", note("invalid"), "unknown category"),
+            ("bad-link", note().replace("https://example.com/change", "http://example.com/change"), "HTTPS source link"),
+        ]
+        for ident, content, error in cases:
+            with self.subTest(ident=ident):
+                bad = self.write(ident, content)
+                result = self.run_cli(True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+                self.assertTrue(valid.exists() and bad.exists())
+                bad.unlink()
+        outside = self.root / "outside.md"
+        outside.write_text(note(), encoding="utf-8")
+        link = self.changes / "symlink.md"
+        link.symlink_to(outside)
+        result = self.run_cli(True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected a regular file", result.stderr)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(valid.exists() and link.is_symlink())
+        self.assertEqual(outside.read_bytes(), note().encode())
+
+    def test_final_release_without_newline_preserves_existing_bytes_and_line_endings(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                original = ORIGINAL.rstrip("\n").replace("\n", newline).encode()
+                self.log.write_bytes(original)
+                fragment = self.write("last-note", note())
+                release = "v0.1.0 — 2026-10-12"
+                preview = self.run_cli(release=release)
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertEqual(self.log.read_bytes(), original)
+                result = self.run_cli(True, release=release)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                collected = self.log.read_bytes()
+                self.assertTrue(collected.startswith(original + (newline * 2).encode()))
+                self.assertIn(b"<!-- fragment: last-note", collected)
+                if newline == "\r\n":
+                    self.assertNotIn(b"\n", collected.replace(b"\r\n", b""))
+                self.assertFalse(fragment.exists())
+                retry = self.run_cli(True, release=release)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertEqual(self.log.read_bytes(), collected)
+
     def test_missing_or_wrong_release_does_not_consume(self):
         valid = self.write("valid", note())
         self.assertNotEqual(self.run_cli(True, release="Unreleased").returncode, 0)
