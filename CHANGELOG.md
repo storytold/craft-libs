@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-widgets: a zoom typed with either decimal mark
+
+- `ZoomField::either_decimal_mark` (`NumberCodec::either_decimal_mark`) reads a zoom typed with `.` or `,` in every
+  locale, so "82,5" is 82.5 % and not 825 % where the decimal mark is a point. The default is off: the other mark is
+  dropped, as before.
+
 ### craft-draw, craft-ui-widgets: a number without a unit can be in another unit in the transform fields
 
 - `TransformFields::bare_lengths` sets the unit of a number typed without one into X, Y and a length W or H, for each

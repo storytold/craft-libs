@@ -244,6 +244,8 @@ pub struct NumberCodec {
     signed_zoom: bool,
     /// Zoom typing reads `a:b` as a ratio too ([`NumberCodec::colon_ratio`]).
     colon_ratio: bool,
+    /// Zoom typing takes `.` and `,` as the decimal mark ([`NumberCodec::either_decimal_mark`]).
+    either_mark: bool,
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
@@ -283,6 +285,7 @@ impl fmt::Debug for NumberCodec {
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
             .field("colon_ratio", &self.colon_ratio)
+            .field("either_mark", &self.either_mark)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("numeric_only", &self.numeric_only)
             .field("refuse_letters", &self.refuse_letters)
@@ -322,6 +325,7 @@ impl PartialEq for NumberCodec {
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
             && self.colon_ratio == other.colon_ratio
+            && self.either_mark == other.either_mark
             && self.round_trip_f32 == other.round_trip_f32
             && self.numeric_only == other.numeric_only
             && self.refuse_letters == other.refuse_letters
@@ -402,6 +406,7 @@ impl NumberCodec {
             share: false,
             signed_zoom: false,
             colon_ratio: false,
+            either_mark: false,
             round_trip_f32: false,
             plus: false,
             empty: None,
@@ -577,10 +582,37 @@ impl NumberCodec {
         self
     }
 
+    /// Zoom typing that takes both `.` and `,`, whichever of them is the reader's decimal mark: "82,5" and "82.5" are
+    /// one zoom. In a number with both, the reader's own is the decimal mark and the other groups digits. Without it
+    /// the other mark is dropped as it is typed, so "82,5" becomes 825 with a decimal point.
+    pub fn either_decimal_mark(mut self) -> Self {
+        self.either_mark = true;
+        self
+    }
+
+    /// The mark of `.` and `,` that is not the reader's, when zoom typing takes both.
+    fn second_mark(&self) -> Option<char> {
+        match self.reader.decimal_separator() {
+            '.' if self.either_mark => Some(','),
+            ',' if self.either_mark => Some('.'),
+            _ => None,
+        }
+    }
+
+    /// `text` with the reader's decimal mark for the other one ([`either_decimal_mark`](Self::either_decimal_mark)),
+    /// number by number: each side of a ratio on its own.
+    fn with_own_mark<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        let Some(other) = self.second_mark().filter(|other| text.contains(*other)) else { return Cow::Borrowed(text) };
+        let own = self.reader.decimal_separator();
+        let number = |part: &str| if part.contains(own) { part.replace(other, "") } else { part.replace(other, own.encode_utf8(&mut [0; 4])) };
+        Cow::Owned(text.split_inclusive(['/', ':']).map(number).collect())
+    }
+
     /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` (or, with
     /// [`colon_ratio`](Self::colon_ratio), `a:b`) as a percentage, or a plain number. The filter keeps `+` and `*` out,
     /// so the reader's expressions never run.
     fn read_zoom(&self, text: &str) -> Result<(f64, ParseNote), NotAValue> {
+        let text = &*self.with_own_mark(text);
         let separator = self.reader.decimal_separator();
         let second = text.char_indices().filter(|&(_, c)| c == separator).nth(1).map(|(at, _)| at);
         let (kept, cut) = match second {
@@ -988,7 +1020,8 @@ impl Codec for NumberCodec {
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
-    /// decimal separator, with an optional minus; other fields take every character.
+    /// decimal separator (`.` and `,` with [`NumberCodec::either_decimal_mark`]), with an optional minus; other fields
+    /// take every character.
     fn filter(&self, c: char) -> bool {
         if self.numeric_only {
             return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
@@ -1007,6 +1040,7 @@ impl Codec for NumberCodec {
             || c == '/'
             || (self.colon_ratio && c == ':')
             || c == self.reader.decimal_separator()
+            || self.second_mark() == Some(c)
     }
 
     /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%`, the reader's decimal
