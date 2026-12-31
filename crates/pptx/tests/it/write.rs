@@ -562,3 +562,30 @@ fn a_kept_object_is_saved_where_it_was_moved() {
     assert!(matches!(back.kind, ShapeKind::Opaque { .. }));
     assert_eq!((&back.name, &back.descr, back.xfrm), (&moved.name, &moved.descr, moved.xfrm));
 }
+
+/// A place the file left out is written in the DrawingML namespace, even where the file uses the
+/// usual prefix for something else.
+#[test]
+fn a_place_the_file_left_out_is_drawingml() {
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let frame = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm xmlns:a="urn:other" xmlns:q="{A}"><q:ext cx="1270000" cy="1270000"/></p:xfrm><a:graphic><a:graphicData uri="urn:unknown"/></a:graphic></p:graphicFrame>"#
+    );
+    let src = common::rewrite(
+        &common::export(&deck()),
+        |name, data| {
+            Some(if name == "ppt/slides/slide1.xml" {
+                String::from_utf8_lossy(data).replace("</p:spTree>", &format!("{frame}</p:spTree>")).into_bytes()
+            } else {
+                data.to_vec()
+            })
+        },
+        &[],
+    );
+    let mut p = common::import(&src);
+    let s = Arc::make_mut(&mut p.slides[0]).shapes.last_mut().unwrap();
+    assert!(matches!(s.kind, ShapeKind::Opaque { .. }));
+    s.xfrm = Some(Xfrm::new(10.0, 20.0, 200.0, 50.0));
+    let xml = part(&common::export(&p), "ppt/slides/slide1.xml");
+    assert!(xml.contains(&format!(r#"<a:off x="127000" y="254000" xmlns:a="{A}"/><q:ext cx="2540000" cy="635000"/>"#)), "{xml}");
+}
