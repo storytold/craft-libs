@@ -2,7 +2,7 @@
 
 use super::common;
 
-use common::{config_path, open_in, open_keyed, read_config, write_config};
+use common::{Theme, config_path, open_in, open_keyed, read_config, write_config};
 use craft_settings::{ReadOnlyReason, SettingsError, Source};
 
 #[test]
@@ -65,6 +65,22 @@ fn a_blank_or_cut_off_file_is_restored_from_its_backup() {
             assert!(text.contains("# my note") && text.contains("language = \"de\""), "{text}");
         }
     }
+}
+
+#[test]
+fn a_blank_file_is_restored_from_an_older_backup_with_a_bad_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = "schema_version = 1\n[appearance]\ndark = true\n[general]\nlanguage = 5\n";
+    write_config(tmp.path(), "");
+    write_bak(tmp.path(), backup);
+
+    let (store, report) = open_in(tmp.path());
+    assert_eq!(store.get().appearance.theme, Theme::Dark);
+    assert_eq!(report.migrated_from, Some(1));
+    assert!(report.section_errors.iter().any(|error| error.section == "general.language"), "{report:?}");
+    let text = read_config(tmp.path());
+    assert!(text.starts_with("schema_version = 2\n") && text.contains("theme = \"dark\""), "{text}");
+    assert_eq!(read_bak(tmp.path()), backup);
 }
 
 #[test]

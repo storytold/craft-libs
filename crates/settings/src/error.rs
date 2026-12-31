@@ -106,14 +106,17 @@ pub struct LoadReport {
     pub warning: Option<String>,
     /// Where the values came from.
     pub source: Source,
-    /// The `config.toml` that could not be parsed. Its backup was used (see `restored_from`), or defaults without a
-    /// good one. [`SettingsStore::open_with`](crate::SettingsStore::open_with) moves it aside (see `broken_moved_to`)
-    /// unless the store is read-only; [`SettingsStore::read`](crate::SettingsStore::read) leaves it in place.
+    /// The `config.toml` that could not be parsed. [`SettingsStore::open_with`](crate::SettingsStore::open_with)
+    /// uses a good backup (see `restored_from`). The built-in file backends keep a copy of the damaged contents
+    /// when the restored file is written and leave the damaged file in place if the write fails. Without a good
+    /// backup, a writable store uses defaults and tries to rename the damaged file aside.
+    /// [`SettingsStore::read`](crate::SettingsStore::read) leaves the file in place.
     pub damaged: Option<PathBuf>,
     /// The backup the values were read from, when `config.toml` was blank or could not be parsed. An opened store that
     /// is not read-only has written them back to `config.toml`, or tries again with the next save.
     pub restored_from: Option<PathBuf>,
-    /// Set when a damaged `config.toml` was renamed; the new name.
+    /// The path where the damaged `config.toml` contents were kept, by copying or renaming the file.
+    /// `None` if writing the restored file failed.
     pub broken_moved_to: Option<PathBuf>,
     /// Values replaced by their defaults. A `config.toml` value is also taken out of the file, which
     /// the next save writes with the default in its place.

@@ -191,7 +191,7 @@ which can stay the same on FAT, HFS+ or network shares) with what it last read o
 |---|---|
 | Unchanged | Backs it up to `config.toml.bak`, then writes. |
 | Changed, parses | Adopts it so its comments and unknown keys survive, backs it up, then writes this store's values over its known keys. |
-| Changed, not UTF-8 or does not parse | Moves it to `config.broken-<ts>.toml` (the edit is kept; `take_moved_aside()` returns the path to show), leaves the previous backup alone, then writes. |
+| Changed, not UTF-8 or does not parse | Leaves the previous backup alone. The built-in file backends keep a copy of the damaged contents when the replacement is written. `take_moved_aside()` returns the copy's path. If the write fails, the damaged file stays in place and no path is reported. |
 | Blank | Leaves the previous backup alone, then writes. |
 | From a newer build, its migration fails, or larger than `store::MAX_CONFIG_BYTES` | Writes nothing; the store becomes read-only and the save returns `SettingsError::ReadOnly`, the same as at startup. |
 

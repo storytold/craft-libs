@@ -343,6 +343,19 @@ fn a_good_file_another_process_writes_during_the_recovery_is_kept() {
 }
 
 #[test]
+fn a_file_another_process_blanks_before_the_lock_opens_with_defaults() {
+    let config = PathBuf::from("/m/config.toml");
+    let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text: "" });
+    files.memory.put_bytes(&config, "[general");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+    let (store, report) = SettingsStore::open_with(options);
+    assert!(report.broken_moved_to.is_none(), "{report:?}");
+    assert_eq!(store.get(), &Prefs::default());
+    assert!(!store.is_read_only());
+    assert_eq!(files.memory.text(&config).as_deref(), Some(""));
+}
+
+#[test]
 fn a_good_file_written_during_recovery_wins_over_repaired_backup_values() {
     let config = PathBuf::from("/m/config.toml");
     let text = "schema_version = 2\n[general]\nlanguage = \"fr\"\nfuture_key = \"kept\"\n";
@@ -377,18 +390,21 @@ fn a_damaged_file_stays_in_place_when_the_restored_one_cannot_be_written() {
     let backup = crate::recovery::backup_path(&config);
     let (damaged, good) = ("[general", "schema_version = 2\n[general]\nlanguage = \"it\"\n");
     let key = |path: &Path| path.to_string_lossy().into_owned();
-    // There is room for the copy of the damaged item and not for the restored one.
-    let room = 2 * (key(&config).len() + damaged.len()) + key(&backup).len() + good.len() + "aside-1.".len();
-    let items = crate::testing::MemoryItems::with_quota(room);
-    crate::Items::set(&items, &key(&config), damaged).unwrap();
-    crate::Items::set(&items, &key(&backup), good).unwrap();
-    let before = items.all();
-    let files = Arc::new(crate::LocalStorageFiles::over(Arc::new(items.clone()), 1 << 20));
-    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files);
-    let (store, report) = SettingsStore::open_with(options);
-    assert_eq!(store.get().general.language, "it");
-    assert!(store.is_dirty() && report.broken_moved_to.is_none(), "{report:?}");
-    assert_eq!(items.all(), before);
+    let used = key(&config).len() + damaged.len() + key(&backup).len() + good.len();
+    let copy = key(&config.with_file_name("config.aside-1.toml")).len() + damaged.len();
+    // The first quota leaves no room for a copy. The second fits only the copy.
+    for quota in [used, used + copy] {
+        let items = crate::testing::MemoryItems::with_quota(quota);
+        crate::Items::set(&items, &key(&config), damaged).unwrap();
+        crate::Items::set(&items, &key(&backup), good).unwrap();
+        let before = items.all();
+        let files = Arc::new(crate::LocalStorageFiles::over(Arc::new(items.clone()), 1 << 20));
+        let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files);
+        let (store, report) = SettingsStore::open_with(options);
+        assert_eq!(store.get().general.language, "it");
+        assert!(store.is_dirty() && report.broken_moved_to.is_none(), "{report:?}");
+        assert_eq!(items.all(), before);
+    }
 }
 
 /// Memory files in a folder that accepts no new file.

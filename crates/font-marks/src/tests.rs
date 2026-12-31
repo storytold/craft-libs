@@ -154,12 +154,18 @@ fn a_damaged_value_leaves_out_its_list_and_is_named() {
 fn a_file_that_cannot_be_used_gives_empty_data_and_the_reason_and_stays_as_it_was() {
     let tag = "[[tags]]\nid = \"00000000-0000-4000-8000-000000000001\"\nname = \"t\"\n";
     let cases = [
-        (b"not [valid toml".to_vec(), LibraryState::Damaged),
-        ([tag.as_bytes(), b"# \xFF not UTF-8"].concat(), LibraryState::Damaged),
-        (format!("schema_version = 2\n{tag}").into_bytes(), LibraryState::Newer { file: 2, supported: 1 }),
+        (b"not [valid toml".to_vec(), None, LibraryState::Damaged),
+        ([tag.as_bytes(), b"# \xFF not UTF-8"].concat(), None, LibraryState::Damaged),
+        (format!("schema_version = 2\n{tag}").into_bytes(), None, LibraryState::Newer { file: 2, supported: 1 }),
+        (b"not [valid toml".to_vec(), Some("[tags"), LibraryState::Damaged),
+        (b"not [valid toml".to_vec(), Some("schema_version = 2\n"), LibraryState::Newer { file: 2, supported: 1 }),
     ];
-    for (text, expected) in cases {
+    for (text, backup, expected) in cases {
         let dir = folder(text);
+        if let Some(backup) = backup {
+            let path = craft_settings::recovery::backup_path(&dir.path().join(CONFIG_FILE));
+            std::fs::write(path, backup).unwrap();
+        }
         let before = contents(dir.path());
         let mut reader = LibraryReader::open_at(dir.path());
         assert_eq!(reader.library().state, expected);

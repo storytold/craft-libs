@@ -271,9 +271,9 @@ impl<T: Settings> SettingsStore<T> {
         self.read_only.is_some()
     }
 
-    /// Damaged `config.toml` files found and moved aside while saving (someone broke the file
-    /// while the app was running). Drains the list; show these to the user like
-    /// [`LoadReport::broken_moved_to`].
+    /// Drains the paths where damaged `config.toml` contents were kept when a save replaced the file.
+    /// The built-in file backends keep a copy on success and leave `config.toml` in place on failure.
+    /// Failed saves add no path. See [`LoadReport::broken_moved_to`].
     pub fn take_moved_aside(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.moved_aside)
     }
