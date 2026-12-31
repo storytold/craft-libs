@@ -37,7 +37,7 @@ pub(super) fn parse_udta(p: &[u8], md: &mut Metadata, left: &mut usize) {
     }
 }
 
-pub(super) fn parse_meta(p: &[u8], md: &mut Metadata, left: &mut usize) {
+pub(crate) fn parse_meta(p: &[u8], md: &mut Metadata, left: &mut usize) {
     // QuickTime `meta` is a plain box; ISO `meta` is a full box.
     let body = if p.len() >= 8 && &p[4..8] == b"hdlr" { p } else { p.get(4..).unwrap_or(&[]) };
     let mut keys: Vec<String> = Vec::new();

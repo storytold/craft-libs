@@ -34,6 +34,8 @@ pub mod avi;
 pub mod bink;
 #[cfg(feature = "bitstream")]
 pub mod bitstream;
+#[cfg(feature = "isobmff")]
+pub mod camera_meta;
 pub mod dolby_vision;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;

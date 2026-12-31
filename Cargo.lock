@@ -4374,6 +4374,7 @@ name = "craft-media"
 version = "0.1.0"
 dependencies = [
  "craft-media-testkit",
+ "craft-xml",
  "jiff",
  "libc",
  "proptest",
