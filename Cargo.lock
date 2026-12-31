@@ -3581,6 +3581,7 @@ dependencies = [
  "craft-keymap",
  "craft-theme",
  "craft-ui",
+ "craft-ui-test-kit",
  "egui",
  "epaint_default_fonts",
  "log",
