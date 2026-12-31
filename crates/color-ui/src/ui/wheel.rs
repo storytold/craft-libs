@@ -90,7 +90,7 @@ pub struct ColorWheelOutput {
     /// The marker a press is holding.
     pub held: Option<usize>,
     /// The part a press, key or assistive action works on in this pass, even if the app refuses the value or it is
-    /// already shown. A press held still can report `None`.
+    /// already shown. A held press can report `None`, as can a press or drag in the square that sets no new value.
     pub part: Option<WheelPart>,
 }
 

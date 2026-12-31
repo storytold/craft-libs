@@ -15,7 +15,7 @@ use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The app around the panel: the tree it shows and what it reported.
@@ -1263,6 +1263,29 @@ fn stacking_keys_gather_split_filtered_siblings_at_either_end_of_their_group() {
     }
 }
 
+/// One step from the end of the group moves nothing, where all the way gathers the selected rows there.
+#[trial]
+fn a_split_selection_at_the_end_of_its_filtered_group_gathers_only_all_the_way() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let [a1, a2, a3] = ["find a1", "find a2", "find a3"].map(|name| tree.add(Some(home), LayerInfo::new(name, LayerKind::Path), false));
+    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Layer), true);
+    for name in ["find b1", "find b2"] {
+        tree.add(Some(other), LayerInfo::new(name, LayerKind::Path), false);
+    }
+    tree.selection = LayerSelection::new(vec![a1, a3], Some(a3), LayerPart::Pixels);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    let lead = row(&fixture, "find a3");
+    fixture.access(AccessActionKind::Focus, &lead).settle();
+    for (mods, landed) in [(Modifiers::COMMAND, None), (Modifiers::COMMAND | Modifiers::SHIFT, Some((vec![a1, a3], a2, LayerPosition::After, false)))]
+    {
+        take(&app);
+        fixture.key(Key::OpenBracket, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{mods:?}");
+    }
+}
+
 #[trial]
 fn send_backward_on_the_last_listed_child_leaves_it_before_a_hidden_sibling() {
     let mut tree = FakeLayers::default();
@@ -1282,6 +1305,29 @@ fn send_backward_on_the_last_listed_child_leaves_it_before_a_hidden_sibling() {
 }
 
 #[trial]
+fn bringing_the_first_listed_child_forward_leaves_it_after_a_hidden_sibling() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    let styled = tree.layer_mut(group);
+    (styled.info.has_effects, styled.effects_open, styled.effects) = (true, true, Some(effects(&[])));
+    tree.add(Some(group), LayerInfo::new("Hidden sibling", LayerKind::Path), false);
+    tree.add(Some(group), LayerInfo::new("find child", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Home").is_none());
+    assert!(fixture.by_label("Hidden sibling").is_none());
+    assert!(fixture.by_label("Effects").is_some());
+    let at = row(&fixture, "find child").center();
+    fixture.click_at(at).settle();
+    for mods in [Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND] {
+        take(&app);
+        fixture.key(Key::CloseBracket, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), None, "{mods:?}");
+    }
+}
+
+#[trial]
 fn bring_forward_to_the_first_slot_of_a_listed_group_reports_into() {
     let mut tree = FakeLayers::default();
     tree.layers_on_top = true;
@@ -1295,6 +1341,29 @@ fn bring_forward_to_the_first_slot_of_a_listed_group_reports_into() {
     take(&app);
     fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
     assert_eq!(layer_drop(&take(&app)), Some((vec![second], group, LayerPosition::Into, false)));
+}
+
+#[trial]
+fn stacking_keys_enter_and_leave_a_listed_open_group_in_a_flattened_list() {
+    let mut tree = FakeLayers::default();
+    let hidden = tree.add(None, LayerInfo::new("Hidden group", LayerKind::Group), true);
+    tree.add(Some(hidden), LayerInfo::new("find promoted", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("find group", LayerKind::Group), true);
+    let child = tree.add(Some(group), LayerInfo::new("find child", LayerKind::Pixel), false);
+    let free = tree.add(None, LayerInfo::new("find free", LayerKind::Pixel), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Hidden group").is_none());
+    assert!(fixture.by_label("find promoted").is_some());
+    for (name, key, landed) in [
+        ("find free", Key::CloseBracket, (vec![free], group, LayerPosition::Into, false)),
+        ("find child", Key::OpenBracket, (vec![child], free, LayerPosition::Before, false)),
+    ] {
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(key, Modifiers::COMMAND).settle();
+        assert_eq!(layer_drop(&take(&app)), Some(landed), "{name}");
+    }
 }
 
 #[trial]
@@ -1437,14 +1506,18 @@ fn bring_forward_in_a_flattened_list_refuses_the_gap_above_an_effects_header() {
     assert_eq!(layer_drop(&take(&app)), None);
 }
 
-/// A host that takes no layer into `group` and every other drop.
-#[derive(PlainData)]
-struct RefusesGroup {
-    tree: FakeLayers,
-    group: u32,
+thread_local! {
+    static ASKED_DROP: Cell<Option<(usize, Option<u32>)>> = const { Cell::new(None) };
 }
 
-impl LayerTree for RefusesGroup {
+/// A host that can refuse a group or record the gap it was offered.
+#[derive(PlainData)]
+struct DropHost {
+    tree: FakeLayers,
+    refuses: Option<u32>,
+}
+
+impl LayerTree for DropHost {
     type Id = u32;
 
     fn children(&self, parent: Option<&u32>) -> Vec<u32> {
@@ -1483,9 +1556,46 @@ impl LayerTree for RefusesGroup {
         self.tree.blend_modes(group, current)
     }
 
-    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _mods: Mods) -> bool {
-        mv.parent != Some(LayerRowKey::Layer(self.group))
+    fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {
+        self.tree.top_level_takes(rows)
     }
+
+    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _mods: Mods) -> bool {
+        if let Some(group) = self.refuses {
+            return mv.parent != Some(LayerRowKey::Layer(group));
+        }
+        ASKED_DROP.set(Some((mv.to, mv.parent.as_ref().map(|key| *key.layer()))));
+        true
+    }
+}
+
+#[trial]
+fn a_redirected_stacking_key_asks_the_host_about_the_resolved_gap() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let first = tree.add(Some(home), LayerInfo::new("find first", LayerKind::Path), false);
+    let between = tree.add(Some(home), LayerInfo::new("Between", LayerKind::Group), true);
+    for name in ["find inner one", "find inner two"] {
+        tree.add(Some(between), LayerInfo::new(name, LayerKind::Path), false);
+    }
+    let last = tree.add(Some(home), LayerInfo::new("find last", LayerKind::Path), false);
+    let tree = Tracked::new(DropHost { tree, refuses: None });
+    let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&events);
+    let mut filter = LayerFilter::default();
+    (filter.by, filter.name) = (FilterBy::Name, String::from("find"));
+    let mut fixture = Fixture::new(move |ui| {
+        sink.borrow_mut().extend(LayersPanel::new(&tree).filter_types([FilterBy::Name]).filter(Bind::bound(&mut filter)).show(ui).events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let at = row(&fixture, "find first").center();
+    fixture.click_at(at).settle();
+    ASKED_DROP.set(None);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(ASKED_DROP.take(), Some((2, Some(home))));
+    assert_eq!(layer_drop(&events.borrow()), Some((vec![first], last, LayerPosition::Before, false)));
 }
 
 /// Below an open group's effects rows the drop the host is asked about is the one released: a host that takes nothing
@@ -1493,7 +1603,7 @@ impl LayerTree for RefusesGroup {
 #[trial]
 fn below_a_groups_effects_the_host_is_asked_about_the_drop_released() {
     let (tree, group, _) = styled_group(true);
-    let tree = Tracked::new(RefusesGroup { tree, group });
+    let tree = Tracked::new(DropHost { tree, refuses: Some(group) });
     let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
     let sink = Rc::clone(&events);
     let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&tree).show(ui).events));

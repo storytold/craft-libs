@@ -89,7 +89,7 @@ pub(super) fn show_body<T: LayerTree>(
     let keyed = std::cell::RefCell::new(None::<ReorderMove<LayerRowKey<T::Id>>>);
     let drop_of = |mv: &ReorderMove<LayerRowKey<T::Id>>| {
         let by_key = keyed.borrow().as_ref() == Some(mv);
-        accepted_layer_drop(tree, mv, order, gap.get(), (relaxed, by_key))
+        accepted_layer_drop(tree, mv, order, gap.get(), (relaxed, by_key)).map(|(drop, _)| drop)
     };
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
