@@ -155,7 +155,9 @@ fn create_requires_the_requested_leaf_to_be_new() {
 
 /// A folder that may be searched but not read still lets a file inside it be read, because
 /// looking up a name needs search permission only. Skipped when the process reads every folder
-/// (root), since the permission would not be checked and the case would prove nothing.
+/// (root), since the permission would not be checked and the case would prove nothing. Only the
+/// platforms with search-only opens reach this case; the fallback keeps read-only opens.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]
 #[test]
 fn a_search_only_folder_still_lets_its_file_be_read() {
     use std::os::unix::fs::PermissionsExt as _;
