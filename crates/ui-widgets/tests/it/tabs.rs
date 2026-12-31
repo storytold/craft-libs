@@ -4,7 +4,9 @@
 use craft_behavior::{SelectionChange, keyed};
 use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
-use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
+use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip, TabStyle};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
@@ -2872,6 +2874,32 @@ fn an_overflowed_text_tab_does_not_keep_the_taller_height() {
     fixture.root_value(TextTabHeight::Row).settle();
     fixture.frame(Vec::new()).settle();
     assert_eq!(height(&fixture), row);
+}
+
+static LARGE_LABEL: Adjust<TabStyle> = Adjust::new("test.large-tab-label", |style, _| style.label.scale = 3.0);
+
+/// A text tab taller than its line keeps the underline's room under a label an app made larger, as one of its line's
+/// height does.
+#[trial]
+fn a_tall_text_tab_keeps_the_underlines_room_under_a_larger_label() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&LARGE_LABEL),
+            |ui| {
+                let source = keyed(&[0_usize, 1], |key: &usize| *key);
+                let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+            },
+        );
+    });
+    let mut height = |tall: TextTabHeight| {
+        fixture.root_value(tall).room(egui::vec2(900.0, 200.0)).settle();
+        fixture.by_label(TITLES[0]).expect("the first tab").rect.height()
+    };
+    let line = height(TextTabHeight::Line);
+    let tall = [TextTabHeight::Row, TextTabHeight::Toolbar].map(&mut height);
+    assert!(tall.iter().all(|tall| *tall >= line - 0.01), "{tall:?} against {line}");
 }
 
 /// The icon trials' tabs: each tab's name and its icon.

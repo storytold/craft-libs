@@ -465,7 +465,7 @@ fn side_at(path: &PathData, side: EndSide) -> Option<Point> {
         EndSide::Anchor { subpath, anchor } => Some(path.subpaths.get(subpath)?.anchors.get(anchor)?.p),
         EndSide::Insert { subpath, segment, t } => {
             let sp = path.subpaths.get(subpath)?;
-            (segment < sp.segment_count()).then(|| sp.segment(segment).eval(t.clamp(0.0, 1.0)))
+            (segment < sp.segment_count()).then(|| sp.segment_point(segment, t.clamp(0.0, 1.0)))
         }
     }
 }

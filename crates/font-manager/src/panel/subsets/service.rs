@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::composition_characters;
+use craft_font_catalog::{composition_characters, is_hidden};
 use craft_font_store::SERVICE_PAUSED;
 use craft_font_store::preview::{Codepoints, Instance, MAX_CODEPOINTS, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
@@ -611,8 +611,12 @@ fn sample_subset(index: &Index, family: &Family, file: &FontFile, instance: Inst
     key_of(family, file, instance, Subset::Sample(SampleHash::of(text)))
 }
 
+/// The characters of `text` that a subset has to draw: white space, controls and hidden characters show nothing. A
+/// hidden character that picks the form of its neighbours (a joiner, a variation selector, the Mongolian vowel separator)
+/// counts, as it needs its rules.
 fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().filter(|c| !c.is_whitespace() && !c.is_control())
+    let picks_form = |c| matches!(c, '\u{180B}'..='\u{180E}' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    text.chars().filter(move |c| !c.is_whitespace() && !c.is_control() && (!is_hidden(*c) || picks_form(*c)))
 }
 
 /// The characters of `parts` plus the composition characters of each part, or the original
@@ -679,6 +683,14 @@ impl Subsets {
         for text in ["\u{301}", "e \u{301}"] {
             assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, text)?, fallback);
         }
+
+        // The subset of the sample, "o\u{301}", also draws a selection with a word joiner. The Mongolian vowel separator
+        // picks the form of the letters beside it, by rules that this subset does not have.
+        subsets.sample_missing.clear();
+        subsets.fetching = true;
+        let selection = |text: &str| subsets.selection_key(&index, family, file, Instance::List, Some(text), false);
+        assert_eq!(selection("o\u{2060}\u{301}"), sample_subset(&index, family, file, Instance::List));
+        assert_eq!(selection("o\u{180E}\u{301}"), None);
         Some(())
     }
 }

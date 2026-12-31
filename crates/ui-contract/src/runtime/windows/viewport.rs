@@ -1,9 +1,9 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
 use super::host::{monitors, scale_of};
-use super::native::{WindowAction, act, keep_borderless, native_of, restack, route_hit_test};
+use super::native::{WindowAction, act, fill_corners, keep_borderless, native_of, restack, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
+use super::shell::{SeeThrough, app_id, base_shell, os_of, refresh, see_through, shell_of, window_icon, window_info};
 use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
 use super::{FocusBack, Record, in_family, lies_over_desktop, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
@@ -216,6 +216,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.native = None;
             record.sink = None;
             record.searched = None;
+            record.rounded = None;
             (record.x11_owned, record.x11_search) = (None, craft_window::native::X11Search::default());
             record.opacity_yields_to_popup = false;
         }
@@ -298,6 +299,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             });
         }
         body(ui);
+        if spec.transparent && see_through(&ctx) == SeeThrough::Never {
+            fill_corners(&ctx, viewport);
+        }
         if chrome == WindowChrome::Integrated && os == Os::Windows {
             route_hit_test(&ctx, viewport);
             keep_borderless(&ctx, viewport);

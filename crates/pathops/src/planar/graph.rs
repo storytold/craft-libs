@@ -1,5 +1,7 @@
 use super::index::{RectIndex, UNSHEAR, segment_footprint};
 use super::*;
+use crate::straight::{Held, Key, Straights, key_of};
+use crate::weld::stub_limits;
 
 /// The inputs' segments (in the sweep's frame), to tell which inputs an edge lies on.
 pub(super) struct Outlines {
@@ -337,16 +339,51 @@ fn cell_at(v: f64, tol: f64) -> f64 {
     (v / (2.0 * tol).max(f64::MIN_POSITIVE)).floor() + 0.0
 }
 
-/// `path` back from the sweep's frame, its anchors near one of `inputs` put exactly on it, handles
-/// moving with them.
-pub(super) fn unshear(mut path: PathData, inputs: &InputAnchors) -> PathData {
+/// Where the vertices of a map go outside the sweep's frame: onto the inputs' anchors beside them,
+/// and onto the straight input edges that end there.
+pub(super) struct Places {
+    anchors: InputAnchors,
+    /// Where the points on straight edges go from there, by their [`key_of`].
+    held: HashMap<Key, Point>,
+}
+
+impl Places {
+    /// The places for the vertices of `edges`, a map of `shapes` swept with tolerance `eps` and refit to
+    /// `precision`. No vertex moves further than [`stub_limits`] for the two.
+    pub(super) fn new(shapes: &[Shape], edges: &[Edge], eps: f64, precision: f64) -> Self {
+        // The anchors that results land on again are up to the sweep's tolerance away.
+        let own = shapes.iter().flat_map(|s| &s.path.subpaths).flat_map(|sp| sp.anchors.iter().map(|a| a.p));
+        let anchors = InputAnchors::new(own, 2.0 * eps);
+        let outlines: Vec<BezPath> = shapes.iter().map(|s| s.path.to_bezpath()).collect();
+        let straights = Straights::of(&outlines);
+        let limits = stub_limits(eps, precision);
+        let pieces = edges.iter().flat_map(|e| &e.segs).filter(|s| s.line).map(|s| [UNSHEAR * s.c.p0, UNSHEAR * s.c.p3]);
+        // Several pieces end at each point.
+        let near = std::cell::RefCell::new(HashMap::new());
+        let at = |p: Point| *near.borrow_mut().entry(key_of(p)).or_insert_with(|| anchors.near(p).unwrap_or(p));
+        let held = Held::ends(pieces, at, &straights, limits).moved(limits);
+        Self { anchors, held }
+    }
+
+    /// The place of an anchor at `p`.
+    fn of(&self, p: Point) -> Point {
+        let p = self.anchors.near(p).unwrap_or(p);
+        self.held.get(&key_of(p)).copied().unwrap_or(p)
+    }
+}
+
+/// `path` back from the sweep's frame, its anchors put exactly on their `places`, handles moving
+/// with them.
+pub(super) fn unshear(mut path: PathData, places: &Places) -> PathData {
     path.transform(UNSHEAR);
     for a in path.subpaths.iter_mut().flat_map(|sp| sp.anchors.iter_mut()) {
-        if let Some(q) = inputs.near(a.p) {
-            let d = q - a.p;
+        let q = places.of(a.p);
+        if q != a.p {
+            // A handle on its anchor stays there: `h + d` can round to a point beside it.
+            let (d, straight) = (q - a.p, [a.h_in == a.p, a.h_out == a.p]);
             a.p = q;
-            a.h_in += d;
-            a.h_out += d;
+            a.h_in = if straight[0] { q } else { a.h_in + d };
+            a.h_out = if straight[1] { q } else { a.h_out + d };
         }
     }
     path

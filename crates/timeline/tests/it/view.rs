@@ -11,6 +11,7 @@ use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowCo
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{CursorIcon, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 
@@ -94,6 +95,58 @@ fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
     assert_eq!((tracks.len(), bar.len()), (1, 1), "the time area takes the host's key, the bar its part key");
     let (tracks, bar) = (tree.bounds_of(tracks[0]).expect("tracks bounds"), tree.bounds_of(bar[0]).expect("bar bounds"));
     assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
+}
+
+/// Assistive technology sets the bar's number, the start of the time in view, and the zoom stays.
+#[trial]
+fn a_set_value_request_on_the_time_scroll_bar_scrolls_the_view() {
+    let mut rig = rig(Setup::new(60.0, 40.0));
+    let bar = rig.fixture.by_label(BAR).expect("the bar is shown");
+    let most = *rig.fixture.tree().numeric_of(bar.node).expect("the bar has a range").range.end();
+    for (asked, expected) in [(12.0, 12.0), (-4.0, 0.0), (most * 2.0, most)] {
+        rig.fixture.access(AccessActionKind::SetValue(asked), &bar).settle();
+        let view = *rig.view.borrow();
+        assert!((view.start.seconds() - expected).abs() < 1e-3, "{asked}: {} s, expected {expected} s", view.start.seconds());
+        assert_eq!(view.points_per_second, 40.0);
+    }
+    let before = *rig.view.borrow();
+    let shown = rig.fixture.tree().numeric_of(bar.node).and_then(|number| number.value).expect("the bar has a position");
+    rig.fixture.access(AccessActionKind::SetValue(shown), &bar).settle();
+    assert_eq!(*rig.view.borrow(), before);
+}
+
+#[trial]
+fn a_request_on_a_scroll_bar_that_leaves_the_view_is_dropped() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+    let bar = Rc::new(Cell::new(true));
+    let (shown, show_bar) = (view.clone(), bar.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let timeline = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(60.0));
+        let timeline = if show_bar.get() { timeline } else { timeline.strip() };
+        timeline.show(ui, |_, _| {});
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let target = fixture.by_label(BAR).expect("the bar is shown");
+    let before = *view.borrow();
+    bar.set(false);
+    fixture.access(AccessActionKind::SetValue(12.0), &target).settle();
+    assert!(fixture.by_label(BAR).is_none());
+    assert_eq!(*view.borrow(), before);
+}
+
+/// The end of the shortest thumb with grips zooms, also past the length a thumb without grips would have.
+#[trial]
+fn the_last_grip_of_the_shortest_zoom_thumb_zooms() {
+    let mut rig = rig(Setup::new(600.0, 400.0));
+    rig.fixture.root_value(craft_timeline::ui::TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).settle();
+    let (bar, before) = (rig.bar(), rig.shown());
+    // The view stands at the start, and a thumb with grips is at least two and a half times as long as it is thick.
+    let grip = pos2(bar.left() + 2.25 * bar.height(), bar.center().y);
+    rig.fixture.drag_hold_at(grip, vec2(60.0, 0.0));
+    let after = rig.shown();
+    assert!(after.points_per_second < before.points_per_second, "the drag zooms out: {before:?} to {after:?}");
+    rig.fixture.release_at(grip);
 }
 
 /// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node

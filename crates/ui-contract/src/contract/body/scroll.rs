@@ -13,7 +13,7 @@ use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
+use crate::style::{SurfaceKind, UiTokens, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
@@ -445,7 +445,7 @@ impl BodyHooks<'_> {
     /// unfaded scroll has none.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
-        let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
+        let looks = self.scroll_look();
         if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
             && let Some(strips) = self.strips(scroll, at)
@@ -453,7 +453,12 @@ impl BodyHooks<'_> {
             let max = self.max_offset(self.seen_view(scroll, at).size()).y;
             let (live, dead) = (crate::style::rgba_color(tokens.color.text.normal), crate::style::rgba_color(tokens.color.text.disabled));
             for (strip, back, moves) in [(strips.0, true, self.offset.y > 0.5), (strips.1, false, self.offset.y < max - 0.5)] {
-                ui.painter().add(ScrollBar::strip_arrow(strip, back, if moves { live } else { dead }));
+                let color = if moves { live } else { dead };
+                let mark = if back { crate::style::marks::SCROLL_UP } else { crate::style::marks::SCROLL_DOWN };
+                let square = egui::Rect::from_center_size(strip.center(), egui::Vec2::splat(strip.height()));
+                if !crate::primitives::paint_own_mark(ui.painter(), tokens, square, mark, color, false) {
+                    ui.painter().add(ScrollBar::strip_arrow(strip, back, color));
+                }
             }
         } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
@@ -465,7 +470,7 @@ impl BodyHooks<'_> {
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
             let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
-            ui.painter().extend(ScrollBar::fades(view, HiddenContent::new(content, view.size(), offset, rtl), background));
+            ui.painter().extend(ScrollBar::edges(view, HiddenContent::new(content, view.size(), offset, rtl), background, &looks.fade));
         }
         if let Some(view) = self.view {
             use crate::contract::Pointer as _;
@@ -480,7 +485,7 @@ impl BodyHooks<'_> {
                 }
                 let state = core.scroll_bar_state(bar.key);
                 let bar_rtl = if bar.axis == Axis::Y { self.frame_rtl } else { rtl };
-                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, bar_rtl, &span, &state));
+                ui.painter().extend(ScrollBar::shapes(&looks.floating, bar.track, bar.axis, bar_rtl, &span, &state));
             }
         }
     }
@@ -595,10 +600,10 @@ impl<'b> BodyHooks<'b> {
         strips_of(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness())
     }
 
-    /// Takes the thickness of the strips and the bars from `tokens`, for `thickness`.
+    /// Takes the thickness of the strips from `tokens` and that of the bars from the scroll style, for `thickness`.
     pub(super) fn read_thickness(&mut self, tokens: &UiTokens) {
         self.strip = scroll_strip_height(tokens);
-        self.bar = scroll_bar_thickness(tokens);
+        self.bar = self.scroll_look().floating.lane();
     }
 
     /// How thick the body's strips and bars are.

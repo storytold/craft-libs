@@ -266,7 +266,11 @@ fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     // Each row spans the columns, as a collection shows its rows, and is as high as it measures across them.
     for (at, (label, state, enabled)) in rows.into_iter().enumerate() {
         let position = SetPosition::new(at).of(count);
-        let mut row = ListRow::new(label).enabled(enabled).cells(&cells).toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"));
+        let mut row = ListRow::new(label)
+            .enabled(enabled)
+            .cells(&cells)
+            .toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"))
+            .with_changes(ui);
         let tall = measure_item(ui, &mut row, position, Proposal::Width(width)).y;
         let top = ui.cursor().min.y;
         let rect = Rect::from_x_y_ranges(left..=left + width, top..=top + tall);

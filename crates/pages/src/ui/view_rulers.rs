@@ -193,27 +193,31 @@ impl Outcome for PageViewRulersOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PageViewRulersStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the rulers are shown over the page view's rect, whatever the padding and the least size say")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The strips' thickness and the corner's side: the canvas rulers'.
+    pub focus: FocusLook,
+    /// The strips' thickness and the corner's side: the canvas rulers', whose labels an app that scales these scales too
+    /// (`RulersStyle::label`), so that the view leaves the strips their room.
+    #[style(closed = "the page view keeps the strips free by the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
-    /// Between a tick and its label.
-    pad: f32,
-    /// How far a vertical label's next character sits below the one before.
-    pitch: f32,
+    /// Between a tick and its label, and the least between two labels.
+    pub pad: f32,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strips and the corner.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The centred face's bar.
-    well: StyleColor,
-    /// The tick numbers and the corner's unit.
+    pub well: StyleColor,
+    /// The tick numbers and the corner's unit. One that does not fit its strip is left out. The
+    /// characters of a vertical number stand the label's size apart.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The pointer marker.
-    marker: StyleColor,
+    pub marker: StyleColor,
 }
 
 /// Where the units menu hangs from.
@@ -322,7 +326,6 @@ impl Component for PageViewRulers<'_> {
             focus: cx.focus_look(),
             thickness: Rulers::content_rect(cx, probe).min.x - probe.min.x,
             pad: tokens.space.gap.tight,
-            pitch: tokens.typography.get(LABEL_ROLE).size,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),
             fill: cx.color(c.surface.chrome),
             well: cx.color(c.surface.sunken),
@@ -413,6 +416,8 @@ impl Component for PageViewRulers<'_> {
         let rule = TickRule::of_unit(self.unit.kind);
         let face = style.face;
         let color: StyleColor = cx.resolve(&style.label.color);
+        // How far a vertical label's next character sits below the one before.
+        let pitch = style.label.size(cx.env.type_sizes());
 
         let draw = ui.draw();
         draw.fill(&shape(top), style.fill);
@@ -472,11 +477,11 @@ impl Component for PageViewRulers<'_> {
                         // One character per line, centred in the strip, as the canvas rulers write them.
                         let layouts: Vec<_> = label
                             .chars()
-                            .map(|ch| draw.layout(&TextRun::new(ch.to_string()).role(style.label.role).color(color), f32::INFINITY))
+                            .map(|ch| draw.layout(&TextRun::new(ch.to_string()).look(&style.label).color(color), f32::INFINITY))
                             .collect();
                         let mut y = match face {
                             RulerFace::Edge => at + style.pad,
-                            RulerFace::Centred => at - style.pitch * layouts.len() as f32 / 2.0,
+                            RulerFace::Centred => at - pitch * layouts.len() as f32 / 2.0,
                         };
                         let middle = match face {
                             RulerFace::Edge => strip.center().x,
@@ -486,7 +491,7 @@ impl Component for PageViewRulers<'_> {
                             .into_iter()
                             .map(|layout| {
                                 let at = pos2(middle - layout.size().x / 2.0, y);
-                                y += style.pitch;
+                                y += pitch;
                                 (at, layout)
                             })
                             .collect();
@@ -495,7 +500,7 @@ impl Component for PageViewRulers<'_> {
                             galleys.extend(placed);
                         }
                     } else {
-                        let layout = draw.layout(&TextRun::new(label).role(style.label.role).color(color), f32::INFINITY);
+                        let layout = draw.layout(&TextRun::new(label).look(&style.label).color(color), f32::INFINITY);
                         let boxed = match face {
                             RulerFace::Edge => Rect::from_min_size(pos2(at + style.pad, strip.top() + style.pad), layout.size()),
                             RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
@@ -517,8 +522,11 @@ impl Component for PageViewRulers<'_> {
         }
 
         // The corner names the unit the rulers count.
-        let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).role(style.label.role).color(color), f32::INFINITY);
-        if symbol.size().x <= corner.width() {
+        let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).look(&style.label).color(color), f32::INFINITY);
+        // The corner is made for the caption role, whose line may be as high as the strips are thick.
+        let caption = draw.layout(&TextRun::new("x").role(LABEL_ROLE), f32::INFINITY).size().y;
+        let fits = symbol.size().y <= style.thickness.max(caption);
+        if symbol.size().x <= corner.width() && fits {
             draw.galley(corner.center() - symbol.size() / 2.0, &symbol);
         }
 

@@ -5,8 +5,7 @@ use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
-    ContentPainterCx, Priority, Revision, TextureState, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
-    fit_rect, svg_tree,
+    ContentPainterCx, Priority, Revision, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails, fit_rect, svg_tree,
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
@@ -52,12 +51,14 @@ pub enum PictureSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PictureStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picture's height.
-    height: f32,
-    /// The edge of an empty face.
-    empty_edge: StyleColor,
+    pub metrics: Metrics,
+    /// The picture's height. A picture that takes its size from its room or its pixels (`PictureSize::Fill`, `Fit`,
+    /// `FitCentred`, `DevicePixels`) uses it only where the room has no bound, or not at all.
+    pub height: f32,
+    /// The thin edge of an empty face ([`Picture::empty_face`]), dashed for something not made yet.
+    pub empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.
@@ -164,6 +165,9 @@ impl<'a> Picture<'a> {
                 paint: Box::new(move |ctx, painter, rect, checker, priority| {
                     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
                     let state = thumbnails.state(ctx, source, &key, &request, priority);
+                    if priority < Priority::VISIBLE && state.shown().is_some() {
+                        thumbnails.cache().keep_for_replay(ctx, &key);
+                    }
                     thumbnails.paint(painter, rect, &state, &ThumbPaint::default().checker(checker));
                 }),
             },
@@ -197,7 +201,9 @@ impl<'a> Picture<'a> {
     fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         match &self.source {
             Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, *key);
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -209,7 +215,9 @@ impl<'a> Picture<'a> {
                 }
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
                 let side = side as usize;
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, sized_key(*key, side)), self.revision, || image(side));
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, sized_key(*key, side));
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -229,17 +237,15 @@ impl<'a> Picture<'a> {
                 let (width, height) = (width as u32, height as u32);
                 let store = store(&cx.ctx);
                 let key = (cx.resolved.id, svg_key(svg, width, height));
-                let texture = match store.state(&cx.ctx, &key, self.revision) {
-                    TextureState::Ready(texture) => texture,
-                    TextureState::Empty | TextureState::Failed { .. } => return,
-                    _ => match svg_tree::rasterise(svg, width, height) {
-                        Some(image) => store.put(&cx.ctx, key, self.revision, image),
-                        None => {
-                            log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
-                            store.put_empty(&cx.ctx, key, self.revision);
-                            return;
-                        }
-                    },
+                let texture = store.get_or_put_if(&cx.ctx, key, self.revision, || {
+                    let image = svg_tree::rasterise(svg, width, height);
+                    if image.is_none() {
+                        log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
+                    }
+                    image
+                });
+                let Some(texture) = texture else {
+                    return;
                 };
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
@@ -312,6 +318,8 @@ impl Component for Picture<'_> {
                     Proposal::Width(_) => return Vec2::new(width, height),
                     _ => cx.ui.available_size(),
                 };
+                let padding = cx.style.metrics.padding;
+                let room = room - Vec2::new(padding.start + padding.end, padding.top + padding.bottom);
                 if self.extent == PictureSize::FitCentred && room.is_finite() {
                     // `paint` draws the fitted picture in the middle of the room.
                     return room.max(Vec2::ZERO);
@@ -376,7 +384,9 @@ impl Picture<'_> {
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
 pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
-    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small())
+    // A single icon at two display scales only needs two small textures. Keep the number
+    // of separate textures bounded even in a grid of very small icons.
+    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small().pack_after(2))
 }
 
 /// The widest and narrowest width-to-height ratio a view box gives a picture.

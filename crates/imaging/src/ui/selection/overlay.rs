@@ -416,6 +416,7 @@ impl Outcome for TraceOutput {
 
 /// The style of the trace leaf: it paints nothing.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "it paints nothing and is shown at the canvas's rect")]
 pub(super) struct OutlineTraceStyle {
     #[style(metrics)]
     metrics: Metrics,
