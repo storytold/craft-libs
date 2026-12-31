@@ -182,7 +182,7 @@ fn shown_along((min, max): (f64, f64), (from, to): (f64, f64)) -> (f64, f64) {
 }
 
 fn write_numeric(node: &mut accesskit::Node, numeric: &Numeric) {
-    if let Some(value) = numeric.value {
+    if let Some(value) = numeric.reported_value() {
         node.set_numeric_value(value);
     }
     node.set_min_numeric_value(*numeric.range.start());

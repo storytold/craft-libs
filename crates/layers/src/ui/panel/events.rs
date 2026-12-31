@@ -4,12 +4,13 @@
 //! The panel reports what the user did in the order it happened; the app applies each event with
 //! its own commands and undo, in the pass it is reported.
 
-use craft_behavior::{EditEvent, SelectionChange};
+use craft_behavior::{ColumnKey, EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{DropPayload, OpenChange, PlainData};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
+use super::row::{EYE, LOCK};
 use crate::ui::filter::LayerFilter;
 use crate::ui::rows::LayerPropertyEdit;
 use crate::ui::tree::{LayerPart, LayerRowKey, SubRowGroup};
@@ -68,7 +69,8 @@ pub enum LayersEvent<K> {
         /// Every layer takes the state.
         all: bool,
     },
-    /// A rename committed: never empty, never the unchanged name. A name of only spaces is reported.
+    /// A rename committed: never the unchanged name, and empty only for a layer that may go without one
+    /// ([`LayerInfo::name_optional`](crate::ui::tree::LayerInfo::name_optional)). A name of only spaces is reported.
     #[non_exhaustive]
     Rename {
         /// The renamed row: a layer or a renamable sub-row.
@@ -215,7 +217,8 @@ impl<K> LayersEvent<K> {
     }
 
     /// A committed rename of `row` to `text`, which the panel gives as typed, with its outer spaces (a name of only
-    /// spaces included), never empty and not the unchanged name.
+    /// spaces included), not the unchanged name, and empty only where
+    /// [`LayerInfo::name_optional`](crate::ui::tree::LayerInfo::name_optional) allows it.
     pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
         Self::Rename { row, text: text.into() }
     }
@@ -326,6 +329,17 @@ pub enum LayerColumn {
     /// The lock column ([`LayersPanel::lock_column`](super::LayersPanel::lock_column)), or the
     /// lock indicator's press (which only unlocks).
     Lock,
+}
+
+impl LayerColumn {
+    /// The column's key in the rows' list, by which an app's [`LayersPanel::row`](super::LayersPanel::row) names a row's
+    /// eye or lock cell.
+    pub const fn key(self) -> ColumnKey {
+        match self {
+            LayerColumn::Visibility => EYE,
+            LayerColumn::Lock => LOCK,
+        }
+    }
 }
 
 /// What an activation landed on.

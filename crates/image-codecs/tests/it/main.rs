@@ -15,6 +15,8 @@ mod dds;
 mod dds_oracle;
 #[cfg(feature = "dds")]
 mod dds_write;
+#[cfg(target_os = "linux")]
+mod decode_peak_memory;
 mod decode_warnings;
 #[cfg(feature = "exr")]
 mod deep_exr;

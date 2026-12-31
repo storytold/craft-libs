@@ -196,6 +196,51 @@ fn reordering_a_retained_row_preserves_browser_focus_without_taking_external_foc
     canvas.remove();
 }
 
+/// The browser moves a range input on its own, so a slider that takes no value from assistive technology is another
+/// element, with the same role and number; it is an input again once it takes one.
+#[wasm_bindgen_test]
+fn a_slider_that_takes_no_value_is_no_range_input() {
+    use accesskit::{Action, Role};
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, actions: &[Action], value| {
+        frames.frame(vec![], |ui| {
+            let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::hover());
+            ui.ctx().accesskit_node_builder(control.id, |node| {
+                node.set_role(Role::Slider);
+                node.set_label("Hue");
+                if let Some(value) = value {
+                    node.set_numeric_value(value);
+                }
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(360.0);
+                actions.iter().for_each(|action| node.add_action(*action));
+            });
+        });
+    };
+    let root = canvas.next_element_sibling().unwrap();
+    for (actions, input, read_only) in [
+        (&[][..], false, Some("true")),
+        (&[Action::Increment, Action::Decrement][..], false, None),
+        (&[Action::SetValue][..], true, None),
+        (&[][..], false, Some("true")),
+    ] {
+        render(&mut frames, actions, Some(210.0));
+        let slider = root.query_selector("[role=slider][aria-label='Hue']").unwrap().unwrap();
+        assert_eq!(slider.dyn_ref::<web_sys::HtmlInputElement>().is_some(), input, "{actions:?}");
+        assert_eq!(slider.get_attribute("aria-valuenow").as_deref(), Some("210"));
+        assert_eq!(slider.get_attribute("aria-readonly").as_deref(), read_only, "{actions:?}");
+    }
+    for (actions, input) in [(&[Action::SetValue][..], true), (&[][..], false)] {
+        render(&mut frames, actions, None);
+        let slider = root.query_selector("[role=slider][aria-label='Hue']").unwrap().unwrap();
+        assert_eq!(slider.get_attribute("aria-valuetext").as_deref(), Some("\u{2014}"));
+        assert!(!slider.has_attribute("aria-valuenow"));
+        assert_eq!(slider.has_attribute("data-craft-unset"), input);
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
 #[wasm_bindgen_test]
 fn replacing_a_control_keeps_its_live_sibling_and_drops_the_removed_subtree() {
     use accesskit::Role;
@@ -208,6 +253,7 @@ fn replacing_a_control_keeps_its_live_sibling_and_drops_the_removed_subtree() {
                 n.set_role(role);
                 n.set_label("Replaced control");
                 n.set_numeric_value(0.5);
+                n.add_action(accesskit::Action::SetValue);
             });
             if show_details {
                 ui.group(|ui| {

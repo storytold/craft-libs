@@ -24,6 +24,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `map_material_uvs_with_options` takes `UvMapOptions`: `keep_tangents` keeps the
   stored tangents, for a map that only moves the UVs or scales them by one positive factor, and
   `max_triangles` sets the triangle limit.
+  All three return `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory cannot be reserved.
+  The capacity of an array reserved before a later reservation failed can be larger. See `Mesh::map_material_uvs` for the exceptions.
   `uv_density` gives the mesh units per UV unit of a material, `bounds_of_material` its bounds,
   and `missing_seam_edges` the hard edges that its UV layout does not split.
   `same_paint_geometry` compares two meshes without their additional layouts.
@@ -46,7 +48,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   different tangent frames (mirrored UVs) takes the frame of its first corner.
   `compute_tangents_split` instead splits such a vertex into one copy per frame. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
-  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
+  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace. Vertices that no triangle uses do not count.
   An edge-connected region uses that fallback if it contains a face whose f32 UV gradients overflow
   or underflow, or whose f32 UV orientation disagrees with the f64 orientation: it is reversed,
   or its determinant is nonzero where the f64 determinant is zero.
@@ -62,6 +64,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
   one face with four corners, so a warped quad gets the frames of the original quad. See
   `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
+  `try_compute_normals`, `try_smooth_normals`, `try_compute_smooth_normals`, `try_compute_tangents` and
+  `try_compute_tangents_split` return `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. The forms without `try_` end
+  the process. MikkTSpace allocates its own working buffers, and a failed allocation there ends the process in both forms.
+  See `Mesh::try_compute_tangents` for large meshes and the thread pool.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. The new layout replaces `uvs`, and the additional layouts keep their
   UVs. It checks the mesh against its size limits and its attribute data
@@ -74,6 +80,13 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
   A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
+  `auto_unwrap` accepts and produces at most 20 million vertices and accepts at most 4 million triangles, counting
+  a triangle once for each submesh that lists it. `unwrap::auto_unwrap_with_limits` takes those limits as
+  `UnwrapLimits`. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES` triangles
+  in the mesh. The submeshes may list up to `usize::MAX` triangles in all.
+  Both return an error without changing the mesh when the memory for the layout or the new tangents cannot be reserved.
+  The exceptions are MikkTSpace's own working buffer allocations and Rayon's thread pool
+  allocations for starting threads and queuing work. See `Mesh::try_compute_tangents`.
   `unwrap::try_weld_ids` gives each vertex the id of its position and returns an error when the
   memory cannot be reserved. It replaces `unwrap::weld_ids`.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle

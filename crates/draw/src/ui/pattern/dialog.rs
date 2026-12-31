@@ -1,12 +1,15 @@
 //! [`PatternFillDialog`].
 
 use super::editor::ANGLE_RANGE;
-use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternSwatch, PatternWords};
+use std::sync::Arc;
+
+use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternPickerFn, PatternSwatch, PatternWords};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CanvasGesture, Sampler as _, ShowContainer as _};
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::runtime::env::Env;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -19,15 +22,27 @@ use serde_json::{Value, json};
 /// OK answers the options; OK with the values it opened with answers them too. When the dialog edits an existing fill
 /// the app makes no step for an unchanged edit ([`unchanged`](Self::unchanged)); a new fill layer is made whatever
 /// the values (PhotoCraft). Cancel answers nothing. Enter is OK, Esc Cancel.
+///
+/// With [`new_preset`](Self::new_preset) the editor shows "Create a new preset from this pattern"; each press leaves
+/// the values as they are and raises one action for the app, `{"newPreset": <pattern id>}`, which the app takes with
+/// [`DialogHost::take_actions`](craft_ui::dialog::DialogHost::take_actions) and answers by adding a copy to its
+/// library. The copies are the app's, so Cancel does not undo them: the host keeps a press the app has not taken when
+/// the dialog closes, however it closes.
 pub struct PatternFillDialog {
     id: DialogId,
     initial: PatternFillOptions,
     current: PatternFillOptions,
     swatches: Vec<PatternSwatch>,
+    patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
     changed: bool,
     canvas: Option<egui::Id>,
     /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it.
     open: bool,
+    /// The editor shows the "Create a new preset from this pattern" button.
+    new_preset: bool,
+    /// The pattern of each press of that button the app has not taken yet, oldest first.
+    new_presets: Vec<String>,
 }
 
 impl PatternFillDialog {
@@ -38,10 +53,39 @@ impl PatternFillDialog {
             initial: options.clone(),
             current: options,
             swatches,
+            patterns: None,
+            pattern_picker: None,
             changed: false,
             canvas: None,
             open: true,
+            new_preset: false,
+            new_presets: Vec::new(),
         }
+    }
+
+    /// [`PatternFillEditor::patterns`]: the host's library rows, folders and patterns, in place of the flat swatches.
+    /// The `pattern` field still takes only one of the swatches.
+    #[must_use]
+    pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
+        self.patterns = Some(patterns);
+        self
+    }
+
+    /// [`PatternFillEditor::pattern_picker`]: the host's settings for the pattern picker, kept while the dialog is
+    /// open.
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// Shows the "Create a new preset from this pattern" button right of the pattern picker; the app takes its presses
+    /// with [`DialogHost::take_actions`](craft_ui::dialog::DialogHost::take_actions), also after the dialog closed. Off
+    /// by default.
+    #[must_use]
+    pub fn new_preset(mut self) -> Self {
+        self.new_preset = true;
+        self
     }
 
     /// The canvas whose primary drag moves the pattern while Link with Layer is on: the body passes
@@ -138,8 +182,10 @@ impl StackDialog for PatternFillDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PatternFillOptions>> {
         let words = Env::of(ui).words::<PatternWords>();
-        let PatternFillDialog { current, swatches, changed, canvas, open, .. } = self;
+        let PatternFillDialog { current, swatches, patterns, pattern_picker, changed, canvas, open, new_preset, new_presets, .. } = self;
         let before = current.clone();
+        // The body may run twice in a pass (a measuring run, then the real one): the last run's press counts, once.
+        let mut copied = false;
         let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current)).opened(Bind::bound(open));
         let shown = form.show(ui, |ui, _, value| {
             // While Link with Layer is on, a drag on the document moves the pattern: the modal layer lets that press
@@ -149,10 +195,23 @@ impl StackDialog for PatternFillDialog {
                 if let (Some(canvas), true) = (*canvas, link) {
                     cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                 }
-                PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches).show(ui);
+                let mut editor = PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches);
+                if let Some(patterns) = patterns.as_ref() {
+                    editor = editor.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    editor = editor.pattern_picker(adjust);
+                }
+                if *new_preset {
+                    editor = editor.new_preset();
+                }
+                copied = editor.show(ui).new_preset;
             });
             true
         });
+        if copied {
+            new_presets.push(current.pattern.clone());
+        }
         *changed = *current != before;
         match (shown.accepted, shown.closed) {
             (Some(options), _) => Some(DialogResult::Ok(options)),
@@ -163,5 +222,11 @@ impl StackDialog for PatternFillDialog {
 
     fn key(&self) -> Option<&str> {
         Some("patternFill")
+    }
+
+    /// One `{"newPreset": <pattern id>}` per press of the "Create a new preset from this pattern" button since the
+    /// last call, oldest first, so two presses ask for two copies.
+    fn take_actions(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.new_presets).into_iter().map(|pattern| json!({ "newPreset": pattern })).collect()
     }
 }

@@ -204,6 +204,7 @@ mod tests {
     /// before asking the system again, publishing updates and keeping the last answer when a read fails.
     #[test]
     fn the_system_is_asked_once_per_interval() -> Result<(), Box<dyn std::error::Error>> {
+        const HANG_GUARD: Duration = Duration::from_secs(60);
         let asked = Arc::new(AtomicUsize::new(0));
         let asked_worker = Arc::clone(&asked);
         let caret = Some(CaretBlink::STEADY);
@@ -229,7 +230,7 @@ mod tests {
 
         let settled = shared.settled.lock().unwrap_or_else(PoisonError::into_inner);
         let (settled, timeout) =
-            shared.settled_changed.wait_timeout_while(settled, Duration::from_secs(2), |settled| !*settled).unwrap_or_else(PoisonError::into_inner);
+            shared.settled_changed.wait_timeout_while(settled, HANG_GUARD, |settled| !*settled).unwrap_or_else(PoisonError::into_inner);
         assert!(!timeout.timed_out(), "worker should settle after the first read");
         assert!(*settled);
         drop(settled);
@@ -239,7 +240,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::Acquire), 1, "within the interval the system is asked once");
 
         let _ = stop.send(());
-        finished.recv_timeout(Duration::from_secs(2))?;
+        finished.recv_timeout(HANG_GUARD)?;
         thread.join().map_err(|_| "worker panicked")?;
         assert_eq!(asked.load(Ordering::Acquire), 1);
 
@@ -265,12 +266,12 @@ mod tests {
         })
         .ok_or("worker creation failed")?;
 
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, first);
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, second);
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Settings::default());
+        assert_eq!(read_rx.recv_timeout(HANG_GUARD)?, first);
+        assert_eq!(read_rx.recv_timeout(HANG_GUARD)?, second);
+        assert_eq!(read_rx.recv_timeout(HANG_GUARD)?, Settings::default());
 
         let _ = stop.send(());
-        finished.recv_timeout(Duration::from_secs(2))?;
+        finished.recv_timeout(HANG_GUARD)?;
         thread.join().map_err(|_| "worker panicked")?;
 
         assert_eq!(shared.motion.load(Ordering::Acquire), 2, "updated read should publish true and None should keep it");

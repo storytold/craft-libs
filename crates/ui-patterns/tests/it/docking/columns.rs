@@ -244,6 +244,26 @@ fn a_docked_stepped_column_takes_the_docks_height_and_its_double_arrow_switches_
     }
 }
 
+/// The steps of a column are its width, so a locked dock that holds its sizes shows no arrow that switches them.
+#[trial]
+fn a_lock_that_holds_sizes_leaves_a_stepped_column_no_arrow() {
+    let arrow = |holds: bool| {
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(1)]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), dock, Node::tabs(vec![1], 0));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(Tools);
+        let mut fixture = Fixture::new(move |ui| {
+            let config = DockConfig::default().lock_holds_sizes(holds);
+            DockArea::new("Stepped dock", Bind::bound(&mut workspace), &specs, &mut Tools, config).locked().show(ui);
+        });
+        fixture.settle();
+        let names = |button: craft_ui::testing::Target| craft_ui::testing::access::name(fixture.tree(), button.node).map(str::to_owned);
+        fixture.by_role(Role::BUTTON).into_iter().filter_map(names).any(|name| name == "Show in two columns")
+    };
+    assert!(arrow(false), "a lock that lets the dock resize keeps the arrow");
+    assert!(!arrow(true), "a lock that holds the sizes takes it away");
+}
+
 /// A dock area showing only a floating window at `at` with the toolbar in a column of one step.
 fn floating_tools(at: Rect) -> (Fixture, Rc<RefCell<Arc<Workspace<u32>>>>) {
     let window = Floating::new(100, Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(1), at);
@@ -3085,6 +3105,52 @@ fn an_edit_of_the_host_between_two_arrows_keeps_the_size_unless_it_sizes_the_win
             assert!((wide(&held) - expected).abs() < 0.1, "{name}: {} for {expected}", wide(&held));
             assert_eq!(held.layout().floating.len(), if sizes_window { 1 } else { 2 }, "{name}: the host's edit stays");
             assert_eq!(*window.replayed.borrow(), held, "{name}: the actions end where the edit does");
+        }
+    }
+}
+
+/// A host that renames a window's only panel between two arrows of its resize keeps the size the first one reached: the
+/// next arrow adds to it, and Escape takes both back, the width of a collapsed column too.
+#[trial]
+fn a_window_whose_only_panel_is_renamed_keeps_its_running_resize() {
+    use craft_ui::runtime::commands::WindowCommand;
+
+    let plain = Column::new(vec![Group::new(vec![1], 0)]);
+    let columns = [("plain", plain.clone()), ("collapsed", plain.with_iconic(true))];
+    for (what, column) in columns {
+        for policy in [Some(EditPolicy::WriteThrough), Some(EditPolicy::OnCommit), None] {
+            for commits in [true, false] {
+                let name = format!("{what}, {policy:?}, commits: {commits}");
+                let mut window = hosted_window(column.clone(), policy);
+                let first = right_side(&window);
+                let mut renamed = Workspace::clone(&window.workspace.borrow());
+                renamed.rename(&1, 3).expect("the panel takes another name");
+                start_keys(&mut window, WindowCommand::Size);
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+                let step = right_side(&window) - first;
+                assert!(step > 0.5, "{name}: the arrow widens the window");
+                for workspace in [&window.workspace, &window.replayed] {
+                    Arc::make_mut(&mut workspace.borrow_mut()).rename(&1, 3).expect("the panel takes another name");
+                }
+                window.fixture.idle(2);
+                assert!((right_side(&window) - first - step).abs() < 0.1, "{name}: the window keeps its size under the new name");
+                window.fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(1);
+                assert!((right_side(&window) - first - 2.0 * step).abs() < 0.1, "{name}: the next arrow adds to it");
+                window.fixture.key(if commits { egui::Key::Enter } else { egui::Key::Escape }, Modifiers::NONE).idle(2);
+                let side = if commits { first + 2.0 * step } else { first };
+                assert!((right_side(&window) - side).abs() < 0.1, "{name}: {} for {side}", right_side(&window));
+                let held = Arc::clone(&window.workspace.borrow());
+                assert_eq!(*window.replayed.borrow(), held, "{name}: the actions end where the edits do");
+                let last = window.edits.borrow().last().cloned();
+                match last {
+                    Some(EditEvent::Commit { before: Mixed::Same(before), after, .. }) if commits => {
+                        assert_eq!(*before, renamed, "{name}: the commit goes back to the start under the new name");
+                        assert_eq!(after, held, "{name}");
+                    }
+                    Some(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }) if !commits => assert_eq!(*held, renamed, "{name}"),
+                    last => panic!("{name}: the key ends the resize: {last:?}"),
+                }
+            }
         }
     }
 }

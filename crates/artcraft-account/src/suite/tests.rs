@@ -66,6 +66,61 @@ fn another_person_replaces_the_one_before() {
     assert_eq!(store.get().unwrap(), None);
 }
 
+/// A build from before Craft ID keeps to the website's entry, and gets no tokens from this one.
+#[test]
+fn one_of_the_two_ways_to_sign_in_is_kept() {
+    // The clock can go on or be set back between the two sign-ins.
+    for later in [60, -60] {
+        let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+        let store = store(dir.path(), &tokens);
+        store.set(&saved("a", "first")).unwrap();
+        store.set(&saved("a", "craft-id:second")).unwrap();
+        assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:second")));
+        assert_eq!((tokens.count(), session_at(&store.accounts, SERVICE)), (1, None));
+
+        // The earlier build signs in, and leaves the entry it does not know.
+        let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
+        store.accounts.sign_in_for_service(&new, &Secret::new("third"), now() + later).unwrap();
+        assert_eq!(store.get().unwrap(), Some(saved("b", "third")), "{later}");
+        store.delete().unwrap();
+        assert_eq!((store.get().unwrap(), tokens.count()), (None, 0));
+    }
+}
+
+/// Removing the website's account can stop between its session and its entry on the list.
+#[test]
+fn an_entry_of_the_website_without_a_session_does_not_hide_a_craft_id_sign_in() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "craft-id:first")).unwrap();
+    let old = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), ..NewAccount::default() };
+    store.accounts.sign_in_for_service(&old, &Secret::new("second"), now()).unwrap();
+    let handle = accounts::handle(SERVICE, "b");
+    tokens.remove(&handle).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+    // Nor does one whose session cannot go into a request.
+    tokens.put(&handle, &Secret::new("not a session")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+    // Nor does one whose handle is not that of its account.
+    let list = dir.path().join("accounts.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(&handle));
+    std::fs::write(&list, text.replace(&handle, "damaged")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "craft-id:first")));
+}
+
+#[test]
+fn a_website_entry_that_holds_no_session_can_be_replaced() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "first")).unwrap();
+    tokens.put(&accounts::handle(SERVICE, "a"), &Secret::new("not a session")).unwrap();
+    assert_eq!(Session::load(&store).unwrap_err().kind, ErrorKind::Damaged);
+    let new = Session::website("second").unwrap();
+    assert!(crate::save::save(&new, &Account::new("b", "b"), &store).is_ok());
+    assert_eq!(store.get().unwrap().unwrap().session.expose(), "second");
+}
+
 #[test]
 fn cloud_storage_and_artcraft_keep_their_own_accounts() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
@@ -246,19 +301,23 @@ fn a_session_the_keychain_took_and_reported_as_failed_does_not_stay() {
     assert!(!tokens.has(&accounts::handle(SERVICE, "a")));
 }
 
-/// A keychain that is locked for this app, while another program signs the same person in.
+/// A keychain another app changes on the first read.
 struct SignedInMeanwhile {
     tokens: Memory,
     dir: std::path::PathBuf,
+    next: std::sync::Mutex<Option<SavedSignIn>>,
+    refuses: bool,
 }
 
 impl TokenStore for SignedInMeanwhile {
     fn available(&self) -> Result<(), String> {
         self.tokens.available()
     }
-    fn get(&self, _: &str) -> Result<Option<Secret>, String> {
-        store(&self.dir, &self.tokens).set(&saved("a", "other")).unwrap();
-        Err("the keychain is locked".to_owned())
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if let Some(next) = self.next.lock().unwrap().take() {
+            store(&self.dir, &self.tokens).set(&next).unwrap();
+        }
+        if self.refuses { Err("the keychain is locked".to_owned()) } else { self.tokens.get(handle) }
     }
     fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
         self.tokens.put(handle, token)
@@ -271,10 +330,60 @@ impl TokenStore for SignedInMeanwhile {
 #[test]
 fn a_save_the_keychain_refuses_keeps_the_session_another_program_saved_meanwhile() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
-    let keychain = SignedInMeanwhile { tokens: tokens.clone(), dir: dir.path().to_owned() };
+    let keychain = SignedInMeanwhile { tokens: tokens.clone(), dir: dir.path().to_owned(), next: Some(saved("a", "other")).into(), refuses: true };
     let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
     assert_eq!(failing.set(&saved("a", "second")).unwrap_err().kind, ErrorKind::Storage);
     assert_eq!(store(dir.path(), &tokens).get().unwrap(), Some(saved("a", "other")));
+}
+
+#[test]
+fn a_read_finds_a_sign_in_that_switches_ways_while_reading_the_keychain() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    store(dir.path(), &tokens).set(&saved("a", "first")).unwrap();
+    let next = saved("a", "craft-id:second");
+    let keychain = SignedInMeanwhile { tokens, dir: dir.path().to_owned(), next: Some(next.clone()).into(), refuses: false };
+    let reading = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+    assert_eq!(reading.get().unwrap(), Some(next));
+}
+
+/// A keychain in which a build from before Craft ID replaces the website's account on the first read.
+struct ReplacedMeanwhile {
+    tokens: Memory,
+    dir: std::path::PathBuf,
+    done: std::cell::Cell<bool>,
+}
+
+impl TokenStore for ReplacedMeanwhile {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if !self.done.replace(true) {
+            let store = store(&self.dir, &self.tokens);
+            let new = NewAccount { service: SERVICE.to_owned(), user: "b".to_owned(), display: "name-b".to_owned(), ..NewAccount::default() };
+            store.accounts.sign_in_for_service(&new, &Secret::new("third"), now()).unwrap();
+            store.accounts.discard(&accounts::handle(SERVICE, "a")).unwrap();
+        }
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn a_website_account_that_is_replaced_while_it_is_read_counts_before_craft_id() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let store = store(dir.path(), &tokens);
+    store.set(&saved("a", "craft-id:first")).unwrap();
+    let old = NewAccount { service: SERVICE.to_owned(), user: "a".to_owned(), ..NewAccount::default() };
+    store.accounts.sign_in_for_service(&old, &Secret::new("second"), now()).unwrap();
+    let keychain = ReplacedMeanwhile { tokens, dir: dir.path().to_owned(), done: false.into() };
+    let reading = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+    assert_eq!(reading.get().unwrap(), Some(saved("b", "third")));
 }
 
 /// A keychain that stores a session and then puts a folder where the account list was, so the list

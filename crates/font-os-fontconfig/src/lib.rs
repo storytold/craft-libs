@@ -1,6 +1,7 @@
 //! The files of the fonts fontconfig has on Linux and FreeBSD ([`font_files`]), for
-//! craft-font-catalog. Fontconfig's own lookup by family sorts every installed font for each
-//! family; this reads its font set once.
+//! craft-font-catalog, and whether it has any ([`has_fonts`]), for craft-ui-contract too.
+//! Fontconfig's own lookup by family sorts every installed font for each family; this reads its
+//! font set once.
 //!
 //! This crate may use `unsafe` (AGENTS.md): fontconfig's functions are C functions. Each call is in
 //! a small function of its own with `allow(unsafe_code)`.
@@ -14,6 +15,16 @@ use std::path::PathBuf;
 pub fn font_files() -> Option<Vec<PathBuf>> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     return imp::Config::load().and_then(|config| config.font_files());
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    None
+}
+
+/// Whether fontconfig's system font set has any font, of any format. fontique 0.11 panics when it
+/// has none. Each call loads the configuration and the fonts anew. Returns `None` when
+/// [`font_files`] does.
+pub fn has_fonts() -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return imp::Config::load().and_then(|config| config.has_fonts());
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     None
 }
@@ -52,6 +63,11 @@ mod imp {
             let outlines = |font: &&Font<'_>| font.string(FC_FONTFORMAT).is_none_or(|f| matches!(f.to_bytes(), b"TrueType" | b"CFF"));
             let fonts = self.fonts()?;
             Some(fonts.iter().filter(outlines).filter_map(|font| Some(PathBuf::from(OsStr::from_bytes(font.string(FC_FILE)?.to_bytes())))).collect())
+        }
+
+        /// Whether the system font set has any font, or `None` if the set is missing.
+        pub fn has_fonts(&self) -> Option<bool> {
+            Some(!self.fonts()?.is_empty())
         }
 
         /// The fonts of the system font set, or `None` if the set is missing.

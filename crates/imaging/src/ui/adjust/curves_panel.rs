@@ -210,17 +210,18 @@ fn editor_and_display(
     let display_id = craft_ui::runtime::memory::sub(ui.scope_id(), "curves-display-options");
     let width = [words.channel_overlays.clone(), words.histogram.clone(), words.baseline.clone(), words.intersection_line.clone()]
         .into_iter()
-        .map(|label| Checkbox::new(Bind::given(true)).label(label).measure_in(ui, Proposal::Ideal).x)
+        .map(|label| Checkbox::new(Bind::given(true)).label(label).with_changes(ui).measure_in(ui, Proposal::Ideal).x)
         .fold(0.0, f32::max);
     let buttons = 2.0
         * ToggleButton::new(words.grid_quarters.clone(), Bind::given(true))
             .icon(IconId::new("grid_small"))
             .icon_only()
+            .with_changes(ui)
             .measure_in(ui, Proposal::Ideal)
             .x
         + gap;
     let width = width.max(buttons);
-    let mut graph = CurveGraph::new("", Bind::given(Curve::identity(255.0)));
+    let mut graph = CurveGraph::new("", Bind::given(Curve::identity(255.0))).with_changes(ui);
     let least = graph.measure_in(ui, Proposal::Min).x;
     if ui.available_width() >= least + gap + width {
         let graph_width = graph.measure_in(ui, Proposal::Width(ui.available_width() - width - gap)).x;

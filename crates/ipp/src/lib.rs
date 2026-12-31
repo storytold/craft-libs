@@ -1,4 +1,4 @@
-//! `photocraft-ipp`: a small IPP client for CUPS, in pure Rust with no dependencies.
+//! `photocraft-ipp`: a small IPP client for CUPS, in pure Rust.
 //!
 //! Talks to the local print server the way `lp` does, but in-process: over the CUPS domain
 //! socket (`/run/cups/cups.sock`, or `CUPS_SERVER` when it names a path) or TCP (`localhost:631`,
@@ -158,7 +158,7 @@ impl Endpoint {
                 if !path.exists() {
                     return Err(Error::Unreachable(format!("{} does not exist", path.display())));
                 }
-                let s = std::os::unix::net::UnixStream::connect(path).map_err(|e| Error::Unreachable(format!("{}: {e}", path.display())))?;
+                let s = craft_unix_connect::connect_unix(path, CONNECT).map_err(|e| Error::Unreachable(format!("{}: {e}", path.display())))?;
                 let _ = s.set_read_timeout(Some(REQUEST));
                 let _ = s.set_write_timeout(Some(REQUEST));
                 Ok(Stream::Unix(s))

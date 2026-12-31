@@ -15,6 +15,13 @@ fn texts(f: &Flow) -> Vec<String> {
 }
 
 #[test]
+fn a_png_with_a_cut_palette_is_not_re_encoded() {
+    use craft_png::test_support::{cut_palette_png, indexed_png};
+    assert!(super::export::to_png(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).is_some());
+    assert_eq!(super::export::to_png(&cut_palette_png(1, 1).unwrap()), None);
+}
+
+#[test]
 fn basic_reader() {
     let rtf = br#"{\rtf1\ansi{\fonttbl{\f0 Arial;}{\f1 Courier New;}}{\colortbl;\red255\green0\blue0;}{\stylesheet{\s0 Normal;}{\s1 heading 1;}}
 {\info{\title My Doc}{\author Ann}}

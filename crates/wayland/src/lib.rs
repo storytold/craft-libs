@@ -1,7 +1,7 @@
 //! The Wayland calls that need `unsafe`, behind a safe API: unmapping a window while it and its connection stay open
 //! ([`unmap_window`]), reading pen tablet events on the window's own connection ([`spawn_tablet`]), and reading Caps Lock
-//! on it ([`LockKeys`]). Linux only; elsewhere the crate has [`pipe`] alone, on the BSDs, and is empty on every other
-//! system.
+//! on it ([`LockKeys`]). Linux only; elsewhere the crate has [`pipe`] and [`data_control_copy`] alone, on the BSDs, and is
+//! empty on every other system.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -11,6 +11,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod clipboard;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))]
+pub mod data_control_copy;
 #[cfg(target_os = "linux")]
 mod lock_keys;
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))]

@@ -37,14 +37,13 @@ use crate::geom::{Op, P};
 use crate::limits;
 use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
 use crate::text::{ETO_CLIPPED, Font};
-use crate::{ClipPath, Item, LineStyle, Picture, Seg, Tile};
+use crate::{ClipPath, Item, LineStyle, MAX_STACK, Picture, Seg, Tile};
 
 /// "EMF+" as the comment identifier of an EMR_COMMENT holding EMF+ records.
 pub(crate) const EMF_PLUS: u32 = 0x2B46_4D45;
 const IDENTITY: Xform = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// GDI+ allows 64 objects; ids are a byte.
 pub(crate) const MAX_OBJECTS: usize = 64;
-pub(crate) const MAX_STACK: usize = 64;
 /// Points per path or point list read, as the plain EMF reader caps paths.
 pub(crate) const MAX_POINTS: usize = 100_000;
 /// Gradient stops read from a brush.
@@ -243,6 +242,8 @@ struct Saved {
     world: Xform,
     page: f64,
     clip: Area,
+    /// Bytes of the polygons of this clip and of the ones saved before it.
+    held: usize,
 }
 
 pub(crate) struct Plus {
@@ -364,7 +365,7 @@ impl Plus {
     /// Bytes of the polygons of the current clip and of every saved one. The clip paths are shared
     /// with the items drawn under them, so the canvas is charged for those.
     fn clip_bytes(&self) -> usize {
-        self.stack.iter().map(|s| s.clip.poly_bytes()).fold(self.clip.poly_bytes(), usize::saturating_add)
+        self.stack.last().map_or(0, |s| s.held).saturating_add(self.clip.poly_bytes())
     }
 
     /// Rectangle, polygon, ellipse and path records.
@@ -628,8 +629,8 @@ impl Plus {
     fn record_state(&mut self, cv: &mut Canvas, typ: u16, flags: u16, r: Bytes) -> Option<()> {
         let id = usize::from(flags & 0xFF);
         match typ {
-            0x4025 | 0x4028 => r.u32(0).map(|i| self.push(i)),
-            0x4027 => r.u32(24).map(|i| self.push(i)),
+            0x4025 | 0x4028 => r.u32(0).map(|i| self.push(cv, i)),
+            0x4027 => r.u32(24).map(|i| self.push(cv, i)),
             0x4026 | 0x4029 => r.u32(0).map(|i| self.pop(i)),
             0x402A => matrix(r, 0).map(|m| self.world = m),
             0x402B => {
@@ -697,10 +698,14 @@ impl Plus {
         Some(())
     }
 
-    /// Saves the state. The saved clip shares the current one's polygon and paths.
-    fn push(&mut self, id: u32) {
+    /// Saves the state. The saved clip shares the current one's polygon and paths. Past [`MAX_STACK`]
+    /// levels the parse stops, since later restores could no longer match the file.
+    fn push(&mut self, cv: &mut Canvas, id: u32) {
         if self.stack.len() < MAX_STACK {
-            self.stack.push(Saved { id, world: self.world, page: self.page, clip: self.clip.clone() });
+            let held = self.clip_bytes();
+            self.stack.push(Saved { id, world: self.world, page: self.page, clip: self.clip.clone(), held });
+        } else {
+            cv.stop();
         }
     }
 
@@ -1049,9 +1054,8 @@ impl Painter {
             }
             Fill::Hatch { style, fg, bg } => match emfplus_hatch_tile(*style, *fg, Some(*bg)) {
                 Some(px) => cv.tile_shape(ops, RawTile::new(8, 8, px, cv.pattern_px)),
-                // Percentage styles are tiled above. The remaining GDI+ hatch styles have no tile
-                // mapping yet, so keep the existing blended-colour fallback instead of inventing
-                // a pattern that could disagree with the file.
+                // The documentation gives the remaining hatch styles no spacing or shape that a tile
+                // could be made from: they fill with the blend of their two colours.
                 None => {
                     cv.set_brush(Brush::new(BS_SOLID, lerp(*fg, *bg, 0.5)));
                     cv.shape(ops.to_vec(), true, false);
@@ -2201,10 +2205,13 @@ mod cost_tests {
     fn current_and_saved_clips_count_against_the_shared_budget() {
         let (mut plus, mut cv) = (Plus::new(0), Canvas::new());
         let pts = vec![(0.0, 0.0); 1000];
-        plus.clip = Area::polygon(pts.clone());
-        plus.stack.push(Saved { id: 1, world: IDENTITY, page: 1.0, clip: Area::polygon(pts) });
-        // Any record refreshes the held count (an unknown record draws nothing).
-        plus.record(&mut cv, 0x40FF, 0, Bytes(&[]));
+        plus.clip = Area::polygon(pts);
+        // Two saves; restoring the second one leaves the first.
+        for id in [1u32, 2] {
+            plus.record(&mut cv, 0x4025, 0, Bytes(&id.to_le_bytes()));
+        }
+        assert_eq!(cv.held(), 3 * 1000 * std::mem::size_of::<P>());
+        plus.record(&mut cv, 0x4026, 0, Bytes(&2u32.to_le_bytes()));
         assert_eq!(cv.held(), 2 * 1000 * std::mem::size_of::<P>());
         // Restoring the saved state releases the charge of what it dropped.
         plus.stack.clear();

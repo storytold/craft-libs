@@ -11,7 +11,10 @@ disallowed-methods = [
     { path = "jxl_oxide::JxlImage::open_with_defaults", reason = "decode with craft_jxl::decode: this has no AllocTracker, and jxl-oxide stores and unpacks every box of the file" },
     { path = "jxl_oxide::Render::image_all_channels", reason = "read rows from Render::stream: this copies every extra channel into a buffer the AllocTracker does not count" },
     { path = "jxl_oxide::Render::image_planar", reason = "read rows from Render::stream: this copies every extra channel into buffers the AllocTracker does not count" },
+    { path = "linesweeper::topology::Topology::contours", reason = "use try_contours: this returns no contours when the windings around a point contradict each other, which looks the same as an empty result" },
+    { path = "linesweeper::topology::Topology::contours_by_side", reason = "use try_contours_by_side: this returns no contours when the windings around a point contradict each other, which looks the same as an empty result" },
     { path = "std::net::TcpStream::try_clone", reason = "read and write through one handle (`&TcpStream`, or an `Arc` of it): child processes inherit the copy on Windows (rust-lang/rust#70719) and hold the connection open after it is closed" },
+    { path = "kurbo::Shape::area", reason = "use craft_geom::signed_area: this measures a path from the origin, so the area of a small path far from it rounds to 0 (Rect::area is not meant)" },
     # WOFF, WOFF2 and Brotli decoders. The file sets the size of their output, so each call has an `#[expect]` that says
     # what limits it. A read through `take(limit)` also ends without an error when the stream is longer, so read one byte
     # past the limit and return an error when it is there.

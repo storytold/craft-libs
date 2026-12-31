@@ -409,7 +409,8 @@ pub(crate) enum Raw {
     Bitmap {
         rect: [f64; 4],
         xf: [f64; 6],
-        /// Bounds `[l, t, r, b]` from the original mapped corners, when available.
+        /// Bounds `[l, t, r, b]` from the original mapped corners, when available. Those of a turned
+        /// bitmap that crosses an EMF+ clip polygon are around what the polygon shows of it.
         mapped_bounds: Option<[f64; 4]>,
         img: Rgba,
         region: RawClip,
@@ -426,13 +427,12 @@ impl Raw {
     }
 
     pub(crate) fn set_region(&mut self, region: RawClip) {
+        *self.region_mut() = region;
+    }
+
+    fn region_mut(&mut self) -> &mut RawClip {
         match self {
-            Raw::Path { region: slot, .. }
-            | Raw::Pattern { region: slot, .. }
-            | Raw::Bitmap { region: slot, .. }
-            | Raw::Text { region: slot, .. } => {
-                *slot = region;
-            }
+            Raw::Path { region, .. } | Raw::Pattern { region, .. } | Raw::Bitmap { region, .. } | Raw::Text { region, .. } => region,
         }
     }
 
@@ -586,6 +586,11 @@ impl Canvas {
         self.full || limits::refused()
     }
 
+    /// Stops the parse, for a player that has reached a limit of its own.
+    pub fn stop(&mut self) {
+        self.full = true;
+    }
+
     /// Bytes the canvas has retained so far.
     pub fn used(&self) -> usize {
         self.used
@@ -671,14 +676,32 @@ impl Canvas {
         self.set_regions(clip, self.region.meta.clone());
     }
 
-    fn push(&mut self, mut raw: Raw) {
+    fn push(&mut self, raw: Raw) {
+        self.push_with(raw, Some);
+    }
+
+    fn push_with(&mut self, mut raw: Raw, bound: fn(Raw) -> Option<Raw>) {
         raw.lead_cubic();
         match self.plus_clip.take() {
-            None => self.push_raw(raw),
+            None => {
+                if let Some(raw) = bound(raw) {
+                    self.push_raw(raw);
+                } else {
+                    self.full |= budget::empty();
+                }
+            }
             Some(c) => {
                 // Every item is held against each corner of the polygon.
                 if self.work(c.len()) {
+                    let had = raw.region().paths.len();
                     for r in crate::cliprect::clip_raw(raw, &c) {
+                        let Some(mut r) = bound(r) else { break };
+                        // A turned bitmap at an edge has the polygon as one more clip path, which the
+                        // bitmaps under the same polygon share.
+                        if let Some(own) = r.region_mut().paths.get_mut(had) {
+                            let Some(kept) = self.keep_clip(own.clone()) else { break };
+                            *own = kept;
+                        }
                         self.push_raw(r);
                     }
                     // The item may have gone for want of steps.
@@ -856,7 +879,12 @@ impl Canvas {
 
     /// Pushes an item already in device units (a nested metafile's drawing).
     pub fn push_device(&mut self, raw: Raw) {
-        self.push(raw);
+        if matches!(&raw, Raw::Bitmap { region, .. } if !region.paths.is_empty()) {
+            // The outer polygon checks the original bounds before the nested clips shrink them.
+            self.push_with(raw, crate::cliprect::bound_nested_bitmap);
+        } else {
+            self.push(raw);
+        }
     }
 
     /// Fills logical `ops` with a ready-made tile, laid from the device origin.
@@ -2022,15 +2050,17 @@ pub(crate) fn hatch_tile(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>) -> Option
     hatch_tile_inner(style, fg, bg, false)
 }
 
-/// An 8×8 GDI+ tile for the six basic and twelve percentage HatchStyle values. Percentage styles
-/// use a Bayer tile with the specified foreground coverage. Other GDI+ styles still use the
-/// fallback in `emfplus::Painter::fill` until their patterns have been mapped.
+/// An 8×8 GDI+ tile for the HatchStyle values whose pattern the public documentation gives: the six
+/// basic styles, the twelve percentage styles, and the lines, grids and checkerboards of
+/// [`emfplus_line_hatch`]. Percentage styles use a Bayer tile with the specified foreground coverage.
+/// The other GDI+ styles are only named after what they resemble, and use the fallback in
+/// `emfplus::Painter::fill`.
 pub(crate) fn emfplus_hatch_tile(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>) -> Option<Vec<u8>> {
     hatch_tile_inner(style, fg, bg, true)
 }
 
 fn hatch_tile_inner(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>, gdi_plus: bool) -> Option<Vec<u8>> {
-    if style > if gdi_plus { 17 } else { 5 } {
+    if style > 5 && !gdi_plus {
         return None;
     }
     // An 8×8 Bayer matrix keeps percentage hatches evenly distributed in a small, repeatable
@@ -2061,12 +2091,45 @@ fn hatch_tile_inner(style: u32, fg: [u8; 4], bg: Option<[u8; 4]>, gdi_plus: bool
                     let count = (PERCENT[(style - 6) as usize] * 64 + 50) / 100;
                     u32::from(BAYER[y as usize][x as usize]) < count
                 }
+                _ if gdi_plus => emfplus_line_hatch(style, x, y)?,
                 _ => return None,
             };
             px.extend(if on { fg } else { bg.unwrap_or([0, 0, 0, 0]) });
         }
     }
     Some(px)
+}
+
+/// Whether the pixel at (`x`, `y`) of the 8×8 tile of a GDI+ hatch style is in the foreground, for the
+/// styles that the documentation gives as lines spaced 50 or 75 percent closer than the basic ones
+/// (8 pixels apart, 1 wide) or two or three times as wide, a grid of such lines, diagonal lines that
+/// cross, and checkerboards, the large one with squares twice the size of the small one's.
+/// None for the styles it only describes by what they look like.
+fn emfplus_line_hatch(style: u32, x: u32, y: u32) -> Option<bool> {
+    // The distance along a row to the lines that fall to the right (0 on one) and to the left (7 on one).
+    let (down, up) = ((x + 8 - y) % 8, (x + y) % 8);
+    Some(match style {
+        // Light, dark and wide diagonal lines, each to the right and to the left.
+        18 => down.is_multiple_of(4),
+        19 => up % 4 == 3,
+        20 => down % 4 < 2,
+        21 => up % 4 > 1,
+        22 => matches!(down, 7 | 0 | 1),
+        23 => matches!(up, 6 | 7 | 0),
+        // Light, narrow and dark lines, each vertical and horizontal.
+        24 => x % 4 == 3,
+        25 => y % 4 == 3,
+        26 => x % 2 == 1,
+        27 => y % 2 == 1,
+        28 => x % 4 > 1,
+        29 => y % 4 > 1,
+        // The small grid, the small and the large checkerboard, and the outlined diamond.
+        48 => x % 4 == 3 || y % 4 == 3,
+        49 => (x / 2 + y / 2).is_multiple_of(2),
+        50 => (x / 4 + y / 4).is_multiple_of(2),
+        51 => down == 0 || up == 7,
+        _ => return None,
+    })
 }
 
 /// `ops` with every open figure closed.

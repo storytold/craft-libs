@@ -62,6 +62,15 @@ pub struct SurfaceColors {
     /// Window chrome: title bars, toolbars, option bars, rulers and scrollbar tracks; follows
     /// `panel` unless pinned.
     pub chrome: Rgba,
+    /// The bar across a window's top: the title bar with its menus. Follows `chrome` unless pinned, as the three
+    /// bars below do.
+    pub menu_bar: Rgba,
+    /// The bar of the current tool's settings. Follows `chrome` unless pinned.
+    pub options_bar: Rgba,
+    /// The bar or column of tools. Follows `chrome` unless pinned.
+    pub tool_bar: Rgba,
+    /// The bar across a window's bottom. Follows `chrome` unless pinned.
+    pub status_bar: Rgba,
     /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
     /// lanes beside property rows. Follows `panel` unless pinned.
     pub lane: Rgba,
@@ -389,6 +398,10 @@ impl ColorTokens {
                 page: c,
                 panel: c,
                 chrome: c,
+                menu_bar: c,
+                options_bar: c,
+                tool_bar: c,
+                status_bar: c,
                 lane: c,
                 title: c,
                 raised: c,
@@ -541,6 +554,14 @@ color_tokens! {
     SurfacePanel = "surface.panel" => surface.panel;
     /// `surface.chrome`
     SurfaceChrome = "surface.chrome" => surface.chrome;
+    /// `surface.menu_bar`
+    SurfaceMenuBar = "surface.menu_bar" => surface.menu_bar;
+    /// `surface.options_bar`
+    SurfaceOptionsBar = "surface.options_bar" => surface.options_bar;
+    /// `surface.tool_bar`
+    SurfaceToolBar = "surface.tool_bar" => surface.tool_bar;
+    /// `surface.status_bar`
+    SurfaceStatusBar = "surface.status_bar" => surface.status_bar;
     /// `surface.lane`
     SurfaceLane = "surface.lane" => surface.lane;
     /// `surface.title`
@@ -790,8 +811,8 @@ impl ColorToken {
     /// (`surface.*` except `scrim` and `shadow`); those must be opaque.
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
-            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
-            SurfacePanel, SurfaceRaised, SurfaceSunken,
+            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfaceMenuBar,
+            SurfaceOptionsBar, SurfacePage, SurfacePanel, SurfaceRaised, SurfaceStatusBar, SurfaceSunken, SurfaceToolBar,
         };
         matches!(
             self,
@@ -800,6 +821,10 @@ impl ColorToken {
                 | SurfaceCanvasPattern
                 | SurfacePage
                 | SurfaceChrome
+                | SurfaceMenuBar
+                | SurfaceOptionsBar
+                | SurfaceToolBar
+                | SurfaceStatusBar
                 | SurfaceLane
                 | SurfacePanel
                 | SurfaceRaised

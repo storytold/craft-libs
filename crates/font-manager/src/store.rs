@@ -261,7 +261,7 @@ pub trait Installer: PreviewStore {
         Err(StoreError(NO_FOLDER.into()))
     }
 
-    /// Removes a source the user added. Families installed from it stay installed.
+    /// Removes a source the user added, as the user's own action. Families installed from it stay installed.
     fn remove_user_source(&self, _url: &str) -> Result<(), StoreError> {
         Err(StoreError(NO_FOLDER.into()))
     }

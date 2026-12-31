@@ -250,6 +250,17 @@ fn an_anchor_one_path_lacks_is_added_to_match() {
 }
 
 #[test]
+fn following_an_insertion_keeps_it_exactly_on_the_upright_edge() {
+    let a = single(SubPath::polyline(&[pt(0.2, 10.0), pt(5.0, 10.0)], false));
+    let b = single(SubPath::polyline(&[pt(0.1, 0.7), pt(0.1, 90.3)], false));
+    let plan = MergePlan::Ends { a: EndSide::Anchor { subpath: 0, anchor: 0 }, b: EndSide::Insert { subpath: 0, segment: 0, t: 0.2 } };
+    let (a, b) = apply_merge(&a, &b, &plan, Follow::Second).unwrap();
+    let inserted = b.subpaths[0].anchors[1];
+    assert_eq!(inserted.p.x, 0.1);
+    assert_eq!(a.subpaths[0].anchors[0].p, inserted.p);
+}
+
+#[test]
 fn a_smooth_end_whose_handles_part_turns_into_a_corner() {
     let a = single(SubPath::new(
         vec![Anchor::smooth(pt(0.0, 0.0), pt(30.0, 10.0)), Anchor::with_handles(pt(100.0, 0.0), pt(70.0, 10.0), pt(100.0, 0.0))],
@@ -259,6 +270,17 @@ fn a_smooth_end_whose_handles_part_turns_into_a_corner() {
     let plan = plan(&a, &b, pt(50.0, 3.0));
     let (na, _) = apply_merge(&a, &b, &plan, Follow::Second).unwrap();
     assert_eq!(na.subpaths[0].anchors[0].kind, AnchorKind::Corner);
+}
+
+/// A curve that gets no joint of the other edge stays as it is, to the bit.
+#[test]
+fn a_cut_edge_keeps_the_curves_without_a_new_joint() {
+    let chain = [
+        CubicBez::new(pt(0.1, 0.7), pt(3.3, 19.1), pt(11.9, 21.7), pt(20.3, 21.7)),
+        CubicBez::new(pt(20.3, 21.7), pt(27.7, 25.3), pt(37.3, 0.9), pt(41.9, 3.1)),
+    ];
+    let parts = cut(&chain, vec![0.25]);
+    assert_eq!((parts.len(), parts[2]), (3, chain[1]));
 }
 
 #[test]

@@ -145,6 +145,11 @@ fn compares_with_a_mode_that_is_open_to_others(old: &Metadata, new: &Metadata) -
     new.mode() & 0o777 == 0o644 || new.mode() & 0o7777 == old.mode() & 0o7777
 }
 
+#[cfg(unix)]
+fn asks_for_a_special_bit(meta: &Metadata) -> bool {
+    meta.mode() & 0o7777 >= 0o4000 || 0o1000 > meta.mode() & 0o7777
+}
+
 #[cfg(target_os = "macos")]
 fn is_called_at_once(meta: Metadata) -> bool {
     meta.mode() & 0o077 == 0

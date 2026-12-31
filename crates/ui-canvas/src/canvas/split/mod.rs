@@ -21,7 +21,7 @@ use crate::contract::{
 };
 use crate::docking::divider::{self, Divider, Drag};
 use crate::docking::{DockSizes, Splitter};
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, PaintShape};
 use crate::runtime::env::{AppValues, EnvValue, Label, in_room};
 use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
@@ -368,14 +368,17 @@ fn moved(laid: &Laid, index: usize, divider: &Divider, coord: f32, rect: Rect) -
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the panes and their dividers fill the whole rect")]
     metrics: Metrics,
     /// The docking sizes: the dividers' reach and key steps, and the least extent of a pane along a divider's axis.
+    #[style(closed = "the app's docks read the sizes of their dividers from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
     /// The edge of the active pane.
-    active_edge: StyleColor,
+    pub active_edge: StyleColor,
     /// The width of that edge.
-    edge: f32,
+    pub edge: f32,
 }
 
 /// What split views report: the dividers' edits and the pane the user chose.
@@ -693,7 +696,8 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         // A divider lies over the panes' bodies (a canvas whose tool takes any press): it takes the whole press on its
         // bar, click and secondary press included, or a press below a drag-only shape would go to the body under it (a
         // right press would ask that canvas for its menu). Neither does anything, so the divider declares no
-        // accessible Click.
+        // accessible Click. A drag puts the divider under the pointer, so a long hold starts none: a slow click off its
+        // middle would move it.
         for (index, divider) in dividers(&laid, &sizes).iter().enumerate() {
             divider::declare(cx, rect, DIVIDER, index as u64, divider)
                 .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
@@ -767,7 +771,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             && let Some(rect) = self.active_pane().and_then(|pane| laid.panes.get(pane))
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);
-            ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, cx.style.active_edge);
+            ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), DataWidth::points(cx.style.edge), cx.style.active_edge);
         }
     }
 

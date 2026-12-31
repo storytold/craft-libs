@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use craft_geom::hit::{distance_to_outline, fill_contains, stroke_contains};
-use craft_geom::{Affine, BezPath, FillRule, PathData, PathEl, Point, Rect, Shape, Vec2, shapes};
+use craft_geom::{Affine, BezPath, FillRule, PathData, PathEl, Point, Rect, Shape, Vec2, shapes, signed_area};
 use craft_testkit::geom::{grid, hausdorff, polygon_area, rect_contains, sample, sample_path};
 use craft_testkit::strategies::{arb_closed_shape, arb_convex_polygon, arb_path_data, arb_point, arb_rect, arb_star_polygon, polygon_path};
 use proptest::prelude::*;
@@ -70,7 +70,8 @@ proptest! {
         for bp in [r.to_path(1e-6), kurbo::RoundedRect::from_rect(r, rad).to_path(1e-6), kurbo::Ellipse::from_rect(r).to_path(1e-6)] {
             let pd = PathData::from_bezpath(&bp);
             prop_assert!(hausdorff(&bp, &pd.to_bezpath(), 8) < 1e-6);
-            prop_assert!((pd.to_bezpath().area() - bp.area()).abs() < 1e-6 * bp.area().abs().max(1.0));
+            let area = signed_area(&bp);
+            prop_assert!((signed_area(&pd.to_bezpath()) - area).abs() < 1e-6 * area.abs().max(1.0));
         }
     }
 
@@ -125,7 +126,8 @@ proptest! {
             prop_assert_eq!(fill_contains(&bp, rule, q), fill_contains(&rb, rule, q));
         }
         // Reversal flips signed area, and reversing twice is the identity.
-        prop_assert!((rb.area() + bp.area()).abs() < 1e-6 * bp.area().abs().max(1.0));
+        let area = signed_area(&bp);
+        prop_assert!((signed_area(&rb) + area).abs() < 1e-6 * area.abs().max(1.0));
         r.reverse();
         prop_assert_eq!(r, p);
     }
@@ -214,7 +216,7 @@ proptest! {
     fn polygon_area_agrees(pts in arb_star_polygon()) {
         let p = polygon_path(&pts);
         let a = polygon_area(&pts);
-        prop_assert!((p.to_bezpath().area().abs() - a).abs() < 1e-6 * a.max(1.0));
+        prop_assert!((signed_area(&p.to_bezpath()).abs() - a).abs() < 1e-6 * a.max(1.0));
         prop_assert!((p.subpaths[0].area().abs() - a).abs() < 1e-6 * a.max(1.0));
     }
 
@@ -255,15 +257,16 @@ proptest! {
     fn rect_and_ellipse_shapes(r in arb_rect(), rad in 0.0..30.0f64) {
         let p = shapes::rectangle(r);
         prop_assert_eq!(p.bounds().unwrap(), r);
-        prop_assert!((p.to_bezpath().area().abs() - r.area()).abs() < 1e-9 * r.area());
+        prop_assert!((signed_area(&p.to_bezpath()).abs() - r.area()).abs() < 1e-9 * r.area());
         let e = shapes::ellipse(r);
         let eb = e.bounds().unwrap();
         prop_assert!(rect_contains(eb, r, 1e-9) && rect_contains(r, eb, 1e-9));
         let ea = std::f64::consts::PI * r.width() * r.height() / 4.0;
-        prop_assert!((e.to_bezpath().area().abs() - ea).abs() < 1e-3 * ea, "{} vs {ea}", e.to_bezpath().area());
+        let area = signed_area(&e.to_bezpath()).abs();
+        prop_assert!((area - ea).abs() < 1e-3 * ea, "{area} vs {ea}");
         let rr = shapes::rounded_rectangle(r, rad);
         prop_assert!(rect_contains(r, rr.bounds().unwrap(), 1e-9));
-        prop_assert!(rr.to_bezpath().area().abs() <= r.area() + 1e-9);
+        prop_assert!(signed_area(&rr.to_bezpath()).abs() <= r.area() + 1e-9);
     }
 
     /// Length of a rectangle is its perimeter; of a line, its distance.

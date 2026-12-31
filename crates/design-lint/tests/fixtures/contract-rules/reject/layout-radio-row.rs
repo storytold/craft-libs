@@ -48,3 +48,35 @@ fn listed_in_a_condition(ui: &mut Ui) {
         }
     });
 }
+
+fn shown_by_a_guard(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        match unit {
+            _ if picked(Radio::new(1u8).show(ui)) => Radio::new(2u8).show(ui),
+            _ => other.show(ui),
+        };
+    });
+}
+
+/// The guard shows its radio button also when it refuses its arm.
+fn shown_by_a_guard_that_refuses(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        match unit {
+            _ if picked(Radio::new(1u8).show(ui)) => other.show(ui),
+            _ => Radio::new(2u8).show(ui),
+        };
+    });
+}
+
+/// A row in a function that another row's body declares is checked too.
+fn declared_inside(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        fn row(ui: &mut Ui) {
+            Row::new().show(ui, |ui, _| {
+                Radio::new(1u8).show(ui);
+                Radio::new(2u8).show(ui);
+            });
+        }
+        Stack::new().show(ui, |ui, _| row(ui));
+    });
+}

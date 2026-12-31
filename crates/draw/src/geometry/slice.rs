@@ -1,5 +1,6 @@
 //! Slice rectangles and the rules that size them: [`fixed_ratio_pixels`] (a Fixed Ratio slice
-//! from a drag) and [`resized_rect`] (a handle drag). No egui. Normal and Fixed Size slices use the
+//! from a drag), [`resized_rect`] (a handle drag) and [`resized_rect_keep_ratio`] (a corner drag
+//! with Shift). No egui. Normal and Fixed Size slices use the
 //! marquee's rules (`craft_behavior::geometry::{Constraint::corners, marquee_pixels, fixed_size_pixels}`).
 //!
 //! Slices are whole document pixels: every rectangle these return has integer edges.
@@ -68,6 +69,36 @@ pub fn resized_rect(rect: Rect, handle: [i8; 2], by: Vec2) -> Rect {
     }
     let (x0, x1) = (x0.min(x1), x0.max(x1).max(x0.min(x1) + 1.0));
     let (y0, y1) = (y0.min(y1), y0.max(y1).max(y0.min(y1) + 1.0));
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// `rect` with corner `handle` dragged by `by` (rounded to whole pixels), keeping the proportions it
+/// had at the press (Shift on a corner): the opposite corner stays, and the slice scales by the
+/// smaller of the two axes' factors, so it stays within the rectangle the drag spans; each side is
+/// rounded to whole pixels and is at least 1. An edge handle (a 0 in `handle`), and a corner dragged
+/// onto or past the opposite corner on either axis, resize as [`resized_rect`] does.
+pub fn resized_rect_keep_ratio(rect: Rect, handle: [i8; 2], by: Vec2) -> Rect {
+    // new: PhotoCraft #26574 (the reference application, measured: Shift + the bottom-right handle of
+    // a 150 x 100 slice dragged by (+60, +10) gives 165 x 110 with the top-left corner kept).
+    if handle[0] == 0 || handle[1] == 0 {
+        return resized_rect(rect, handle, by);
+    }
+    let (dx, dy) = (by.x.round(), by.y.round());
+    let (w, h) = (rect.width(), rect.height());
+    if w <= 0.0 || h <= 0.0 {
+        return resized_rect(rect, handle, by);
+    }
+    // The fixed corner, and the dragged corner's offset from it along the handle's directions.
+    let (ax, ay) = (if handle[0] > 0 { rect.x0 } else { rect.x1 }, if handle[1] > 0 { rect.y0 } else { rect.y1 });
+    let (px, py) = (if handle[0] > 0 { rect.x1 } else { rect.x0 } + dx, if handle[1] > 0 { rect.y1 } else { rect.y0 } + dy);
+    let (dw, dh) = ((px - ax) * f64::from(handle[0]), (py - ay) * f64::from(handle[1]));
+    if dw <= 0.0 || dh <= 0.0 {
+        return resized_rect(rect, handle, by);
+    }
+    let k = (dw / w).min(dh / h);
+    let (nw, nh) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+    let span = |a: f64, len: f64, toward: i8| if toward < 0 { [a - len, a] } else { [a, a + len] };
+    let ([x0, x1], [y0, y1]) = (span(ax, nw, handle[0]), span(ay, nh, handle[1]));
     Rect::new(x0, y0, x1, y1)
 }
 

@@ -16,11 +16,12 @@ fn stream(entries: &str, content: &str) -> String {
 }
 
 /// A PDF with one 200 by 200 page that draws `content`, followed by the objects that its
-/// resources name: `/F1` Helvetica, `/F3` a Type 3 font whose glyph `a` is a shape that shows text
-/// of its own, `/On` and `/Off` with `TK` true and false, `/Alpha` with `ca` and `CA`, `/Fm` a form
-/// that shows text with knockout off, and `/P` an uncolored tiling pattern whose cell shows text.
+/// resources name: `/F1` Helvetica, `/F3` a Type 3 font whose glyphs `a` and `b` are shapes that show
+/// text of their own, stroked and filled and stroked, `/On` and `/Off` with `TK` true and false,
+/// `/Alpha` with `ca` and `CA`, `/Multiply` with that blend mode, `/Fm` a form that shows text with
+/// knockout off, and `/P` an uncolored tiling pattern whose cell shows text.
 fn pdf(content: &str) -> Pdf {
-    let resources = "<< /Font << /F1 5 0 R /F3 6 0 R >> /ExtGState << /On << /TK true >> /Off << /TK false >> /Alpha << /ca 0.5 /CA 0.25 >> >> /XObject << /Fm 8 0 R >> /Pattern << /P 9 0 R >> /ColorSpace << /CS [/Pattern /DeviceGray] >> >>";
+    let resources = "<< /Font << /F1 5 0 R /F3 6 0 R >> /ExtGState << /On << /TK true >> /Off << /TK false >> /Alpha << /ca 0.5 /CA 0.25 >> /Multiply << /BM /Multiply >> >> /XObject << /Fm 8 0 R >> /Pattern << /P 9 0 R >> /ColorSpace << /CS [/Pattern /DeviceGray] >> >>";
     let font = "<< /Font << /F1 5 0 R >> /ExtGState << /Off << /TK false >> >> >>";
     let bodies = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -29,7 +30,7 @@ fn pdf(content: &str) -> Pdf {
         stream("", content),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         format!(
-            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources {font} >>"
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R /b 10 0 R >> /Encoding << /Type /Encoding /Differences [97 /a /b] >> /FirstChar 97 /LastChar 98 /Widths [1000 1000] /Resources {font} >>"
         ),
         stream("", "1000 0 0 0 1000 1000 d1 BT /F1 900 Tf 1 Tr (i) Tj ET"),
         stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources {font}"), "/Off gs BT /F1 10 Tf (f) Tj ET"),
@@ -37,6 +38,7 @@ fn pdf(content: &str) -> Pdf {
             &format!("/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources {font}"),
             "BT /F1 10 Tf (p) Tj ET",
         ),
+        stream("", "1000 0 0 0 1000 1000 d1 BT /F1 900 Tf 2 Tr (i) Tj ET"),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -55,19 +57,40 @@ fn pdf(content: &str) -> Pdf {
 
 /// A device that records the calls about text, in order: `BT` and `ET`; `(` and `)` for an
 /// operator, the first with `f` when it fills and `s` when it strokes, each with its alpha unless
-/// that is 1, and with `!` when text knockout is off; and `fill`, `stroke`, `clip` or `none` for a
-/// glyph. It draws the content of each Type 3 glyph that isn't invisible, and of each tiling pattern
-/// it fills with, into itself.
+/// that is 1, and with `!` when text knockout is off; `fill`, `stroke`, `clip` or `none` for a
+/// glyph; and `[` and `]` for the group of a fill and a stroke, which it takes for text when
+/// `groups_text` is set. With `in_knockout` it is within a knockout group. It draws the content of each
+/// Type 3 glyph that isn't invisible, and of each tiling pattern it fills with, into itself.
 #[derive(Default)]
-struct Calls(Vec<String>);
+struct Calls {
+    list: Vec<String>,
+    groups_text: bool,
+    in_knockout: bool,
+}
 
 impl Calls {
     fn call(&mut self, name: &str) {
-        self.0.push(name.to_string());
+        self.list.push(name.to_string());
     }
 }
 
 impl<'a> Device<'a> for Calls {
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        self.groups_text
+    }
+
+    fn in_knockout_group(&mut self) -> bool {
+        self.in_knockout
+    }
+
+    fn push_fill_stroke_group(&mut self, _: Option<SoftMask<'a>>, _: BlendMode) {
+        self.call("[");
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        self.call("]");
+    }
+
     fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
 
     fn set_blend_mode(&mut self, _: BlendMode) {}
@@ -128,13 +151,68 @@ impl<'a> Device<'a> for Calls {
 
 /// The calls about text that the page drawing `content` makes, less the clip to the page.
 fn calls(content: &str) -> String {
+    calls_of(Calls::default(), content)
+}
+
+/// [`calls`] to a device that takes the group of the text it fills and strokes.
+fn grouped_calls(content: &str) -> String {
+    calls_of(Calls { groups_text: true, ..Calls::default() }, content)
+}
+
+fn calls_of(mut device: Calls, content: &str) -> String {
     let pdf = pdf(content);
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 200.0, 200.0), &cache, pdf.xref(), InterpreterSettings::default());
-    let mut device = Calls::default();
     interpret_page(&pdf.pages()[0], &mut ctx, &mut device);
-    let from = device.0.iter().position(|call| call != "clip path").unwrap_or(device.0.len());
-    device.0.split_off(from).join(" ")
+    let from = device.list.iter().position(|call| call != "clip path").unwrap_or(device.list.len());
+    device.list.split_off(from).join(" ")
+}
+
+/// A see-through fill and stroke of one operator are a knockout group (ISO 32000-2 §11.7.4.4): one for
+/// all of its glyphs with text knockout on, and one for each glyph with it off (§9.3.8).
+#[test]
+fn a_see_through_fill_and_stroke_of_one_operator_are_a_group() {
+    let show = "BT /F1 10 Tf 2 Tr [(a) -200 (b)] TJ ET";
+    for (state, want) in [
+        ("/Alpha gs", "BT (f0.5s0.25 [ fill fill stroke stroke ] ) ET"),
+        ("/Alpha gs /Off gs", "BT (f0.5s0.25! [ fill stroke ] [ fill stroke ] ) ET"),
+        ("/Multiply gs", "BT (fs [ fill fill stroke stroke ] ) ET"),
+        // Opaque, the stroke hides the fill below it without one.
+        ("", "BT (fs fill fill stroke stroke ) ET"),
+        ("/Off gs", "BT (fs! fill fill stroke stroke ) ET"),
+    ] {
+        assert_eq!(grouped_calls(&format!("{state} {show}")), want, "{state}");
+    }
+    // Text that clips too is painted alike, and its clip comes after the group.
+    assert_eq!(grouped_calls("/Alpha gs BT /F1 10 Tf 6 Tr (a) Tj ET"), "BT (f0.5s0.25 [ fill stroke ] ) ET clip path");
+    assert_eq!(grouped_calls("/Alpha gs /Off gs BT /F1 10 Tf 6 Tr (a) Tj ET"), "BT (f0.5s0.25! [ fill stroke ] ) ET clip path");
+    // Text that is only filled or only stroked has none.
+    assert_eq!(grouped_calls("/Alpha gs BT /F1 10 Tf (a) Tj 1 Tr (a) Tj ET"), "BT (f0.5 fill ) (s0.25 stroke ) ET");
+    // Nor does a device get one that doesn't ask for it.
+    assert_eq!(calls(&format!("/Alpha gs {show}")), "BT (f0.5s0.25 fill fill stroke stroke ) ET");
+}
+
+/// The elements of a knockout group replace each other, so the text in it needs no group of its own.
+/// With text knockout off the fill of a glyph comes after the stroke of the one before, also when both
+/// are opaque.
+#[test]
+fn text_in_a_knockout_group_keeps_the_order_of_its_objects() {
+    for (state, want) in [
+        ("/Alpha gs", "BT (f0.5s0.25 fill fill stroke stroke ) ET"),
+        ("/Alpha gs /Off gs", "BT (f0.5s0.25! fill stroke fill stroke ) ET"),
+        ("/Off gs", "BT (fs! fill stroke fill stroke ) ET"),
+    ] {
+        let device = Calls { groups_text: true, in_knockout: true, ..Calls::default() };
+        assert_eq!(calls_of(device, &format!("{state} BT /F1 10 Tf 2 Tr (ab) Tj ET")), want, "{state}");
+    }
+}
+
+/// A Type 3 glyph is painted once in any mode, so its operator has no group. Text in its procedure
+/// has one, also where the glyph is a shape in the paint of the text.
+#[test]
+fn text_in_a_glyph_procedure_has_a_group_and_the_glyph_has_none() {
+    assert_eq!(grouped_calls("/Alpha gs BT /F3 10 Tf 2 Tr (a) Tj ET"), "BT (f0.5 fill BT (s0.25 stroke ) ET ) ET");
+    assert_eq!(grouped_calls("/Alpha gs BT /F3 10 Tf (b) Tj ET"), "BT (f0.5 fill BT (f0.5s0.25 [ fill stroke ] ) ET ) ET");
 }
 
 #[test]

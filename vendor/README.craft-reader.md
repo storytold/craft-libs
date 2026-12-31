@@ -305,7 +305,10 @@ Hostile-input bounds (CodeRabbit findings):
   are refused, and a declared count longer than the data is refused before any entry is
   inserted, so a tiny stream cannot declare billions of entries.
 - Each object stream's `/N` header pairs are parsed once per document and cached beside its
-  decoded data, instead of on every compressed-object lookup.
+  decoded data, instead of on every compressed-object lookup. Both are kept by the number of the
+  stream and the offset that the table has for it, so after a repair the copy that the rebuilt table
+  found is read, and an object whose read repairs the table is looked up again in the rebuilt one
+  (`Craft patch (repaired object streams)`).
 - An embedded JBIG2 page over the document's pixel limit (2^28 by default) is refused before the output buffer is allocated,
   and that buffer is reserved fallibly (`Bitmap::reinitialize` allocates before touching the
   existing bitmap, so a failed reservation leaves it intact). A `JBIG2Globals` stream with an image filter is
@@ -682,6 +685,18 @@ and `end_text_object` are called at `BT` and `ET` (a text object without an `ET`
 the glyphs of each `Tj`, `TJ`, `'` and `"`. `TextShow` holds the operator's text knockout (`TK` of a
 graphics state parameter dictionary, ISO 32000-2 §9.3.8) and the constant alpha that it fills with
 and that it strokes with, if it does. All four default to no-ops. Tests: `text_operator_tests`.
+A device whose `groups_text_fill_and_stroke` returns `true` gets text of rendering modes 2 and 6 in
+the implicit knockout group of a fill and a stroke (ISO 32000-2 §11.7.4.4): one
+group for the operator with text knockout on, and one for each glyph with it off. `hayro`'s renderer
+and the PDF reader of `craft-prepress` do. The default is `false`, for a device that composites the
+two itself. A fill and a stroke of which one paints nothing (`paints_nothing` in
+`interpret/path.rs`: the `None` colorant, or overprinting on a plate it has no ink for) have no group
+for paths or with text knockout off. With text knockout on, all glyphs of the operator share a group
+for the passes that mark the page. A pass that paints nothing runs outside the group, and there is
+no group when neither pass marks the page. A color of an `Indexed` space over the `None` colorant
+paints nothing either (`ColorSpace::is_none`).
+Tests: `text_operator_tests`, `crates/pdf/tests/text_fill_stroke.rs`, `crates/pdf/tests/plates.rs`
+and `crates/prepress/tests/flatten_pdf.rs`.
 
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
@@ -793,6 +808,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -841,7 +861,7 @@ If the grayscale buffer cannot be reserved, the interpreter reports an image dec
 
 ## Image masks and the soft mask of the graphics state
 
-A craft-libs patch, labeled `Craft patch (image masks and the soft mask)` in code comments (storytold/vectorcraft#14502, craft-libs #11556). An image with a color key `/Mask` is drawn through the soft mask of the graphics state as well. ISO 32000-1 §11.6.4.3 has either form of mask in the image dictionary replace that soft mask, but Ghostscript, PDFium, MuPDF and Poppler apply both for a color key. An image's `/SMask`, the opacity in JPEG 2000 data that `/SMaskInData` 1 or 2 selects, and a stencil `/Mask` still replace it. `/SMaskInData 0`, the default, no longer counts as a mask, and neither does the key on data that is not JPEG 2000 (Table 89) or that has no opacity. The headers of the data tell the last case before the image is drawn (`Stream::image_has_opacity` in `hayro-syntax`), and are read only for an image under a soft mask or in a knockout group. In these cases, an image with no other mask keeps the graphics state's soft mask and replaces the artwork beneath it in a knockout group.
+A craft-libs patch, labeled `Craft patch (image masks and the soft mask)` in code comments (storytold/vectorcraft#14502, craft-libs #11556). An image with a color key `/Mask` is drawn through the soft mask of the graphics state as well. ISO 32000-1 §11.6.4.3 has either form of mask in the image dictionary replace that soft mask, but Ghostscript, PDFium, MuPDF and Poppler apply both for a color key. An image's `/SMask`, the opacity in JPEG 2000 data that `/SMaskInData` 1 or 2 selects, and a stencil `/Mask` still replace it. `/SMaskInData 0`, the default, no longer counts as a mask, and neither does the key on data that is not JPEG 2000 (Table 89) or that has no opacity. The headers of the data tell the last case before the image is drawn (`Stream::image_has_opacity` in `hayro-syntax`), and are read only for an image under a soft mask or in a knockout group. The headers of an image whose dictionary gives more pixels than `DecodeLimits::max_image_pixels` are not read, since that image is not drawn. In these cases, an image with no other mask keeps the graphics state's soft mask and replaces the artwork beneath it in a knockout group.
 
 In a knockout group, a color keyed image that is faded by the soft mask or the fill opacity replaces the artwork beneath the part its key leaves, and keeps the artwork beneath the rest. With `/AIS true` the soft mask and the fill opacity are shape as well, so an unmasked or color keyed image keeps the artwork where they hide it. `Device::knockout_image_shape` receives the opacity, soft mask and blend mode for this, and `RasterImage::is_color_keyed` tells the two kinds of image apart. A device that has only `knockout_image` still gets the unmasked images there. `hayro`'s renderer has shapes and needs neither method (see the last section). An image or a group in a knockout group no longer blends with what the group drew before it. `RenderSettings::max_coverage` counts the whole 4 × 4 tiles in which coverage is stored. Tests: `crates/pdf/tests/image_soft_masks.rs`.
 
@@ -861,7 +881,7 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 `hayro`'s renderer draws each element once (`Renderer::paint_path`), so a render budget (`RenderSettings::max_coverage`) has room for all of an element or for none. A path goes straight into the group where that gives the same pixels. A group that blends in DeviceCMYK is drawn on canvases of its own, and inside a knockout group a third pass there finds its shape; the bands it is drawn in are a third smaller for that. Its color and its shape are two draws, so `RenderContext::room_to_draw_twice` tells first whether both fit the budget. 
 
-The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
+The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases. A paint in the `None` colorant is not drawn at all (`is_none_color`), so it has no shape in a group or in a cell (§8.6.6.4). That includes the text of an uncolored cell: `StencilPatternDevice` in `hayro-interpret` hands on glyphs in the paint of the pattern (`Craft patch (uncolored cells)`), as it does paths. Before, they had the initial black (`crates/pdf/tests/text_fill_stroke.rs`).
 
 The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
 
@@ -870,3 +890,11 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
+
+## PNG palettes that end inside a color
+
+A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.

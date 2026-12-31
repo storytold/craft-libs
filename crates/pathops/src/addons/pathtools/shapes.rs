@@ -448,9 +448,11 @@ fn walk(sp: &SubPath, from: Spot, to: Spot, out: &mut Vec<Anchor>) {
         if t1 - t0 <= 1e-12 {
             return;
         }
-        let seg = piece(sp, k).subsegment(t0..t1);
-        let end = seg.end();
+        let whole = piece(sp, k);
+        // The formula for a part rounds: a whole segment and the anchor at its end stay as they are.
+        let seg = if t0 <= 0.0 && t1 >= 1.0 { whole } else { whole.subsegment(t0..t1) };
         let whole_end = t1 >= 1.0;
+        let end = if whole_end { whole.end() } else { seg.end() };
         let kind = if whole_end { sp.anchors.get((k + 1) % n).map_or(AnchorKind::Corner, |a| a.kind) } else { AnchorKind::Corner };
         match seg {
             PathSeg::Cubic(c) => {
@@ -765,6 +767,22 @@ mod tests {
         // The other way round: the three quarters left.
         let rest = sliced(ShapeKind::Ellipse, 90.0, 0.0).path().unwrap();
         assert!((rest.subpaths[0].area().abs() / whole - 0.75).abs() < 1e-6);
+    }
+
+    /// The segments a slice does not cut are the shape's own, to the bit.
+    #[test]
+    fn a_slice_keeps_the_whole_segments_it_passes() {
+        let whole = ParametricShape::new(ShapeKind::Ellipse, Point::ZERO, 83.1, 61.3);
+        let ellipse = whole.path().unwrap();
+        let sp = &ellipse.subpaths[0];
+        let cut = ParametricShape { slice_start: 10.0, slice_end: 350.0, ..whole }.path_with_open_slice(true).unwrap();
+        let arc = &cut.subpaths[0];
+        // The slice starts inside one quarter and ends inside another, with two between them.
+        assert_eq!((sp.segment_count(), arc.segment_count()), (4, 4));
+        for k in [1, 2] {
+            let own = arc.segment(k);
+            assert!((0..4).any(|i| sp.segment(i) == own), "{own:?} in {ellipse:?}");
+        }
     }
 
     #[test]
