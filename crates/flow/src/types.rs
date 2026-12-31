@@ -141,7 +141,7 @@ pub struct Fmt {
     pub fmt_change: Option<Box<FmtChange<Fmt>>>,
     /// Formatting beyond the fields above, for formats that keep it (ODT): underline style and
     /// colour, double strike, caps, small caps, hidden, spacing, scale, position, outline,
-    /// shadow, emboss, engrave and language, as character properties. Only flows asked for it
+    /// shadow, emboss, engrave, solid text fill and language, as character properties. Only flows asked for it
     /// ([`FlowOpts::chars`]) hold it.
     pub extra: Option<Box<craft_wordmodel::props::CharProps>>,
 }

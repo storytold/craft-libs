@@ -1,4 +1,4 @@
-use super::from_doc::uses_kind;
+use super::from_doc::{solid_fill, uses_kind};
 use super::types::{
     CODE_STYLE, Cell, Dropped, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH, MAX_RUN_STRINGS, MONO_FONT, Para,
     RUBY_BASE_SIZE, RevMark, TableExtra, clean_text, dropped, ruby_object,
@@ -77,6 +77,7 @@ impl WithExtra for CharProps {
         self.scale = finite(x.scale, 1.0, 600.0);
         self.kern = finite(x.kern, 0.0, 1638.0);
         self.emphasis = x.emphasis;
+        self.text_effects = solid_fill(x);
         self.position = finite(x.position, -1584.0, 1584.0);
         self.outline = x.outline;
         self.shadow = x.shadow;

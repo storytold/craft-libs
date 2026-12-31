@@ -414,10 +414,13 @@ fn styles_xml(
             String::new()
         },
         // The document's text colour (a colour, not automatic).
-        color = match doc.styles.default_chr.color {
-            Some(craft_wordmodel::props::TextColor::Rgb(c)) => format!(" fo:color=\"#{}\"", c.hex().to_ascii_lowercase()),
-            _ => String::new(),
-        },
+        color = super::writer::color_attrs(
+            match doc.styles.default_chr.color {
+                Some(craft_wordmodel::props::TextColor::Rgb(c)) => Some(c),
+                _ => None,
+            },
+            Some(&doc.styles.default_chr)
+        ),
         tab = pt(tab),
         // The document's language, without which each reader uses its own default: Normal's, as
         // WordCraft has it (a Word file's Normal may state another than its defaults).

@@ -3,6 +3,8 @@ use super::limits::{MAX_ENTRY, MAX_EXTRA_SPACES, MAX_SECTIONS, RepeatBudget};
 use super::styles::{Styles, column_sep, columns_of};
 use super::xml::{Attrs, Ev, events, get, length, local};
 use super::{Columns, Document, FBlock, Flow, HashMap, Meta, Para, SectionProps, model, page_parts};
+use craft_wordmodel::props::{CharProps, Rgb, TextColor};
+use craft_wordmodel::wordart::{TextEffects, TextFill};
 use std::sync::Arc;
 
 pub(super) fn read_entry(z: &mut crate::Package<'_>, name: &str) -> Option<Vec<u8>> {
@@ -506,6 +508,45 @@ fn one_size_for_all_scripts(doc: &mut Document) {
     }
 }
 
+/// The fill text with `props` in a paragraph of style `para` needs of its own, for [`settle_fills`].
+fn own_fill(styles: &craft_wordmodel::styles::StyleSheet, para: Option<&str>, props: &CharProps) -> Option<Box<TextEffects>> {
+    let shown = styles.resolve_char(para, props);
+    let Some(TextFill::Solid { transparency, .. }) = shown.text_effects?.fill else { return None };
+    let color = match shown.color {
+        TextColor::Rgb(c) => c,
+        TextColor::Auto => Rgb::BLACK,
+    };
+    let fill = TextFill::Solid { color, transparency };
+    let under = styles.resolve_char(para, &CharProps { text_effects: None, ..props.clone() }).text_effects.and_then(|fx| fx.fill);
+    let shows = under.map_or(transparency > 0.0, |under| under != fill);
+    shows.then(|| Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
+}
+
+/// Give each text fill read from an opacity its colour, and keep it only where it shows. ODF inherits the colour and
+/// the opacity apart, while a fill holds both: text that states either over transparent text needs a fill of its own.
+/// An opaque fill over nothing transparent is dropped, since it would hide a colour given to the text later.
+fn settle_fills(doc: &mut Document) {
+    let styles = Arc::make_mut(&mut doc.styles);
+    // The styles others are based on first: what each is over is then settled.
+    let mut order: Vec<(usize, usize)> = styles.styles.iter().enumerate().map(|(i, s)| (styles.chain(&s.id).len(), i)).collect();
+    order.sort_unstable();
+    for (_, i) in order {
+        let Some(s) = styles.styles.get(i) else { continue };
+        let fill = own_fill(styles, None, &CharProps { style: s.based_on.clone(), ..s.chr.clone() });
+        if let Some(s) = styles.styles.get_mut(i) {
+            s.chr.text_effects = fill;
+        }
+    }
+    let styles = Arc::clone(&doc.styles);
+    for b in doc.body.iter_mut().chain(doc.parts.values_mut().flat_map(|part| part.blocks.iter_mut())) {
+        craft_wordmodel::walk::each_para_mut(Arc::make_mut(b), 0, &mut |p| {
+            for r in &mut p.runs {
+                r.props.text_effects = own_fill(&styles, p.props.style.as_deref(), &r.props);
+            }
+        });
+    }
+}
+
 /// What the runs in `blocks` (and their tables, to 16 levels deep) take their complex sizes from.
 fn size_sources<'a>(blocks: &'a [Arc<craft_wordmodel::Block>], depth: usize, out: &mut std::collections::BTreeSet<SizeSource<'a>>) {
     for b in blocks {
@@ -785,6 +826,9 @@ struct Parsed {
     size: Option<f32>,
     /// The document's default text colour.
     color: Option<craft_wordmodel::props::Rgb>,
+    fill: Option<Box<TextEffects>>,
+    /// Whether any style makes text transparent.
+    see_through: bool,
     /// Default/Standard paragraph background, retaining an explicit transparent value.
     shading: Option<Option<craft_wordmodel::props::Rgb>>,
     /// The custom paragraph styles the paragraphs use, parents included, parents first.
@@ -898,6 +942,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     }
     styles.read(&content, true);
     styles.resolve_relative_sizes();
+    let see_through = styles.settle_opacity();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -1019,6 +1064,8 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         font: styles.doc_font(),
         size: styles.doc_size(),
         color: styles.doc_color(),
+        fill: styles.doc_fill(),
+        see_through,
         shading: styles.doc_shading(),
         spacing: styles.doc_spacing(),
         looks: styles.kind_looks(),
@@ -1066,6 +1113,8 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         font,
         size,
         color,
+        fill,
+        see_through,
         shading,
         spacing,
         looks,
@@ -1114,6 +1163,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     if let Some(c) = color {
         Arc::make_mut(&mut doc.styles).default_chr.color = Some(craft_wordmodel::props::TextColor::Rgb(c));
     }
+    Arc::make_mut(&mut doc.styles).default_chr.text_effects = fill;
     Arc::make_mut(&mut doc.styles).default_chr.kern = kern.then_some(1.0);
     Arc::make_mut(&mut doc.styles).default_chr.overlay(&scripts);
     // The file's own, or none when it states none (each application then uses its own default):
@@ -1166,6 +1216,9 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
     one_size_for_all_scripts(&mut doc);
+    if see_through {
+        settle_fills(&mut doc);
+    }
     if let Some(t) = track {
         doc.settings.track_changes = t;
     }

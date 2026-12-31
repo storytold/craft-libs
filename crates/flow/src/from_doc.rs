@@ -7,6 +7,7 @@ use super::{
     VMerge, VertAlign,
 };
 use craft_wordmodel::resolve::ResolvedPara;
+use craft_wordmodel::wordart::{TextEffects, TextFill};
 
 /// One conversion's retained drawing targets, across roots, members and nested stories.
 #[derive(Default)]
@@ -231,6 +232,12 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
     Some(out)
 }
 
+/// The solid text fill of `c`, alone: the one text effect a format of this flow has a form for (ODT's text opacity).
+pub(crate) fn solid_fill(c: &CharProps) -> Option<Box<TextEffects>> {
+    let fill = c.text_effects.as_deref()?.fill.as_ref().filter(|f| matches!(f, TextFill::Solid { .. }))?.sanitized();
+    Some(Box::new(TextEffects { fill, ..Default::default() }))
+}
+
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
 /// `None` when it sets none of it.
 fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
@@ -249,6 +256,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         spacing: e.spacing.filter(|v| *v != 0.0 && v.is_finite()),
         scale: e.scale.filter(|v| *v != 100.0 && v.is_finite()),
         emphasis: e.emphasis.filter(|m| *m != craft_wordmodel::props::EmphasisMark::None),
+        text_effects: solid_fill(e),
         position: e.position.filter(|v| *v != 0.0 && v.is_finite()),
         outline: set(e.outline),
         shadow: set(e.shadow),

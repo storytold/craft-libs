@@ -3,6 +3,7 @@ use super::{Align, Arc, Columns, Fmt, HashMap, Kind, Rgb, VAlign, model};
 use craft_flow::Spacing;
 use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, Underline};
 use craft_wordmodel::section::NumFormat;
+use craft_wordmodel::wordart::{TextEffects, TextFill};
 
 // ---------------------------------------------------------------------------------------------
 // Import
@@ -158,6 +159,19 @@ fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces
     }
 }
 
+/// The text fill of LibreOffice's `loext:opacity`. Its colour is inherited apart from the opacity, so it is only known
+/// once the document has its styles (import's `settle_fills`): black until then. The automatic colour is opaque,
+/// whatever opacity LibreOffice states with it (0%).
+fn opacity_fill(a: &Attrs) -> Option<Box<TextEffects>> {
+    let opacity = if get(a, "style:use-window-font-color").is_some_and(|v| v.trim() == "true") {
+        100.0
+    } else {
+        get(a, "loext:opacity")?.trim().strip_suffix('%')?.trim().parse::<f32>().ok().filter(|o| o.is_finite())?
+    };
+    let fill = TextFill::Solid { color: Rgb::BLACK, transparency: 100.0 - opacity.clamp(0.0, 100.0) };
+    Some(Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
+}
+
 fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
     let underlined = d.fmt_underline_on();
     let x = &mut d.extra;
@@ -167,6 +181,7 @@ fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
             x.underline_color = Some(c);
         }
     }
+    x.text_effects = opacity_fill(a);
     if let Some(t) = get(a, "style:text-line-through-type") {
         x.double_strike = Some(t.trim() == "double");
     }
@@ -1157,6 +1172,8 @@ pub(super) struct Styles {
     default_widows: Option<bool>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
+    /// That style's text opacity.
+    default_fill: Option<Box<TextEffects>>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
     default_graphic: super::frames::Graphic,
     /// `style:default-style` for table columns: the share of a column whose style gives none.
@@ -1231,6 +1248,7 @@ impl Styles {
                     }
                     self.default_kern = get(&a, "style:letter-kerning").is_some_and(|k| k.trim() == "true");
                     self.default_color = get(&a, "fo:color").and_then(model::parse_color);
+                    self.default_fill = opacity_fill(&a);
                     script_properties(&a, &mut self.default_scripts, &self.faces);
                     self.default_lang = language(&a);
                 }
@@ -1320,6 +1338,29 @@ impl Styles {
     /// style's.
     pub(super) fn doc_color(&self) -> Option<craft_wordmodel::props::Rgb> {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.color).or(self.default_color)
+    }
+
+    /// The document's default text fill, when its text is transparent: the opacity of the same styles as its colour.
+    pub(super) fn doc_fill(&self) -> Option<Box<TextEffects>> {
+        let standard = self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.extra.text_effects.as_deref());
+        let Some(TextFill::Solid { transparency, .. }) = standard.or(self.default_fill.as_deref())?.fill else { return None };
+        let fill = TextFill::Solid { color: self.doc_color().unwrap_or(Rgb::BLACK), transparency };
+        (transparency > 0.0).then(|| Box::new(TextEffects { fill: Some(fill), ..Default::default() }))
+    }
+
+    /// Whether a style makes text transparent. When none does, the opacities say nothing (LibreOffice states 100% with
+    /// every colour) and are dropped.
+    pub(super) fn settle_opacity(&mut self) -> bool {
+        let see_through = |fx: &Option<Box<TextEffects>>| match fx.as_ref().and_then(|fx| fx.fill.as_ref()) {
+            Some(TextFill::Solid { transparency, .. }) => *transparency > 0.0,
+            _ => false,
+        };
+        let any = see_through(&self.default_fill) || self.map.values().any(|s| see_through(&s.fmt.extra.text_effects));
+        if !any {
+            self.default_fill = None;
+            self.map.values_mut().for_each(|s| s.fmt.extra.text_effects = None);
+        }
+        any
     }
 
     pub(super) fn doc_size(&self) -> Option<f32> {
