@@ -232,8 +232,12 @@ pub(crate) fn parse_unlinked(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, 
     ctx.inventory = true;
     ctx.unlinked = Some(first);
     let (ifd, _) = ctx.ifd(first, 0, 0)?;
-    // A value's bytes that also lead to a directory could be either.
-    let links = order.read_u32(data, end).is_some_and(|next| next != 0 && directory_entries(data, next.into(), order, big, opts.max_entries).is_ok());
+    // A value's bytes that also lead to another directory could be either. Most small numbers lead to
+    // bytes that can pass for the start of one, so it counts only when all of it can be read.
+    let links = order.read_u32(data, end).map(u64::from).filter(|&next| next != 0 && next != first).is_some_and(|next| {
+        directory_entries(data, next, order, big, opts.max_entries)
+            .is_ok_and(|dir| reads_every_entry(dir.declared, dir.read) && dir.positions().all(|at| entry_span(data, at, order, big, 0).is_some()))
+    });
     Ok((Tiff { order, bigtiff: big, ifds: vec![ifd] }, ctx.complete && !links))
 }
 

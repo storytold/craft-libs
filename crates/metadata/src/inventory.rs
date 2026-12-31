@@ -1994,6 +1994,12 @@ mod tests {
         assert_eq!(read(&unlinked).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
         let inline = b"II*\0\x08\0\0\0\x01\0\x01\0\x03\0\x01\0\0\0\x07\0\0\0";
         assert_eq!(read(inline).unwrap().exif, [inline.to_vec()]);
+        // Small numbers in a first value (an exposure time, the offset of the directory itself) are not links.
+        for numerator in [1u32, 2, 4, 8, 10, 13, 22, 30] {
+            let mut exposure = b"II*\0\x08\0\0\0\x02\0\x9a\x82\x05\0\x01\0\0\0\x22\0\0\0\x9d\x82\x05\0\x01\0\0\0\x2a\0\0\0".to_vec();
+            exposure.extend([numerator, 60, 28, 10].iter().flat_map(|v| v.to_le_bytes()));
+            assert_eq!(read(&exposure).unwrap().exif, [exposure], "numerator {numerator}");
+        }
         // The bytes of a value that also link to a directory are ambiguous.
         let mut shared = b"II*\0\x08\0\0\0\x01\0\x01\0\x01\0\x05\0\0\0\x16\0\0\0".to_vec();
         shared.extend(32u32.to_le_bytes());
