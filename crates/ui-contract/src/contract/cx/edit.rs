@@ -3,6 +3,7 @@
 use super::context::{Cx, CxCore};
 use crate::contract::{Component, EditResponse, Pointer as _, Validity, ValueOf};
 use crate::primitives::Adopted;
+use crate::runtime::keys::MadeBy;
 use crate::runtime::memory::{MemoryStage, sub};
 use craft_behavior::{
     CancelReason, EditEvent, Gesture, GestureId, GestureNote, GesturePhase, Mixed, PartRef, PointerButton, PressCancel, PressPhase, Sense, Value,
@@ -57,6 +58,41 @@ impl CxCore<'_> {
         let same = blocked == crate::runtime::wheel::read_gesture(&self.ctx, self.id);
         *self.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
         same
+    }
+
+    /// Whether an app's `before_edit` hook decides on the component's edits.
+    fn asks_edit(&self) -> bool {
+        self.resolved.hooks.is_some_and(|hooks| hooks.asks_edit())
+    }
+
+    /// Notes that the edits queued next come from the turn `wheel`.
+    pub(super) fn note_wheel(&mut self, wheel: &craft_behavior::Wheel) {
+        self.wheel_mods = Some(wheel.mods);
+        self.intents.made_by = MadeBy { cause: crate::contract::EditCause::Wheel, mods: Some(wheel.mods) };
+    }
+
+    /// What makes an edit queued now.
+    fn made_by(&self) -> MadeBy {
+        let taken = self.intents.made_by;
+        // A cause noted for the edits queued now is that of the last intent taken only where the two agree.
+        let mods = match self.cause {
+            Some(crate::contract::EditCause::Wheel) => self.wheel_mods,
+            cause => taken.mods.filter(|_| cause.is_none_or(|cause| cause == taken.cause)),
+        };
+        MadeBy { cause: self.edit_cause(), mods }
+    }
+
+    fn edit_cause(&self) -> crate::contract::EditCause {
+        use crate::contract::EditCause;
+        let pressed = |press: craft_behavior::PressState| !matches!(press.phase, PressPhase::Idle | PressPhase::Hover);
+        match (self.cause, self.intents.made_by.cause) {
+            (Some(cause), _) => cause,
+            (None, EditCause::Other) if self.activation.as_ref().is_some_and(|activation| activation.by_key) => {
+                if self.intents.activated_by_access() { EditCause::Assistive } else { EditCause::Key }
+            }
+            (None, EditCause::Other) if pressed(self.press) || self.results.values().any(|part| pressed(part.press)) => EditCause::Pointer,
+            (None, taken) => taken,
+        }
     }
 
     /// The resolved label as the name an edit event carries.
@@ -233,6 +269,11 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
+        if self.core.asks_edit() {
+            let cause = (self.core.made_by(), self.core.step);
+            self.core.causes.resize(self.events.len(), Default::default());
+            self.core.causes.push(cause);
+        }
         self.events.push(event);
     }
 
@@ -267,15 +308,19 @@ impl<V: Value> ValueCx<'_, '_, V> {
             return false;
         }
         let started = !slot.is_running();
+        let report = slot.reported.as_ref() != Some(&v);
+        // A press proposes again while the pointer rests.
+        if slot.answered && !started && !report {
+            return true;
+        }
         if started {
             slot.id = fresh;
             slot.before = Some(before.clone());
         }
         slot.proposal = Some(v.clone());
         let id = slot.id;
-        let report = slot.reported.as_ref() != Some(&v);
         if report {
-            slot.reported = Some(v.clone());
+            (slot.reported, slot.answered) = (Some(v.clone()), false);
         }
         if started {
             self.queue(EditEvent::begin(id, before, label, doc_key));
@@ -440,6 +485,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
             (None, Mixed::Same(held)) => EditEvent::commit(id, Mixed::Same(held.clone()), held),
             (None, Mixed::Mixed) => EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed)),
         };
+        // An adopted commit says itself whether a drag ended: a press here can end a child's text.
+        if running.wheel || self.core.edit_cause() == crate::contract::EditCause::Pointer {
+            self.core.drag_ended = Some(id);
+        }
         self.queue(event);
     }
 
@@ -508,7 +557,8 @@ impl<C: Component> Edit for Cx<'_, C> {
                 EditEvent::Set { label, doc_key, .. } => EditEvent::set(before, mine, label.clone(), *doc_key),
                 _ => continue,
             };
-            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted));
+            let drag_ended = matches!(event, EditEvent::Commit { id, .. } if child.drag_ended == Some(*id));
+            self.core.paint.borrow_mut().adopted.push(Adopted::new(adopted, drag_ended));
         }
     }
 
@@ -516,6 +566,7 @@ impl<C: Component> Edit for Cx<'_, C> {
         let mut response = EditResponse::new(self.core.response.clone(), self.events.iter().cloned().collect(), self.validity.clone());
         response.escaped = self.core.escaped || matches!(self.events.last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, .. }));
         response.submitted = self.core.submitted;
+        response.drag_ended = self.core.drag_ended;
         response.rejected = self.core.rejected;
         response.submit_mods = self.core.texts.as_ref().map_or(craft_keymap::Mods::NONE, |(_, text)| text.submit_mods());
         response.activation_mods =
@@ -612,6 +663,35 @@ impl<C: Component> Cx<'_, C> {
         self.mixed = value.mixed;
     }
 
+    /// Makes `now`, what this component holds, the value of the running gesture of `child`, a control it shows over the
+    /// same value and whose edits it adopts. An app's `before_edit` hook left it of the child's last proposal, and the
+    /// child would take it for a value set from outside and end the gesture. Call it before the child is shown, with the
+    /// child's id once it has one. It does nothing without such a hook, nor when this component's own gesture has ended,
+    /// as it has when the host changed the value.
+    #[doc(hidden)]
+    pub fn settle_child_gesture<V: Value>(&mut self, child: Option<Id>, now: &Mixed<V>) {
+        if !self.core.asks_edit() {
+            return;
+        }
+        self.core.settles_child = true;
+        let Some(child) = child.filter(|_| matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))) else { return };
+        crate::runtime::memory::edit_shown::<Gesture<V>>(&self.core.ctx, gesture_key(child), |gesture| {
+            if gesture.is_running() {
+                gesture.proposal = match now {
+                    Mixed::Same(value) => Some(value.clone()),
+                    Mixed::Mixed => None,
+                };
+                (gesture.emitted, gesture.answered) = (Some(now.clone()), true);
+            }
+        });
+    }
+
+    /// Notes `step`, in the value's unit, as the size of the key press or notch that makes the edits queued until the
+    /// next call, for the app's `before_edit` hook (`EditAsk::step`).
+    pub fn note_step(&mut self, step: Option<f64>) {
+        self.core.step = step;
+    }
+
     /// Advances the component's wheel run, one edit gesture through the gesture slot: a notch with `Some(next)`
     /// proposes it (the first notch begins the run), and a `WheelPhase::End` share, which the runtime hands a value
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime
@@ -630,7 +710,9 @@ impl<C: Component> Cx<'_, C> {
         }
         if let Some(next) = next {
             let pressed = self.core.press_held() || self.label_scrub_held();
+            let cause = self.core.cause.replace(crate::contract::EditCause::Wheel);
             self.propose(next);
+            self.core.cause = cause;
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;

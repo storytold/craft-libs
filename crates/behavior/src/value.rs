@@ -588,6 +588,9 @@ pub struct Gesture<V> {
     /// The value of the last `Update` the gesture reported; a proposal equal to it reports nothing.
     #[doc(hidden)]
     pub reported: Option<V>,
+    /// An app's edit hook decided what the last reported proposal became: that stays the value when it is proposed again.
+    #[doc(hidden)]
+    pub answered: bool,
     /// A gesture was cancelled under the press that carried it: nothing is proposed until the release.
     #[doc(hidden)]
     pub dead: bool,
@@ -647,6 +650,7 @@ impl<V> Default for Gesture<V> {
             last_given: None,
             emitted: None,
             reported: None,
+            answered: false,
             dead: false,
             cancel_seen: 0,
             watched: false,

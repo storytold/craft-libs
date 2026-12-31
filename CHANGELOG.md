@@ -5881,6 +5881,34 @@ default, and without them everything is drawn as before.
 - `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
 - The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
 
+### craft-ui: an app decides on a control's input and edits, and writes a number its own way
+
+- `before_input` asks the app about each key, action, click and typed text of a control before the control reads it. It is
+  not asked about the input of a control inside, such as the number field of a `SliderField`. The app leaves it to the
+  control, takes it (`input_for_app` reports it), passes it to the dialog around, or gives the control another input in
+  its place. Pasted text and input-method text are not asked about.
+- `before_edit` asks about each edit of a control's own value before it is applied: the app accepts it, gives another value
+  or refuses it. `EditAsk` holds the old and new value, the cause and, for a number field's step, its size. The text a
+  user is typing in a number field stays when a hook on that field changes its value, and a drag runs on through changed
+  values, also one of the field's popup slider. The control's own check (`Bind::check`) runs after the hook; the control's
+  range does not.
+- A limit of `before_edit`: on a control that shows another control over its own value (`SliderField`, `UnitSelect`,
+  `LinkedFields`, `LevelsEditor`) it can refuse an edit but not correct one. There a rule for multiples of five turns a
+  typed 4 and 2 into 50, and ends a drag at its first corrected value. Set the rule on the controls inside, with a
+  `Change`; the guide has the sample. A debug build logs a warning.
+- `ValueText` is an app's way to read and write a number, such as "1p6": `value_text` on `NumberField`, `SliderField`,
+  `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields`. Sums, ranges and steps stay the field's.
+  `ValueText::decimals` sets how many decimals the field shows, and its steps follow: no step leaves a hidden 12.1 under
+  "12%".
+- `select_text` has a field's whole text selected in its next pass, for an app that set the number itself.
+- `NumberField::text_options` changes the options of the field's text part that have no setter on the field.
+- A `Change` sets each of these for an area; what a control sets itself is nearer and wins. A control without a hook works
+  as before. The guide has a sample for each ("Your app's rules in a shared control").
+
+### craft-ui: a text caret that moves in the hidden half of its blink shows at once
+
+- In a memoized view, the caret of a text field stayed hidden until its next blink when a key moved it while it was hidden.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It

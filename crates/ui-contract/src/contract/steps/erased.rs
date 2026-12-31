@@ -5,7 +5,7 @@
 use super::apply::ValueEdit;
 use crate::contract::cx::{CxCore, ValueCx, gesture_key};
 use crate::contract::{BindMut, Component, Cx, Scrub, Validity, ValueOf};
-use craft_behavior::{CancelReason, Gesture, GesturePhase, Mixed, PartRef, PressState, Value, ValueDrag};
+use craft_behavior::{CancelReason, EditEvent, Gesture, GesturePhase, Mixed, PartRef, PressState, Value, ValueDrag};
 
 /// What a component lends the value steps of its value type: its binding and its scrub.
 pub(crate) trait Bound<V> {
@@ -198,14 +198,22 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let Some(scrub) = &self.scrub else { return };
         let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
         let next = write(start, at);
+        let cause = self.vals.core.cause.replace(crate::contract::EditCause::Pointer);
         self.vals.take_proposal(next);
+        self.vals.core.cause = cause;
     }
 
     #[inline(never)]
     fn adopt_children(&mut self) {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
-        for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
+        for (event, drag_ended) in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
+                self.vals.core.adopted = true;
+                if let EditEvent::Commit { id, .. } = &event
+                    && drag_ended
+                {
+                    self.vals.core.drag_ended = Some(*id);
+                }
                 self.vals.queue(event);
             }
         }

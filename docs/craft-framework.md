@@ -478,8 +478,9 @@ The defaults keep the apps consistent. An app that needs something else changes 
 3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, and of a text its role, letter case, weight, size, strike, alignment, family and line spacing. Apply it to the whole app, to one area or to one instance. What components share has a style too: `ScrollStyle` for scroll bars and the marks at scrolled edges, `ContainerStyle` for the rules (`rule_above_look` for the one above a section's header, which else follows `PanelRules`), the header's band and the room between a container's regions; these take the changes of the app and of an area. An `OwnIcons` list puts your own icon in place of a shared icon, or of a mark that components draw themselves.
 4. **Change tokens for an area.** A `TokenAdjust` changes a colour, a text size or a spacing for everything in it.
 5. **Change options of the components inside a shared one.** A `Change` calls the setters of a component that a dialog, a panel or another composite builds itself.
-6. **Put your own content in**, through the component's slot.
-7. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
+6. **Decide what a control does.** `before_input` and `before_edit` ask your app before a control acts, and a `ValueText` reads and writes a number your way ([Your app's rules in a shared control](#your-apps-rules-in-a-shared-control)).
+7. **Put your own content in**, through the component's slot.
+8. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
 
 ```rust
 /// Check boxes with a smaller mark and no edge: neither the line of a flat theme nor the bevel of a bevelled one. High
@@ -595,9 +596,113 @@ None of these needs a craft-libs change. Open one when:
 
 - several apps need it, or [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md) lets it start with one;
 - it is a bug in the shared component;
-- steps 3 to 7 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
+- steps 3 to 8 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
 
 A component one app needs starts in that app. When a second app needs it, it moves to craft-libs in its own PR, and the first app switches to the shared one. An app that expects this keeps such components in one folder or crate laid out like craft-libs, so the move is a copy.
+
+#### Your app's rules in a shared control
+
+Import `HookProps` from `craft_ui::contract` to set `before_input` and `before_edit` on any control. A hook only decides, because a pass can run twice. Your app acts on the control's response. A hook captures plain copies of what it needs, or an `Arc` of an atomic or a mutex if it must record something.
+
+**Input, before the control reads it.** The hook gets each key, action, click and typed character. It sees neither pasted text, nor the text of an input method, nor a number a screen reader sets (`before_edit` does). It hears the input of its own control, not that of a control inside: a hook on a `SliderField` hears nothing of what is typed in its number field. A member of a group doesn't hear what the group reads for it, such as the key that activates a `Radio` or a click on a tab: decide on the group's edit, or on what the group reports.
+
+```rust
+/// Up and Down step the number to the next whole one, and its text is selected, so the next digit replaces it.
+let out = NumberField::new("Opacity", Bind::bound(value))
+    .before_input(|input| match input.intent {
+        Intent::Move(NavMove::Up | NavMove::Down, _) => InputReply::App,
+        _ => InputReply::Control,
+    })
+    .show(ui);
+for taken in input_for_app(&out.edit.response) {
+    *value = next_whole(*value, &taken);
+    select_text(&out.edit.response);
+}
+```
+
+| Reply | What happens |
+| --- | --- |
+| `Control` | The control gets the input, as without a hook. |
+| `ControlOnly` | The control gets it, and the dialog around the control doesn't. |
+| `App` | Your app takes it. `input_for_app` lists it after the control is shown. |
+| `Around` | The control doesn't see it. The dialog does. |
+| `Instead(intent)` | The control gets another input, such as `Intent::Open` for a click. In a text, it does what its own key or typing does: a key can type a text, and a letter can delete, move the caret or press Enter. |
+
+- `input.draft` is the text being typed.
+- `input_for_app` lists only what the reply `App` took. To act after another reply too, note it in an `Arc<AtomicBool>` that your view makes in the same pass: a font size whose click opens its list (`Instead(Intent::Open)`) then calls `select_text`.
+- `select_text` selects a field's whole text in its next pass. It works for a control that is a text field itself, such as `NumberField` or `TextField`. A field that is gone, hidden, disabled or takes no input in that pass drops the request.
+- A screen reader's click arrives as `Intent::Activate`, as a mouse click and the key that activates the control do. The hook can't tell them apart, so give each the same answer.
+- Menu letters and shortcuts run before any control. The hook isn't asked about them.
+
+**An edit, before it is applied.** The hook accepts the new value, gives another one or refuses it. This is the way to correct a value: typed text stays as typed until the user presses Enter or leaves the field, and a drag runs on through the corrected values.
+
+```rust
+/// Multiples of five: typing 4 and 2 shows "42" over the value 40, and Enter shows "40".
+NumberField::new("Angle", Bind::bound(angle)).before_edit(|edit| EditReply::Use(edit.new.map(|new| (new / 5.0).round() * 5.0)))
+```
+
+- The rule must accept its own corrections: given a value it returned, it returns the same value. It is asked again when the edit ends with another value than the last one it decided on. A rule that your app changes in between counts from the next value on.
+- **Correct a value on the control the user edits, not on one around it.** The rule for every control that shows another control over its own value and adopts its edits: its own `before_edit` can refuse, for typed values and for drags, but it can't correct. A refused Enter there puts back the value from before the edit. A correction there breaks the edit off. Typing 4 and 2 gives 50, not 40, because the 4 becomes "5" and the 2 makes it "52". A drag ends at its first corrected value. A debug build logs a warning. `SliderField`, `UnitSelect`, `LinkedFields` and `LevelsEditor` are such controls. A `NumberField` with a popup slider is not: the rule on the field covers its slider.
+- For those controls, set the rule on each control inside, with a `Change`. A `SliderField` needs two, one for its number field and one for its slider:
+
+```rust
+fn fives(value: f64) -> f64 {
+    (value / 5.0).round() * 5.0
+}
+
+static TYPED: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("myapp.fives-typed", |field, _| field.before_edit(|edit| EditReply::Use(edit.new.map(fives))));
+static DRAGGED: Change<Slider<'static>> =
+    Slider::change("myapp.fives-dragged", |slider, _| slider.before_edit(|edit| EditReply::Use(fives(*edit.new))));
+
+with_env(ui, |scope| _ = scope.change(&TYPED).change(&DRAGGED), |ui| {
+    SliderField::new("Angle", Bind::bound(angle), 0.0..=90.0).show(ui)
+});
+```
+
+- A control without a value of its own, such as `ZoomField` or `ConstraintFields`, has no edits to ask about. Set the rule on the number fields inside.
+- `edit.old` is the value before, `edit.mods` the modifiers of the arrow key's press or the wheel turn that made it (else those held), and `edit.cause` says what made the edit: typing, a key, the wheel, the pointer, a screen reader or something else.
+- `edit.step` is what one key press or wheel notch adds in a number field. Other edits have none.
+- The control's own check, `Bind::check`, runs after the hook. Nothing else does: a value the hook gives is not held to the control's range, so a rule that can leave it clamps its result. In a number control, a number that is not finite refuses the edit. In a control whose value is its own type, such as a curve, the rule must keep its numbers finite itself.
+
+**A number's text.** A `ValueText` reads and writes the numbers of a field. `cx.read` and `cx.write` are the field's own way, so your app changes only its part. Sums, the decimal mark, ranges and steps still work.
+
+```rust
+/// Inches with the inch mark; whole percentages, and at most two decimals for other units.
+static LENGTHS: ValueText = ValueText::new("myapp.lengths", |text, cx| cx.read(&text.replace('\u{2033}', "in")), |value, cx| cx.write(value))
+    .unit(|unit, cx| if UnitKind::of(cx) == Some(UnitKind::Inches) { "\u{2033}".into() } else { unit.into() })
+    .decimals(|cx| Some(if UnitKind::of(cx) == Some(UnitKind::Percent) { 0..=0 } else { 0..=2 }));
+
+NumberField::new("Width", Bind::bound(width)).unit_kind(UnitKind::Inches).value_text(&LENGTHS)
+```
+
+- `decimals` gives the least and most decimals. The field's keys and wheel follow them: Alt+Up under "12%" goes to 13, not to a hidden 12.1. A field with decimals or a codec of its own keeps those, as do the fields of `UnitSelect` and `ZoomField` and the sizes of `ConstraintFields`.
+- The text doesn't change where a step lands: Shift+Up goes from 201 to 210, the next multiple of ten. For 211, set `NumberField::shift_adds_ten`, or `bar_steps` to have the plain arrows add to the value as it is too.
+- `SliderField`, `UnitSelect`, `LinkedFields`, `ZoomField` and `ConstraintFields` have `value_text` too. It sets the text of their number fields, not what a screen reader reads for a slider.
+- `NumberField::text_options` changes an option of the field's text that has no setter on the field, such as `text.keeps_rejected = true`.
+
+**A whole area.** A `Change` sets the same hooks on every control of one type, also on those inside shared dialogs.
+
+```rust
+/// Enter in a number field stays in it, when the user wants that.
+const fn enter_stays<V: NumberValue + 'static>() -> Change<NumberField<'static, V>> {
+    NumberField::change("myapp.enter-stays", |field, cx| {
+        if !cx.env.get::<EnterStays>().0 {
+            return field;
+        }
+        field.before_input(|input| if matches!(input.intent, Intent::Submit) { InputReply::ControlOnly } else { InputReply::Control })
+    })
+}
+
+static ENTER_STAYS: Change<NumberField<'static, Option<f64>>> = enter_stays();
+static ENTER_STAYS_F64: Change<NumberField<'static, f64>> = enter_stays();
+
+with_env(ui, |scope| _ = scope.change(&ENTER_STAYS).change(&ENTER_STAYS_F64), |ui| app(ui));
+```
+
+A `Change` is for one value type. A `NumberField` holds an `f64`, an `f32`, an `Option<f64>` or a `NamedOr`, and "every number field" needs one constant for each. The compiler doesn't say when one is missing.
+
+When several hooks apply, the nearest wins: the one on the control before those of the areas around it. Input goes to the nearest hook first, and its first reply other than `Control` counts. An edit goes to the outermost hook first, so the nearest has the last word. Of several `ValueText`s only the nearest is used.
 
 ### 4.7 Themes
 

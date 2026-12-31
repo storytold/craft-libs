@@ -15,6 +15,7 @@ pub(crate) mod footer_slot;
 pub mod ghost;
 mod group;
 mod held;
+mod hooks;
 mod hosted;
 pub(crate) mod items;
 pub(crate) mod label;
@@ -103,6 +104,10 @@ pub use entry::{Entry, step_stop, step_stops};
 pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
+pub(crate) use hooks::Hooks;
+#[doc(hidden)]
+pub use hooks::set_value_text;
+pub use hooks::{EditAsk, EditCause, EditReply, HookProps, InputAsk, InputReply, input_for_app, select_text};
 pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
@@ -590,6 +595,14 @@ pub trait Component: Meta + Sized {
     /// gesture's host-change check compares with this.
     fn same_value(&self, proposed: &ValueOf<Self>, host: &ValueOf<Self>) -> bool {
         proposed == host
+    }
+
+    /// Whether the numbers in `value` are finite. A `before_edit` hook that gives a value that is not refuses the edit.
+    /// This knows a plain number and an optional one, and finds a NaN in any type; a component whose value holds numbers
+    /// in another way says so itself.
+    #[doc(hidden)]
+    fn is_finite(value: &ValueOf<Self>) -> bool {
+        hooks::finite(value)
     }
 
     /// Lets a drag on the scrub's sources (the side label, the body, a part) change the value; the pipeline runs the

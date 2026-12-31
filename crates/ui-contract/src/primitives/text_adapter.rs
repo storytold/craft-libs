@@ -216,6 +216,19 @@ pub(crate) fn text_id(id: Id, key: PartKey) -> Id {
     crate::runtime::memory::sub(id, ("text", key))
 }
 
+/// Notes where the widget left the caret at `now`. One that moved, or text that was typed (`typed`), starts the blink
+/// again. `visible`: this pass painted the caret, by the blink before that. A caret painted hidden asks for a pass that
+/// shows it.
+fn note_caret(ctx: &Context, state: &mut TextState, caret: Option<usize>, typed: bool, (now, visible): (f64, bool)) {
+    if !typed && caret == state.caret {
+        return;
+    }
+    (state.caret, state.caret_moved) = (caret, now);
+    if !visible {
+        repaint::request(ctx);
+    }
+}
+
 /// Starts the text widget `widget` afresh: it forgets its undo history and its composition, and the input events
 /// already queued for it are dropped, so nothing typed for an old target reaches a new one.
 pub(crate) fn restart(ctx: &Context, widget: Id) {
@@ -1450,7 +1463,6 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if typed || edited {
         state.draft = Some(if typed { display.clone() } else { base });
         state.dirty = true;
-        state.caret_moved = input.now;
     }
     let selection = text_edit::selection(ctx, widget);
     state.composing_selection = match (composition, selection) {
@@ -1462,10 +1474,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         _ => None,
     };
     let caret = selection.map(|(caret, _)| caret);
-    if caret != state.caret {
-        state.caret = caret;
-        state.caret_moved = input.now;
-    }
+    note_caret(ctx, state, caret, typed || edited, (input.now, input.caret_visible));
     let typing = shown.focused && state.preedit.is_none() && !input.read_only;
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);

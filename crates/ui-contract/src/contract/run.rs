@@ -436,6 +436,16 @@ fn blank_core<'a>(
         parted: false,
         ink,
         intents: keys::Intents::default(),
+        cause: None,
+        step: None,
+        causes: Vec::new(),
+        drag_ended: None,
+        wheel_mods: None,
+        click_taken: false,
+        text_by_access: false,
+        retyped: false,
+        adopted: false,
+        settles_child: false,
         memory,
         ctx,
         paint: RefCell::new(PaintRecord::default()),
@@ -1499,6 +1509,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         core.lent = keys::lend(&ctx, arena.0, id);
     }
     core.intents = keys::intents_of(&ctx, Some(id), rtl);
+    super::hooks::ask_input(core, parts.text.decl.as_ref().map(|decl| super::text::widget_of(id, decl)), rtl);
     if changed_target {
         super::text::discard_target_requests(core);
     }
@@ -1535,6 +1546,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         let keys = text_keys.unwrap_or_else(|| e.keys());
         e.editor(ui, &mut parts.text, keys);
     }
+    super::hooks::ask_click(e.core());
     if !parts.text.selections.is_empty() {
         super::text::run_selections(e.core(), &parts.text.selections);
         e.core().selections = parts.text.selections.iter().map(|decl| decl.part).collect();

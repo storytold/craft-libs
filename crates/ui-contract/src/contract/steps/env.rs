@@ -83,6 +83,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         focus_request: common.focus_request,
         ltr_axis: common.ltr_axis,
         canvas_layer: common.canvas_layer,
+        hooks: common.hooks.as_ref(),
         sizing: common.sizing,
         adjust: common.adjust.as_ref(),
         pad: 0.0,

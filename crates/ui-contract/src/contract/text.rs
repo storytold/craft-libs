@@ -98,6 +98,48 @@ pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
     crate::runtime::egui::repaint::request(ctx);
 }
 
+/// The components of one viewport whose text an app asked to have selected ([`select_all`]), each with the one pass
+/// that selects it.
+#[derive(Default)]
+struct SelectRequests(Vec<(egui::Id, u64)>);
+
+impl Stored for SelectRequests {}
+
+/// Has the text part of the component `id` select its whole text at the start of the component's next pass, as
+/// `Cx::select_all_text` does. The request counts for that pass only: a component not shown in it, or shown disabled,
+/// drops the request. A settled view around the component runs in it ([`select_targets`]).
+pub(crate) fn select_all(ctx: &egui::Context, id: egui::Id) {
+    use crate::runtime::{egui::pass, memory};
+    let (Some(viewport), Some(shown)) = (memory::owner_viewport(ctx, id), memory::owner_pass(ctx, id)) else { return };
+    let now = pass::pass_nr(ctx, viewport);
+    // The component's next pass is the running one when it is not shown yet in it, or when no pass runs.
+    let at = if shown == now { now + 1 } else { now };
+    PerViewport::<SelectRequests>::with(ctx, viewport, |requests| {
+        requests.0.retain(|(_, at)| *at >= now);
+        if !requests.0.contains(&(id, at)) {
+            requests.0.push((id, at));
+        }
+    });
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
+}
+
+/// The components whose text the running pass selects: a settled view that holds one runs.
+pub(super) fn select_targets(ctx: &egui::Context) -> Vec<egui::Id> {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<SelectRequests>::with(ctx, facts.viewport, |requests| {
+        requests.0.iter().filter(|(_, at)| *at == facts.pass_nr).map(|(id, _)| *id).collect()
+    })
+}
+
+/// Takes the request to select the text of `id` in the running pass.
+fn take_select(ctx: &egui::Context, id: egui::Id) -> bool {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<SelectRequests>::with(ctx, facts.viewport, |requests| {
+        let found = requests.0.iter().position(|request| *request == (id, facts.pass_nr));
+        found.map(|at| requests.0.swap_remove(at)).is_some()
+    })
+}
+
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextMemory>(state_id(id)).text.held_selection
@@ -111,6 +153,32 @@ pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
 /// The draft the text part of the component `id` holds while a typing run is open.
 pub(crate) fn draft(memory: &mut MemoryStage, id: egui::Id) -> Option<String> {
     memory.shown::<TextMemory>(state_id(id)).text.draft.clone()
+}
+
+/// The egui widget of a component's declared text part.
+pub(crate) fn widget_of(id: egui::Id, decl: &TextDecl) -> egui::Id {
+    adapter::text_id(id, decl.part.key)
+}
+
+/// Whether this pass's text step reported a click on the text.
+pub(crate) fn clicked(core: &CxCore<'_>) -> bool {
+    core.texts.as_ref().is_some_and(|(_, text)| text.was_clicked())
+}
+
+/// Takes that click back, before the component reads it.
+pub(crate) fn drop_click(core: &mut CxCore<'_>) {
+    if let Some((_, text)) = &mut core.texts {
+        text.drop_click();
+    }
+}
+
+/// Notes `shown`, the value a `before_edit` hook gave for the typed one, as the value the open draft stands for: the
+/// next pass keeps the draft instead of reading a value set from outside.
+pub(crate) fn note_edited(memory: &mut MemoryStage, id: egui::Id, shown: Option<Shown>) {
+    let text = &mut memory.shown::<TextMemory>(state_id(id)).text;
+    if text.draft.is_some() {
+        text.seen = shown;
+    }
 }
 
 /// Whether a scrubbing field was in edit before the press that is now down: a press that becomes a drag scrubs and
@@ -598,10 +666,13 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             state.draft = Some(text);
             state.dirty = true;
             state.end = Some(End::Blur);
+            core.text_by_access = true;
         } else if let Some(text) = text_access::requested_insert(&request)
             && !read_only
         {
-            selected |= insert_access(&ctx, state, widget, decl, place, edits, &text);
+            let inserted = insert_access(&ctx, state, widget, decl, place, edits, &text);
+            core.text_by_access |= inserted;
+            selected |= inserted;
         }
         let current = displayed(state, &decl.shown);
         let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
@@ -968,7 +1039,8 @@ fn prepare(
     // A text request on a part without the focus also focuses it (`route_access`): the arriving focus keeps the
     // selection or the caret the request left.
     let access_selected = serve_access(core, state, widget, decl, read_only);
-    let select_all = (std::mem::take(&mut state.select_all) || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
+    let by_app = take_select(&ctx, id) && enabled;
+    let select_all = (std::mem::take(&mut state.select_all) || by_app || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
     if select_all {
         let len = state.draft.as_deref().unwrap_or(current).chars().count();
         adapter::select(&ctx, widget, 0, len);
@@ -1342,7 +1414,10 @@ pub(crate) fn run<C: Component>(
         line_break: done.line_break,
     };
     cx.core.texts = Some((part.key, Box::new(recorded)));
+    let by = if cx.core.text_by_access { crate::contract::EditCause::Assistive } else { crate::contract::EditCause::Typing };
+    let cause = cx.core.cause.replace(by);
     apply_events(cx, resolved.events);
+    cx.core.cause = cause;
     cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
 }

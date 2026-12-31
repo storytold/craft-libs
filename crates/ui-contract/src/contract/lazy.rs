@@ -210,10 +210,12 @@ impl Lazy {
             lazy::show_handed(&ctx, id, content_room.width());
         }
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow } };
-        // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
+        // Scroll owners with queued moves and fields whose text is to be selected wake the settled regions holding them,
+        // as routed intents do.
         let settled = if memo && (real || !children_on_line(&ctx, &env, id, sizing)) {
-            let moving = crate::contract::steps::scroll_owner::move_targets(&ctx);
-            lazy::settled(&ctx, owner, id, call, view, (key, &env), &moving)
+            let mut asked = crate::contract::steps::scroll_owner::move_targets(&ctx);
+            asked.extend(crate::contract::text::select_targets(&ctx));
+            lazy::settled(&ctx, owner, id, call, view, (key, &env), &asked)
         } else {
             None
         };

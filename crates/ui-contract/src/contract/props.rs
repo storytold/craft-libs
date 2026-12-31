@@ -54,7 +54,15 @@ pub struct Common {
     pub(crate) adjust: Option<crate::style::Adjustments>,
     /// The changes of the scopes around it that ran on the component (`Change`).
     pub(crate) taken: super::Taken,
+    /// The app's hooks (`HookProps`); none costs nothing.
+    pub(crate) hooks: Option<std::sync::Arc<super::Hooks>>,
 }
+
+/// `Common` crosses threads, and so does a component whose own fields do.
+const _: () = {
+    const fn crosses_threads<T: Send + Sync>() {}
+    crosses_threads::<Common>();
+};
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
 /// A field-like control's frame draws `Recording` as the failure-colour edge, and its node says so.
@@ -98,6 +106,7 @@ impl Common {
             canvas_layer: super::CanvasLayer::Shown,
             adjust: None,
             taken: super::Taken::NONE,
+            hooks: None,
         }
     }
 }
@@ -361,6 +370,8 @@ pub struct Resolved<'p> {
     pub(crate) ltr_axis: bool,
     /// `Common.canvas_layer`.
     pub(crate) canvas_layer: super::CanvasLayer,
+    /// `Common.hooks`.
+    pub(crate) hooks: Option<&'p std::sync::Arc<super::Hooks>>,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
     /// `Common.adjust`.
@@ -382,6 +393,12 @@ pub struct Resolved<'p> {
 }
 
 impl Resolved<'_> {
+    /// How the app reads and writes the component's number (`set_value_text`).
+    #[doc(hidden)]
+    pub fn value_text(&self) -> Option<&'static craft_behavior::ValueText> {
+        self.hooks.and_then(|hooks| hooks.text())
+    }
+
     /// Whether the bound command itself is enabled, independently of the component's other actions.
     /// An unbound component has no command restriction.
     pub fn command_enabled(&self) -> bool {

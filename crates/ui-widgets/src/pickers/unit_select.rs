@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert};
-use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Reader, Sense};
+use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Reader, Sense, ValueText};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
 
@@ -102,6 +102,8 @@ pub struct UnitSelect<'a> {
     cell_number: bool,
     /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The app's text form ([`value_text`](Self::value_text)), read from the resolved props before the fields are built.
+    app_text: Option<&'static ValueText>,
     /// The number field takes no typed decimal separator ([`NumberField::refuse_typed_decimal`]); pasted text keeps its
     /// separator. Off by default.
     #[prop]
@@ -140,6 +142,7 @@ impl<'a> UnitSelect<'a> {
             unit_tab_last: false,
             cell_number: false,
             edit_target: None,
+            app_text: None,
             refuse_typed_decimal: false,
             refuse_letters: false,
             reader: None,
@@ -159,8 +162,16 @@ impl<'a> UnitSelect<'a> {
         self
     }
 
+    /// The app's `text` reads and writes the number ([`NumberField::value_text`]), told the unit the select shows. The
+    /// field keeps the decimals of that unit, whatever [`ValueText::decimals`] says.
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        crate::contract::set_value_text(&mut self, text);
+        self
+    }
+
     fn number(&self, name: Label, value: Mixed<Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'static> {
-        let field = NumberField::new(name, Bind::given(value));
+        let field = NumberField::new(name, Bind::given(value)).given_value_text(self.app_text);
         let field = match self.edit_target {
             Some(target) => field.edit_target(target),
             None => field,
@@ -179,9 +190,17 @@ impl<'a> UnitSelect<'a> {
             Some((kind, units)) => {
                 let codec = NumberCodec::new(self.reader.clone().unwrap_or_else(|| units.reader(Some(kind))), *kind.decimals().end());
                 let codec = if self.refuse_letters { codec.refuse_letters_but_units() } else { codec };
-                field.codec(codec).step(kind.step())
+                field.codec(codec).unit_beside(kind)
             }
             None => field.refuse_letters(self.refuse_letters),
+        }
+    }
+
+    /// The unit the select shows, unless it is mixed.
+    fn shown_unit(&mut self) -> Option<UnitKind> {
+        match self.unit.reborrow().get() {
+            Some(Mixed::Same(kind)) => Some(kind),
+            _ => None,
         }
     }
 
@@ -213,8 +232,12 @@ impl Component for UnitSelect<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.app_text = cx.resolved.value_text();
         let group = cx.label();
-        let number = self.number(group.clone(), shown_of(cx.value()), None);
+        // The same field as in `paint`: an app's text, or one an area gives, is told the unit here too.
+        let kind = self.shown_unit();
+        let units = cx.env.units();
+        let number = self.number(group.clone(), shown_of(cx.value()), kind.map(|kind| (kind, &units)));
         let select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
         let number = cx.built_child("number", number, Proposal::Ideal);
         let select = cx.built_child("unit", select, Proposal::Ideal);
@@ -229,14 +252,12 @@ impl Component for UnitSelect<'_> {
     /// the binding holds before the pass, so a unit picked in this pass reaches it at the next one; the number's edit
     /// is adopted as the component's own.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.app_text = cx.resolved.value_text();
         let group = cx.label();
         let (number_rect, select_rect) = arrange(cx.content_rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
         let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
-        let kind = match self.unit.reborrow().get() {
-            Some(Mixed::Same(kind)) => Some(kind),
-            _ => None,
-        };
+        let kind = self.shown_unit();
         let shown = shown_of(cx.value());
         let start = cx.value().and_then(|value| *value);
         let units = cx.env.units();

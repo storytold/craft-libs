@@ -36,6 +36,10 @@ struct SliderTarget {
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
 
+/// The slider the popup showed last.
+#[derive(Clone, Default)]
+struct ShownSlider(Option<egui::Id>);
+
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn show_presets(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, rows: &[Entry<NumberPick>]) {
         let popup = cx.popup("presets");
@@ -273,6 +277,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         };
+        // What an app's hook made of the slider's last proposal is the drag's own value.
+        let shown_slider = cx.memory::<ShownSlider>().0;
+        cx.settle_child_gesture(shown_slider, &before);
         let mut edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
@@ -300,6 +307,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        cx.memory::<ShownSlider>().0 = edit.as_ref().map(|edit| edit.response.id);
         self.slid |= edit.as_ref().is_some_and(|edit| !edit.events.is_empty());
         let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
         if closes_on_enter {

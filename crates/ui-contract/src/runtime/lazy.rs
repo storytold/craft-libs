@@ -1215,7 +1215,7 @@ pub(crate) struct Replay {
 ///   which such a run reads);
 /// - none of its stops is the target of a focus request, now or in its last run;
 /// - no intent of this pass is routed to a component in it (an AccessKit request on one of its nodes), and no scroll
-///   move waits for a component in it (`moving`, the targets the contract's scroll owners queued);
+///   move or text selection waits for a component in it (`asked`, the targets the contract queued);
 /// - no value it read (a bound value, an inspection record, a command's state) changed this frame (`note_edit`), or,
 ///   replaying a run of this frame, after that run started;
 /// - the call's key matches its last run (the props from before it ran and the geometry it read), and its environment (theme, density,
@@ -1237,7 +1237,7 @@ pub(crate) fn settled(
     call: Call,
     view: Option<View>,
     (key, env): (Key, &Env),
-    moving: &[Id],
+    asked: &[Id],
 ) -> Option<Replay> {
     let (place, sizing, flow) = match call {
         Call::Real(place) => (Some(place), None, place.flow),
@@ -1246,7 +1246,7 @@ pub(crate) fn settled(
     let real = place.is_some();
     let revealed = focus::targets(ctx)[1];
     let mut routed = crate::runtime::keys::routed_to(ctx);
-    routed.extend_from_slice(moving);
+    routed.extend_from_slice(asked);
     let now = frame::clock(ctx);
     let dragged = input_state::dragged(ctx);
     let focused = replay::Held::focused(ctx);

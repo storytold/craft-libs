@@ -326,4 +326,5 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::typing` | `TypingRun<C>`: the draft, rejected text, commit, cancel, escape rule and limits of a text part (18.2) |
 | `craft_behavior::value` | The value core of chapter 10: the bound every value type meets, `Mixed`, edit events and the list a pass's events fold into |
 | `craft_behavior::value_drag` | `ValueDrag`: the drag maths of sliders, dials, scrubbing number fields and rulers, written once (8.7) |
+| `craft_behavior::value_text` | `ValueText`: an app's own way to read and write the number of a field |
 | `craft_behavior::wheel` | Wheel gesture values, as craft-behavior's copy of egui's types so the wheel split is egui-free |

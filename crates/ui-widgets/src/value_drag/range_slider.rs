@@ -384,6 +384,10 @@ impl Component for RangeSlider<'_> {
         Some(self.value.reborrow())
     }
 
+    fn is_finite(value: &(Mixed<f64>, Mixed<f64>)) -> bool {
+        [value.0, value.1].iter().all(|end| !matches!(end, Mixed::Same(end) if !end.is_finite()))
+    }
+
     /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &Pair, host: &Pair) -> bool {
         same_mixed_in_f32(&proposed.0, &host.0) && same_mixed_in_f32(&proposed.1, &host.1)

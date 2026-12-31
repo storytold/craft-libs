@@ -262,6 +262,17 @@ impl UnitKind {
         Self::ALL.get(tag as usize).copied()
     }
 
+    /// The unit of the field an app's `ValueText` reads or writes for; `None` for one without a unit kind.
+    pub fn of(cx: &craft_behavior::TextCx<'_>) -> Option<UnitKind> {
+        cx.unit_tag().and_then(Self::from_tag)
+    }
+
+    /// The tag [`from_tag`](Self::from_tag) reads.
+    #[doc(hidden)]
+    pub fn tag(self) -> Option<u32> {
+        Self::ALL.iter().position(|kind| *kind == self).and_then(|at| u32::try_from(at).ok())
+    }
+
     const ALL: [UnitKind; 29] = [
         UnitKind::Pixels,
         UnitKind::Percent,

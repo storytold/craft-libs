@@ -10,10 +10,10 @@ use crate::primitives::{PaintRecord, TextLayout};
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::focus::{self};
-use crate::runtime::keys::Intents;
+use crate::runtime::keys::{Intents, MadeBy};
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
-use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
+use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, GestureId, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
 use craft_keymap::Chord;
 use egui::{Context, Id, Rect, Response};
 use std::any::Any;
@@ -39,6 +39,10 @@ pub struct Activation {
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
 /// the rest without the value type.
 pub(crate) trait TextResult {
+    /// The text was clicked this pass.
+    fn was_clicked(&self) -> bool;
+    /// Takes the click back.
+    fn drop_click(&mut self);
     /// The modifiers of the Enter that submitted the part this pass; none when it did not submit.
     fn submit_mods(&self) -> craft_keymap::Mods;
     /// Whether Tab (`Some(true)`) or Shift+Tab (`Some(false)`) moved focus off the part this pass.
@@ -68,6 +72,14 @@ pub(crate) struct RecordedText<V> {
 }
 
 impl<V: 'static> TextResult for RecordedText<V> {
+    fn was_clicked(&self) -> bool {
+        self.outcome.clicked
+    }
+
+    fn drop_click(&mut self) {
+        self.outcome.clicked = false;
+    }
+
     fn submit_mods(&self) -> craft_keymap::Mods {
         self.submit_mods
     }
@@ -149,6 +161,26 @@ pub struct CxCore<'a> {
     /// An owned copy of the intents routed to this id.
     #[doc(hidden)]
     pub intents: Intents,
+    /// What makes the edits queued now, when it is not the last intent taken: typing, the wheel or a scrub.
+    pub(crate) cause: Option<crate::contract::EditCause>,
+    /// The step of the key press or notch whose edits are queued now (`Cx::note_step`).
+    pub(crate) step: Option<f64>,
+    /// What made each event of the pass and its step, by index; kept only with a `before_edit` hook.
+    pub(crate) causes: Vec<(MadeBy, Option<f64>)>,
+    /// The gesture whose commit in this pass ended a drag or a wheel run, of the component or of a control whose edit it adopted.
+    pub(crate) drag_ended: Option<GestureId>,
+    /// The modifiers of the wheel turn taken in this pass. The control can take a key before it proposes the turn's value.
+    pub(crate) wheel_mods: Option<craft_keymap::Mods>,
+    /// A `before_input` hook took the pass's click, so no part reports it.
+    pub(crate) click_taken: bool,
+    /// An assistive tool changed the text of the text part in this pass, which commits it.
+    pub(crate) text_by_access: bool,
+    /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
+    pub(crate) retyped: bool,
+    /// The component adopted edits of a control it shows in this pass.
+    pub(crate) adopted: bool,
+    /// It makes what a hook leaves of them the child's own value (`Cx::settle_child_gesture`).
+    pub(crate) settles_child: bool,
     #[doc(hidden)]
     pub memory: &'a mut MemoryStage,
     #[doc(hidden)]
@@ -398,7 +430,7 @@ impl<C: Component> Cx<'_, C> {
             Some(FireSource::Access)
         } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
+        } else if result.press.phase.is_click() && !self.core.click_taken && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else {
             None

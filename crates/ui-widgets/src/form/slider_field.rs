@@ -19,7 +19,7 @@ use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
-use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
+use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, ValueText, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
 
@@ -335,6 +335,8 @@ pub struct SliderField<'a> {
     invalid_entries: bool,
     /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The app's text form ([`value_text`](Self::value_text)), read from the resolved props before the fields are built.
+    app_text: Option<&'static ValueText>,
     /// Leave the number field empty and omit the slider thumb and fill while this row is disabled.
     /// The bound value is retained and shown normally when the row is enabled again.
     #[prop(flag)]
@@ -456,6 +458,7 @@ impl<'a> SliderField<'a> {
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
+            app_text: None,
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
             slid_events: 0,
@@ -479,6 +482,13 @@ impl<'a> SliderField<'a> {
     #[must_use]
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.marks = Some(FieldMarks::Labelled(marks.into_iter().map(|(at, caption)| (at, caption.into())).collect()));
+        self
+    }
+
+    /// The app's `text` reads and writes the number field's number ([`NumberField::value_text`]).
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        crate::contract::set_value_text(&mut self, text);
         self
     }
 
@@ -576,6 +586,7 @@ impl<'a> SliderField<'a> {
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
+            app_text: self.app_text,
             blank: false,
         }
     }
@@ -634,6 +645,7 @@ struct Look {
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
+    app_text: Option<&'static ValueText>,
     blank: bool,
 }
 
@@ -857,6 +869,7 @@ impl Look {
             Some(places) => field.typing_decimals(places).snap_typed(false),
             None => field,
         };
+        let field = field.given_value_text(self.app_text);
         if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
     }
 }
@@ -928,6 +941,7 @@ impl Component for SliderField<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.app_text = cx.resolved.value_text();
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
@@ -994,6 +1008,7 @@ impl Component for SliderField<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.app_text = cx.resolved.value_text();
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };

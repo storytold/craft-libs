@@ -3,14 +3,17 @@
 use super::erased::StepsOf;
 use super::measure::{MeasureIn, measure};
 use crate::contract::cx::{CxCore, gesture_key};
+use crate::contract::hooks::{Edited, Hooks, ask_edit};
 use crate::contract::props::Resolved;
 use crate::contract::run::ErasedPass;
 use crate::contract::values::Checked;
-use crate::contract::{BindMut, Component, Cx, Validity};
+use crate::contract::{BindMut, Component, Cx, EditCause, Validity};
 use crate::runtime::egui::sizing;
+use crate::runtime::keys::MadeBy;
 use crate::runtime::reads::{self, BindKey};
 use crate::style::StyleView;
 use craft_behavior::{Applied, CancelReason, EditEvent, Gesture, GestureId, Mixed, Value};
+use craft_keymap::Mods;
 use egui::Vec2;
 use std::sync::Arc;
 
@@ -67,7 +70,149 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
         settled: &mut *s.settled,
         shown_before_edits: &mut *s.vals.shown_before_edits,
     };
-    apply_binding(bind, &mut *s.vals.core, state, from, shown_before)
+    let edit = apply_binding(bind, &mut *s.vals.core, state, from, shown_before);
+    if std::mem::take(&mut s.vals.core.retyped) {
+        let shown = s.vals.shown.clone().map(|shown| shown as crate::contract::text::Shown);
+        crate::contract::text::note_edited(s.vals.core.memory, s.vals.core.id, shown);
+    }
+    edit
+}
+
+/// What the edit hooks made of a gesture's last proposal.
+#[derive(Clone)]
+struct Decided<V> {
+    id: GestureId,
+    /// The value the control proposed.
+    proposed: V,
+    /// What the hooks and the check left of it: after a refusal, the value from before it.
+    left: V,
+    refused: bool,
+    /// It was typed, or set as text by a screen reader.
+    text: bool,
+}
+
+impl<V> Decided<V> {
+    /// Refused text, which goes back to the value from before the edit, not to the digits typed on the way.
+    fn is_refused_text(&self) -> bool {
+        self.refused && self.text
+    }
+}
+
+/// The [`Decided`] of the running gesture, from an earlier apply.
+#[derive(Clone)]
+struct LastDecided<V>(Option<Decided<V>>);
+
+impl<V> Default for LastDecided<V> {
+    fn default() -> Self {
+        LastDecided(None)
+    }
+}
+
+/// The app's edit hooks on the component, in one apply.
+struct EditHooks<'p, V> {
+    hooks: &'p Hooks,
+    mods: Mods,
+    last: Option<Decided<V>>,
+}
+
+impl<'p, V: Value> EditHooks<'p, V> {
+    fn slot(core: &CxCore<'_>) -> egui::Id {
+        crate::runtime::memory::sub(core.id, "hook_decided")
+    }
+
+    /// `None` without a hook.
+    fn of(core: &mut CxCore<'p>) -> Option<Self> {
+        let hooks = core.resolved.hooks.filter(|hooks| hooks.asks_edit())?;
+        let slot = Self::slot(core);
+        Some(EditHooks { hooks, mods: crate::runtime::pointer::mods(&core.ctx), last: core.memory.recall::<LastDecided<V>>(slot).0 })
+    }
+
+    /// The answer to a commit that ends a gesture at its last proposal, which the hooks have decided on: a rule that
+    /// depends on the value before would give another one the second time. `None` for any other event.
+    fn decided(&self, event: &mut EditEvent<V>) -> Option<Edited> {
+        let EditEvent::Commit { id, after, .. } = event else { return None };
+        let last = self.last.as_ref().filter(|last| last.id == *id)?;
+        // In a later pass the gesture stands at what was left of the proposal.
+        let (at_proposed, at_left) = (*after == last.proposed, *after == last.left);
+        if !at_proposed && !at_left {
+            return None;
+        }
+        if last.is_refused_text() || last.refused && at_proposed {
+            return Some(Edited::Cancel);
+        }
+        *after = last.left.clone();
+        Some(Edited::Keep { changed: false })
+    }
+
+    /// Asks the hooks about event `at`, whose value was `old` before it, then the binding's check.
+    fn checked(&mut self, bind: &mut BindMut<'_, V>, core: &mut CxCore<'_>, (at, event): (usize, &mut EditEvent<V>), old: Option<&V>) -> Checked<V> {
+        let (MadeBy { cause, mods }, step) = core.causes.get(at).copied().unwrap_or_default();
+        let proposed = if let EditEvent::Update { value, .. } = &*event { Some(value.clone()) } else { None };
+        let mut edited = match self.decided(event) {
+            Some(decided) => decided,
+            None => ask_edit(self.hooks, event, old, cause, step, mods.unwrap_or(self.mods)),
+        };
+        // A drag or a wheel run that ends at a refused value keeps the last one the hooks let through.
+        if matches!(edited, Edited::Cancel)
+            && let EditEvent::Commit { id, before, after, .. } = &mut *event
+            && core.drag_ended == Some(*id)
+            && let Some(last) = self.last.as_ref().filter(|last| last.id == *id && !last.is_refused_text())
+            && *before != Mixed::Same(last.left.clone())
+        {
+            (*after, edited) = (last.left.clone(), Edited::Keep { changed: true });
+        }
+        let corrected = matches!((&edited, &*event), (Edited::Keep { changed: true }, EditEvent::Update { value, .. }) if Some(value) != old);
+        if cfg!(debug_assertions) && corrected && core.adopted && !core.settles_child {
+            warn_of_correction(core.resolved.label);
+        }
+        core.retyped |= matches!(edited, Edited::Keep { changed: true } | Edited::Back)
+            && matches!(event, EditEvent::Update { .. })
+            && cause == EditCause::Typing;
+        let refused = matches!(edited, Edited::Back);
+        let checked = match edited {
+            Edited::Keep { .. } | Edited::Back => bind.checked(event),
+            Edited::Cancel => Checked::Cancel,
+            // The value stays, valid or not.
+            Edited::Drop => Checked::Drop(old.map_or(Validity::Ok, |old| bind.validity(old))),
+        };
+        // A dropped event leaves the list, and its cause with it.
+        let dropped = matches!(checked, Checked::Drop(_));
+        if dropped && at < core.causes.len() {
+            core.causes.remove(at);
+        }
+        if let (EditEvent::Update { id, value, .. }, Some(proposed), false) = (&*event, proposed, dropped) {
+            let text = matches!(cause, EditCause::Typing | EditCause::Assistive);
+            self.last = Some(Decided { id: *id, proposed, left: value.clone(), refused, text });
+        }
+        checked
+    }
+
+    /// Keeps what was decided for the commit of a gesture that is still open after `last`, the apply's last event.
+    fn keep(self, core: &mut CxCore<'_>, last: Option<&EditEvent<V>>) {
+        let open = matches!(last, Some(EditEvent::Update { .. }));
+        core.memory.shown::<LastDecided<V>>(Self::slot(core)).0 = self.last.filter(|_| open);
+    }
+}
+
+/// Tells the app, once per control, that its hook corrects an edit where that breaks the edit off.
+#[cold]
+fn warn_of_correction(label: &str) {
+    crate::style::log_once(format!("before_edit:{label}"), || {
+        log::warn!(
+            "`before_edit` of {label:?} corrects an edit of a control it shows, which ends the drag or drops the typed text: set the rule \
+             on the control inside, with a `Change` for the area"
+        );
+    });
+}
+
+/// The value the component holds before the next event: what the events before it left (`effective`), else what it showed
+/// before the edits of the pass. `None` when that is mixed.
+fn held_before<'v, V>(effective: Option<&'v Mixed<V>>, shown: Option<&'v (Option<Arc<V>>, bool)>) -> Option<&'v V> {
+    match (effective, shown) {
+        (Some(Mixed::Same(value)), _) => Some(value),
+        (None, Some((shown, false))) => shown.as_deref(),
+        _ => None,
+    }
 }
 
 /// Mutable value state for the apply step, shared by components that bind the same value type.
@@ -94,7 +239,8 @@ fn apply_binding<V: Value>(
     let (mut emitted, mut began, mut landing, mut last_update) = (None, false, None, None);
     let (mut given, mut written) = (false, false);
     let shown_before_edits = state.shown_before_edits.take();
-    let mut dropped_set = false;
+    // A `Set` or a proposal of this apply reached nothing.
+    let (mut dropped_set, mut dropped_update) = (false, false);
     // The value the events checked so far left, which a later `Set` or `Begin` of the pass starts from: the component
     // queued them before any check, so a value the check replaced or refused may stand in their `before`.
     let mut effective: Option<Mixed<V>> = None;
@@ -105,12 +251,21 @@ fn apply_binding<V: Value>(
     // `effective` again, and the refusal is its validity for the pass, so the app learns of it. A proposal, a cancel and
     // a commit that changes nothing replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
     let mut refusal = None;
+    let mut hooks = EditHooks::of(core);
+    let hooked = hooks.is_some();
     // A cancel of this apply left the value mixed or empty.
     let mut emptied = false;
     let mut at = from;
     while at < state.events.len() {
         rebase(&mut state.events[at], effective.as_ref(), &mut begun);
-        match bind.checked(&mut state.events[at]) {
+        let checked = match &mut hooks {
+            Some(hooks) => {
+                let old = held_before(effective.as_ref(), shown_before_edits.as_ref());
+                hooks.checked(&mut bind, core, (at, &mut state.events[at]), old)
+            }
+            None => bind.checked(&mut state.events[at]),
+        };
+        match checked {
             Checked::Keep => {}
             Checked::Cancel => {
                 if let EditEvent::Commit { id, before, .. } = state.events[at].clone() {
@@ -121,11 +276,15 @@ fn apply_binding<V: Value>(
                 }
             }
             Checked::Drop(validity) => {
-                if let EditEvent::Set { before, .. } = state.events.remove(at) {
-                    dropped_set = true;
-                    refusal = Some(validity);
-                    let shown = &*effective.get_or_insert(before);
-                    *state.refused_set = Some(state.settled.as_ref().unwrap_or(shown).clone());
+                match state.events.remove(at) {
+                    EditEvent::Set { before, .. } => {
+                        dropped_set = true;
+                        refusal = Some(validity);
+                        let shown = &*effective.get_or_insert(before);
+                        *state.refused_set = Some(state.settled.as_ref().unwrap_or(shown).clone());
+                    }
+                    EditEvent::Update { .. } => dropped_update = true,
+                    _ => {}
                 }
                 *state.applied = state.events.len();
                 continue;
@@ -168,6 +327,9 @@ fn apply_binding<V: Value>(
         settle(event, effective.as_ref(), state.refused_set, state.settled);
         at += 1;
     }
+    if let Some(hooks) = hooks.filter(|_| at > from) {
+        hooks.keep(core, state.events.last());
+    }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
     let given_now = if began && bind.is_given() { bind.get() } else { None };
     let gesture = core.memory.shown::<Gesture<V>>(slot);
@@ -184,9 +346,12 @@ fn apply_binding<V: Value>(
     if gesture.is_running() {
         gesture.emitted = emitted.or(gesture.emitted.take());
         gesture.last_given = given_now.or(gesture.last_given.take());
+        gesture.answered |= hooked && (last_update.is_some() || dropped_update);
         // A value the check replaced is the gesture's proposal, so the next pass shows it.
         if let Some(value) = last_update {
             gesture.proposal = Some(value);
+        } else if dropped_update {
+            gesture.proposal = None;
         }
     }
     // The owner's eviction while the gesture runs ends it as removed (7.2).
@@ -217,6 +382,9 @@ fn apply_binding<V: Value>(
     } else if bind.is_kept() && emptied {
         // A cancel left the kept value empty, and its slot may still hold a proposal an earlier pass stored.
         written |= bind.clear_kept(&mut *core.memory, core.id);
+    } else if dropped_update && let Some((before, mixed)) = &shown_before_edits {
+        // The refused proposal showed at once; the control shows what it held.
+        (*state.shown, *state.mixed) = (before.clone(), *mixed);
     }
     if let (Some(refusal), Some(before)) = (refusal, effective) {
         // A kept value is never mixed: a `Mixed` before is a kept binding that held nothing yet.
@@ -232,7 +400,7 @@ fn apply_binding<V: Value>(
     }
     // After a refused `Set`, `shown_before` holds the value `set` showed before the check, so the change counts from the
     // value shown before the first of the events was queued, which earlier measures of the pass saw.
-    let shown = match (dropped_set, shown_before_edits) {
+    let shown = match (dropped_set || dropped_update, shown_before_edits) {
         (true, Some((before, mixed))) => state.shown.as_deref() != before.as_deref() || *state.mixed != mixed,
         _ => state.shown.as_deref() != shown_before.as_deref(),
     };

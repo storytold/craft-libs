@@ -677,7 +677,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let trimmed = text.trim_start();
         let plain = match trimmed.strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
+            Some(rest) if self.inner.plus_is_sign(text) => rest,
             _ => text,
         };
         let live = if !self.live_expressions {

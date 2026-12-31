@@ -26,7 +26,7 @@ use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, ValueText, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -504,6 +504,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// it; the floor text still wins at the low end, and a derived value shows it in parentheses.
     #[prop(func = "Fn(f64) -> String")]
     format: Option<NumberFormat<'a>>,
+    /// The app's text form, read from the resolved props at the start of each step that writes a number.
+    app_text: Option<&'static ValueText>,
+    /// The least and most decimals that text gives the field.
+    app_decimals: Option<RangeInclusive<usize>>,
+    /// The unit of a number whose unit the host shows as a control of its own ([`unit_beside`](Self::unit_beside)).
+    unit_beside: Option<UnitKind>,
+    /// An app's text gives the field no decimals ([`keeps_decimals`](Self::keeps_decimals)).
+    keeps_decimals: bool,
     #[style_key]
     status_zoom: bool,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
@@ -890,6 +898,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub_both_axes: false,
             desktop_scrub: false,
             format: None,
+            app_text: None,
+            app_decimals: None,
+            unit_beside: None,
+            keeps_decimals: false,
             status_zoom: false,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
@@ -1180,6 +1192,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
         self.options.enter_leaves |= inline || bar;
         self.options.restore_on_escape = bar;
+        self.app_decimals = self.app_text.and_then(|_| self.number_codec(&env.units()).text_decimals());
     }
 
     fn shown_kind(&self) -> Option<UnitKind> {
@@ -1198,24 +1211,73 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.codec.as_ref().filter(|_| self.fallback_length_unit.is_none())
     }
 
+    /// The app's `text` reads and writes the field's number.
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        crate::contract::set_value_text(&mut self, text);
+        self
+    }
+
+    /// [`value_text`](Self::value_text) for a control that holds the field and was given `text` by the app.
+    pub(crate) fn given_value_text(self, text: Option<&'static ValueText>) -> Self {
+        match text {
+            Some(text) => self.value_text(text),
+            None => self,
+        }
+    }
+
+    /// Steps as `unit` does and tells the app's text that unit: a field with none of its own, since the host shows it
+    /// beside the field.
+    pub(crate) fn unit_beside(mut self, unit: UnitKind) -> Self {
+        self.unit_beside = Some(unit);
+        self.step(unit.step())
+    }
+
+    /// Keeps the decimals of the field's unit under an app's text, for a control that reads the field at those.
+    pub(crate) fn keeps_decimals(mut self) -> Self {
+        self.keeps_decimals = true;
+        self
+    }
+
+    /// Changes the options of the field's text part, those the field has no setter of its own for included.
+    #[must_use]
+    pub fn text_options(mut self, change: impl FnOnce(&mut TextOptions)) -> Self {
+        change(&mut self.options);
+        self
+    }
+
     /// Whether the field draws its unit inside the box, not the host after the field.
     fn unit_inside(&self) -> bool {
         !self.status_zoom && self.unit_placement == UnitPlacement::Inside
     }
 
+    /// `unit` as the app's text shows it, or as it is.
+    fn app_unit(&self, unit: String, units: &Units) -> String {
+        if self.app_text.is_none() {
+            return unit;
+        }
+        self.number_codec(units).unit_text(&unit).unwrap_or(unit)
+    }
+
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
     /// draws it after the field, or when the caller's format writes the whole shown text.
-    fn unit_label(&self, units: &Units) -> Option<Label> {
+    fn unit_label(&self, env: &EnvView<'_>) -> Option<Label> {
         if !self.unit_inside() || self.format.is_some() {
             return None;
         }
-        self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))
+        let units = env.units();
+        let unit = self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))?;
+        if self.app_text.is_none() {
+            return Some(unit);
+        }
+        let shown = self.app_unit(env.resolve(&unit).as_str().to_owned(), &units);
+        (!shown.trim().is_empty()).then(|| shown.trim().to_owned().into())
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
     /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
-    fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(units) }
+    fn shown_unit(&self, env: &EnvView<'_>, value: Option<&V>) -> Option<Label> {
+        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(env) }
     }
 
     fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
@@ -1242,8 +1304,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
     /// already carries its unit.
-    fn derived_text(&self, number: &str, units: &Units) -> String {
-        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
+    fn derived_text(&self, number: &str, env: &EnvView<'_>) -> String {
+        match self.unit_label(env).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
         }
@@ -1276,7 +1338,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Whether `value` shows text at rest other than the codec's own, which the text part then shows in its place.
     fn rests_apart(&self, value: &V, env: &EnvView<'_>) -> bool {
-        self.floor_value_text(Some(value), env).is_some() || self.derives(Some(value)) || self.formatted(value).is_some()
+        self.floor_value_text(Some(value), env).is_some() || self.derives(Some(value)) || self.formatted(value).is_some() || self.app_text.is_some()
     }
 
     /// The step arrows the field shows: none on a readout.
@@ -1345,7 +1407,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
         match &self.derived_word {
             Some(word) => format!("({})", env.resolve(word).as_str()),
-            None => self.derived_text(number, &env.units()),
+            None => self.derived_text(number, env),
         }
     }
 
@@ -1354,17 +1416,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// otherwise, or always after a space where the app spaces its signs ([`SignSpacing::Spaced`](crate::runtime::env::SignSpacing)).
     fn affixes(&self, env: &EnvView<'_>) -> Option<(String, String)> {
         if self.status_zoom {
-            return Some((String::new(), env.units().symbol(UnitKind::Percent)));
+            let units = env.units();
+            return Some((String::new(), self.app_unit(units.symbol(UnitKind::Percent), &units)));
         }
         if !self.unit_inside() || self.look == NumberLook::Centred {
             return None;
         }
         match (self.custom_unit(), self.shown_kind()) {
             (Some(unit), _) => {
-                let unit = env.resolve(unit);
-                Some((String::new(), env.get::<crate::runtime::env::SignSpacing>().suffix(unit.as_str())))
+                let unit = env.get::<crate::runtime::env::SignSpacing>().suffix(env.resolve(unit).as_str());
+                Some((String::new(), self.app_unit(unit, &env.units())))
             }
-            (None, Some(kind)) => Some(env.units().affixes(kind)),
+            (None, Some(kind)) => {
+                let units = env.units();
+                let (before, after) = units.affixes(kind);
+                Some((before, self.app_unit(after, &units)))
+            }
             (None, None) => None,
         }
     }
@@ -1378,7 +1445,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
     /// selection does not have.
     fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
-        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+        self.shown_unit(&cx.env, cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
     }
 
     /// `stored` in the shown unit.
@@ -1477,7 +1544,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
-        if self.explicit_plus { codec.explicit_plus() } else { codec }
+        let codec = if self.explicit_plus { codec.explicit_plus() } else { codec };
+        match self.app_text {
+            Some(text) => {
+                let max = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
+                let own = self.keeps_decimals
+                    || self.custom_codec().is_some()
+                    || self.fixed_decimals.is_some()
+                    || max.is_some()
+                    || self.truncate_display.is_some();
+                codec.text(text, self.shown_kind().or(self.unit_beside).and_then(UnitKind::tag), own)
+            }
+            None => codec,
+        }
     }
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.
@@ -1494,7 +1573,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             };
             let max_decimals = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
             let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
-            if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
+            if let Some(decimals) = &self.app_decimals {
+                codec.at_least(*decimals.start())
+            } else if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
                 codec.fixed()
             } else {
                 codec
@@ -1502,9 +1583,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         })
     }
 
-    /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
-    /// its step's at the stepped precision, a percent field's own, else its unit kind's.
+    /// The decimals the field shows: those of the app's text, its codec's (all of them at the stepped precision), fixed
+    /// or maximum precision, its step's at the stepped precision, a percent field's own, else its unit kind's.
     fn shown_decimals(&self, max_decimals: Option<usize>) -> RangeInclusive<usize> {
+        if let Some(app) = &self.app_decimals {
+            return app.clone();
+        }
         if let Some(step) = self.step_decimals(max_decimals) {
             return step..=step;
         }
@@ -1625,7 +1709,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let shared = content_sized(cx);
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
         let worded = self.mixed_word && cx.value().is_none();
-        let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
+        let unit = self.shown_unit(&cx.env, cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text_in(unit, &cx.style.unit).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
         });
@@ -1751,10 +1835,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if drafts {
                 self.put_draft(cx, next);
             } else {
+                cx.note_step(self.edit_step(&rule, scale));
                 cx.set(V::of_number(next));
+                cx.note_step(None);
             }
         }
         next.is_some()
+    }
+
+    /// The step of one key press or notch of `scale`, in the value's unit, for the app's edit hook. None on a field whose
+    /// steps lie on no grid.
+    fn edit_step(&self, rule: &Rule, scale: f64) -> Option<f64> {
+        let grid =
+            self.stepper.is_none() && !self.step_keeps_decimals && !self.round_trip_f32 && matches!(self.offset_precision, OffsetPrecision::Shown);
+        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        grid.then(|| self.to_stored(if whole_popup { (whole_step(rule.step) * scale).round().max(1.0) } else { rule.step * scale }))
     }
 
     /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
@@ -1784,9 +1879,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
             let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high, self.scale) } else { (rule.low, rule.high) };
             let step = if whole_popup { whole_step(rule.step) } else { rule.step };
+            // Alt's tenth would leave a digit the app's text does not show, so the notch is a whole step, as a key's is.
+            let hides_tenth = self.app_decimals.is_some() && !fine_shows && !proportional;
             let fine_step = if whole_popup {
                 (step / LARGE_STEPS).round().max(1.0)
-            } else if self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS) {
+            } else if hides_tenth || (self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS)) {
                 step
             } else {
                 step / LARGE_STEPS
@@ -1841,7 +1938,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None if self.wheel_steps_on_grid(cx) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
-                        let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
+                        let scale = if self.whole_steps || hides_tenth { turn.scale.max(1.0) } else { turn.scale };
                         let next = if whole_popup {
                             self.whole_popup_step(rule, from, notches, scale, false)?
                         } else {
@@ -1868,6 +1965,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
             };
             self.stepper = stepper;
+            let notch = wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).filter(|_| !proportional).and_then(|turn| {
+                let scale = if self.whole_steps || hides_tenth { turn.scale.max(1.0) } else { turn.scale };
+                self.edit_step(rule, scale)
+            });
             // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
             match (drafting, next) {
@@ -1879,7 +1980,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
                 (false, next) => {
                     let stepped = next.is_some();
+                    cx.note_step(notch);
                     cx.wheel_run(wheel.phase, next);
+                    cx.note_step(None);
                     // A notch during a drag on an options bar's label adds to the drag (photocraft#27194), from the
                     // value the binding's check leaves it, which the field shows from this pass on.
                     if self.label_scrub_focuses() && stepped {
@@ -1992,7 +2095,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// on commit, and keeps the number with the text (`SteppedDraft`).
     fn put_draft(&mut self, cx: &mut Cx<'_, Self>, next: f64) {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let text = self.ruled(&cx.env, false, names).format(&V::of_number(next));
+        let mut ruled = self.ruled(&cx.env, false, names);
+        ruled.inner = ruled.inner.editing();
+        let text = ruled.format(&V::of_number(next));
         self.drafted = Some(self.to_shown(next));
         cx.memory::<SteppedDraft>().0 = Some((text.clone(), next));
         cx.set_draft(Some(text));
@@ -2164,6 +2269,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.app_text = cx.resolved.value_text();
         self.settle(&cx.env, cx.style);
         let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
         let decimal = codec.inner.reader().decimal_separator();
@@ -2226,6 +2332,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.app_text = cx.resolved.value_text();
         self.settle(&cx.env, cx.style);
         self.track = cx.style.popup_slider_length;
         let rtl = cx.flow.is_rtl();
@@ -2268,9 +2375,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if self.applies_on_commit {
             ruled.stepped = cx.recall::<SteppedDraft>().0;
         }
-        // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
-        // keeps the plain number for the edit to start from.
+        // A floor text, a derived value's reading, a caller's format and the app's text at rest show until the field is
+        // edited; the text part keeps the plain number, or the app's text for an edit, for the edit to start from.
         self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        ruled.inner = ruled.inner.editing();
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -2311,6 +2419,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     fn bind(&mut self) -> Option<BindMut<'_, V>> {
         Some(self.value.reborrow())
+    }
+
+    fn is_finite(value: &V) -> bool {
+        value.number().is_none_or(f64::is_finite)
     }
 
     /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as

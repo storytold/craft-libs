@@ -58,6 +58,7 @@ pub mod spatial_layout;
 pub mod typing;
 pub mod value;
 pub mod value_drag;
+pub mod value_text;
 pub mod wheel;
 
 pub mod geometry;
@@ -103,6 +104,7 @@ pub use motion::{MotionKind, MotionMode, Playback};
 pub use nav::{Arrows, Letters, NavOutline, NavShape, NavState, NavStep, Roving, TypeAhead, lead_step, wheel_step};
 pub use part::{PartKey, PartRef};
 pub use spatial_layout::SpatialLayout;
+pub use value_text::{TextCx, ValueText};
 
 pub use pixel_size::PixelSize;
 
