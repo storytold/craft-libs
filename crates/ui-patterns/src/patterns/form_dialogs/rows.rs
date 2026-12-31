@@ -2069,7 +2069,11 @@ impl<'p> Pass<'p> {
             // a check box's text only there.
             Some(caption) if !line.bare && !line.compact => {
                 let mut shown = None;
-                Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled).show(ui, |ui, _| {
+                let mut field = Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled);
+                if let Some(tip) = line.param.tooltip_text() {
+                    field = field.tooltip(tip.clone());
+                }
+                field.show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| shown = Some(check().show(ui)));
                 });
                 let Some(shown) = shown else { return };
@@ -2294,7 +2298,11 @@ impl<'p> Pass<'p> {
             let caption = self.heading.as_deref() != Some(plain(&line.name).as_str());
             Row::new().wrap(true).show(ui, |ui, _| {
                 if caption {
-                    captioned(ui, line, head_caption(ui, &line.name)).show(ui);
+                    let caption = captioned(ui, line, head_caption(ui, &line.name));
+                    match line.param.tooltip_text() {
+                        Some(tip) => caption.tooltip(tip.without_stop(line.enabled)).show(ui),
+                        None => caption.show(ui),
+                    };
                 }
                 self.radio_group(ui, line, options, details, true);
             });
@@ -2341,8 +2349,12 @@ impl<'p> Pass<'p> {
                         if let Some(key) = &option_prefix {
                             radio = radio.automation_key(crate::runtime::access::part_key(key, id));
                         }
+                        // The options of a dimmed row cover the group, so each shows the row's tooltip in its place.
+                        let row_tip = line.param.tooltip_text().filter(|_| !line.enabled);
                         if let Some(reason) = line.param.disabled_reason(id) {
                             radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+                        } else if let Some(tip) = row_tip {
+                            radio = radio.tooltip(tip.without_stop(false));
                         }
                         if let Some(detail) = details.get(at) {
                             radio = radio.detail(detail.clone());
