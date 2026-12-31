@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
+
+- A tool rail (`DockGrid::rail`) alone in a group above or below its neighbor makes a row as tall as its buttons, with
+  its grip at the start of the row. Before, the row took the height of its split and showed an empty strip over the
+  buttons. The host's `group_view` is asked for `GroupAt::Measure` at the row's width.
+- `RailRow`, `PanelSpec::rail_row`, `rail_heights` and `rail_grid`, `FrameRules::rail_heights`, `stacked_leaves`,
+  `DockGrid::lies_flat` and `Draw::grip_ticks_along` are new.
+- A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a
+  `PopupRegion` of the main window cut a long submenu to a few rows.
+
 ### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
 
 - `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent
