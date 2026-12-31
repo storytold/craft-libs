@@ -247,6 +247,12 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
     names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
 }
 
+/// Prefer the selected preset when more than one preset has the current settings.
+fn held_preset<'a>(presets: &'a [WebPreset], options: &SaveForWebOptions, picked: Option<&str>) -> Option<&'a WebPreset> {
+    let selected = picked.and_then(|name| presets.iter().find(|preset| preset.name == name && preset.is_set_in(options)));
+    selected.or_else(|| presets.iter().find(|preset| preset.is_set_in(options)))
+}
+
 /// The Preset row: pick, save under a new name, rename and delete. The host stores the presets, so the row reports
 /// events in `asked` and the host gives the list back.
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
@@ -254,8 +260,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
-    let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
+    let held = held_preset(presets, options, live.picked_preset.as_deref()).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone());
@@ -296,7 +301,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
 fn preset_menu(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let menu_words = Env::of(ui).words::<PresetMenuWords>();
-    let held = presets.iter().find(|preset| preset.is_set_in(options));
+    let held = held_preset(presets, options, live.picked_preset.as_deref());
     // As the Preset row: a name a built-in preset has is not deleted, since the host deletes by name.
     let user = held.filter(|held| !presets.iter().any(|preset| preset.built_in && preset.name == held.name));
     let one_pane = matches!(live.view, WebView::Original | WebView::Optimized);

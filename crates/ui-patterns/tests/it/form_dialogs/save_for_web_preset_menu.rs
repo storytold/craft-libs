@@ -174,6 +174,21 @@ fn delete_settings_deletes_the_selected_user_preset() {
     assert!(events.iter().any(|event| matches!(event, WebPresetEvent::Deleted(name) if name == "Mine")), "{events:?}");
 }
 
+/// Choosing between equal settings keeps the displayed name for Delete Settings.
+#[trial]
+fn delete_settings_uses_the_picked_preset_when_the_settings_match() {
+    let presets = vec![WebPreset::new("First", png24()), WebPreset::new("Mine", png24())];
+    let (host, id, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png24()).presets(presets));
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "preset", json!("Mine")).expect("the preset is listed");
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Mine"), "the picker shows the selected preset");
+    open_menu(&mut fixture);
+    assert!(enabled(&fixture, "Delete Settings"), "a selected user preset can be deleted");
+    choose(&mut fixture, "Delete Settings");
+    let events = with_web(&host, HostedSaveForWeb::take_preset_events);
+    assert!(matches!(events.as_slice(), [WebPresetEvent::Deleted(name)] if name == "Mine"), "{events:?}");
+}
+
 /// Optimize to File Size… in the menu opens the Optimize rows.
 #[trial]
 fn the_optimize_entry_opens_the_rows() {
