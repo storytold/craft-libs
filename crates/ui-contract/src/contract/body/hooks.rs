@@ -273,13 +273,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// (`layout::FirstLines`).
     #[inline(never)]
     fn first_line(&self, comp: &C, ctx: &Context, id: Id, height: f32) -> Option<f32> {
+        let measured = layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y);
         let props = comp.props(Internal::new());
-        // A row given its height is not measured: its line is the middle of that height while its insets are even.
+        // A row given both axes skips its measuring run (`fixed_extent`): its line is the middle of its height while its
+        // insets are even.
         let even = self.even_along && self.footer_band <= 0.0;
-        if even && self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none() {
-            return Some(height / 2.0);
-        }
-        layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y)
+        let centred = even && self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none();
+        measured.or_else(|| centred.then_some(height / 2.0))
     }
 
     /// A container with no header whose body is an unwrapped row reports that row's line as its first line, and one
