@@ -65,6 +65,8 @@ fn a_mouse_press_hides_the_focus_ring_of_a_header_button() {
         fixture.key(Key::Tab, Modifiers::NONE).settle();
     }
     assert!(ring_on_top(&fixture.frame_shapes(), float.rect), "Tab shows the ring");
-    fixture.click(&float).settle();
+    fixture.press(&float).settle();
     assert!(!ring_on_top(&fixture.frame_shapes(), float.rect), "a press hides it");
+    fixture.release(&float).settle();
+    assert!(!ring_on_top(&fixture.frame_shapes(), float.rect), "it stays hidden after the release");
 }
