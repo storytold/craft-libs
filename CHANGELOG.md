@@ -1332,6 +1332,12 @@ Each is off, or as before, unless the app sets it.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
+### craft-ui-contract: Left and Right move the caret in a single-line field that keeps Tab
+
+- A single-line field with `tab_reports` ignored Left and Right, with and without Shift: the caret did not move and
+  nothing was selected. A zoom field did the same while a zoom was being typed. Both now move the caret as any other
+  single-line field does (#3163).
+
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
 - `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
@@ -8256,6 +8262,13 @@ Breaking (migrate as shown):
   association. A display that has no association and no profile from GDI has `profile: None` and no
   `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
   (storytold/photocraft#20947).
+
+### craft-ui-contract: a second click on a field closes its list
+
+- A click on the preset field while its list is open now closes it. The press gave the field the focus, the list closed
+  for the focus leaving, and the release of the same click opened it again.
+- `Dismiss::focus_left` no longer closes a layer while a press on its opener holds the focus. If the click does not close
+  the layer, or the button comes up off the opener, it closes in the pass after the release.
 
 ### craft-ui-contract: inert components
 
