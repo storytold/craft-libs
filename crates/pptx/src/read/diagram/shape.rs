@@ -70,8 +70,11 @@ pub fn tree(data: &El, layout: &El, colours: Option<&El>, styles: Option<&El>, (
         if let Some(ln) = data.child(Local("whole")).and_then(|w| w.child(Local("ln"))) {
             pr.push(ln.clone());
         }
-        out.push(sp().with_child(pr));
-        level.push(false);
+        let s = sp().with_child(pr);
+        if room.copy(&s) {
+            out.push(s);
+            level.push(false);
+        }
     }
     for d in shapes {
         let s = shape(&d, colours, styles);

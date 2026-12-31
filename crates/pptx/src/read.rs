@@ -483,6 +483,9 @@ fn import_report_with_chart_points(
     default_text_anchor(&mut p);
     p.header_footer = header_footer(&p);
     p.embedded_fonts = read_embedded_fonts(&mut imp, &pres_part, pres_el);
+    if imp.drawn.cut() {
+        imp.warn("some SmartArt is too large to show in full; a save keeps all of it".into());
+    }
     p.media = std::mem::take(&mut imp.media);
     p.next_id = imp.next;
     p.fix_next_id();

@@ -3,7 +3,7 @@
 use super::common;
 
 use common::{deck, export, import, rewrite};
-use craft_pptx::{ShapeKind, Xfrm};
+use craft_pptx::{Plain, ShapeKind, Xfrm};
 
 const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -142,10 +142,36 @@ fn frames_that_repeat_a_large_diagram_have_one_limit() {
         },
         &[],
     );
+    let warnings = |bytes: &[u8]| craft_pptx::import_report(bytes, &Plain).unwrap().2;
+    assert_eq!(warnings(&pptx()), [""; 0]);
+    let told = warnings(&bytes);
+    assert!(told.len() == 1 && told[0].contains("SmartArt"), "{told:?}");
     let p = import(&bytes);
     let frames: Vec<_> = p.slides[0].shapes.iter().filter(|s| s.name == "Steps").collect();
     assert_eq!(frames.len(), 10);
     let texts = frames.iter().filter_map(|f| f.drawing.as_ref()).flat_map(|d| d.children()).filter_map(|c| c.text.as_ref());
     let shown: usize = texts.flat_map(|t| &t.paragraphs).map(|p| p.text().len()).sum();
     assert!((long.len()..=2 << 20).contains(&shown), "{shown}");
+}
+
+/// Each piece of a run has its language, so an absurdly long one is cut.
+#[test]
+fn a_run_keeps_no_more_than_a_language_tag() {
+    let bytes = rewrite(
+        &pptx(),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            Some(if name == "ppt/diagrams/data1.xml" {
+                s.replace(r#"lang="en""#, &format!(r#"lang="{}""#, "e".repeat(2_000))).into_bytes()
+            } else {
+                data.to_vec()
+            })
+        },
+        &[],
+    );
+    let p = import(&bytes);
+    let drawing = p.slides[0].shapes.iter().find(|s| s.name == "Steps").unwrap().drawing.clone().unwrap();
+    let runs = drawing.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs);
+    let langs: Vec<_> = runs.filter_map(|r| r.props.lang.as_ref()).map(|l| l.len()).collect();
+    assert_eq!(langs, [256, 256]);
 }
