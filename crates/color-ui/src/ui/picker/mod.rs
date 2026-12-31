@@ -37,8 +37,9 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp, TrackRampStyle, UnitsCellStyle};
 pub(crate) use full::TWO_COLUMNS;
+pub use screen_pick::ScreenPickButtonStyle;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
 use value::Rules;

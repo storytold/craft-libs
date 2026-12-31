@@ -17,12 +17,16 @@ struct Rig {
     fixture: Fixture,
     selected: Rc<RefCell<Vec<u8>>>,
     settings: Rc<RefCell<Vec<u8>>>,
+    /// The tool the rail reveals.
+    reveal: Rc<Cell<Option<u8>>>,
 }
 
 /// A rail with a slot of Undo alone and one of Redo and Cut, where Undo and Redo have settings.
 fn rig(hover: bool) -> Rig {
     let (selected, settings) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
     let (picks, ran, current) = (Rc::clone(&selected), Rc::clone(&settings), Cell::new(CUT));
+    let reveal = Rc::new(Cell::new(None));
+    let revealed = Rc::clone(&reveal);
     let named = |ids: &[u8]| {
         tools(ids)
             .into_iter()
@@ -39,6 +43,8 @@ fn rig(hover: bool) -> Rig {
         let shown = current.get();
         let rail = ToolRail::new("Tools", &slots, &shown, &last).tear_off();
         let rail = if hover { rail.hover_flyouts() } else { rail };
+        let target = revealed.get();
+        let rail = if let Some(tool) = &target { rail.reveal(tool) } else { rail };
         let out = rail.show_rail(ui, |_, _| {});
         if let Some(tool) = out.select {
             current.set(tool);
@@ -50,7 +56,7 @@ fn rig(hover: bool) -> Rig {
         ran.borrow_mut().extend(out.settings);
     });
     fixture.room(Vec2::new(500.0, 600.0)).settle();
-    Rig { fixture, selected, settings }
+    Rig { fixture, selected, settings, reveal }
 }
 
 /// The rail's button named `label`.
@@ -132,7 +138,8 @@ fn a_right_click_adds_the_settings_to_a_flyout_the_pointer_opened() {
     let mut rig = rig(true);
     let at = center(&rig.fixture, "Undo");
     rig.fixture.frame(vec![moved(at)]).idle(3);
-    assert!(rig.fixture.by_label(UNDO_SETTINGS).is_none(), "the pointer opens the tool's row alone");
+    assert_eq!(rows(&rig.fixture), 1, "the pointer opens the tool's flyout");
+    assert!(rig.fixture.by_label(UNDO_SETTINGS).is_none(), "with the tool's row alone");
     open_by_context(&mut rig.fixture, at);
     assert!(rig.fixture.by_label(UNDO_SETTINGS).is_some(), "the right click shows the settings");
 }
@@ -147,10 +154,35 @@ fn the_menu_key_opens_the_settings_row() {
     assert_eq!(*rig.selected.borrow(), [UNDO], "and makes the tool current, as a right click does");
 }
 
-/// Alt+Down and assistive technology open the menu of a one-tool button without a right click.
+/// A flyout that opens again in the pass after its settings row closed it was not asked for its settings.
+#[trial]
+fn a_reveal_right_after_the_settings_row_ran_shows_the_tools_alone() {
+    let mut rig = rig(false);
+    let at = center(&rig.fixture, "Cut");
+    open_by_context(&mut rig.fixture, at);
+    let redo = rig.fixture.by_label("Redo").expect("the flyout lists Redo");
+    rig.fixture.click(&redo);
+    rig.fixture.idle(2);
+    open_by_context(&mut rig.fixture, at);
+    let row = rig.fixture.by_label(REDO_SETTINGS).expect("the right click shows the settings");
+    rig.fixture.press(&row);
+    rig.reveal.set(Some(CUT));
+    rig.fixture.release_at(row.center()).idle(3);
+    assert_eq!(*rig.settings.borrow(), [REDO], "the settings row ran");
+    assert_eq!(rows(&rig.fixture), 2, "the reveal lists the tools");
+    assert!(rig.fixture.by_label(REDO_SETTINGS).is_none(), "without the settings");
+}
+
+/// Alt+Down and assistive technology open the menu of a one-tool button without a right click, also where the pointer
+/// opens the tool's own flyout.
 #[trial]
 fn alt_down_and_expand_open_the_settings_row_alone() {
-    let mut rig = rig(false);
+    for hover in [false, true] {
+        opens_the_settings_row_alone(rig(hover));
+    }
+}
+
+fn opens_the_settings_row_alone(mut rig: Rig) {
     rig.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).idle(3);
     assert!(rig.fixture.by_label(UNDO_SETTINGS).is_some(), "Alt+Down opens the menu");
     assert_eq!(rows(&rig.fixture), 1, "with the settings row alone");

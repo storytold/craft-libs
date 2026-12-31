@@ -32,7 +32,7 @@ JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
 JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
 SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
-GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
+GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules", "pr-lint"}
 # `key: &name value` or `- &name`, and the alias `key: *name` or `- *name`.
 NODE = r"^(?P<lead> *(?:- +)*)(?:(?P<key>(?P<quote>[\"']?)[\w-]+(?P=quote)\s*:\s+)|(?<=- ))"
 ANCHOR = re.compile(NODE + r"&(?P<name>[\w-]+)(?:\s+(?P<value>.*))?$")
@@ -42,7 +42,7 @@ SETS = re.compile(rf"\s*(?P<quote>[\"']?){NAME}(?P=quote)(?P<sign>:|(?<![\"'])=)
 SCRIPT = re.compile(r"scripts/[\w./-]+\.sh")
 # The arguments with which a script that runs tests only prints what it would run. Without one this script runs nothing,
 # as where a checkout lists its path.
-QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards"}}
+QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards", "profile"}}
 WASM = "wasm32-unknown-unknown"
 
 

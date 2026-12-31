@@ -114,8 +114,10 @@ pub struct PrinterPaper {
     /// The driver's display name, else the standard name of the size, else its size in points.
     pub name: String,
     /// The width the driver lists, in points.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
     pub width: f64,
     /// The height the driver lists, in points.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
     pub height: f64,
 }
 
@@ -140,9 +142,11 @@ pub fn mac_custom_papers() -> Vec<PrinterPaper> {
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsPaperChoice {
-    /// The paper's name and size as the driver lists them.
+    /// The paper's name and size as the driver lists them; the standard size for a standard paper
+    /// the driver gives only one side of.
     pub paper: PrinterPaper,
-    /// An unnamed or ambiguous driver option can only be used by physical size.
+    /// `None` for an unnamed or ambiguous driver option, and for a standard paper the driver gives
+    /// only one side of: it can only be used by physical size.
     pub form: Option<WindowsPaperForm>,
 }
 
@@ -338,6 +342,20 @@ pub struct DriverChoices {
     pub grayscale: Option<bool>,
     /// The two-sided setting.
     pub duplex: Option<Duplex>,
+}
+
+/// The paper and orientation the user changed in the driver's own dialog
+/// ([`driver_settings_dialog_sheet`]), for the app to show in its own paper controls: the job
+/// prints on the paper the app asks for, whatever the dialog shows. `None`: the dialog returned
+/// what it opened on, or the driver does not say. A paper that the settings give only by its form
+/// name, with no number and no sides, is not reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DriverSheet {
+    /// The width and height of the upright paper in micrometers, as the driver states them.
+    pub size: Option<(u32, u32)>,
+    /// `Some(true)`: turned to landscape; `Some(false)`: turned back upright.
+    pub landscape: Option<bool>,
 }
 
 /// The job's [`Job::driver_settings`] when they were chosen for the printer named exactly
@@ -721,7 +739,7 @@ pub const HAS_DRIVER_SETTINGS_DIALOG: bool = cfg!(windows);
 /// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it.
 ///
 /// The paper, orientation and scaling the job's ticket sets are its own, whatever the dialog
-/// shows. An error says which step failed: the printer, reading the driver's settings, or the
+/// shows; [`driver_settings_dialog_sheet`] returns the paper and orientation chosen in it. An error says which step failed: the printer, reading the driver's settings, or the
 /// dialog itself (a driver without one). Other platforms return an error.
 pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, Error> {
     driver_settings_dialog_choices(job, parent).map(|chosen| chosen.is_some())
@@ -740,6 +758,47 @@ pub fn driver_settings_dialog_choices(job: &mut Job, parent: Option<isize>) -> R
         let _ = (job, parent);
         Err(Error::Spool("the printer driver's own settings open only on Windows".into()))
     }
+}
+
+/// [`driver_settings_dialog`], returning the paper and orientation the user changed in it (`Some`,
+/// when the user chose OK and the job's settings changed) for the app to show in its own paper
+/// controls; `None` when the job is unchanged. A paper the user left as the dialog opened on it is
+/// not reported, so an app that asks for another paper keeps its own.
+pub fn driver_settings_dialog_sheet(job: &mut Job, parent: Option<isize>) -> Result<Option<DriverSheet>, Error> {
+    #[cfg(windows)]
+    {
+        let papers = |printer: &str| {
+            rgb::papers(printer).unwrap_or_else(|e| {
+                log::warn!("could not list the printer's papers after its settings dialog: {e}");
+                Vec::new()
+            })
+        };
+        sheet_via(job, windows::default_printer(), windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent), papers)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (job, parent);
+        Err(Error::Spool("the printer driver's own settings open only on Windows".into()))
+    }
+}
+
+/// [`driver_settings_dialog_sheet`] with the driver supplied, as for [`dialog_via`]; `papers` lists
+/// the papers of the printer named.
+#[cfg(any(test, windows))]
+pub(crate) fn sheet_via(
+    job: &mut Job,
+    default: Option<String>,
+    seed: impl FnOnce(&Job, &str) -> Result<Seed, Error>,
+    dialog: impl FnOnce(&str, &rgb::DevMode) -> rgb::Result<Option<rgb::DevMode>>,
+    papers: impl FnOnce(&str) -> Vec<rgb::Paper>,
+) -> Result<Option<DriverSheet>, Error> {
+    let mut opened = None;
+    let chosen = dialog_via(job, default, seed, |printer, seed| {
+        opened = Some(seed.clone());
+        dialog(printer, seed)
+    })?;
+    let (Some(_), Some(opened), Some(settings)) = (chosen, opened, &job.driver_settings) else { return Ok(None) };
+    Ok(Some(dev_mode::changed_sheet(&opened, settings.dev_mode(), || papers(settings.printer()))))
 }
 
 /// [`driver_settings_dialog`] with the default printer, the settings the dialog opens on

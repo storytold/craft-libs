@@ -55,13 +55,15 @@
 //!   call lists the entries.
 //! - The ledger's backup can't be deleted: it is emptied, and an empty one counts for nothing. When that
 //!   fails too, the record stays, and a later call tries again.
+//! - The manifest is saved, but not flushed: a power loss can bring the earlier one back, which lists the files.
+//!   They stay with the record, and a later call flushes the manifest before it deletes anything.
 //! - The record can't be deleted: it is emptied, and an empty one counts for nothing. When that fails too, a
-//!   later call finds nothing else to do for it and tries again. Where a failed removal kept its files, the
-//!   later call settles them as if that removal had stopped. An earlier file of an install that had stopped is
-//!   kept first then (`unfinished_installs`).
-//! - A failed removal kept its files, but an earlier file of the same fonts can't be kept yet: the record says that
-//!   the removal's files are kept ([`KEPT`]), or a file beside its folder does, and the record stays until that
-//!   file is too. A later call only tries that.
+//!   later call finds nothing else to do for it and tries again.
+//! - A failed removal kept its files, but its record can't be deleted or emptied, or an earlier file of the same
+//!   fonts can't be kept yet: the record says that the removal's files are kept ([`KEPT`]), or a file beside its
+//!   folder does, and the record stays until that file is too. A later call only tries that. When nothing can say
+//!   it, the later call settles the files as if that removal had stopped, and keeps the earlier file first
+//!   (`unfinished_installs`).
 //! - The temporary folder can't be deleted: it is empty, or holds only what was emptied, and a later call
 //!   deletes it.
 //! - The user withdraws the family and the backup can't be found or emptied: the copies are gone, and the
@@ -82,6 +84,7 @@ use super::{
     safe_file_name,
 };
 use crate::index::MAX_FILE_BYTES;
+use crate::language_packs::flush_record;
 use crate::store::Caller;
 use crate::store::os_fonts::MAX_LEDGER_BYTES;
 
@@ -90,8 +93,8 @@ const RECORD: &str = ".removal.json";
 /// What the record gets at its end once the removal was saved and its copies in the OS user font folder were
 /// withdrawn. The JSON before it has no line break.
 const SAVED: u8 = b'\n';
-/// What the record gets at its end when the removal failed and its files stay for the user, but not yet each earlier
-/// file that waited to go back.
+/// What the record gets at its end when the removal failed and its files stay for the user, but the record can't go: not
+/// each earlier file that waited to go back stays yet, or the record can't be deleted.
 const KEPT: u8 = b'\t';
 /// The name a whole family folder, or a link in its place, has in a removal's stage.
 pub(in crate::store) const WHOLE: &str = "removed";
@@ -251,10 +254,16 @@ impl Record {
     /// it is left. The record says so from the start, and goes last: the next call that locks the store tries
     /// again what can't be deleted now.
     pub(in crate::store) fn finish(&self, store: &Path, stage: &Dir, dir: &Path) -> bool {
-        if !self.is_saved
-            && let Err(error) = append_staged(stage, &dir.join(RECORD), &[SAVED])
-        {
-            log::warn!("cannot mark the font removal in {} as saved: {error}", dir.display());
+        if !self.is_saved {
+            // A power loss can still bring the earlier manifest back, which lists the files. The mark, which is
+            // flushed on its own, would then delete them.
+            if let Err(error) = flush_record(&store.join(MANIFEST)) {
+                log::warn!("the removed fonts in {} stay until the manifest is flushed: {error}", dir.display());
+                return false;
+            }
+            if let Err(error) = append_staged(stage, &dir.join(RECORD), &[SAVED]) {
+                log::warn!("cannot mark the font removal in {} as saved: {error}", dir.display());
+            }
         }
         let whole = [WHOLE.to_owned()];
         let mut is_gone = true;
@@ -398,12 +407,26 @@ pub(super) fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
 }
 
 /// Deletes the record in the temporary folder at `dir`, open as `stage`, which then stays as it is.
-pub(in crate::store) fn forget(stage: &Dir, dir: &Path) {
+pub(super) fn forget(stage: &Dir, dir: &Path) {
     match remove_or_empty(stage, &dir.join(RECORD)) {
         Ok(()) => {
             let _ = std::fs::remove_file(kept_mark(dir));
         }
         Err(error) => log::warn!("cannot delete the record of the font removal in {}: {error}", dir.display()),
+    }
+}
+
+/// [`forget`] after a removal that failed, whose files stay for the user. A record that can't be deleted or emptied says
+/// so ([`KEPT`]), or a later call would delete them as those of a removal that had stopped. So does one that can't be
+/// looked at.
+pub(in crate::store) fn forget_failed(stage: &Dir, dir: &Path) {
+    forget(stage, dir);
+    let has_record = match find_staged(stage, Path::new(RECORD)) {
+        Ok(record) => record.len() > 0,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    if has_record && let Err(error) = mark_kept(stage, dir) {
+        log::warn!("cannot mark the files of the font removal in {} as kept: {error}", dir.display());
     }
 }
 
@@ -693,6 +716,10 @@ impl FontStore {
     /// Puts back the files of a removal that was not saved, and the references an agent's removal
     /// took out of the ledger, but none of a file that a later write `dropped`, then empties the stage.
     fn undo_removal(&self, record: &Record, dropped: &BTreeSet<String>, stage: &Dir, dir: &Path) -> Result<(), Error> {
+        // What the manifest says went is deleted, so a power loss must not bring the one before it back.
+        if !dropped.is_empty() {
+            flush_record(&self.dir.join(MANIFEST)).map_err(io("flushing manifest.json"))?;
+        }
         record.put_back(&self.dir, dropped, stage, dir).map_err(io(format!("restoring {}", record.dir)))?;
         let backup = dir.join(LEDGER_BACKUP);
         if is_staged(stage, &backup).map_err(io("reading the OS font ledger's backup"))? {

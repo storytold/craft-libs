@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use craft_geom::SubPath;
+use craft_geom::{SubPath, signed_area};
 use craft_trace::{Method, Mode, Raster, TraceParams, TraceResult, TracedGradient, TracedPath};
 use kurbo::{BezPath, ParamCurveArclen, Point, Shape, Stroke, StrokeOpts};
 
@@ -307,7 +307,8 @@ pub fn measure(input: &Input, variant: Variant, size: u32, src: &Raster, params:
         }
         if params.mode != Mode::BlackAndWhite {
             let colors: Vec<[u8; 3]> = truth_shapes.iter().map(|(_, c)| *c).chain([input.bg]).map(|c| variant.color(c)).collect();
-            let odd: Vec<f64> = shapes.iter().filter(|(_, c)| colors.iter().all(|t| delta(*t, *c) > 10.0)).map(|(p, _)| p.area().abs()).collect();
+            let odd: Vec<f64> =
+                shapes.iter().filter(|(_, c)| colors.iter().all(|t| delta(*t, *c) > 10.0)).map(|(p, _)| signed_area(p).abs()).collect();
             (slivers, sliver_area) = (odd.len() as f64, odd.iter().sum());
         }
     }
@@ -412,7 +413,7 @@ pub fn measure(input: &Input, variant: Variant, size: u32, src: &Raster, params:
         sliver_area,
         gap,
         overlap,
-        specks: art.iter().filter(|(_, p)| p.area().abs() < 6.0).count() as f64,
+        specks: art.iter().filter(|(_, p)| signed_area(p).abs() < 6.0).count() as f64,
         outside: shapes
             .iter()
             .map(|(p, _)| p.bounding_box())
