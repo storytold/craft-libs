@@ -28,6 +28,9 @@ jobs:
           - { mode: parallel, arguments: '--features parallel' }
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
+      # Its own cache entry, one for both modes: they differ only in the crates of the parallel feature.
+      # Without a name, it shares the key of other gate calls that pass neither a name nor a version.
+      cache-name: pbr
       os: '["ubuntu-latest"]'
       craft-fonts-ref: ''
       require-craft-fonts: false

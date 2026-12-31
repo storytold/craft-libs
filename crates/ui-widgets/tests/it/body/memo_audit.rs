@@ -580,6 +580,49 @@ fn a_view_whose_container_takes_another_id_runs_once_there() {
     }
 }
 
+/// A panel body: an optional section, a section with a view of its own, and a section after it.
+#[derive(MemoProps)]
+struct Sections {
+    above: bool,
+}
+
+fn sections(props: &mut Sections, ui: &mut Ui) {
+    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("area").show(ui, |ui, _| {
+        if props.above {
+            Stack::new().show(ui, |ui, _| Button::new("Above").show(ui));
+        }
+        Stack::new().show(ui, |ui, _| MemoView::new("members", Members { radios: false }, members).show(ui));
+        Stack::new().show(ui, |ui, _| Button::new("Below").show(ui));
+    });
+}
+
+/// When the first section goes, the last one takes the id the middle one had. The middle section's view must not replay
+/// under that id: the body's own replay would then hold a node that no other node lists, which a platform adapter
+/// panics on. The fixture fails on such a tree.
+#[trial]
+fn a_replayed_body_stays_one_tree_when_its_first_section_goes() {
+    let above = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&above);
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 160.0)), |ui| {
+            MemoView::new("sections", Sections { above: shown.get() }, sections).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    for on in [false, true] {
+        above.set(on);
+        fixture.frame(vec![]);
+        fixture.settle();
+        let runs = last_pass_memo_runs(fixture.ctx());
+        assert!(runs.iter().any(|(name, _, run)| name.ends_with("Sections") && *run == MemoRun::Replayed), "the body replays: {runs:?}");
+        let nodes = &fixture.tree().update().nodes;
+        assert_eq!(nodes.iter().any(|(_, node)| node.label() == Some("Above")), on, "the tree is the one of these sections");
+        for label in ["Zoom", "Below"] {
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(label)), "the tree includes {label}");
+        }
+    }
+}
+
 /// An options bar's members: a caption, or a radio group in its place.
 #[derive(MemoProps)]
 struct Members {

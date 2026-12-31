@@ -31,6 +31,7 @@ pub fn press_shape(ui: &Ui, rect: Rect, sense: Sense, owner: Id) {
 }
 
 /// [`press_shape`] of the part `part` of `owner`.
+#[cfg(feature = "suite")]
 pub(super) fn press_part(ui: &Ui, rect: Rect, sense: Sense, owner: Id, part: PartRef) {
     record_press_shape(ui, rect, sense, owner, Some(part));
 }

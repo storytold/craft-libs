@@ -62,6 +62,13 @@ pub(crate) fn write_set_position(ctx: &egui::Context, id: Id, position: SetPosit
     adapter::write_set_position(ctx, id, position.index, position.size);
 }
 
+/// Reports `key` as the access key of the node of the component `id`, which reported itself in this pass: a host whose
+/// controls do not know their key (a form row's, which a request for the row's stop reaches) tells assistive
+/// technology the key after the control showed. A component with no node this pass is left as it is.
+pub fn report_access_key(ctx: &egui::Context, id: Id, key: char) {
+    adapter::write_access_key(ctx, id, key);
+}
+
 /// Takes the node of `id` out of what assistive technology reports and keeps its children in their place: a
 /// component whose type has a node and that reports none this pass (`Access::role`), with children that have theirs.
 pub(crate) fn pass_through(ctx: &egui::Context, id: Id) {
@@ -145,7 +152,7 @@ impl Name {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Numeric {
-    /// The value, `None` while it has none (a mixed selection).
+    /// The value, `None` while it has none (a mixed selection). NaN and infinity reach assistive technology as no value.
     pub value: Option<f64>,
     /// The range; a slider needs a finite one.
     pub range: RangeInclusive<f64>,
@@ -156,17 +163,32 @@ pub struct Numeric {
     pub wraps: bool,
     /// The value as the component words it ("40.0", "50 %"); assistive technology reads it in place of the number.
     pub text: Option<String>,
+    /// Whether assistive technology may set the value: an enabled node that is not read-only declares `SetValue`. Clear
+    /// it for a number that is only shown (a meter, a progress bar).
+    pub settable: bool,
 }
 
 impl Numeric {
-    /// A value in a range.
+    /// A value in a range, which assistive technology may set.
     pub fn new(value: f64, range: RangeInclusive<f64>) -> Self {
-        Numeric { value: Some(value), range, step: None, wraps: false, text: None }
+        Numeric { value: Some(value), range, step: None, wraps: false, text: None, settable: true }
     }
 
-    /// A range with no value.
+    /// A range with no value, which assistive technology may set.
     pub fn empty(range: RangeInclusive<f64>) -> Self {
-        Numeric { value: None, range, step: None, wraps: false, text: None }
+        Numeric { value: None, range, step: None, wraps: false, text: None, settable: true }
+    }
+
+    /// Whether assistive technology may set the value. With `false` the node declares no `SetValue`.
+    #[must_use]
+    pub fn settable(mut self, settable: bool) -> Self {
+        self.settable = settable;
+        self
+    }
+
+    /// The value assistive technology gets: `None` also for NaN and infinity.
+    pub(crate) fn reported_value(&self) -> Option<f64> {
+        self.value.filter(|value| value.is_finite())
     }
 
     /// The step of an increment or decrement.
@@ -651,7 +673,7 @@ pub struct SubNode {
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// declared with any numeric value that is [`settable`](Numeric::settable). Increment and Decrement arrive as `take_access` requests naming the part,
     /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
     /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,

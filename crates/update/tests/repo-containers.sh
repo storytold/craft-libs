@@ -33,7 +33,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cargo run -q --locked -p craft-update --example repo_scripts -- "$work"
+# A folder where the example has already written its scripts; without one it is built here.
+if [[ -n "${ARTCRAFT_TEST_SCRIPTS+set}" ]]; then
+  cp "$ARTCRAFT_TEST_SCRIPTS"/setup.sh "$ARTCRAFT_TEST_SCRIPTS"/flatpak-system.sh "$work"/
+else
+  cargo run -q --locked -p craft-update --example repo_scripts -- "$work"
+fi
 # The files the script writes are compared with the built-in copies.
 cp crates/update/src/repo/artcraft.sources crates/update/src/repo/artcraft.repo crates/update/src/repo/artcraft.conf "$work"/
 releases=https://github.com/storytold/texturecraft/releases

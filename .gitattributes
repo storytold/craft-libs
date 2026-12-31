@@ -4,6 +4,9 @@
 crates/*/tests/** -text
 crates/*/tests/**/*.rs !text
 
+# The fixtures of unit tests stand beside the sources: signed messages with CRLF, tables and documents.
+crates/**/testdata/** -text
+
 # Font-build test fixtures are compared byte for byte: a checkout must not convert them.
 crates/fonts-build/tests/fixture/** -text
 
