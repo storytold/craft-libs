@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Who else holds an object: the references to each object counted over the whole document, so an
 //! array edited in place is known to be no other entry's too (a page's optional content
 //! membership dictionary may name the same array).
@@ -13,6 +15,11 @@ const MAX_OBJECTS: usize = 200_000;
 const MAX_NODES: usize = 8_000_000;
 /// Most references followed from one entry to its value.
 const MAX_HOPS: usize = 32;
+/// Most entries one edit run reads and copies while editing usage applications, over all its
+/// layers. Several applications may name one shared array, and each edit makes a private copy of
+/// it, so the copies grow with the product of the two; this bounds that product. Readers read at
+/// most 65,536 groups of the applications, so a file within their limits stays far under it.
+pub(crate) const MAX_EDIT_WORK: usize = 2_097_152;
 
 #[derive(Clone)]
 pub(crate) struct RefCounts {
@@ -23,6 +30,8 @@ pub(crate) struct RefCounts {
     /// Whether every object was read; when not, nothing is proven to have one owner.
     complete: bool,
     max_nodes: usize,
+    /// What is left of [`MAX_EDIT_WORK`] for the run these counts belong to.
+    work_left: usize,
 }
 
 impl RefCounts {
@@ -36,7 +45,13 @@ impl RefCounts {
         #[cfg(test)]
         SCANS.with(|n| n.set(n.get() + 1));
         let numbers = doc.object_numbers();
-        let mut me = Self { counts: Arc::new(HashMap::new()), extra: HashMap::new(), complete: numbers.len() <= max_objects, max_nodes };
+        let mut me = Self {
+            counts: Arc::new(HashMap::new()),
+            extra: HashMap::new(),
+            complete: numbers.len() <= max_objects,
+            max_nodes,
+            work_left: MAX_EDIT_WORK,
+        };
         if !me.complete {
             return me;
         }
@@ -78,12 +93,17 @@ impl RefCounts {
     }
 
     /// Notes one more holder for each of `refs`: an edit copied them into a parent entry while
-    /// the array they came from still holds them.
-    pub(crate) fn add_holders(&mut self, refs: impl IntoIterator<Item = ObjRef>) {
+    /// the array they came from still holds them. `work_left` is what an edit left of its budget.
+    pub(crate) fn absorb(&mut self, refs: impl IntoIterator<Item = ObjRef>, work_left: usize) {
         for r in refs {
             let n = self.extra.entry(r.num).or_insert(0);
             *n = n.saturating_add(1);
         }
+        self.work_left = work_left;
+    }
+
+    pub(crate) fn work_left(&self) -> usize {
+        self.work_left
     }
 
     fn held(&self, at: &ObjRef) -> u32 {

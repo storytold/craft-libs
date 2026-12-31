@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Writing layer properties. Every dictionary and array on the way may be direct or indirect;
 //! [`Slot`] edits either in place and writes an indirect one back only when it changed, and not at
 //! all when another entry of the configuration shares it.
@@ -113,7 +115,7 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCo
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
-        counts.add_holders(shared.take_copied());
+        counts.absorb(shared.take_copied(), shared.work_left());
         return Ok(());
     }
     let config = config.close(doc)?;
@@ -121,7 +123,7 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCo
     let ocp = ocp.close(doc)?;
     catalog.dict.set("OCProperties", ocp);
     catalog.close(doc)?;
-    counts.add_holders(shared.take_copied());
+    counts.absorb(shared.take_copied(), shared.work_left());
     Ok(())
 }
 
@@ -180,7 +182,7 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCou
     let ocp = ocp.close(doc)?;
     catalog.dict.set("OCProperties", ocp);
     catalog.close(doc)?;
-    counts.add_holders(shared.take_copied());
+    counts.absorb(shared.take_copied(), shared.work_left());
     Ok(())
 }
 

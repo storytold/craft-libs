@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Editing values that may be direct or indirect. [`Slot`] edits either in place and writes an
 //! indirect one back only when it changed, unless another owner shares it ([`Shared`]).
 
@@ -9,7 +11,7 @@ use std::sync::Arc;
 use crate::cos::{Dict, Document, ObjRef, Object};
 
 use super::LayerError;
-use super::owners::{RefCounts, refs_in};
+use super::owners::{MAX_EDIT_WORK, RefCounts, refs_in};
 
 /// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
 const MAX_REF_HOPS: usize = 32;
@@ -47,17 +49,33 @@ pub(crate) struct Shared {
     /// References that edits through this value copied into a parent entry: the array they came
     /// from still holds them, so each has one more holder than the counts say.
     copied: Rc<Cell<Vec<ObjRef>>>,
+    /// Entries edits may still read and copy in this run.
+    work: Rc<Cell<usize>>,
 }
 
 impl Shared {
     pub(crate) fn nothing() -> Self {
-        Self { all: false, objects: HashSet::new(), outside: HashSet::new(), outside_all: false, copied: Rc::default() }
+        Self {
+            all: false,
+            objects: HashSet::new(),
+            outside: HashSet::new(),
+            outside_all: false,
+            copied: Rc::default(),
+            work: Rc::new(Cell::new(MAX_EDIT_WORK)),
+        }
     }
 
     /// Nothing is written in place: for dictionaries that describe one layer, where an object
     /// that looks private may be another layer's too.
     pub(crate) fn everything() -> Self {
-        Self { all: true, objects: HashSet::new(), outside: HashSet::new(), outside_all: false, copied: Rc::default() }
+        Self {
+            all: true,
+            objects: HashSet::new(),
+            outside: HashSet::new(),
+            outside_all: false,
+            copied: Rc::default(),
+            work: Rc::new(Cell::new(MAX_EDIT_WORK)),
+        }
     }
 
     /// [`Self::of`] for the `/OCProperties` of `catalog`. When that is an object something else
@@ -123,12 +141,31 @@ impl Shared {
                 whole &= note_config(doc, alternate, held, counts, &mut note, &mut budget);
             }
         }
-        Self { all: !whole, objects: shared, outside, outside_all: !counts.complete(), copied: Rc::default() }
+        Self {
+            all: !whole,
+            objects: shared,
+            outside,
+            outside_all: !counts.complete(),
+            copied: Rc::default(),
+            work: Rc::new(Cell::new(counts.work_left())),
+        }
     }
 
     /// The references copied into a parent entry by edits so far, which are then taken off.
     pub(crate) fn take_copied(&self) -> Vec<ObjRef> {
         self.copied.take()
+    }
+
+    /// What is left of the run's budget of entries to read and copy.
+    pub(crate) fn work_left(&self) -> usize {
+        self.work.get()
+    }
+
+    /// Charges `entries` read or copied to the run's budget; past it the edit is refused.
+    pub(crate) fn spend(&self, entries: usize) -> Result<(), LayerError> {
+        let left = self.work.get().checked_sub(entries).ok_or(LayerError::TooMuchWork)?;
+        self.work.set(left);
+        Ok(())
     }
 
     /// Whether another entry of the configuration holds `object` too.

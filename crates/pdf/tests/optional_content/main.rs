@@ -1183,3 +1183,53 @@ fn an_optional_content_dictionary_another_holder_names_is_copied_before_it_chang
     assert!(lists(&config_entry(&doc, b"Order"), added), "and the new layer is listed where the catalog reads it");
     assert_eq!(*doc.get(ocp), before, "still as it was");
 }
+
+/// A file with `applications` Print applications that all name one `/OCGs` array of
+/// `applications + 1` entries, the layer among them; each also asks for the View category, so
+/// none is the layer's own and an edit takes the layer out of every one of them.
+fn shared_print_lists(applications: usize) -> (Document, ObjRef) {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut members = vec![Object::Ref(l[0])];
+    members.extend(std::iter::repeat_n(Object::Ref(l[1]), applications));
+    let shared = doc.add(Object::Array(members));
+    let application = || {
+        let mut app = Dict::new();
+        app.set("Event", Object::name("Print"));
+        app.set("Category", Object::Array(vec![Object::name("Print"), Object::name("View")]));
+        app.set("OCGs", Object::Ref(shared));
+        Object::Dict(app)
+    };
+    set_config(&mut doc, "AS", Object::Array((0..applications).map(|_| application()).collect()));
+    (doc, l[0])
+}
+
+#[test]
+fn an_edit_past_the_work_budget_is_refused_and_changes_nothing() {
+    for state in [OutputState::WhenVisible, OutputState::Never] {
+        let (mut doc, layer) = shared_print_lists(1500);
+        let before = config_entry(&doc, b"AS");
+        let result = set_properties(&mut doc, layer, &LayerEdit { print: Some(state), ..edit() });
+        assert_eq!(result, Err(LayerError::TooMuchWork), "{state:?}");
+        assert_eq!(config_entry(&doc, b"AS"), before, "{state:?}");
+    }
+}
+
+#[test]
+fn a_run_of_layers_shares_one_work_budget() {
+    let (mut doc, layer) = shared_print_lists(600);
+    let before = config_entry(&doc, b"AS");
+    let layers = vec![layer; 8];
+    let result = set_properties_all(&mut doc, &layers, &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::TooMuchWork));
+    assert_eq!(config_entry(&doc, b"AS"), before);
+}
+
+#[test]
+fn many_applications_that_share_a_list_within_the_budget_are_all_edited() {
+    let (mut doc, layer) = shared_print_lists(300);
+    set_properties(&mut doc, layer, &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    let list = config_entry(&doc, b"AS");
+    let apps = list.as_array().unwrap();
+    assert_eq!(apps.len(), 300);
+    assert!(apps.iter().all(|a| !lists(&doc.resolve(a.as_dict().unwrap().get(b"OCGs").unwrap()), layer)));
+}

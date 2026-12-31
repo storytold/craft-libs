@@ -28,9 +28,13 @@ fn file(ocp: &str, group_entries: &str, extra: &[&str]) -> Vec<u8> {
 
 /// Whether the renderer draws the layer's content.
 fn drawn(bytes: &[u8]) -> bool {
+    drawn_with(bytes, &InterpreterSettings::default())
+}
+
+fn drawn_with(bytes: &[u8], settings: &InterpreterSettings) -> bool {
     let doc = craft_pdf::open_slice(bytes, None).unwrap();
     let options = Options { background: [255; 4], ..Default::default() };
-    let raster = raster::render(&doc.pages()[0], &RenderCache::new(), &InterpreterSettings::default(), &options).unwrap();
+    let raster = raster::render(&doc.pages()[0], &RenderCache::new(), settings, &options).unwrap();
     let pixel = &raster.bytes()[(50 * 100 + 50) * 4..][..3];
     pixel == [255, 0, 0]
 }
@@ -48,84 +52,85 @@ fn ocp(config: &str) -> String {
     format!("<< /OCGs [5 0 R] /D << {config} >> >>")
 }
 
-/// Rows both read the same way: (what the row shows, the default configuration's entries, the
-/// group's entries, the objects after the group, whether the layer shows).
-#[allow(clippy::type_complexity)]
-fn same_meaning() -> Vec<(&'static str, String, &'static str, Vec<&'static str>, bool)> {
+/// One file both read the same way: what the row shows, the catalog's `/OCProperties`, the group's
+/// entries, the objects after the group, and whether the layer shows.
+struct Row(&'static str, String, &'static str, Vec<&'static str>, bool);
+
+fn same_meaning() -> Vec<Row> {
     let auto = |app: &str| format!("/AS [{app}]");
     let many = |n: usize, filler: &str, real: &str| format!("/AS [{}{real}]", format!("{filler} ").repeat(n));
     vec![
-        ("no /D at all", "<< /OCGs [5 0 R] >>".into(), "", vec![], true),
-        ("an empty default configuration", ocp(""), "", vec![], true),
-        ("/BaseState /OFF", ocp("/BaseState /OFF"), "", vec![], false),
-        ("/BaseState /OFF, listed in /ON", ocp("/BaseState /OFF /ON [5 0 R]"), "", vec![], true),
-        ("/BaseState /ON, listed in /OFF", ocp("/OFF [5 0 R]"), "", vec![], false),
-        ("listed in /ON and /OFF: /OFF is read last", ocp("/ON [5 0 R] /OFF [5 0 R]"), "", vec![], false),
-        ("/BaseState /Unchanged is as /ON", ocp("/BaseState /Unchanged"), "", vec![], true),
-        ("/BaseState /Unchanged, listed in /OFF", ocp("/BaseState /Unchanged /OFF [5 0 R]"), "", vec![], false),
-        ("an unknown /BaseState is as /ON", ocp("/BaseState /Maybe"), "", vec![], true),
-        ("an indirect /ON array", ocp("/BaseState /OFF /ON 6 0 R"), "", vec!["[5 0 R]"], true),
-        ("a reference that leads to a reference is not the layer", ocp("/OFF [6 0 R]"), "", vec!["5 0 R"], true),
-        ("/Intent /Design changes nothing", ocp("/OFF [5 0 R]"), "/Intent /Design", vec![], false),
-        ("a view state OFF beats /ON", ocp(&format!("/ON [5 0 R] {}", auto(VIEW_APP))), VIEW_OFF, vec![], false),
-        ("a view state ON beats /OFF", ocp(&format!("/OFF [5 0 R] {}", auto(VIEW_APP))), VIEW_ON, vec![], true),
-        ("a view state without an application is not applied", ocp("/ON [5 0 R] /OFF []"), VIEW_OFF, vec![], true),
-        (
+        Row("no /D at all", "<< /OCGs [5 0 R] >>".into(), "", vec![], true),
+        Row("an empty default configuration", ocp(""), "", vec![], true),
+        Row("/BaseState /OFF", ocp("/BaseState /OFF"), "", vec![], false),
+        Row("/BaseState /OFF, listed in /ON", ocp("/BaseState /OFF /ON [5 0 R]"), "", vec![], true),
+        Row("/BaseState /ON, listed in /OFF", ocp("/OFF [5 0 R]"), "", vec![], false),
+        Row("listed in /ON and /OFF: /OFF is read last", ocp("/ON [5 0 R] /OFF [5 0 R]"), "", vec![], false),
+        Row("/BaseState /Unchanged is as /ON", ocp("/BaseState /Unchanged"), "", vec![], true),
+        Row("/BaseState /Unchanged, listed in /OFF", ocp("/BaseState /Unchanged /OFF [5 0 R]"), "", vec![], false),
+        Row("an unknown /BaseState is as /ON", ocp("/BaseState /Maybe"), "", vec![], true),
+        Row("an indirect /ON array", ocp("/BaseState /OFF /ON 6 0 R"), "", vec!["[5 0 R]"], true),
+        Row("a reference that leads to a reference is not the layer", ocp("/OFF [6 0 R]"), "", vec!["5 0 R"], true),
+        Row("/Intent /Design changes nothing", ocp("/OFF [5 0 R]"), "/Intent /Design", vec![], false),
+        Row("a view state OFF beats /ON", ocp(&format!("/ON [5 0 R] {}", auto(VIEW_APP))), VIEW_OFF, vec![], false),
+        Row("a view state ON beats /OFF", ocp(&format!("/OFF [5 0 R] {}", auto(VIEW_APP))), VIEW_ON, vec![], true),
+        Row("a view state without an application is not applied", ocp("/ON [5 0 R] /OFF []"), VIEW_OFF, vec![], true),
+        Row(
             "an application for another event is not applied",
             ocp(&auto("<< /Event /Print /Category [/View] /OCGs [5 0 R] >>")),
             VIEW_OFF,
             vec![],
             true,
         ),
-        (
+        Row(
             "an application for another category is not applied",
             ocp(&auto("<< /Event /View /Category [/Zoom] /OCGs [5 0 R] >>")),
             VIEW_OFF,
             vec![],
             true,
         ),
-        ("a bare /Category name is not an array", ocp(&auto("<< /Event /View /Category /View /OCGs [5 0 R] >>")), VIEW_OFF, vec![], true),
-        ("an indirect /Category array is read", ocp(&auto("<< /Event /View /Category 6 0 R /OCGs [5 0 R] >>")), VIEW_OFF, vec!["[/View]"], false),
-        (
+        Row("a bare /Category name is not an array", ocp(&auto("<< /Event /View /Category /View /OCGs [5 0 R] >>")), VIEW_OFF, vec![], true),
+        Row("an indirect /Category array is read", ocp(&auto("<< /Event /View /Category 6 0 R /OCGs [5 0 R] >>")), VIEW_OFF, vec!["[/View]"], false),
+        Row(
             "a category name through a reference is not read",
             ocp(&auto("<< /Event /View /Category [6 0 R] /OCGs [5 0 R] >>")),
             VIEW_OFF,
             vec!["/View"],
             true,
         ),
-        ("an indirect application is read", ocp(&auto("6 0 R")), VIEW_OFF, vec![VIEW_APP], false),
-        ("an indirect /AS array is read", ocp("/AS 6 0 R"), VIEW_OFF, vec!["[<< /Event /View /Category [/View] /OCGs [5 0 R] >>]"], false),
-        (
+        Row("an indirect application is read", ocp(&auto("6 0 R")), VIEW_OFF, vec![VIEW_APP], false),
+        Row("an indirect /AS array is read", ocp("/AS 6 0 R"), VIEW_OFF, vec!["[<< /Event /View /Category [/View] /OCGs [5 0 R] >>]"], false),
+        Row(
             "a view state that is neither ON nor OFF gives no state",
             ocp(&format!("/OFF [5 0 R] {}", auto(VIEW_APP))),
             "/Usage << /View << /ViewState /Maybe >> >>",
             vec![],
             false,
         ),
-        ("the 256th application is read", ocp(&many(255, "null", VIEW_APP)), VIEW_OFF, vec![], false),
-        ("the 257th application is not", ocp(&many(256, "null", VIEW_APP)), VIEW_OFF, vec![], true),
-        (
+        Row("the 256th application is read", ocp(&many(255, "null", VIEW_APP)), VIEW_OFF, vec![], false),
+        Row("the 257th application is not", ocp(&many(256, "null", VIEW_APP)), VIEW_OFF, vec![], true),
+        Row(
             "the 16th category is read",
             ocp(&auto(&format!("<< /Event /View /Category [{}/View] /OCGs [5 0 R] >>", "/Zoom ".repeat(15)))),
             VIEW_OFF,
             vec![],
             false,
         ),
-        (
+        Row(
             "the 17th category is not",
             ocp(&auto(&format!("<< /Event /View /Category [{}/View] /OCGs [5 0 R] >>", "/Zoom ".repeat(16)))),
             VIEW_OFF,
             vec![],
             true,
         ),
-        (
+        Row(
             "the 4096th group of the applications is read",
             ocp(&auto(&format!("<< /Event /View /Category [/View] /OCGs [{}5 0 R] >>", "null ".repeat(4095)))),
             VIEW_OFF,
             vec![],
             false,
         ),
-        (
+        Row(
             "the 4097th group is not",
             ocp(&auto(&format!("<< /Event /View /Category [/View] /OCGs [{}5 0 R] >>", "null ".repeat(4096)))),
             VIEW_OFF,
@@ -138,7 +143,7 @@ fn same_meaning() -> Vec<(&'static str, String, &'static str, Vec<&'static str>,
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn the_properties_and_the_renderer_agree_on_whether_a_layer_shows() {
-    for (what, ocp, group, extra, shows) in same_meaning() {
+    for Row(what, ocp, group, extra, shows) in same_meaning() {
         let bytes = file(&ocp, group, &extra);
         assert_eq!(shows_in_properties(&bytes), shows, "{what}: properties");
         assert_eq!(drawn(&bytes), shows, "{what}: renderer");
@@ -187,4 +192,77 @@ fn a_membership_dictionary_is_not_a_layer() {
     let doc = Document::open(Arc::new(bytes)).unwrap();
     assert_eq!(properties(&doc, ObjRef::new(6, 0)), Err(LayerError::NotALayer(6, 0)));
     assert!(!properties(&doc, LAYER).unwrap().visible);
+}
+
+/// Same page as `file`, with the group's object given whole (`group_object`), so it can be a
+/// reference or null, and a membership dictionary at object 6.
+fn page_with_group_object(ocp: &str, group_object: &str, content_group: &str) -> Vec<u8> {
+    Pdf::new()
+        .obj(format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {ocp} >>"))
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Properties << /L1 {content_group} >> >> >>"
+        ))
+        .stream("", b"/OC /L1 BDC 1 0 0 rg 0 0 100 100 re f EMC")
+        .obj(group_object)
+        .obj("<< /Type /OCG /Name (Walls) >>")
+        .build()
+}
+
+/// A membership dictionary that `/OCGs` lists is still not a layer: the properties refuse it, and
+/// refuse the edit, while the renderer reads it as content membership.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_membership_dictionary_that_ocgs_lists_is_still_not_a_layer() {
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Properties << /L1 6 0 R >> >> >>")
+        .stream("", b"/OC /L1 BDC 1 0 0 rg 0 0 100 100 re f EMC")
+        .obj("<< /Type /OCG /Name (Walls) >>")
+        .obj("<< /Type /OCMD /OCGs [5 0 R] /P /AllOn >>")
+        .build();
+    assert!(drawn(&bytes), "the renderer shows content whose groups are all on, whatever /OFF lists");
+    let mut doc = Document::open(Arc::new(bytes)).unwrap();
+    let member = ObjRef::new(6, 0);
+    assert_eq!(properties(&doc, member), Err(LayerError::NotALayer(6, 0)));
+    let edit = craft_pdf::optional_content::LayerEdit { visible: Some(true), ..Default::default() };
+    assert_eq!(craft_pdf::optional_content::set_properties(&mut doc, member, &edit), Err(LayerError::NotALayer(6, 0)));
+    assert!(properties(&doc, LAYER).unwrap().visible);
+}
+
+/// A listed group whose object is null, or only a reference to the group, is not a layer to the
+/// properties; the renderer hides the content by `/OFF`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_listed_group_that_is_null_or_a_reference_is_not_a_layer_to_the_properties() {
+    let ocp = "<< /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
+    for (what, object) in [("null", "null"), ("a reference", "6 0 R")] {
+        let bytes = page_with_group_object(ocp, object, "5 0 R");
+        assert!(!drawn(&bytes), "{what}: the renderer reads /OFF");
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(properties(&doc, LAYER), Err(LayerError::NotALayer(5, 0)), "{what}");
+    }
+}
+
+/// With its view auto state off, as for output made for printing, the renderer draws the layer a
+/// View application hides; the properties always apply the state.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn the_view_state_is_applied_by_the_properties_and_by_the_renderer_only_when_its_setting_is_on() {
+    let bytes = file(&ocp(&format!("/AS [{VIEW_APP}]")), VIEW_OFF, &[]);
+    assert!(!shows_in_properties(&bytes));
+    assert!(!drawn(&bytes), "on by default");
+    let off = InterpreterSettings { view_auto_state: false, ..Default::default() };
+    assert!(drawn_with(&bytes, &off), "the renderer then reads /ON and /OFF alone");
+}
+
+/// The renderer has no notion of a locked layer; the properties read it.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_locked_layer_is_read_by_the_properties_and_drawn_as_any_other() {
+    let bytes = file(&ocp("/Locked [5 0 R]"), "", &[]);
+    assert!(drawn(&bytes));
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert!(properties(&doc, LAYER).unwrap().locked);
 }

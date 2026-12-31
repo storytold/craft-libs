@@ -16,28 +16,40 @@
 //! # Against the renderer's reading
 //!
 //! The interpreter that draws a page (`interpret`, `raster`) reads the same default
-//! configuration. Where both read it, they agree, and `tests/optional_content/renderer.rs` draws
-//! each case and compares:
-//! - no `/OCProperties` or `/D`: every group shows;
+//! configuration, with its own code. Where both read it they agree on the rows that
+//! `tests/optional_content/renderer.rs` draws and compares (29, each read by [`properties`] and
+//! drawn):
+//! - no `/D`: every group shows (a file with no `/OCProperties` has no layers here, so
+//!   [`properties`] refuses every group);
 //! - `/BaseState /OFF` hides every group, `/ON` then shows the ones it lists, and `/OFF` is read
 //!   last so it wins; `/Unchanged` and unknown values act as `/ON`;
 //! - a usage application (`/AS`) with `/Event /View` and a direct `/View` name in `/Category`
-//!   makes a listed group follow its `/Usage /View /ViewState`, over the lists; recommendations
-//!   from several applications must all be ON; at most 256 applications, 16 categories per
-//!   application and 4,096 groups are read.
+//!   makes a listed group follow its `/Usage /View /ViewState`, over the lists; at most 256
+//!   applications, 16 categories per application and 4,096 groups are read.
 //!
-//! Where they differ, by design:
-//! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/VE`, `/P`); this module reads
-//!   and writes groups, and refuses an `/OCMD` as not a layer.
-//! - Only groups listed in `/OCProperties /OCGs` are layers here; the renderer takes any
-//!   reference in `/ON` and `/OFF`.
-//! - The renderer applies the View state only when its settings ask for it (the default does);
-//!   here it always applies.
-//! - Print and Export states, `/Locked` and the larger output limits (1,024 applications,
-//!   65,536 items) are read here only: the renderer draws for the screen.
+//! Where they differ, by design (each has a test in the same file):
+//! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
+//!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
+//! - Only groups listed in `/OCProperties /OCGs` whose object is a dictionary are layers here;
+//!   the renderer takes any reference in `/ON` and `/OFF`, so it hides a group that `/OCGs` does
+//!   not list, or lists as a null or a reference to the group.
+//! - The renderer applies the View state only when its `view_auto_state` setting is on (the
+//!   default); here it always applies.
+//! - `/Locked` and the Print and Export states are read here only: the renderer draws for the
+//!   screen.
 //!
-//! The two do not share code: the interpreter reads its own vendored object model, and joining
-//! them would change vendored code and its output.
+//! Not drawn, so not compared: the larger limits for Print and Export (1,024 applications, 65,536
+//! items), which printing reads and the renderer does not, and `/VE`, which only the renderer
+//! evaluates.
+//!
+//! The rules are written twice. The interpreter reads its own vendored object model
+//! (`hayro_syntax`) and `craft-pdf` depends on it, so the interpreter cannot call this module; the
+//! comparison table is what keeps the two together.
+//!
+//! One edit also stops at a limit on the work it does (`LayerError::TooMuchWork`): the entries it
+//! reads and copies while it edits usage applications, over all the layers of one call, are held
+//! to 2,097,152. Several applications may name one shared array and each edit makes a private
+//! copy of it, so what is copied grows with the product of the two.
 
 mod auto;
 mod outputs;
@@ -95,9 +107,11 @@ impl LayerEdit {
 
 /// A layer's properties as the file states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerProperties {
     pub name: String,
-    /// Shown when the file opens, by the default configuration's `/BaseState`, `/ON` and `/OFF`.
+    /// Shown when the file opens: the layer's `/Usage /View /ViewState` when a View application
+    /// lists it, otherwise the default configuration's `/BaseState`, `/ON` and `/OFF`.
     pub visible: bool,
     pub locked: bool,
     pub print: OutputState,
@@ -105,6 +119,7 @@ pub struct LayerProperties {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum LayerError {
     #[error("the document has no catalog")]
     NoCatalog,
@@ -116,6 +131,8 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
+    #[error("the edit would read and copy more of the document's usage applications than one edit may")]
+    TooMuchWork,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }
@@ -196,10 +213,16 @@ fn require_layer(doc: &Document, layer: ObjRef) -> Result<Dict, LayerError> {
     if doc.get(root).as_dict().is_none() {
         return Err(LayerError::NoCatalog);
     }
-    let not_a_layer = LayerError::NotALayer(layer.num, layer.generation);
+    let not_a_layer = || LayerError::NotALayer(layer.num, layer.generation);
     let registered = oc_properties(doc).is_some_and(|ocp| lists(doc, ocp.get(b"OCGs"), layer));
     if !registered {
-        return Err(not_a_layer);
+        return Err(not_a_layer());
     }
-    doc.get(layer).as_dict().cloned().ok_or(not_a_layer)
+    let group = doc.get(layer).as_dict().cloned().ok_or_else(not_a_layer)?;
+    // A visibility membership dictionary is not a group, even where `/OCGs` lists it.
+    let kind = doc.resolve(group.get(b"Type").unwrap_or(&Object::Null));
+    if kind.as_name() == Some(b"OCMD") {
+        return Err(not_a_layer());
+    }
+    Ok(group)
 }

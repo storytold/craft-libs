@@ -52,6 +52,7 @@ pub(crate) fn set_applied(
     let mut kept = Vec::with_capacity(entries.len().saturating_add(1));
     for entry in std::mem::take(entries) {
         let mut app = Slot::open(doc, Some(&entry), shared);
+        shared.spend(1usize.saturating_add(entries_of(&app.value)))?;
         let mut keep = true;
         if let Object::Dict(d) = &mut app.value
             && auto::event_of(doc, d).as_deref() == Some(event.as_bytes())
@@ -95,12 +96,15 @@ fn edit_application(
     (listed, may_add): (bool, bool),
     shared: &Shared,
 ) -> Result<Edited, LayerError> {
+    let named = doc.resolve(app.get(b"Category").unwrap_or(&Object::Null));
+    shared.spend(entries_of(&named))?;
     let mut left = usize::MAX;
     let recommending: Vec<Vec<u8>> =
         auto::categories(doc, app, &OUTPUT, &mut left).into_iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
     let own = !recommending.is_empty() && recommending.iter().all(|c| c == event.as_bytes());
     let mixed = !recommending.is_empty() && !own;
     let mut groups = Slot::open(doc, app.get(b"OCGs"), shared);
+    shared.spend(entries_of(&groups.value))?;
     let mut edited = Edited { applies: false, emptied: false };
     match &mut groups.value {
         Object::Array(a) => {
@@ -122,6 +126,15 @@ fn edit_application(
     let groups = groups.close(doc)?;
     app.set("OCGs", groups);
     Ok(edited)
+}
+
+/// How many entries a copy of `value` makes: those of an array or a dictionary.
+fn entries_of(value: &Object) -> usize {
+    match value {
+        Object::Array(a) => a.len(),
+        Object::Dict(d) => d.len(),
+        _ => 0,
+    }
 }
 
 /// A usage application (§8.11.4.4) applying `event`'s usage entry to `layer`.
