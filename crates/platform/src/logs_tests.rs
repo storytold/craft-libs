@@ -1233,6 +1233,59 @@ fn a_failed_restart_takes_the_log_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Runs `call` on `logger` while another instance lists the logs in `dir` and looks at the lock file `probed`, a look that
+/// takes that lock. The look ends once `call` waits for it or has returned.
+#[cfg(not(target_arch = "wasm32"))]
+fn during_a_look<T: Send>(logger: &AppLogger, dir: &Path, probed: &str, call: impl FnOnce(&AppLogger) -> T + Send) -> T {
+    use craft_testkit::deadline::{Signal, wait_until};
+    let listing = rotation_lock(dir).expect("the listing takes the rotation lock");
+    let look = HeldFile(craft_atomic::open_lock_file(&dir.join(probed)).expect("open the lock"));
+    assert!(try_hold(&look.0).expect("lock it"), "nobody holds the lock");
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| call(logger));
+        let again = Signal::new();
+        wait_until(std::time::Duration::from_secs(60), "the call to wait or to return", &again, || {
+            again.raise();
+            std::thread::yield_now();
+            // The call takes `attaching` before it waits for the listing.
+            caller.is_finished() || logger.attaching.try_lock().is_err()
+        });
+        drop(look);
+        drop(listing);
+        caller.join().expect("the call returns")
+    })
+}
+
+// A look at the owner lock by an instance that lists the logs is not a replacement that took it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_log_is_taken_back_while_another_instance_lists_the_logs() {
+    let dir = temp_dir("take-back-look");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = first.attach_dir(&dir).expect("attach");
+    first.hand_over();
+    assert!(during_a_look(&first, &dir, &NAMES.owner_lock(), AppLogger::take_back), "no instance took the lock");
+    assert_eq!(first.log_paths(), LogPaths { current: Some(path), earlier: Vec::new() });
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A look at the writer lock does not keep a run that hands its log over from marking it as still written.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_log_handed_over_while_another_instance_lists_the_logs_is_no_earlier_one() {
+    let dir = temp_dir("hand-over-look");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    first.attach_dir(&dir).expect("attach");
+    during_a_look(&first, &dir, &NAMES.writer_lock(0), AppLogger::hand_over);
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = next.attach_dir(&dir).expect("attach the next run");
+    assert_eq!(path, dir.join(NAMES.file()));
+    assert_eq!(next.log_paths(), LogPaths { current: Some(path), earlier: Vec::new() }, "the first run goes on");
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;
