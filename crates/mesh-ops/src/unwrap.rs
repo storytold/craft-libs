@@ -12,7 +12,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use crate::exact::doubled_area;
 #[cfg(test)]
 use crate::mesh::tests::reservation;
-use crate::mesh::{check_uv_values, corner_cross, try_copy, try_filled, try_push, try_with_capacity};
+use crate::mesh::{check_uv_values, corner_cross, or_abort, try_copy, try_filled, try_push, try_with_capacity};
 use crate::{GeomError, MAX_NUMBERED_TRIANGLES, Mesh, Result};
 
 mod projection;
@@ -74,12 +74,7 @@ pub fn try_weld_ids(positions: &[Vec3]) -> Result<Vec<u32>> {
 /// [`try_weld_ids`], ending the process when memory cannot be allocated.
 #[deprecated(note = "use try_weld_ids")]
 pub fn weld_ids(positions: &[Vec3]) -> Vec<u32> {
-    weld_ids_or_abort(positions)
-}
-
-/// [`try_weld_ids`] for the callers that return no error.
-pub(crate) fn weld_ids_or_abort(positions: &[Vec3]) -> Vec<u32> {
-    fill_weld_ids(positions, HashMap::with_capacity(positions.len()), Vec::with_capacity(positions.len()))
+    or_abort(try_weld_ids(positions), positions.len())
 }
 
 /// The empty cells and ids for `count` vertices.

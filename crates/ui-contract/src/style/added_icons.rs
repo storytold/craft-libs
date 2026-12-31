@@ -23,7 +23,8 @@ use std::sync::Arc;
 /// parts, counted once per run, can total up to 4 MiB.
 ///
 /// The theme mode picks the drawing. A disabled icon or an icon on an accent fill or scrim takes one ink. A drawing
-/// keeps its stroke widths and orientation.
+/// keeps its stroke widths and orientation, except that it flips where an app's [`OwnIcons`](super::OwnIcons) put it in
+/// place of an icon or a mark that does.
 #[derive(Clone, Debug, PartialEq, crate::contract::PlainData)]
 pub struct AddedIcon {
     name: Arc<str>,

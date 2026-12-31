@@ -286,7 +286,11 @@ The dialog does not open on the job's two-sided choice, so when the job later le
 open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
 off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
 (`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
-and two-sided controls. The driver's other options, vendor options and private
+and two-sided controls. `driver_settings_dialog_sheet` returns the paper and orientation the user
+changed in the dialog (`DriverSheet`: the upright paper's size in micrometers, and whether it is
+turned), so an app can set its own paper controls to them. What the dialog returns as it opened
+on it is `None`, and the size is also `None` when the driver names a paper that it does not list
+and gives no size. The driver's other options, vendor options and private
 settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks
@@ -350,7 +354,14 @@ included, is marked `custom` and has the size of the paper in the user's Printin
 in the printer's defaults when Windows gives no preferences for the user. A custom size has another
 paper's size while those settings choose that paper, and is left out when the driver gives no
 usable size for them. A roll, which fixes one side, is left out when the settings' paper does not
-have that side. Sizes with a side that is missing, zero, negative or over 200 inches are left out.
+have that side. Sizes with a side that is missing, zero, negative or over 200 inches are left out,
+except a standard paper with one side missing or zero. It is listed at its standard size when a job on
+that size prints on it: the driver's option is one of the Print Schema keywords for A0 to A5, Letter,
+Legal, Tabloid, ANSI C to E and ARCH A to E, the known side is within 0.25 mm of the standard side
+before and after rounding the standard side to the nearest hundredth of a point, the driver's name,
+if it gives one, is that paper's, and no other option of the driver fits the size as well.
+`windows_paper_catalog`, `printer_papers` and `windows_paper_choices` infer a standard size by
+the same rule, and the paper choice has no `form`.
 The result is `None` when the driver can't be read. Call it on a worker too.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)

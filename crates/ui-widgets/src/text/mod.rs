@@ -14,7 +14,8 @@ pub(crate) mod word_run;
 mod words;
 pub(crate) mod zoom_field;
 
-pub use adorn::{Adornment, Placed, place, reserve};
+pub use adorn::{Adornment, Placed, adorned_height, place, reserve};
+pub(crate) use adorn::{FieldLine, adorned_height_in, place_in, reserve_in};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
 pub use detail_text::{DetailText, DetailTextStyle};
@@ -33,7 +34,7 @@ pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
 use crate::contract::Bind;
 use crate::primitives::TextKey;
-use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
@@ -45,17 +46,29 @@ pub use craft_ui_contract::style::FieldLook;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// Padding, the gap between adornments and the text, a control high, and `size.length.field` at the control's size
     /// wide where the room allows; a row that lacks room narrows it to `size.length.short`.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text the user edits, its placeholder and its fixed prefix. Its letter case sets the placeholder and the prefix;
+    /// the value always shows as typed. A width counted in characters is counted at the role's own size, so an app that
+    /// scales the text sets `metrics.ideal_width` too; a text wider than the field scrolls. It is no `#[style(text)]`: that
+    /// is the ink of the faces a field paints, which read in the surface's.
+    pub text: TextLook,
     /// A glyph adornment: its side and colour.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The side of a button adornment: the small control height, whatever the field's size.
-    button: f32,
+    pub button: f32,
+    /// The sides of a glyph and a button by the tokens.
+    #[style(closed = "they are what `glyph` and `button` start from, which tells a part an adjustment enlarged")]
+    own: [f32; 2],
+    /// The padding at the start and the end by the tokens.
+    #[style(closed = "it is what `metrics.padding` starts from, which tells a padding an adjustment enlarged")]
+    own_pad: [f32; 2],
 }
 
 /// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines
@@ -79,14 +92,18 @@ impl FieldStyle {
         let ink = cx.ink(Ink::OnPanel);
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
-        FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+        let button = cx.control_of(ControlSize::Sm).height;
+        let surface = cx.field();
+        let text = TextLook::new(TypeRole::Body, cx.text_on(&surface));
+        FieldStyle { surface, metrics, text, glyph, button, own: [control.icon, button], own_pad: [control.pad_x; 2] }
     }
 
-    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
-    #[must_use]
-    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
-        self.glyph.side = side;
-        self
+    /// The look a field sized by the texts it can hold measures them in: body text is measured in the label role, half a
+    /// point smaller, and scrolls the rest; any other role is measured as it is drawn.
+    #[doc(hidden)]
+    pub fn sample_text(text: &TextLook) -> TextLook {
+        // design: allow[style/text-role](picks the role the same look is measured in)
+        if text.role == TypeRole::Body { text.in_role(TypeRole::Label) } else { text.clone() }
     }
 
     /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
@@ -99,16 +116,25 @@ impl FieldStyle {
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
         if look == FieldLook::Quiet {
             self.surface = cx.quiet_field();
+            self.text.color = cx.text_on(&self.surface);
         } else if look == FieldLook::Inline {
             self.surface = cx.inline_field();
+            self.text.color = cx.text_on(&self.surface);
             if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
                 let tight = cx.tokens.space.gap.tight;
-                self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
+                self.metrics.min_size.y = cx.tokens.typography.get(TypeRole::Body).line_height + tight;
                 // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
                 // as they are (a panner's fields beside its pad).
-                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+                self = self.padded(tight / 2.0);
             }
         }
+        self
+    }
+
+    /// The style with the padding `side` at both ends, as its own: what an adjustment adds to it, every adornment keeps.
+    pub(crate) fn padded(mut self, side: f32) -> FieldStyle {
+        (self.metrics.padding.start, self.metrics.padding.end) = (side, side);
+        self.own_pad = [side; 2];
         self
     }
 
@@ -141,17 +167,17 @@ impl FieldStyle {
     /// The width of a field that holds `chars` characters: `chars` times the width of a `0` in the body face (CSS's
     /// `ch`), plus the field's padding on both sides. [`held_at`](Self::held_at) takes it as the field's length.
     pub fn chars_width(cx: &StyleCx<'_>, chars: u16) -> f32 {
-        Self::chars_width_in(cx, crate::style::TypeRole::Body, chars)
+        Self::chars_width_in(cx, TypeRole::Body, chars)
     }
 
     /// [`chars_width`](Self::chars_width) with the `0` set in the face of `role`: `TypeRole::Mono` for a field that
     /// draws its text in the monospace face.
-    pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: crate::style::TypeRole, chars: u16) -> f32 {
+    pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: TypeRole, chars: u16) -> f32 {
         f32::from(chars) * Self::digit_in(cx, role) + 2.0 * cx.control().pad_x
     }
 
     /// The width of a `0` in the face of `role`; zero where it cannot be measured.
-    pub(crate) fn digit_in(cx: &StyleCx<'_>, role: crate::style::TypeRole) -> f32 {
+    pub(crate) fn digit_in(cx: &StyleCx<'_>, role: TypeRole) -> f32 {
         let digit = cx.text_width(role, "0");
         if digit.is_finite() && digit > 0.0 { digit } else { 0.0 }
     }

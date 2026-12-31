@@ -62,6 +62,8 @@ impl Blip {
             let body = if bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) { bytes.get(22..)? } else { bytes };
             return Some(Blip::Metafile(body.to_vec(), false));
         }
+        // An icon can hold a PNG.
+        craft_png::check_palette(bytes).ok()?;
         let img = image::load_from_memory(bytes).ok()?;
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
@@ -330,6 +332,13 @@ mod tests {
         placeable[..4].copy_from_slice(&[0xd7, 0xcd, 0xc6, 0x9a]);
         placeable.extend_from_slice(&wmf);
         check_record_ids(&placeable, &wmf);
+    }
+
+    #[test]
+    fn an_icon_holding_a_png_with_a_cut_palette_is_left_out() {
+        use craft_png::test_support::{cut_palette_png, ico, indexed_png};
+        assert!(matches!(Blip::of(&ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap())), Some(Blip::Png(_))));
+        assert!(Blip::of(&ico(1, &cut_palette_png(1, 1).unwrap())).is_none());
     }
 
     #[test]

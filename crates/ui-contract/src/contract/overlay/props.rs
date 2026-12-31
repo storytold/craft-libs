@@ -4,7 +4,7 @@ use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
-use crate::runtime::env::EnclosingPanel;
+use crate::runtime::env::{EnclosingPanel, Env, Label};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
@@ -14,6 +14,7 @@ use craft_behavior::{GesturePhase, OwnerClass};
 use egui::emath::TSTransform;
 use egui::{Align2, Context, Id, Pos2, Rect, Response, Vec2};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// What a press outside the layer and its anchor does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,6 +223,7 @@ pub struct Overlay {
     pub keys: OwnerClass,
     /// Its focus scope.
     pub focus: FocusPolicy,
+    pub(super) pane_boundary_label: Option<Label>,
     /// Its dismissal rules.
     pub dismiss: Dismiss,
     /// Open and close motion.
@@ -343,6 +345,7 @@ impl Overlay {
             rank,
             keys,
             focus,
+            pane_boundary_label: None,
             dismiss: Dismiss::new(),
             motion: spec::OPEN_FADE,
             opener: None,
@@ -793,15 +796,16 @@ impl Overlay {
 
     /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
     /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
-    /// height, raised to its minimum height within the room. If the opening share would leave no more than the
-    /// screen inset `gap` above and below it, it takes the whole rect.
+    /// height, raised to its minimum height within the room. The height is at least that of the tallest rect whose
+    /// opening share leaves no more than the screen inset `gap` above and below it: such a rect, and a shorter one, is
+    /// taken whole, and a taller one never gives a shorter layer.
     pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
         match (self.fit, self.opening_height) {
             (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
             (OverlayFit::Resizable, Some(share)) if self.size.is_none() && self.placed_at.is_none() => {
-                let opening = room.y * share;
-                let height = if room.y - opening > 2.0 * gap { opening.max(self.size_limits.min.y).min(room.y) } else { room.y };
-                Vec2::new(room.x, height)
+                let taken_whole = if share < 1.0 { 2.0 * gap / (1.0 - share) } else { room.y };
+                let height = (room.y * share).max(taken_whole).max(self.size_limits.min.y);
+                Vec2::new(room.x, height.min(room.y))
             }
             _ => room,
         }
@@ -880,6 +884,27 @@ impl Overlay {
     pub fn focus(mut self, focus: FocusPolicy) -> Overlay {
         self.focus = focus;
         self
+    }
+
+    /// Gives a floating pane its own F6 destination and the title announced on entry.
+    #[doc(hidden)]
+    pub fn pane_boundary(mut self, label: impl Into<Label>) -> Self {
+        self.pane_boundary_label = Some(label.into());
+        self
+    }
+
+    /// The title F6 announces on entry to the pane ([`Overlay::pane_boundary`]), in the words of `env`; `None` for a
+    /// layer that is no such pane or has an empty title.
+    pub(in crate::contract) fn pane_title(&self, env: &Env) -> Option<Arc<str>> {
+        let label = self.pane_boundary_label.as_ref()?.resolved(&env.words);
+        (!label.as_str().is_empty()).then(|| Arc::from(label.as_str()))
+    }
+
+    /// Marks the open scope `id` of this layer as a pane boundary when the layer is one ([`Overlay::pane_boundary`]).
+    pub(in crate::contract) fn mark_pane(&self, ctx: &Context, id: Id) {
+        if self.pane_boundary_label.is_some() {
+            crate::runtime::focus::mark_pane_boundary(ctx, id);
+        }
     }
 
     /// The collection in a dropdown that takes its opener's list keys (`FocusPolicy::list`). A dropdown that holds a
@@ -978,6 +1003,18 @@ pub(crate) mod opening_height_tests {
         assert_eq!(capped.x, room.x, "the opening cap only limits height");
         let short = Vec2::new(room.x, gap);
         assert_eq!(overlay.capped_size(short, gap), short, "a window without room for gaps offers its whole height");
+    }
+
+    #[trial]
+    fn a_dialog_never_opens_taller_in_a_shorter_window() {
+        let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let gap = 20.0;
+        let height = |room: f32| overlay.capped_size(Vec2::new(OPENING_ROOM.x, room), gap).y;
+        for room in 1..1200 {
+            let (short, tall) = (height(room as f32), height(room as f32 + 1.0));
+            assert!(short <= tall, "a window {room} high opens the dialog {short} high, one a point higher {tall}");
+            assert!(tall <= room as f32 + 1.0, "the dialog stays inside a window {} high: {tall}", room + 1);
+        }
     }
 
     #[trial]
