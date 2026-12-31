@@ -27,6 +27,8 @@ pub(crate) mod stories;
 const WELL: PartKey = PartKey::new("well");
 /// The Default Colours button.
 const DEFAULT: PartKey = PartKey::new("default");
+/// The preset button.
+const PRESET: PartKey = PartKey::new("preset");
 /// The Swap Colours button.
 const SWAP: PartKey = PartKey::new("swap");
 
@@ -222,6 +224,8 @@ pub struct SwatchPairOutput<P = ()> {
     pub swap: bool,
     /// The default button was pressed.
     pub defaults: bool,
+    /// The preset button ([`SwatchPair::preset_button`]) was pressed.
+    pub preset: bool,
     /// The picker's screen eyedropper press: the host answers through [`SwatchPair::sampled`].
     pub screen_pick: Option<ScreenPickGesture>,
     /// The well whose popup is open after this pass.
@@ -262,7 +266,8 @@ impl<P> Outcome for SwatchPairOutput<P> {
 ///   to open its own picker. `click_activates(false)` keeps the host's active well in front whatever is clicked; the
 ///   arrow keys then move the focus between the wells without changing it.
 /// - The optional buttons ([`swap_button`](SwatchPair::swap_button), [`default_button`](SwatchPair::default_button))
-///   are icons in a row over the wells, the default one at the start and the swap one at the end, as Photoshop's.
+///   are icons in a row over the wells, the default one at the start and the swap one at the end, as Photoshop's. A
+///   [`preset_button`](SwatchPair::preset_button) stands after the default one.
 /// - A pair in a room narrower than its wells draws smaller wells and buttons that fit it. With
 ///   [`fill_width(true)`](SwatchPair::fill_width), as under a two-column tool rail, the wells also grow to take a wider
 ///   room, and the buttons keep their size at its two ends.
@@ -285,6 +290,8 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// Without this prop, the glyph shows the traditional black square over white.
     #[prop]
     default_button_colors: Option<[Option<Srgba>; 2]>,
+    /// The preset button's name and the front and back colours of its glyph; without it there is no button.
+    preset_button: Option<(Label, [Option<Srgba>; 2])>,
     /// Whether a double-click or Enter opens the popup; off, the pair is in host-picker mode.
     #[prop]
     popover: bool,
@@ -324,6 +331,7 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     activated: bool,
     swap: bool,
     defaults: bool,
+    preset: bool,
     edit: EditEvents<PickedColor>,
     edited: Option<Well>,
     screen_pick: Option<ScreenPickGesture>,
@@ -339,6 +347,7 @@ impl<'a> SwatchPair<'a, ()> {
             swap_button: None,
             default_button: None,
             default_button_colors: None,
+            preset_button: None,
             popover: true,
             click_activates: true,
             frame_active: false,
@@ -355,6 +364,7 @@ impl<'a> SwatchPair<'a, ()> {
             activated: false,
             swap: false,
             defaults: false,
+            preset: false,
             edit: EditEvents::new(),
             edited: None,
             screen_pick: None,
@@ -372,6 +382,7 @@ impl<'a> SwatchPair<'a, ()> {
             swap_button: self.swap_button,
             default_button: self.default_button,
             default_button_colors: self.default_button_colors,
+            preset_button: self.preset_button,
             popover: self.popover,
             click_activates: self.click_activates,
             frame_active: self.frame_active,
@@ -388,6 +399,7 @@ impl<'a> SwatchPair<'a, ()> {
             activated: self.activated,
             swap: self.swap,
             defaults: self.defaults,
+            preset: self.preset,
             edit: self.edit,
             edited: self.edited,
             screen_pick: self.screen_pick,
@@ -396,24 +408,43 @@ impl<'a> SwatchPair<'a, ()> {
 }
 
 impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
+    /// Adds a second small button named `label` after the Default Colours one, for a fixed pair of colours beside the
+    /// document's own defaults (plain white and black). Its glyph shows `colors`, the front one first; a missing colour
+    /// draws a No Color mark. A press is reported as [`SwatchPairOutput::preset`] and changes no well by itself. There
+    /// is no such button by default. Like the other buttons it takes the pointer only, so the host offers its action as
+    /// a command too.
+    ///
+    /// Without a Default Colours button it stands at the start of the row. The wells stay where they are in a pair that
+    /// has another button; as the only button it adds the row over them. Where the row is too narrow for every button at
+    /// its full size, the buttons share its width.
+    #[must_use]
+    pub fn preset_button(mut self, label: impl Into<Label>, colors: [Option<Srgba>; 2]) -> Self {
+        self.preset_button = Some((label.into(), colors));
+        self
+    }
+
     /// The payload well `i` drags: none for a well without one or a mixed one.
     fn payload(&self, i: usize) -> Option<&P> {
         self.drags.as_ref()?[i].as_ref().filter(|_| self.wells[i].paint.same().is_some())
     }
 
     fn has_buttons(&self) -> bool {
-        self.swap_button.is_some() || self.default_button.is_some()
+        self.swap_button.is_some() || self.default_button.is_some() || self.preset_button.is_some()
     }
 
-    /// The buttons' rects in logical coordinates from the pair's start edge: default colours at the start, swap at the
-    /// end.
-    fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
-        let buttons = self.button_side(style, size);
-        let side = Vec2::splat(buttons);
-        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.width_at(style, size) - buttons, 0.0), side)]
+    /// The rects of the default, preset and swap buttons in logical coordinates from the pair's start edge: default
+    /// colours at the start with the preset after it, swap at the end. The preset stands at the start where there is no
+    /// default button. Buttons that do not fit side by side are narrower and keep their height.
+    fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 3] {
+        let (width, height) = (self.width_at(style, size), self.button_side(style, size));
+        let shown = [self.default_button.is_some(), self.preset_button.is_some(), self.swap_button.is_some()];
+        let count = shown.into_iter().filter(|shown| *shown).count();
+        let side = height.min(width / count.max(1) as f32);
+        let preset = if self.default_button.is_some() { side } else { 0.0 };
+        [0.0, preset, width - side].map(|x| Rect::from_min_size(pos2(x, 0.0), vec2(side, height)))
     }
 
-    /// The side of a button in `size`: it shrinks with the wells and does not grow with them.
+    /// The height of the button row in `size`, a button's side: it shrinks with the wells and does not grow with them.
     fn button_side(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
         style.buttons * self.scale(style, size).min(1.0)
     }
@@ -611,11 +642,14 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         }
         let flow = Self::place(cx.style, rect, cx.flow.is_rtl());
         let place = flow.rect();
-        let buttons = self.button_rects(cx.style, place.size());
-        for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
+        let [default, preset, swap] = self.button_rects(cx.style, place.size());
+        let preset_name = self.preset_button.as_ref().map(|(name, _)| name);
+        for (key, button, name) in
+            [(DEFAULT, default, self.default_button.as_ref()), (PRESET, preset, preset_name), (SWAP, swap, self.swap_button.as_ref())]
+        {
             if let Some(name) = name {
                 let at = flow.to_physical(button.translate(place.min.to_vec2()));
-                cx.part(key, at).sense(Sense::CLICK).tooltip(name.clone()).pointer_only("The host's Default Colours and Swap Colours commands");
+                cx.part(key, at).sense(Sense::CLICK).tooltip(name.clone()).pointer_only("The host's commands of the same names");
             }
         }
         cx.roving(Roving::new(NavShape::Flat));
@@ -683,6 +717,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             popup.open(cx);
         }
         self.defaults |= cx.part_activated(DEFAULT).is_some();
+        self.preset |= cx.part_activated(PRESET).is_some();
         self.swap |= cx.part_activated(SWAP).is_some();
         // Focus moving onto a well (an arrow, a click) makes it active; focus resting on a well leaves the host's
         // choice of another one alone.
@@ -816,6 +851,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             let glyph = PairGlyph::Defaults(colors);
             ui.face(DEFAULT, IconButton::new(IconSpec::glyph(&glyph)).label(name).glyphs(GlyphRole::Control));
         }
+        if let Some((name, colors)) = self.preset_button.clone() {
+            ui.face(PRESET, IconButton::new(IconSpec::glyph(&PairGlyph::Defaults(colors))).label(name).glyphs(GlyphRole::Control));
+        }
         if let Some(name) = self.swap_button.clone() {
             ui.face(SWAP, IconButton::new(IconSpec::glyph(&PairGlyph::Swap)).label(name).glyphs(GlyphRole::Control));
         }
@@ -835,6 +873,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             well: self.edited.unwrap_or_default(),
             swap: self.swap,
             defaults: self.defaults,
+            preset: self.preset,
             screen_pick: self.screen_pick,
             open,
             choice: cx.edit_response(),
@@ -958,7 +997,7 @@ fn mark_room(inside: Rect, cover: Rect, round: bool, mark: MixedMark) -> Option<
 /// with it.
 #[derive(Clone, Copy, craft_ui::contract::MemoProps)]
 enum PairGlyph {
-    /// Default colours: overlapping front and back squares, as the wells stand.
+    /// Default colours and the preset: overlapping front and back squares, as the wells stand.
     Defaults([Option<Srgba>; 2]),
     /// Swap colours: a shaft curving from the primary well's place to the secondary one's, with a head at each end.
     Swap,

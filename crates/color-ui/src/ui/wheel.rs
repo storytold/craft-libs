@@ -293,7 +293,7 @@ pub struct ColorWheelStyle {
     pub knob: MarkerLook,
     /// The width the picture asks for where it is offered none. A narrower room shrinks it, down to `size.plot.height`.
     pub least: f32,
-    /// The largest height the picture asks for: `size.plot.width`.
+    /// The largest height the picture asks for where the host gives no [`ColorWheel::room_height`]: `size.plot.width`.
     pub most: f32,
     /// The padding round the field of the square inside the ring.
     #[style(closed = "it is the padding of the square's picker; an `Adjust` of `PointPickerStyle` changes both")]
@@ -337,6 +337,12 @@ pub struct ColorWheel<'a> {
     #[prop]
     #[style_key]
     inner: WheelInner,
+    /// The height the host's layout leaves for the wheel. The wheel's side is then the smaller of the width it is
+    /// offered and this height, without the largest size of [`ColorWheelStyle::most`]; a height below
+    /// [`ColorWheelStyle::least`], or one that is not a number, counts as `least`. Without it, the width alone sets the
+    /// side, up to `most`. A wheel shown at a rect the host chose (`show_at`) fills that rect whatever this height.
+    #[prop(quantity = "height the host's layout leaves, in points")]
+    room_height: Option<f32>,
     /// Markers on the ring, one roving Tab stop after it; a click, Enter or Space picks one.
     #[prop]
     markers: &'a [Srgba],
@@ -356,6 +362,7 @@ impl<'a> ColorWheel<'a> {
             values,
             gamut: None,
             inner: WheelInner::Triangle,
+            room_height: None,
             markers: &[],
             marker_names: Vec::new(),
             picked: None,
@@ -497,7 +504,9 @@ impl Component for ColorWheel<'_> {
 
     /// A band across the width it is given, as tall as the square that fits it: the picture is centred in it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let most = cx.style.most.max(cx.style.least);
+        // The padding is added to this size, so the host's height holds it too. `f32::max` drops a NaN height.
+        let padding = cx.style.metrics.padding;
+        let most = self.room_height.map_or(cx.style.most, |height| height - padding.top - padding.bottom).max(cx.style.least);
         cx.picture_size(cx.style.least, f32::INFINITY, |width| width.min(most))
     }
 
