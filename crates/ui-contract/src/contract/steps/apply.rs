@@ -28,7 +28,7 @@ pub(crate) struct ValueEdit {
 }
 
 /// Steps 11 and 15, apply: the events not yet applied are checked and written to the binding. A read-only component refuses
-/// every one.
+/// every one but the cancel of a gesture that began before it was read-only, which takes the gesture's preview back.
 pub(crate) fn apply_values<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) -> ValueEdit {
     apply_of(&mut cx.steps(comp))
 }
@@ -39,7 +39,7 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
     let from = *s.applied;
     *s.applied = s.vals.events.len();
     if s.vals.core.resolved.read_only {
-        // A gesture's end still reaches the app; only events that carry a value are refused.
+        // A gesture's end still reaches the app and its binding; only events that carry a new value are refused.
         let mut at = 0;
         s.vals.events.retain(|event| {
             let keep = at < from || matches!(event, EditEvent::Cancel { .. });
@@ -47,8 +47,10 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
             keep
         });
         *s.applied = s.vals.events.len();
-        *s.vals.shown_before_edits = None;
-        return ValueEdit::default();
+        if s.vals.events.len() <= from {
+            *s.vals.shown_before_edits = None;
+            return ValueEdit::default();
+        }
     }
     let shown_before = s.vals.shown.clone();
     let Some(bind) = s.comp.bind_of() else {
@@ -131,14 +133,14 @@ fn apply_binding<V: Value>(
         }
         let event = &state.events[at];
         match event {
-            EditEvent::Begin { before: Mixed::Same(value), .. } => {
-                emitted = Some(value.clone());
+            EditEvent::Begin { before, .. } => {
+                emitted = Some(before.clone());
                 began = true;
             }
             EditEvent::Update { value, .. } => {
                 last_update = Some(value.clone());
                 if bind.writes(event) || bind.is_given() {
-                    emitted = Some(value.clone());
+                    emitted = Some(Mixed::Same(value.clone()));
                 }
             }
             _ => {}
@@ -167,14 +169,7 @@ fn apply_binding<V: Value>(
         at += 1;
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
-    let given_now = if began && bind.is_given() {
-        match bind.get() {
-            Some(Mixed::Same(value)) => Some(value),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let given_now = if began && bind.is_given() { bind.get() } else { None };
     let gesture = core.memory.shown::<Gesture<V>>(slot);
     if let Some((id, before, _)) = begun
         && gesture.is_running()
@@ -208,12 +203,13 @@ fn apply_binding<V: Value>(
         if bind.is_kept() {
             let id = core.id;
             // After a refused `Set`, the shown value holds the refused candidate, so the kept value is compared with the
-            // value shown before the edits were queued.
+            // value shown before the edits were queued. A cancel has restored the shown value by now, while the slot can
+            // still hold the proposal an earlier pass stored.
             let before = match (dropped_set, &shown_before_edits) {
                 (true, Some((before, _))) => before,
                 _ => &*state.shown,
             };
-            written |= before.as_deref() != Some(&value);
+            written |= before.as_deref() != Some(&value) || bind.kept(&mut *core.memory, id, &*state.shown).as_deref() != Some(&value);
             bind.keep(&mut *core.memory, id, value.clone());
         }
         *state.shown = Some(Arc::new(value));

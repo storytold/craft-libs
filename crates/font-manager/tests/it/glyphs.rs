@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_behavior::PartKey;
 use craft_font_manager::glyphs::{CellInfo, FontType, GlyphCell, GlyphFont, GlyphSource, GlyphsPanel, GlyphsPanelSettings, GlyphsWords, RecentGlyph};
+use craft_theme::ControlSize;
 use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{ColorImage, Event, Key, Modifiers, Shape};
@@ -958,6 +960,104 @@ fn cell_and_picture(fx: &mut Fixture, c: char) -> (egui::Rect, f32) {
     (cell, width.unwrap_or_else(|| panic!("no picture in the cell {c}")))
 }
 
+/// The cells of [`Plain`], each with a picture. The ones in `colored` have their own colors once `on` is set; the
+/// revision stays the same. `drawn` counts the pictures made of [`FIRST`].
+struct Colored {
+    colored: &'static [char],
+    on: Arc<AtomicBool>,
+    drawn: Arc<AtomicU64>,
+}
+
+impl GlyphSource for Colored {
+    fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
+        Plain.cells(family, style, category)
+    }
+
+    fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<ColorImage> {
+        if cell == GlyphCell::Char(FIRST) {
+            self.drawn.fetch_add(1, Ordering::Relaxed);
+        }
+        let color = if self.own_colors(family, style, cell) { egui::Color32::RED } else { egui::Color32::WHITE };
+        Some(ColorImage::filled([px as usize; 2], color))
+    }
+
+    fn own_colors(&self, _: &str, _: &str, cell: GlyphCell) -> bool {
+        self.on.load(Ordering::Relaxed) && matches!(cell, GlyphCell::Char(c) if self.colored.contains(&c))
+    }
+
+    fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
+        Plain.describe(family, style, cell)
+    }
+
+    fn alternates(&self, family: &str, style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
+        Plain.alternates(family, style, cell)
+    }
+}
+
+/// A panel over `source` with the recent glyphs `recent`.
+fn colored_rig(source: Colored, recent: &[char]) -> Fixture {
+    let (mut family, mut style, mut settings) = ("Colored".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    settings.recent = recent.iter().map(|c| saved(*c)).collect();
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx
+}
+
+/// The color that multiplies the picture in the cell of `c`.
+fn picture_tint(fx: &mut Fixture, c: char) -> egui::Color32 {
+    let cell = fx.by_label(&name(c)).unwrap_or_else(|| panic!("no cell {c}")).rect;
+    let tints = fx.frame_shapes().into_iter().filter_map(|shape| {
+        let inside = shape.texture_id() != egui::TextureId::default() && cell.expand(0.5).contains_rect(shape.visual_bounding_rect());
+        match shape {
+            Shape::Mesh(mesh) if inside => mesh.vertices.first().map(|vertex| vertex.color),
+            Shape::Rect(rect) if inside => Some(rect.fill),
+            _ => None,
+        }
+    });
+    let tints: Vec<_> = tints.collect();
+    assert_eq!(tints.len(), 1, "one picture in the cell {c}");
+    tints[0]
+}
+
+/// A glyph with its own colors is painted untinted in the grid, among the recent glyphs and in the popup of alternates;
+/// the glyphs beside it take the text color.
+#[trial]
+fn a_glyph_with_its_own_colors_is_painted_without_the_text_colors_tint() {
+    let source = Colored { colored: &[FIRST, '€', 'Ⓑ'], on: Arc::new(AtomicBool::new(true)), drawn: Arc::default() };
+    let mut fx = colored_rig(source, &['€', 'ß']);
+    let ink = picture_tint(&mut fx, 'ā');
+    assert_ne!(ink, egui::Color32::WHITE, "a plain glyph takes the text color");
+    assert_eq!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "a colored glyph of the grid");
+    assert_eq!(picture_tint(&mut fx, '€'), egui::Color32::WHITE, "a colored recent glyph");
+    assert_eq!(picture_tint(&mut fx, 'ß'), ink, "a plain recent glyph");
+
+    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    fx.frame(vec![Event::PointerMoved(cell.center())]);
+    fx.settle();
+    let action = fx.by_label("Show Alternates").expect("the corner action shows while the pointer is over the cell");
+    fx.click(&action).settle();
+    assert_eq!(picture_tint(&mut fx, 'Ⓑ'), egui::Color32::WHITE, "a colored alternate");
+    assert_ne!(picture_tint(&mut fx, 'Ⓒ'), egui::Color32::WHITE, "a plain alternate");
+}
+
+/// A picture made for the tint is not shown untinted when the source starts to give the cell its own colors: the
+/// glyph is drawn again, once.
+#[trial]
+fn a_glyph_that_gets_its_own_colors_is_drawn_again() {
+    let (on, drawn) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+    let mut fx = colored_rig(Colored { colored: &[FIRST], on: Arc::clone(&on), drawn: Arc::clone(&drawn) }, &[]);
+    assert_ne!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "the glyph takes the text color");
+    drawn.store(0, Ordering::Relaxed);
+    on.store(true, Ordering::Relaxed);
+    fx.settle();
+    assert_eq!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "the glyph keeps its own colors");
+    fx.settle();
+    assert_eq!(drawn.load(Ordering::Relaxed), 1, "one new picture, which later passes keep");
+}
+
 /// storytold/photocraft#30332: the two buttons resize the glyphs of the grid, not its cells and not the recent glyphs.
 #[trial]
 fn the_scale_buttons_resize_only_the_glyphs_of_the_grid() {
@@ -1041,6 +1141,93 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let choice = fx.by_label(expected_family).expect("the long font name is accessible in the picker");
     fx.click(&choice).settle();
     assert_eq!(&*selected.borrow(), expected_family);
+}
+
+#[trial]
+fn the_font_and_style_lists_fill_the_panels_width() {
+    let [font, style, start, end] = font_line(274.0, ControlSize::Md, true, true, ("Plain", "Regular"));
+    assert!(font.bottom() <= style.top(), "no room for both: {font:?} {style:?}");
+    for list in [font, style] {
+        assert!(near(list.left(), start.left()) && near(list.right(), end.right()), "{list:?} between {start:?} and {end:?}");
+    }
+
+    let [font, style, start, end] = font_line(700.0, ControlSize::Md, true, true, ("Plain", "Regular"));
+    assert!(beside(font, style), "one line: {font:?} {style:?}");
+    assert!(near(font.left(), start.left()) && near(style.right(), end.right()), "the whole width: {font:?} {style:?}");
+    assert!(near(font.width(), style.width()), "equal shares: {font:?} {style:?}");
+}
+
+#[trial]
+fn small_font_and_style_lists_share_a_narrower_line_than_standard_ones() {
+    // Halfway between the widths at which two small lists and two standard ones fit.
+    let fit = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&fit);
+    let mut fx = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let field = env.tokens.size.length.field;
+        seen.set(field.sm + field.md + env.tokens.space.gap.row);
+    });
+    fx.in_room(Room::Window).settle();
+    let width = fit.get();
+    let [font, style, ..] = font_line(width, ControlSize::Sm, true, true, ("Plain", "Regular"));
+    assert!(beside(font, style), "small lists in {width}: {font:?} {style:?}");
+    let [font, style, ..] = font_line(width, ControlSize::Md, true, true, ("Plain", "Regular"));
+    assert!(font.bottom() <= style.top(), "standard lists in {width}: {font:?} {style:?}");
+}
+
+#[trial]
+fn a_font_or_style_without_a_list_takes_only_the_width_of_its_name() {
+    // Two names stay on a line where a standard list alone would not fit.
+    let [font, style, ..] = font_line(150.0, ControlSize::Md, false, false, ("Plain", "Regular"));
+    assert!(beside(font, style), "two names: {font:?} {style:?}");
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, true, false, ("Plain", "Regular"));
+    assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
+    assert!(font.width() > 2.0 * style.width(), "the font list takes the rest: {font:?} {style:?}");
+    let [font, style, start, end] = font_line(400.0, ControlSize::Md, false, true, ("Plain", "Regular"));
+    assert!(beside(font, style) && near(font.left(), start.left()) && near(style.right(), end.right()), "{font:?} {style:?}");
+    assert!(style.width() > 2.0 * font.width(), "the style list takes the rest: {font:?} {style:?}");
+
+    let [font, style, start, end] = font_line(250.0, ControlSize::Md, true, false, ("Plain", "Extra Bold Extended Italic"));
+    assert!(font.bottom() <= style.top(), "the style name goes below the font list: {font:?} {style:?}");
+    assert!(near(font.left(), start.left()) && near(font.right(), end.right()), "the font list fills its row: {font:?}");
+
+    let [font, style, start, end] = font_line(250.0, ControlSize::Md, false, true, ("A particularly long font family name", "Regular"));
+    assert!(font.bottom() <= style.top(), "the style list goes below the font name: {font:?} {style:?}");
+    assert!(near(style.left(), start.left()) && near(style.right(), end.right()), "the style list fills its row: {style:?}");
+}
+
+/// Where a panel in a room of `width` with controls of `size` shows the font, the style, the category's caption and the
+/// category list. The caption starts at the panel's start edge and the list ends at its end edge. The font and the style
+/// are lists where `families` and `styles` are set, else names.
+fn font_line(width: f32, size: ControlSize, families: bool, styles: bool, names: (&str, &str)) -> [egui::Rect; 4] {
+    let (family_name, style_name) = names;
+    let family_list = [family_name.to_owned(), "Other".to_owned()];
+    let style_list = [style_name.to_owned(), "Bold".to_owned()];
+    let (mut family, mut style, mut settings) = (family_name.to_owned(), style_name.to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| scope.size = Some(size),
+            |ui| {
+                GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                    .families(if families { &family_list } else { &[] })
+                    .styles(if styles { &style_list } else { &[] })
+                    .show(ui);
+            },
+        );
+    });
+    fx.room(egui::vec2(width, 520.0)).settle();
+    let (font, style) = (if families { "Font" } else { family_name }, if styles { "Style" } else { style_name });
+    [font, style, "Show:", "Category"].map(|label| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect)
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.0
+}
+
+/// Whether `a` stands before `b` on one line.
+fn beside(a: egui::Rect, b: egui::Rect) -> bool {
+    a.right() < b.left() && a.y_range().intersects(b.y_range())
 }
 
 #[trial]

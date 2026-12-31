@@ -28,6 +28,19 @@ enum NoticeCommand {
     Generate,
 }
 
+/// The title of an empty state is its top heading: level 0 as AccessKit counts, which a screen reader says as 1.
+#[trial]
+fn a_centred_notices_title_is_a_top_level_heading() {
+    use craft_ui::contract::Role;
+    let mut fixture = Fixture::new(|ui| {
+        Notice::new(Tone::Neutral, "Drop pictures here").title("No pictures").layout(NoticeLayout::Centred).show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let headings: Vec<_> = fixture.by_role(Role::HEADING).iter().map(|title| (tree.name_of(title.node), tree.level_of(title.node))).collect();
+    assert_eq!(headings, [(Some("No pictures"), Some(0))]);
+}
+
 #[trial]
 fn a_disabled_command_action_takes_no_press() {
     const HINT: &str = "Open a document first";

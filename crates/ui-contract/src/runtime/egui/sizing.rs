@@ -1,6 +1,6 @@
 //! Sizing passes and `request_discard`.
 
-use egui::{Context, Layout, Rect, Ui, UiBuilder, Vec2};
+use egui::{Context, Layout, Ui, UiBuilder, Vec2};
 
 /// The reason of the rerun that delivers an update a given binding held in the pass before. That rerun writes the update to
 /// the host, so the purity check of the suite's fixture lets it change state.
@@ -127,6 +127,17 @@ pub(crate) fn discardable(ctx: &Context) -> bool {
     ctx.current_pass_index() + 1 < pass_limit(ctx)
 }
 
+/// Whether egui discards the pass that `output` ends and runs another one in its place. It sees the asks of every end
+/// hook, those of plugins that run after the runtime's included, and not those of their output hooks.
+pub(crate) fn output_discarded(ctx: &Context, output: &egui::FullOutput) -> bool {
+    output.platform_output.requested_discard() && output_discardable(ctx, output)
+}
+
+/// Whether the frame of the pass that `output` ends has another pass left.
+pub(crate) fn output_discardable(ctx: &Context, output: &egui::FullOutput) -> bool {
+    output.platform_output.num_completed_passes < pass_limit(ctx)
+}
+
 /// The configured number of passes available to one frame.
 fn pass_limit(ctx: &Context) -> usize {
     ctx.options(|options| options.max_passes.get())
@@ -138,7 +149,7 @@ fn pass_limit(ctx: &Context) -> usize {
 pub(crate) fn run_sized<R>(ui: &mut Ui, width: f32, layout: Layout, f: impl FnOnce(&mut Ui) -> R) -> (R, Vec2) {
     let _focus = crate::runtime::focus::keep_over_hidden_run(ui.ctx());
     // The rest of the parent's region, not its cursor: a right-to-left cursor starts at negative infinity.
-    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(width, f32::INFINITY));
+    let room = super::alloc::corner_of(ui.available_rect_before_wrap(), Vec2::new(width, f32::INFINITY));
     let mut child = ui.new_child(UiBuilder::new().max_rect(room).layout(layout).sizing_pass().invisible());
     let inner = f(&mut child);
     (inner, child.min_rect().size())

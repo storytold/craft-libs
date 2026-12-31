@@ -43,7 +43,7 @@ pub use limits::{MAX_DEPTH, MAX_PANELS};
 pub use node::{Floating, NativeReceipt, NativeSource, Node, StackEntry};
 pub use policy::{DockError, Permissions};
 pub use split::SplitSize;
-pub use zones::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION, ZoneSize, zones};
+pub use zones::{SIDE_ZONE_DEPTH_SHARE, ZoneSize, Zones, zones};
 
 pub use arrange::{Arrangement, arrange_rects};
 pub use windows::{DocumentGroup, DocumentWindows};

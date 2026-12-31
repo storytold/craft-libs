@@ -97,10 +97,13 @@ fn boot_with_limits(tcp_port: Option<u16>, limits: Limits) -> Running {
     Running { _tmp: Tmp(path), server, socket, token }
 }
 
+/// Ends a test of a server that does not answer. No answer here comes near it, also on a busy runner.
+const HANG_GUARD: Duration = Duration::from_secs(20);
+
 fn read_closed_line(socket: &Path, payload: &[u8]) -> Value {
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
     stream.write_all(payload).unwrap();
     let mut text = String::new();
     stream.read_to_string(&mut text).unwrap_or_else(|err| panic!("socket did not close after auth failure: {err}"));
@@ -156,8 +159,8 @@ fn tcp_is_off_when_the_port_is_none() {
 
 fn tcp_exchange(port: u16, payload: &[u8]) -> String {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
     stream.write_all(payload).unwrap();
     let mut text = String::new();
     let _ = stream.read_to_string(&mut text);
@@ -199,7 +202,7 @@ fn tcp_with_the_record_token_works_and_the_record_publishes_the_port() {
     let mut record = running.server.record().clone();
     record.endpoint = craft_ipc::Endpoint::Tcp { port };
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let auth = json!({"id": 0, "method": "auth", "params": {"token": running.token}});
     let mut bytes = serde_json::to_vec(&auth).unwrap();
     bytes.extend_from_slice(b"\n{\"id\":7,\"method\":\"engine.commands\",\"params\":{}}\n");

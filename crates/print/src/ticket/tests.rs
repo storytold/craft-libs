@@ -679,7 +679,6 @@ fn a_referenced_paper_side_is_resolved_through_the_parameter_it_names() {
 /// A paper the driver keeps one side of (storytold/craft-libs#7230) is a candidate of last
 /// resort only: no full entry matched, a Print Schema keyword entry, and its known side
 /// agrees with the sheet.
-#[cfg(windows)]
 #[trial]
 fn a_partially_known_paper_is_a_candidate_of_last_resort_only() {
     let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
@@ -700,7 +699,6 @@ fn a_partially_known_paper_is_a_candidate_of_last_resort_only() {
 /// One partial paper whose known side agrees is still taken, named like the requested
 /// standard sheet or not. The known side agrees only to a quarter of a millimetre: exactly
 /// the tolerance is taken, one micrometre past it is another paper.
-#[cfg(windows)]
 #[trial]
 fn a_single_partially_known_paper_that_agrees_is_still_taken() {
     let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
@@ -716,7 +714,6 @@ fn a_single_partially_known_paper_that_agrees_is_still_taken() {
 /// Letter name is evidence against choosing it for a Legal sheet (INV-4). "Extra" is a
 /// modifier word, another paper: a known "Letter Extra" name contradicts a Letter sheet too.
 /// Without a name there is nothing contradicting, and the agreeing entry is taken as before.
-#[cfg(windows)]
 #[trial]
 fn a_single_partially_known_paper_whose_known_name_contradicts_the_sheet_is_refused() {
     let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
@@ -736,7 +733,6 @@ fn a_single_partially_known_paper_whose_known_name_contradicts_the_sheet_is_refu
 /// storytold/craft-libs#1225: two partial papers that both agree (Letter and Legal share a
 /// width) are told apart by name, as full candidates are; when nothing tells them apart,
 /// none is chosen, not the first one that agrees.
-#[cfg(windows)]
 #[trial]
 fn two_partially_known_papers_that_agree_are_told_apart_by_their_names() {
     let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
@@ -774,6 +770,29 @@ fn a_drivers_media_options_become_its_paper_list() {
     assert!(papers[2].name.contains("pt"), "a size with no name is named by its size: {}", papers[2].name);
     assert!(papers[0].width < papers[0].height && (papers[0].width - 595.28).abs() < 0.01, "points: {:?}", papers[0]);
     assert!(paper_catalog([]).is_empty());
+}
+
+/// Every standard keyword is one of a job's named papers at that size, and a paper with one side
+/// gets both from it. Papers with both sides, or with neither, are not in the result.
+#[trial]
+fn a_paper_with_one_side_gets_the_size_of_its_keyword() {
+    let paper = |width, height, name| Paper { width, height, name, keyword: true };
+    for &(keyword, short, long) in KEYWORD_PAPERS {
+        let name = paper_names(points(short), points(long)).first().copied();
+        assert!(name.is_some(), "{keyword} has a name");
+        for (width, height) in [(short, 0), (0, long)] {
+            let papers = [paper(1, 2, None), paper(width, height, name), paper(0, 0, None)];
+            assert_eq!(completed_sizes(&papers, |_| Some(keyword)), [(1, (short, long))], "{keyword} at {width} x {height}");
+            assert!(completed_sizes(&papers, |_| None).is_empty(), "{keyword} with a side that can't be read");
+        }
+    }
+}
+
+/// A side below zero reaches the comparison as one near `u32::MAX`.
+#[trial]
+fn a_paper_with_a_side_below_zero_matches_no_sheet() {
+    let papers = [Paper { width: u32::MAX, height: u32::MAX, name: Some("A4"), keyword: true }];
+    assert_eq!(matching_paper(&papers, 595.28, 841.89), None);
 }
 
 /// The same name at the same size is one paper, while the same name at another size is another.

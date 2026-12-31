@@ -21,9 +21,21 @@ clip-ops = ["dep:craft-geom", "dep:craft-pathops"]
 [dependencies]
 craft-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
+craft-png = { workspace = true }
+# The directory, the fax strips and the JPEG strips of a TIFF image.
+craft-jpeg = { workspace = true }
+craft-stream-codecs = { workspace = true }
+craft-tiff = { workspace = true }
+# The Cinepak images of QuickDraw pictures.
+craft-video = { workspace = true, features = ["cinepak-decode"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.
 encoding_rs = { workspace = true }
 # JPEG and PNG bitmaps (BI_JPEG, BI_PNG) and the image files EMF+ carries.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
+
+[dev-dependencies]
+craft-png = { workspace = true, features = ["test-support"] }
+# Exact integers, to check the side of a clip edge against.
+num-bigint = "0.4.8"
