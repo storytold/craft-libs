@@ -13,7 +13,7 @@ use craft_ui::contract::{PaintUi, Props as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::style::Adjust;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
@@ -884,7 +884,8 @@ fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
     fixture.key(Key::End, Modifiers::NONE).idle(2);
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(open.get(), "Escape ends End mode");
-    fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]).idle(2);
+    fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]);
+    fixture.frame(vec![key_release(Key::End, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]).idle(2);
     assert!(open.get(), "so does an Escape in the frame of the End");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
     assert!(!open.get(), "Escape in the sheet at rest closes the dialog");
