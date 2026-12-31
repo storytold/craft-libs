@@ -287,3 +287,156 @@ fn a_painted_compact_cursor_lies_on_the_windows_pixels() {
     assert!(!mac.is_empty());
     assert!(mac == web, "an oversized macOS image paints the art fitted to the window's pixels");
 }
+
+/// A mark on its own white ground, below and right of the point (14, 14) of a 48-unit box, and the same mark hollow.
+const MARK: &str = concat!("zz_i25678_", "mark");
+const HOLLOW_MARK: &str = concat!("zz_i25678_", "hollow_mark");
+/// A black square that fills its box.
+const WHOLE_BOX: &str = concat!("zz_i25678_", "whole_box");
+const DRAWN_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIcons::new(
+    "i25678-drawn-pointers",
+    None,
+    &[
+        (
+            MARK,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\">\
+<path d=\"M30 30H42V42H30Z\" fill=\"#fff\"/><path d=\"M33 33H39V39H33Z\" fill=\"#000\"/></svg>",
+        ),
+        (
+            HOLLOW_MARK,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\">\
+<path d=\"M30 30H42V42H30Z\" fill=\"#000\"/><path d=\"M33 33H39V39H33Z\" fill=\"#fff\"/></svg>",
+        ),
+        (WHOLE_BOX, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M0 0H48V48H0Z\" fill=\"#000\"/></svg>"),
+    ],
+);
+const DRAWN_SIDE: f32 = 48.0;
+const DRAWN_HOTSPOT: Vec2 = Vec2::new(14.0, 14.0);
+
+/// An app's own pointer shows its icon as the icon is drawn: black on white or white on black, where the file puts it
+/// and with no halo round it.
+#[trial]
+fn a_drawn_pointer_is_its_icon_with_nothing_added() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let drawn_mark = |icon| PaintedCursor::drawn(IconId::new(icon), DRAWN_SIDE, DRAWN_HOTSPOT);
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        for scale in SCALES {
+            let pixels = |image: &CustomCursorImage| image.rgba.as_chunks::<4>().0.to_vec();
+            let count = |image: &CustomCursorImage, dark: bool| {
+                pixels(image).iter().filter(|p| p[3] > 252 && if dark { p[0] < 5 } else { p[0] > 250 }).count()
+            };
+            let image = |cursor: &PaintedCursor| image_of(&linux(), scale, root(size), cursor);
+            let (mark, hollow) = (image(&drawn_mark(MARK)), image(&drawn_mark(HOLLOW_MARK)));
+            assert!(count(&mark, true) > 0 && count(&mark, false) > count(&mark, true), "{size:?} at {scale}: a black mark on white");
+            assert!(count(&hollow, false) > 0 && count(&hollow, true) > count(&hollow, false), "{size:?} at {scale}: a white mark on black");
+            assert_eq!(reach(&mark), reach(&hollow), "{size:?} at {scale}: neither has a halo of its own");
+            // The file's ground runs from 16 to 28 units past the hotspot on both axes. A halo would reach a point further.
+            let unit = scale * if size == ToolCursorSize::Compact { 20.0 / 24.0 } else { 1.0 };
+            let [left, up, right, down] = reach(&mark).map(|edge| edge as f32);
+            for (near, far) in [(-left, right), (-up, down)] {
+                let (first, last) = (16.0 * unit, 28.0 * unit);
+                // The box lies on whole pixels, and the last pixel starts one before the edge.
+                assert!((first - 1.5..=first + 1.0).contains(&near), "{size:?} at {scale}: starts at {near}, not {first}");
+                assert!((last - 2.5..=last + 1.0).contains(&far), "{size:?} at {scale}: ends at {far}, not {last}");
+            }
+        }
+    }
+}
+
+/// A missing icon or unusable box shows the solid arrow. An unusable box beside a pointer leaves that pointer alone.
+#[trial]
+fn an_unusable_drawn_pointer_falls_back_to_the_solid_arrow() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let missing = PaintedCursor::drawn(IconId::new(concat!("zz_i25678_", "none")), DRAWN_SIDE, DRAWN_HOTSPOT);
+    let sides = [0.0, -48.0, 1.0e-40, 0.5, 7.9, f32::NAN, f32::INFINITY, 256.1, 1.0e6].map(|side| (side, Vec2::ZERO));
+    let hotspots = [Vec2::splat(1.0e6), Vec2::new(-1.0, 14.0), Vec2::new(14.0, 48.1), Vec2::new(f32::NAN, 14.0)].map(|at| (DRAWN_SIDE, at));
+    for (size, scale) in [(ToolCursorSize::Standard, 1.0), (ToolCursorSize::Compact, 1.0), (ToolCursorSize::Compact, 2.0)] {
+        let image = |cursor: &PaintedCursor| image_of(&linux(), scale, root(size), cursor);
+        let (arrow, plain) = (image(&PaintedCursor::arrow(false)), image(&PaintedCursor::Crosshair));
+        assert!(image(&missing) == arrow, "{size:?} at {scale}: a missing icon");
+        for (side, hotspot) in sides.into_iter().chain(hotspots) {
+            let standalone = PaintedCursor::drawn(IconId::new(MARK), side, hotspot);
+            assert!(image(&standalone) == arrow, "{size:?} at {scale}: a box of {side} with the hotspot {hotspot:?}");
+            let with = image(&PaintedCursor::drawn_beside(PointerGlyph::Crosshair, IconId::new(MARK), side, hotspot));
+            assert_eq!(reach(&plain), reach(&with), "{size:?} at {scale}: a box of {side} with the hotspot {hotspot:?}");
+        }
+    }
+}
+
+/// The smallest box is drawn, with the hotspot on either corner of it, and no larger compact than standard.
+#[trial]
+fn the_smallest_drawn_pointer_is_no_larger_when_compact() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    for hotspot in [Vec2::ZERO, Vec2::splat(8.0)] {
+        for scale in SCALES {
+            let cursor = PaintedCursor::drawn(IconId::new(WHOLE_BOX), 8.0, hotspot);
+            let [standard, compact] = [ToolCursorSize::Standard, ToolCursorSize::Compact].map(|size| {
+                let image = image_of(&linux(), scale, root(size), &cursor);
+                assert!(image != image_of(&linux(), scale, root(size), &PaintedCursor::arrow(false)), "{size:?} at {scale}: the icon shows");
+                let [left, up, right, down] = reach(&image);
+                (right + left, down + up)
+            });
+            assert!(compact.0 <= standard.0 && compact.1 <= standard.1, "{hotspot:?} at {scale}: {compact:?} is over {standard:?}");
+        }
+    }
+}
+
+/// Marks drawn clear of a pointer leave the pointer as it is on its own: every pixel of the arrows and the crosshair is the
+/// same, and the marks add theirs below and right of it.
+#[trial]
+fn drawn_marks_leave_their_pointer_unchanged() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let cells = |image: &CustomCursorImage| {
+        let (side, [hx, hy]) = (i32::from(image.size[0]), image.hotspot.map(i32::from));
+        let cells = image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0);
+        cells.map(|(i, px)| ((i as i32 % side - hx, i as i32 / side - hy), *px)).collect::<std::collections::HashMap<_, _>>()
+    };
+    for (plain, pointer) in [
+        (PaintedCursor::arrow(false), PointerGlyph::Arrow),
+        (PaintedCursor::arrow(true), PointerGlyph::HollowArrow),
+        (PaintedCursor::Crosshair, PointerGlyph::Crosshair),
+    ] {
+        for scale in SCALES {
+            let image = |cursor: &PaintedCursor| cells(&image_of(&linux(), scale, root(ToolCursorSize::Compact), cursor));
+            let (alone, with) = (image(&plain), image(&PaintedCursor::drawn_beside(pointer, IconId::new(MARK), DRAWN_SIDE, DRAWN_HOTSPOT)));
+            assert!(!alone.is_empty() && alone.iter().all(|(at, px)| with.get(at) == Some(px)), "{pointer:?} at {scale}: the pointer's own pixels");
+            let added: Vec<_> = with.keys().filter(|at| !alone.contains_key(at)).collect();
+            assert!(!added.is_empty() && added.iter().all(|(x, y)| *x > 0 && *y > 0), "{pointer:?} at {scale}: the marks are below and right");
+        }
+    }
+}
+
+/// An app's hand takes the place of the library's for the hand and the grabbing hand, and the hand closes with the middle
+/// button as the library's does.
+#[trial]
+fn an_apps_hand_replaces_the_librarys() {
+    use craft_ui::runtime::cursor::HandPointers;
+    use craft_ui::testing::pointer::middle;
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let own = || {
+        let mut root = root(ToolCursorSize::Compact);
+        root.values.set(HandPointers::new(IconId::new(MARK), IconId::new(HOLLOW_MARK), DRAWN_SIDE, DRAWN_HOTSPOT));
+        root
+    };
+    let image = |root: RootEnv, cursor: &PaintedCursor| image_of(&linux(), 1.0, root, cursor).rgba;
+    let [open, closed] = [MARK, HOLLOW_MARK].map(|icon| image(own(), &PaintedCursor::drawn(IconId::new(icon), DRAWN_SIDE, DRAWN_HOTSPOT)));
+    assert!(image(own(), &PaintedCursor::Hand) == open, "the open hand is the app's");
+    assert!(image(own(), &PaintedCursor::Grabbing) == closed, "the closed hand is the app's");
+    assert!(image(root(ToolCursorSize::Compact), &PaintedCursor::Hand) != open, "the library's hand shows where the app sets none");
+
+    let missing = || {
+        let mut root = root(ToolCursorSize::Compact);
+        root.values.set(HandPointers::new(IconId::new(MARK), IconId::new(concat!("zz_i25678_", "none")), DRAWN_SIDE, DRAWN_HOTSPOT));
+        root
+    };
+    let library = image(root(ToolCursorSize::Compact), &PaintedCursor::Grabbing);
+    assert!(image(missing(), &PaintedCursor::Grabbing) == library, "the library's closed hand shows where the app's icon is missing");
+
+    let mut frames = frames(linux(), 1.0);
+    frames.root(own());
+    frames.frame(vec![middle(AT, true)], |ui| cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::Hand), CursorPriority::Tool));
+    if let Some(mut paint) = frames.take_paint() {
+        paint.textures_delta.clear();
+    }
+    assert!(frames.cursor_image().expect("a window image").rgba == closed, "the app's hand closes with the middle button");
+}

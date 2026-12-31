@@ -4,9 +4,10 @@ use super::erased::ValueSteps;
 use super::scroll_owner::route_to_scroll_owner;
 use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx, EscapeEdit, Resolved};
+use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressPhase};
 
 /// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -16,12 +17,21 @@ pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
 /// A key or AccessKit activation in this pass, with the modifiers held in it: the press that routed
 /// `Intent::Activate` carries them, and the pass's pointer frame reads them from the same input a pointer activation's
 /// modifiers come from (Alt+Enter adds the way Alt+click does).
-pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation {
-    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods }
+/// `repeat` tells an auto-repeat of a held key.
+pub(crate) fn key_activation(ctx: &egui::Context, repeat: bool) -> crate::contract::Activation {
+    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods, repeat }
 }
 
-/// Step 9, update, the part the library writes: the keyboard activation.
-pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
+/// Whether an activation flips what the framework itself knows to flip: a bound command that switches something on or
+/// off, which a focused part runs too, or the popup of the focused part.
+fn flips_bound(core: &CxCore<'_>) -> bool {
+    core.command.as_deref().is_some_and(|command| command.kind == CommandKind::Toggle || command.checked.is_some())
+        || core.active_now().is_some_and(|part| core.toggles.iter().any(|toggle| toggle.part == part))
+}
+
+/// Step 9, update, the part the library writes: the keyboard activation. While the activation flips something (`flips`,
+/// `Component::flips_on_activation`), the auto-repeats of a held key activate nothing.
+pub(crate) fn update_inputs(core: &mut CxCore<'_>, flips: bool) {
     // Only a pointer activation or a reported click can be cleared here. Keep routing
     // keyboard and accessibility intents even on passes with neither.
     if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
@@ -31,8 +41,16 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
-    if let Some(mods) = core.intents.take_activation() {
-        let activation = crate::contract::Activation { by_key: true, mods };
+    let flips = flips || flips_bound(core);
+    // A group member's activation comes with the core, not as an intent.
+    if flips && core.activation.is_some_and(|activation| activation.repeat) {
+        core.activation = None;
+    }
+    // A click in the pass of a repeat stands.
+    if let Some((mods, repeat)) = core.intents.take_activation(&core.ctx, flips)
+        && !(repeat && core.activation.is_some())
+    {
+        let activation = crate::contract::Activation { by_key: true, mods, repeat };
         if takes_activation(core.resolved) {
             core.activation = Some(activation);
         } else if core.resolved.enabled && core.resolved.read_only {
@@ -42,21 +60,38 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
     if core.intents.any_access_click() && takes_activation(core.resolved) {
-        core.activation.get_or_insert(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE });
+        if core.activation.is_none_or(|activation| activation.repeat) {
+            core.activation = Some(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE, repeat: false });
+        }
         core.part_clicked = true;
     }
 }
 
-/// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
+/// Turns Expand and Collapse on a part whose click opens and closes (`SubNode::expands_by_click`) into its click. The
+/// component may have turned read-only, dropped the part, or opened or closed it since the node offered them, so this
+/// pass's state decides.
+pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
+    let (takes, results) = (takes_activation(core.resolved), &core.results);
+    core.intents
+        .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
+}
+
+/// Step 9, before the component: a gesture canceled under its press is live again once the press is released, and from
+/// the next pass on when both came in this pass. A press that goes down in this pass did not carry that gesture, so it
+/// can start one of its own.
 pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     gesture_gate_in(&mut cx.steps(comp));
 }
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held()
-        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
-    v.revive_gesture(held);
+    let held = v.core_ref().press_carried()
+        || v.scrub_press().is_some_and(|(press, _)| {
+            press.phase.button_down() && !matches!(press.phase, PressPhase::Down { .. }) && !super::label::scrub_press_blocked(v.core_ref(), press)
+        });
+    // A side label's release is left out: its scrub writes nothing on a release once its gesture has ended.
+    let released = v.core_ref().press_released();
+    v.revive_gesture(held, released);
 }
 
 /// Step 9, the edit intents the library takes before `C::update`: Escape or a cancelled press ends a running gesture
@@ -97,6 +132,8 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
             Some(reason) => v.cancel(reason),
             None => {}
         }
+        // An Escape in the pass of a new press ended the gesture from before it.
+        gesture_gate_in(v);
     }
     let core = v.core();
     let reset = core.intents.take_reset();

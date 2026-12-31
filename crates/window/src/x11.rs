@@ -1,7 +1,15 @@
-//! The owner of a floating window on X11: `WM_TRANSIENT_FOR`, which winit does not set. A window manager keeps such a
-//! window above the window it belongs to, whichever app is active, and minimizes the two together.
+//! The X11 side of craft-window: the process's connection to the X server, the order of its windows ([`order`]), the
+//! window of [`RectsWindow`](crate::system::RectsWindow) ([`rects`]), and the owner of a floating window:
+//! `WM_TRANSIENT_FOR`, which winit does not set. A window manager keeps such a window above the window it belongs to,
+//! whichever app is active, and minimizes the two together.
 
-use crate::native::{ORIGIN_SLOP, near_origin};
+mod order;
+mod rects;
+
+pub(crate) use order::listed_front_to_back;
+pub(crate) use rects::Rects;
+
+use crate::native::{NativeWindow, ORIGIN_SLOP, near_origin};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::OnceLock;
 use x11rb::connection::Connection as _;
@@ -9,20 +17,27 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, PropMode, Wind
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+/// The process's one connection, with the number of its screen: opened at the first call, `None` without an X server. No
+/// request may leave its error unread on it: it would count as one of [`Rects`].
+pub(crate) fn connection() -> Option<(&'static RustConnection, usize)> {
+    static CONNECTION: OnceLock<Option<(RustConnection, usize)>> = OnceLock::new();
+    CONNECTION.get_or_init(|| x11rb::connect(None).ok()).as_ref().map(|(connection, screen)| (connection, *screen))
+}
+
 /// An X11 window of the app (XWayland's included).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X11Window(Window);
 
 /// The connection these properties go over, with its screen's root window and the atoms they need.
 struct Server {
-    connection: RustConnection,
+    connection: &'static RustConnection,
     root: Window,
     client_list: Atom,
     pid: Atom,
     name: Atom,
 }
 
-/// The process's one connection, opened at the first use; `None` without an X server.
+/// `None` without an X server.
 static SERVER: OnceLock<Option<Server>> = OnceLock::new();
 
 /// The longest property read, in units of four bytes.
@@ -34,7 +49,7 @@ impl Server {
     }
 
     fn open() -> Option<Server> {
-        let (connection, screen) = x11rb::connect(None).ok()?;
+        let (connection, screen) = connection()?;
         let root = connection.setup().roots.get(screen)?.root;
         let atom = |name: &[u8]| Some(connection.intern_atom(false, name).ok()?.reply().ok()?.atom);
         let (client_list, pid, name) = (atom(b"_NET_CLIENT_LIST")?, atom(b"_NET_WM_PID")?, atom(b"_NET_WM_NAME")?);
@@ -74,6 +89,17 @@ impl X11Window {
             RawWindowHandle::Xcb(xcb) => Some(X11Window(xcb.window.get())),
             _ => None,
         }
+    }
+
+    /// A window for tests without an X server: none has the id `id` there.
+    #[doc(hidden)]
+    pub fn stand_in(id: u32) -> Option<Self> {
+        Some(X11Window(id))
+    }
+
+    /// The window as [`WindowSystem::window_order`](crate::system::WindowSystem::window_order) places it: by its id.
+    pub fn in_order(self) -> Option<NativeWindow> {
+        NativeWindow::of_x11_id(self.0)
     }
 
     /// Marks this process's window titled `title` whose client area starts at `client_origin` (physical screen pixels) as

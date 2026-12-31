@@ -65,8 +65,9 @@ pub enum TextInk {
     Muted,
     /// `text.faint`: a hidden item.
     Dimmed,
-    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
-    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    /// `text.disabled`, exempt from the text contrast minimum at standard contrast and 4.5:1 at high contrast: an item
+    /// that is out of effect but still takes a press, read clearly apart from `Dimmed`'s faint (an undone history step
+    /// under `RedoStepInk::Disabled`).
     Disabled,
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.
@@ -89,7 +90,7 @@ impl TextInk {
 }
 
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
-/// active state, the style-affecting app values and the language of the built-in words.
+/// active state, the style-affecting app values, the language of the built-in words and the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct EnvKey(u64);
 
@@ -111,15 +112,23 @@ impl EnvKey {
         self.folded(u64::from(line_ratio.to_bits()))
     }
 
-    /// This key with the generation of the scope's built-in words folded in (`Words::generation`): text, and with it
-    /// sizes, follow the language.
-    pub(crate) fn with_words(self, generation: u64) -> Self {
-        self.folded(generation)
+    /// This key with the generations of the scope's built-in words (`Words::generation`) and of the host folded in: text,
+    /// and with it sizes, follow the language of the words, and capitals the host's.
+    pub(crate) fn with_words(self, words: u64, host: Option<&craft_host::Host>) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.0, words, host.map(craft_host::Host::generation)).hash(&mut hasher);
+        EnvKey(hasher.finish())
     }
 
     /// This key with the key of the scope `env` folded in, for a context that takes an input from that scope.
     pub(crate) fn with_env(self, env: EnvKey) -> Self {
         self.folded(env.0)
+    }
+
+    /// The key of what a context with this key makes from the tokens whose key is `tokens`, which a replaced style may
+    /// have put in place of the scope's (`StyleCx::tokens`): each set of tokens gives a key of its own.
+    pub(crate) fn with_tokens(self, tokens: u64) -> Self {
+        EnvKey(self.0 ^ tokens)
     }
 
     /// This key with one more input folded in: a face's styles depend on the host's ink as well.

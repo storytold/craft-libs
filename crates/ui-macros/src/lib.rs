@@ -119,7 +119,9 @@ pub fn derive_memo_props(input: TokenStream) -> TokenStream {
 
 /// Writes `ComponentStyle` from `#[style(surface)]`, `#[style(focus)]` and `#[style(metrics)]` fields (one each),
 /// any number of `#[style(text)]` (`TextLook`) and `#[style(icon)]` (`IconLook`) fields, and
-/// `#[style(variants = [..])]` on the type.
+/// `#[style(variants = [..])]` on the type. `#[style(focus)]` also goes on each colour (`StyleColor`, `Stateful<StyleColor>`,
+/// `ResizeLineLook`) a component draws a focus mark of its own in; a `FocusLook` without it is a ring the component draws
+/// itself. The derive knows both by the name of the type, so these fields name it, not an alias.
 #[proc_macro_derive(ComponentStyle, attributes(style))]
 pub fn derive_component_style(input: TokenStream) -> TokenStream {
     expanded(style::derive(input.into()))

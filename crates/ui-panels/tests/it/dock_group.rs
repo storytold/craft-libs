@@ -1,10 +1,14 @@
 //! A docked panel group.
 
+use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Show as _, ShowContainer as _};
-use craft_ui::docking::{DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
+use craft_ui::docking::{DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{Adjust, ComponentStyle, RuleLook, RuleWidth, StyleColor, StyleCx};
+use craft_ui::tabs::PanelTabLook;
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -32,6 +36,63 @@ fn a_minimized_group_runs_no_body() {
     let (runs, found) = body(false);
     assert!(runs > 0 && found, "an expanded group shows its body: {runs} runs, node {found}");
     assert_eq!(body(true), (0, false), "a minimized group runs no body and leaves no node");
+}
+
+#[trial]
+fn a_minimized_group_keeps_its_tabs_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).minimized() } else { group.minimized().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |_, _| {});
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Color").is_some(), "the tab shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+#[trial]
+fn a_headless_group_has_no_reveal_mark_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).headless() } else { group.headless().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Body button").is_some(), "the body shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+/// The top of the body's button in a group that `with` changes: under the header, or at the group's own top.
+fn body_top(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Option<f32> {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = with(DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key));
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+            Button::new("Body button").show(ui);
+        });
+    });
+    fixture.settle();
+    fixture.by_label("Body button").map(|button| button.rect.top())
+}
+
+/// The last `tabs_hidden` counts: a group hidden and then shown has its header back, and one hidden before its titled
+/// header or its tab look is set stays hidden.
+#[trial]
+fn a_group_whose_tabs_are_shown_after_hiding_them_has_its_header() {
+    let shown = body_top(|group| group);
+    let hidden = body_top(|group| group.tabs_hidden(true));
+    assert!(hidden.is_some() && hidden < shown, "the body takes the header's room: {hidden:?}, {shown:?}");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tabs_hidden(false)), shown, "the header is back");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).titled()), hidden, "a titled header stays hidden");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tab_look(PanelTabLook::Pill)), hidden, "a look brings no header");
 }
 
 // A panel's count follows its name on its tab and in the tab's name; the shown panel's caption sits in the header
@@ -754,6 +815,290 @@ fn the_line_between_the_tabs_and_a_capped_button_drags_the_group() {
     assert_eq!(drags.get(), 1, "a drag between the tabs and the button moves the group");
 }
 
+/// The middle of the room between `item` and the drag band `grip`, on either side of it.
+fn between_item_and_band(item: Rect, grip: Rect) -> f32 {
+    if item.center().x < grip.center().x { (item.right() + grip.left()) / 2.0 } else { (item.left() + grip.right()) / 2.0 }
+}
+
+// The items' room after the tabs drags the group wherever the items leave it empty, as the tab strip's own empty room
+// does: beside the drag band when the shown panel has no items, and between the band and a button, which stands beside
+// the tabs. A drag from the button is the button's.
+#[trial]
+fn the_empty_room_of_end_placed_items_drags_the_group() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    use craft_ui::runtime::env::Direction;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (place, item) in [(HeaderPlace::end_capped(0.0), false), (HeaderPlace::end(0.2), false), (HeaderPlace::end(0.2), true)] {
+            let case = format!("{place:?}, a button: {item}, {direction:?}");
+            let (folds, drags) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+            let (folded, dragged) = (Rc::clone(&folds), Rc::clone(&drags));
+            let panels = tabs_of(&[1, 2], &["Align", "Pathfinder"]);
+            let mut fixture = Fixture::new(move |ui| {
+                let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(place);
+                let group = group.extra(move |ui, _| {
+                    if item {
+                        IconButton::new(IconId::new("settings")).label("Next size").show(ui);
+                    }
+                });
+                let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+                folded.set(folded.get() + usize::from(out.output.toggle_minimized));
+                dragged.set(dragged.get() + usize::from(out.output.drag_started));
+            });
+            fixture.direction(direction).settle();
+            let rect = |fixture: &Fixture, name: &str| fixture.by_label(name).map(|node| node.rect).unwrap_or(Rect::NOTHING);
+            let (last, grip) = (rect(&fixture, "Pathfinder"), rect(&fixture, "Move tab group"));
+            let button = rect(&fixture, "Next size");
+            // The point beside the band, or halfway from the button to the band.
+            let empty = if item {
+                assert!(button.is_positive() && !button.intersects(grip), "the button {button:?} shows clear of the band {grip:?} ({case})");
+                fixture.drag_at(button.center(), Vec2::new(0.0, 60.0)).settle();
+                assert_eq!(drags.get(), 0, "a drag from the button moves no group ({case})");
+                between_item_and_band(button, grip)
+            } else if direction == Direction::Rtl {
+                grip.right() + 12.0
+            } else {
+                grip.left() - 12.0
+            };
+            let empty = Pos2::new(empty, last.center().y);
+            assert!(
+                [last, button, grip].iter().all(|taken| !taken.contains(empty)),
+                "{empty:?} is clear of the tab {last:?}, the button {button:?} and the band {grip:?} ({case})"
+            );
+
+            fixture.frame(vec![pointer::moved(empty)]);
+            for _ in 0..2 {
+                fixture.frame(vec![pointer::press(empty)]);
+                fixture.frame(vec![pointer::release(empty)]);
+            }
+            fixture.settle();
+            assert_eq!(folds.get(), 1, "a double press on the empty room folds the group ({case})");
+            assert!(fixture.focused_stop().is_some(), "a press on the empty room focuses the group's panel ({case})");
+            fixture.drag_at(empty, Vec2::new(0.0, 60.0)).settle();
+            assert_eq!(drags.get(), 1, "a drag from the empty room moves the group ({case})");
+        }
+    }
+}
+
+// An item that takes no click lies over the items' room, which would take the press beneath it: a disabled button that
+// gives its reason, a disabled segment, a button that is a drag source and an app's own egui widget that drags. A double
+// press or a drag on one of them is not the group's.
+#[trial]
+fn a_press_on_an_end_placed_item_that_takes_no_click_is_not_the_groups() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::choice::Segmented;
+    use craft_ui::contract::{Bind, DragPreview, Entry, Props as _, TooltipSpec};
+    use craft_ui::docking::HeaderPlace;
+    for item in ["disabled", "disabled segment", "drag source", "egui"] {
+        let (folds, drags) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+        let (folded, dragged) = (Rc::clone(&folds), Rc::clone(&drags));
+        let shown = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&shown);
+        let panels = tabs_of(&[1, 2], &["Align", "Pathfinder"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+            let seen = Rc::clone(&seen);
+            let group = group.header_place(HeaderPlace::end(0.2)).extra(move |ui, _| {
+                let button = IconButton::new(IconId::new("settings")).label("Next size");
+                seen.set(match item {
+                    "disabled" => {
+                        let tooltip = TooltipSpec::new("Next size").disabled_text("Pick an object first");
+                        button.enabled(false).tooltip(tooltip).show(ui).rect
+                    }
+                    "disabled segment" => {
+                        let entries = [Entry::new(0_u8, "A"), Entry::new(1, "B").enabled(false)];
+                        let rect = Segmented::new("Sizes", Bind::given(0_u8), &entries).show(ui).response.rect;
+                        // The second segment: the last quarter of the strip.
+                        Rect::from_min_max(Pos2::new(rect.right() - rect.width() / 4.0, rect.top()), rect.max)
+                    }
+                    "drag source" => button.drag_source(5_u32, DragPreview::None).show(ui).rect,
+                    _ => ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::drag()).0,
+                });
+            });
+            let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+            folded.set(folded.get() + usize::from(out.output.toggle_minimized));
+            dragged.set(dragged.get() + usize::from(out.output.drag_started));
+        });
+        fixture.settle();
+        let at = shown.get().center();
+        assert!(shown.get().is_positive(), "the item shows ({item})");
+        fixture.frame(vec![pointer::moved(at)]);
+        for _ in 0..2 {
+            fixture.frame(vec![pointer::press(at)]);
+            fixture.frame(vec![pointer::release(at)]);
+        }
+        fixture.settle();
+        assert_eq!(folds.get(), 0, "a double press on the item folds no group ({item})");
+        fixture.drag_at(at, Vec2::new(0.0, 60.0)).settle();
+        assert_eq!(drags.get(), 0, "a drag from the item moves no group ({item})");
+    }
+}
+
+const HANDLE: PartKey = PartKey::new("handle");
+
+/// A style with no look.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct PlainStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+/// An app's own header item that clicks and passes its drag to the shape under it.
+#[derive(craft_ui::contract::Component)]
+struct PassingItem {
+    #[common]
+    common: Common,
+}
+
+impl Component for PassingItem {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PassingItemStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(16.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(HANDLE, rect).sense(Sense::CLICK | Sense::PASSES_DRAG).pointer_only("the trial presses it with the pointer");
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+// The items' room gets the drag of an item that clicks and passes its drag, with no press before it. That drag is the
+// item's and moves no group, also right after a drag from the empty room moved it.
+#[trial]
+fn a_drag_an_end_placed_item_passes_on_is_not_the_groups() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    let drags = Rc::new(Cell::new(0usize));
+    let dragged = Rc::clone(&drags);
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&shown);
+    let panels = tabs_of(&[1, 2], &["Align", "Pathfinder"]);
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+        let seen = Rc::clone(&seen);
+        let group = group.header_place(HeaderPlace::end(0.2)).extra(move |ui, _| {
+            seen.set(PassingItem { common: Common::new() }.id_salt("passing").show(ui).rect);
+        });
+        let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+        dragged.set(dragged.get() + usize::from(out.output.drag_started));
+    });
+    fixture.settle();
+    let (item, grip) = (shown.get(), fixture.by_label("Move tab group").map_or(Rect::NOTHING, |node| node.rect));
+    assert!(item.is_positive() && grip.is_positive(), "the item {item:?} and the drag band {grip:?} show");
+    let empty = Pos2::new(between_item_and_band(item, grip), item.center().y);
+    assert!(!item.contains(empty) && !grip.contains(empty), "{empty:?} is between the item {item:?} and the band {grip:?}");
+    fixture.drag_at(empty, Vec2::new(0.0, 60.0)).settle();
+    assert_eq!(drags.get(), 1, "a drag from the empty room moves the group");
+    fixture.drag_at(item.center(), Vec2::new(0.0, 60.0)).settle();
+    assert_eq!(drags.get(), 1, "a drag the item passes on moves no group");
+}
+
+// The items' room is on the tabs' line: a press on the caption under the tabs, which is in the header too, neither folds
+// nor moves the group.
+#[trial]
+fn a_press_on_the_caption_under_end_placed_items_is_not_the_groups() {
+    use craft_ui::docking::HeaderPlace;
+    let (folds, drags) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+    let (folded, dragged) = (Rc::clone(&folds), Rc::clone(&drags));
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Comments").caption(Some("2 replies".into())), PanelTitle::new(PanelKey::new(2), "Pages")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+        let group = group.header_place(HeaderPlace::end(0.2)).extra(|_, _| ());
+        let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+        folded.set(folded.get() + usize::from(out.output.toggle_minimized));
+        dragged.set(dragged.get() + usize::from(out.output.drag_started));
+    });
+    fixture.settle();
+    let Some(caption) = fixture.by_label("2 replies") else { panic!("the shown panel's caption shows") };
+    let at = caption.rect.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    for _ in 0..2 {
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::release(at)]);
+    }
+    fixture.settle();
+    assert_eq!(folds.get(), 0, "a double press on the caption folds no group");
+    fixture.drag_at(at, Vec2::new(0.0, 60.0)).settle();
+    assert_eq!(drags.get(), 0, "a drag from the caption moves no group");
+}
+
+// Items with a large share of a crowded header: the drag band narrows for them, and once it has, each frame runs one
+// pass at every width. Their room follows the line and the line follows the band, so a band that followed their room
+// changed with every frame at the widths where the shrunk tabs start to fit beside one control.
+#[trial]
+fn a_large_end_share_settles_at_every_width() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    for place in [HeaderPlace::end(0.7), HeaderPlace::end_capped(0.7), HeaderPlace::end(1.0)] {
+        for width in (160_u16..=280).step_by(8) {
+            let panels = tabs_of(&[1, 2, 3], &["Transform", "Align", "Pathfinder"]);
+            let mut fixture = Fixture::new(move |ui| {
+                let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[1].key).menu(panel_rows).header_place(place);
+                let group = group.extra(|ui, _| {
+                    IconButton::new(IconId::new("settings")).label("Next size").show(ui);
+                });
+                let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(f32::from(width), 200.0)), |_, _| ());
+            });
+            fixture.settle();
+            let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+            assert!(passes.iter().all(|passes| *passes == 1), "{place:?} at {width} points runs one pass a frame once settled: {passes:?}");
+        }
+    }
+}
+
+// The shown tab with a long count beside an overflow button takes more than both tabs do once they shrink, as the count
+// goes first. In a wide group with items of a large share after them, every tab shows, and the drag band keeps the
+// width it has without items.
+#[trial]
+fn short_tabs_beside_a_large_end_share_keep_the_drag_band_whole() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    use craft_ui::tabs::PanelTabLook;
+    let band = |place: Option<HeaderPlace>| {
+        let panels = vec![PanelTitle::new(PanelKey::new(1), "A").count(Some(1_000_000)), PanelTitle::new(PanelKey::new(2), "B")];
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+            let mut group = group.tab_look(PanelTabLook::Underline);
+            if let Some(place) = place {
+                group = group.header_place(place).extra(|ui, _| {
+                    IconButton::new(IconId::new("settings")).label("Next size").show(ui);
+                });
+            }
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+        });
+        fixture.settle();
+        assert!(fixture.by_label("B").is_some_and(|node| node.rect.is_positive()), "the last tab shows ({place:?})");
+        fixture.by_label("Move tab group").map_or(0.0, |node| node.rect.width())
+    };
+    let whole = band(None);
+    assert!(whole > 0.0, "the drag band shows");
+    for place in [HeaderPlace::end(0.7), HeaderPlace::end_capped(0.7), HeaderPlace::end(1.0)] {
+        assert!((band(Some(place)) - whole).abs() < 0.5, "the drag band beside {place:?} is as wide as without items");
+    }
+}
+
 // With `HeaderShare::Always` (`HeaderPlace::end_capped`) the end items are held to their share even where the few tabs
 // leave the room, so wide items are cut to their share and the tabs keep the rest of the line.
 #[trial]
@@ -940,6 +1285,62 @@ fn a_titled_groups_end_tools_wider_than_the_header_wrap_inside_it_and_push_the_b
     }
 }
 
+static RULED: Adjust<DockGroupStyle> = Adjust::new("test.ruled", |style, _| {
+    style.rule = Some(RuleLook { color: Color32::RED, width: RuleWidth::Points(4.0) });
+    style.current = StyleColor(Color32::BLUE);
+});
+
+// An app's rule stands under the last line of the group's header, and none shows without a header. The current group shows
+// its own rule there, with nothing of the app's thicker one under it.
+#[trial]
+fn one_rule_stands_under_the_last_line_of_a_groups_header() {
+    use craft_ui::docking::HeaderPlace;
+    const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
+    for (headless, tools, current, expected) in [
+        (false, 1, false, vec![Color32::RED]),
+        (false, TOOLS.len(), false, vec![Color32::RED]),
+        (false, TOOLS.len(), true, vec![Color32::BLUE]),
+        (true, 0, false, Vec::new()),
+    ] {
+        let case = format!("headless: {headless}, {tools} tools, current: {current}");
+        let panels = tabs_of(&[1], &["Piano roll"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().header_place(HeaderPlace::end(0.5));
+            let group = if headless { group.headless() } else { group };
+            let group = if current { group.current() } else { group };
+            let group = group.extra(move |ui, _| {
+                for tool in &TOOLS[..tools] {
+                    Button::new(*tool).show(ui);
+                }
+            });
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(&RULED),
+                |ui| {
+                    let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 300.0)), |ui, _| {
+                        Button::new("Body button").show(ui);
+                    });
+                },
+            );
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let (colors, tops): (Vec<Color32>, Vec<f32>) = fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == Color32::RED => Some((stroke.color, points[0].y - stroke.width / 2.0)),
+                egui::Shape::Rect(rect) if rect.fill == Color32::BLUE => Some((rect.fill, rect.rect.top())),
+                _ => None,
+            })
+            .unzip();
+        assert_eq!(colors, expected, "{case}");
+        let bottom = |label: &&str| fixture.by_label(label).expect("the tool shows").rect.bottom();
+        let last = TOOLS[..tools].iter().map(bottom).fold(0.0, f32::max);
+        let body = fixture.by_label("Body button").expect("the body shows").rect.top();
+        assert!(tops.iter().all(|top| (last - 0.5..=body).contains(top)), "{case}: the rule at {tops:?} lies between {last} and {body}");
+    }
+}
+
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
 // window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
 // the point); outside both, none.
@@ -964,7 +1365,7 @@ fn a_panel_at_a_point_is_the_top_layers_active_panel() {
         let _ = window.show_group(ui, move |ui, _| {
             let members = [3usize, 4];
             let group = DockGroup::new(3usize, Titles::from_content(floating.clone()), PanelKey::of(&3usize));
-            let group = group.members(&members).dock(dock).in_window();
+            let group = group.members(&members).dock(dock).zones(ZoneRule::Window);
             let _ = group.show(ui, |_, _| ());
         });
     });

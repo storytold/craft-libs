@@ -20,6 +20,7 @@ mod custom;
 mod flat;
 mod fonts;
 mod package;
+mod page_border_art;
 
 static APPLICATION_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 

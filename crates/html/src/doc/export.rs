@@ -537,8 +537,21 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
                             break;
                         }
-                        out.push_str(&para_html(q, None));
-                        i += 1;
+                        if q.kind != Kind::Quote {
+                            out.push_str(&para_html(q, None));
+                            i += 1;
+                            continue;
+                        }
+                        // The quoted ones in a row are one quote.
+                        out.push_str("<blockquote>");
+                        while let Some(FBlock::Para(q)) = blocks.get(i)
+                            && q.kind == Kind::Quote
+                            && model::continues_list(blocks, i).map(usize::from) == Some(lv)
+                        {
+                            out.push_str(&para_html(q, None));
+                            i += 1;
+                        }
+                        out.push_str("</blockquote>");
                         continue;
                     };
                     let lv = li.level.min(8) as usize;

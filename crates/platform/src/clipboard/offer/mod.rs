@@ -60,12 +60,16 @@ pub use self::windows::ClipboardSession;
 #[cfg(windows)]
 pub(super) use self::windows::in_session;
 
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub(super) use self::unix::FakeOffer;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use platform::sequence;
 
 use std::path::PathBuf;
 
-use super::backend::{Decode, system_error};
+use super::backend::Decode;
+#[cfg(any(windows, target_os = "macos"))]
+use super::backend::system_error;
 use super::facade::image_signature;
 #[cfg(any(target_os = "macos", test))]
 use super::pasteboard;
@@ -95,6 +99,27 @@ impl Offer {
     /// An offer with nothing cached.
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
+    }
+
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.state.set_compositor_wait(wait);
+    }
+
+    /// Sets how long a copy or a clear waits until the display server has it.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_publish_wait(&mut self, wait: std::time::Duration) {
+        self.state.set_publish_wait(wait);
+    }
+
+    /// Sets how long a data-control owner may send nothing during a deferred bitmap read.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_deferred_image_stall(&mut self, stall: std::time::Duration) {
+        self.state.set_deferred_image_stall(stall);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -143,6 +168,12 @@ impl Offer {
         let _ = deferred;
     }
 
+    /// Makes reads see `fake` instead of the OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn set_fake(&mut self, fake: unix::FakeOffer) {
+        self.state.set_fake(fake);
+    }
+
     pub(super) fn begin_read(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.state.begin_read();
@@ -151,6 +182,24 @@ impl Offer {
     pub(super) fn end_read(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.state.end_read();
+    }
+
+    /// When the deferred read that runs gives up; `None` in any other read, and where a deferred read has no time limit,
+    /// on Windows and macOS.
+    pub(super) fn deferred_end(&self) -> Option<std::time::Instant> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.state.deferred_end();
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        None
+    }
+
+    /// Whether the deferred read that runs is over while the attached Wayland display may still have what it reads. A type
+    /// it found nothing for may be on offer then.
+    pub(super) fn attached_read_ran_out(&mut self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return platform::attached_read_ran_out(&mut self.state);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        false
     }
 
     pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
@@ -227,7 +276,15 @@ pub(super) fn write(
     owner: &[u8],
 ) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
-        handle.ok_or(ClipboardError::Unavailable)?.clear().map_err(system_error)?;
+        let handle = handle.ok_or(ClipboardError::Unavailable)?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // The open handle would wait for the display server without a time limit.
+            let _ = handle;
+            offer.state.clear()?;
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        handle.clear().map_err(system_error)?;
         offer.state.forget();
         return Ok(WrittenOffer { index: 0, image_signature: None });
     }
@@ -246,6 +303,54 @@ pub(super) fn write(
     Ok(plan.written(index))
 }
 
+/// Opens arboard's clipboard; on Linux and the BSDs a Wayland compositor that does not answer can't hold the caller, in a
+/// deferred read not past its `end`.
+pub(super) fn open_arboard(offer: &Offer, end: Option<std::time::Instant>) -> Result<arboard::Clipboard, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return offer.state.open_arboard(end);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, end);
+        arboard::Clipboard::new().map_err(|error| error.to_string())
+    }
+}
+
+/// Whether a Wayland compositor still owes an answer, so a call through an open arboard clipboard could wait for good. In
+/// a deferred read that ends at `end`, another thread's question is waited for until then at most.
+pub(super) fn compositor_silent(offer: &Offer, end: Option<std::time::Instant>) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::compositor_silent(&offer.state, end);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, end);
+        false
+    }
+}
+
+/// Whether a write through this offer was given up since the last call; it may still reach the clipboard. Only Linux and
+/// the BSDs give one up.
+pub(super) fn take_given_up(offer: &mut Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return offer.state.take_given_up();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
+}
+
+/// Reads the bitmap of a deferred read from a Wayland data-control offer, with that read's time limit; `None` where
+/// arboard's own read ends by itself.
+pub(super) fn read_deferred_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_deferred_image(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
 pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -258,7 +363,8 @@ pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
 }
 
 /// Writes `flavors` directly over Wayland (`data-control` or `wl_data_device`) when active,
-/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`.
+/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`. An error, on X11 too, while a write that
+/// was given up may still reach the clipboard and replace this one.
 pub(super) fn try_wayland_write(
     offer: &mut Offer,
     flavors: &[Flavor],
@@ -267,6 +373,9 @@ pub(super) fn try_wayland_write(
 ) -> Option<Result<WrittenOffer, ClipboardError>> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        if let Err(error) = offer.state.check_unfinished() {
+            return Some(Err(error));
+        }
         if flavors.is_empty() {
             if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
                 if result.is_ok() {
@@ -316,6 +425,41 @@ pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result
     {
         let _ = (offer, limit);
         None
+    }
+}
+
+/// Reads the text of an X11 owner whose formats lack the one arboard requests first, and `None` where arboard reads it
+/// or the platform has no X11.
+pub(super) fn read_x11_text(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_text(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Reads the HTML of an X11 owner whose formats lack the one arboard requests, and `None` where arboard reads it or the
+/// platform has no X11.
+pub(super) fn read_x11_html(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_html(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Whether an X11 owner's formats lack the bitmap arboard requests.
+pub(super) fn x11_lacks_image(offer: &mut Offer, offered: &mut Option<Offered>) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::x11_lacks_image(&mut offer.state, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, offered);
+        false
     }
 }
 
@@ -531,7 +675,7 @@ pub(super) type Offered = unix::Offered;
 pub(super) type Offered = Vec<String>;
 
 /// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
-/// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
+/// probe's check: on Linux and the BSDs a failed X11 or data-control connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     let mut offered = None;
     mimes.iter().any(|&mime| {

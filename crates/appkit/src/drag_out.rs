@@ -17,6 +17,7 @@ use objc2_app_kit::{
     NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventType, NSImage, NSPasteboard,
     NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardWriting, NSView,
 };
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{NSArray, NSData, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -49,7 +50,7 @@ pub struct DragPicture {
     pub grab: (f64, f64),
 }
 
-/// Why [`begin`] started no drag. The end callback is not called then.
+/// Why [`begin_for_press`] started no drag. The end callback is not called then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DragError {
@@ -57,6 +58,9 @@ pub enum DragError {
     NotMainThread,
     /// An earlier drag has not ended.
     Busy,
+    /// The primary button is not held down, or the press that asked for the drag has ended once the drag is ready to
+    /// start.
+    NoPress,
     /// The handle names no AppKit view in a window.
     NoWindow,
     /// There are no usable items in the drag.
@@ -72,6 +76,7 @@ impl std::fmt::Display for DragError {
         f.write_str(match self {
             Self::NotMainThread => "a drag must start on the main thread",
             Self::Busy => "an earlier drag has not ended",
+            Self::NoPress => "the primary mouse button is not held down by the press that asked for the drag",
             Self::NoWindow => "the handle names no AppKit view in a window",
             Self::NoType => "the pasteboard takes none of the drag's types",
             Self::BadPicture => "AppKit can't read the drag's picture",
@@ -208,6 +213,41 @@ pub fn primary_button_is_down() -> bool {
     NSEvent::pressedMouseButtons() & 1 != 0
 }
 
+/// How often the primary mouse button was released in this login session. The count wraps.
+fn primary_releases() -> u32 {
+    CGEventSource::counter_for_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType::LeftMouseUp)
+}
+
+/// One press of the primary mouse button, which tells it from a later one.
+#[derive(Debug)]
+pub struct PrimaryPress {
+    /// The releases counted while the button was down.
+    releases: u32,
+}
+
+impl PrimaryPress {
+    /// The press that holds the primary button down now, for the whole system. `None` while the button is up.
+    pub fn now() -> Option<Self> {
+        Self::found(primary_releases, primary_button_is_down)
+    }
+
+    /// Whether the button has been down since [`PrimaryPress::now`] found this press.
+    pub fn is_held(&self) -> bool {
+        self.holds(primary_button_is_down, primary_releases)
+    }
+
+    // The releases are counted before the button is looked at, so a release between the two ends the press.
+    fn found(releases: impl FnOnce() -> u32, is_down: impl FnOnce() -> bool) -> Option<Self> {
+        let releases = releases();
+        is_down().then_some(Self { releases })
+    }
+
+    // Counted after the button is looked at, for the same reason.
+    fn holds(&self, is_down: impl FnOnce() -> bool, releases: impl FnOnce() -> u32) -> bool {
+        is_down() && releases() == self.releases
+    }
+}
+
 /// Where `picture` goes in a view for its grab point to be at `at`. In a flipped view, as window libraries make them,
 /// y grows downward.
 fn picture_frame(picture: &DragPicture, at: NSPoint, flipped: bool) -> NSRect {
@@ -224,14 +264,46 @@ fn image(picture: &DragPicture) -> Result<Retained<NSImage>, DragError> {
     NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&picture.encoded)).ok_or(DragError::BadPicture)
 }
 
-/// Starts a system drag of `items` from the view of `window`, at the pointer. Call it on the main thread while the
-/// primary button is down ([`primary_button_is_down`]). Several items go as several objects, in order.
+/// Whether a drag can start now: none is in progress and its press is held, which is asked last.
+fn can_start(is_held: impl FnOnce() -> bool) -> Result<(), DragError> {
+    if ACTIVE.with(|active| active.borrow().is_some()) {
+        return Err(DragError::Busy);
+    }
+    if is_held() { Ok(()) } else { Err(DragError::NoPress) }
+}
+
+/// Starts a system drag of `items` from the view of `window`, at the pointer. Call it on the main thread with the
+/// `press` that asks for the drag, taken before its items were made. If the button was released since then, no drag
+/// starts ([`DragError::NoPress`]), also when it is down again. Several items go as several objects, in order.
 ///
 /// The drag goes on after this returns. `ended` is called once when it ends, on the main thread, with whether another
 /// app accepted the items, which it may read later. The window gets no release of the button that began the drag. Nothing catches a panic in `ended`,
 /// so it must not panic.
+pub fn begin_for_press(
+    window: &dyn HasWindowHandle,
+    press: &PrimaryPress,
+    items: Vec<DragItem>,
+    picture: Option<&DragPicture>,
+    ended: impl FnOnce(bool) + 'static,
+) -> Result<(), DragError> {
+    begin_while(window, || press.is_held(), items, picture, ended)
+}
+
+/// [`begin_for_press`] for whichever press holds the button down once the drag is ready to start.
+#[deprecated(note = "use begin_for_press, which starts no drag for a press that has ended")]
 pub fn begin(
     window: &dyn HasWindowHandle,
+    items: Vec<DragItem>,
+    picture: Option<&DragPicture>,
+    ended: impl FnOnce(bool) + 'static,
+) -> Result<(), DragError> {
+    begin_while(window, primary_button_is_down, items, picture, ended)
+}
+
+/// Starts the drag if `is_held` says so once the drag is ready to start.
+fn begin_while(
+    window: &dyn HasWindowHandle,
+    is_held: impl FnOnce() -> bool,
     items: Vec<DragItem>,
     picture: Option<&DragPicture>,
     ended: impl FnOnce(bool) + 'static,
@@ -279,10 +351,9 @@ pub fn begin(
     )
     .ok_or(DragError::NoEvent)?;
 
-    // None of the caller's code runs between this check and the drag's own entry.
-    if ACTIVE.with(|active| active.borrow().is_some()) {
-        return Err(DragError::Busy);
-    }
+    // None of the caller's code runs between this check and the drag's own entry, and reading the picture and making the
+    // items, which can be slow, come before it.
+    can_start(is_held)?;
     let source = Source::new(mtm, Box::new(ended));
     ACTIVE.with(|active| active.replace(Some(source.clone())));
     let session =
@@ -317,8 +388,38 @@ mod tests {
     #[test]
     fn a_drag_off_the_main_thread_is_refused() {
         // `cargo test` runs tests on worker threads, never on the main thread.
-        let refused = std::thread::spawn(|| begin(&NoHandle, Vec::new(), None, |_| {})).join().unwrap();
+        let refused = std::thread::spawn(|| begin_for_press(&NoHandle, &PrimaryPress { releases: 0 }, Vec::new(), None, |_| {})).join().unwrap();
         assert_eq!(refused, Err(DragError::NotMainThread));
+    }
+
+    #[test]
+    fn a_new_press_after_a_release_is_not_the_press_that_asked_for_the_drag() {
+        assert!(PrimaryPress::found(|| 4, || false).is_none(), "the button is up");
+        let press = PrimaryPress::found(|| 4, || true).expect("a press");
+        assert!(press.holds(|| true, || 4), "still held");
+        assert!(!press.holds(|| false, || 4), "released, and not counted yet");
+        assert!(!press.holds(|| true, || 5), "released and pressed again");
+        assert_eq!(can_start(|| press.holds(|| true, || 5)), Err(DragError::NoPress));
+    }
+
+    #[test]
+    fn a_release_during_the_first_look_ends_the_press() {
+        let count = Cell::new(4);
+        let press = PrimaryPress::found(
+            || count.get(),
+            || {
+                count.set(5);
+                true
+            },
+        )
+        .expect("a press");
+        assert!(!press.holds(|| true, || count.get()));
+    }
+
+    #[test]
+    fn a_released_button_starts_no_drag() {
+        assert_eq!(can_start(|| false), Err(DragError::NoPress));
+        assert_eq!(can_start(|| true), Ok(()));
     }
 
     #[test]

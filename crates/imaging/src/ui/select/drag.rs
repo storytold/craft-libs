@@ -239,10 +239,19 @@ impl SelectSnap {
 }
 
 impl SelectSnap {
-    /// The kinds the pointer of a `kind` marquee snaps to: [`draw`](Self::draw) for a rectangle or ellipse, every kind
-    /// for the Single Row and Single Column Marquees.
+    /// What the Single Row and Single Column Marquees snap to, whatever the tool's setter picks: guides and the grid.
+    /// Any other target would keep a click from selecting the pixel rows or columns beside it.
+    const LINE: SnapKinds = SnapKinds::ALL
+        .without(SnapKind::Bounds)
+        .without(SnapKind::Center)
+        .without(SnapKind::LayerEdge)
+        .without(SnapKind::LayerCenter)
+        .without(SnapKind::Selection);
+
+    /// The kinds the pointer of a `kind` marquee snaps to: [`draw`](Self::draw) for a rectangle or ellipse, guides and
+    /// the grid for the Single Row and Single Column Marquees.
     pub(super) fn corners(self, kind: super::MarqueeKind) -> SnapKinds {
-        if kind.is_line() { SnapKinds::ALL } else { self.draw }
+        if kind.is_line() { Self::LINE } else { self.draw }
     }
 }
 

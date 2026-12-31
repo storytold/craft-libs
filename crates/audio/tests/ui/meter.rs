@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use craft_audio::ui::load::LoadHistory;
 use craft_audio::ui::meter::{ChannelLevel, LevelMeter, LoudnessReadout, MeterBridge, MeterLook, MeterScale, ScaleSide};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{Fixture, trial};
@@ -27,6 +28,22 @@ fn inside_well(theme: &str, rect: Rect) -> Rect {
         let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
         craft_ui::display::bar_well(cx, egui::CornerRadius::ZERO).content_rect(cx.tokens, &rest, rect, 1.0)
     })
+}
+
+/// A meter and a load history report their numbers and offer assistive technology no value to set.
+#[trial]
+fn meters_offer_no_value_to_set() {
+    let mut fixture = Fixture::new(|ui| {
+        LevelMeter::new("Level", -12.0).show(ui);
+        LoadHistory::new("Load", &[0.25, 0.5]).show(ui);
+        LoadHistory::new("Idle", &[]).show(ui);
+    });
+    fixture.settle();
+    for name in ["Level", "Load", "Idle"] {
+        let node = fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+        let number = fixture.tree().numeric_of(node).unwrap_or_else(|| panic!("{name} has a range"));
+        assert!(!number.settable, "{name}: {number:?}");
+    }
 }
 
 static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6];

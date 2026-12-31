@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [target.'cfg(any(unix, windows))'.dependencies]
+craft-atomic = { workspace = true }
 craft-audio = { workspace = true, features = ["decode-native", "pcm-encode"] }
 craft-media = { workspace = true, features = ["mxf"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

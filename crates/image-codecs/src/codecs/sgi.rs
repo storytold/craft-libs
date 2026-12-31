@@ -9,7 +9,7 @@ use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::format::Format;
 use crate::image::{ChannelLayout, Image, SampleType};
-use crate::options::Limits;
+use crate::options::{Limits, alloc_zeroed};
 
 const F: Format = Format::Sgi;
 const HEADER: usize = 512;
@@ -129,10 +129,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if b.len() < min_len {
         return Err(bad("the file is too short for the declared image"));
     }
-    let mut out = Vec::new();
-    out.try_reserve_exact(total).map_err(|_| bad("pixel buffer is too large"))?;
-    out.resize(total, 0u16);
-    let mut row = vec![0u16; w];
+    // The image's own bytes, so that no second buffer of its size is held.
+    let mut out = alloc_zeroed::<u8>(total.checked_mul(bps).ok_or_else(|| bad("image size overflow"))?)?;
+    let mut row = alloc_zeroed::<u16>(w)?;
     for z in 0..planes {
         for y in 0..ht {
             let index = y + z * ht;
@@ -154,15 +153,16 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             // Rows are stored bottom to top; planes are separate.
             let top_y = ht - 1 - y;
             for (x, &v) in row.iter().enumerate() {
-                out[(top_y * w + x) * planes + z] = v;
+                let at = (top_y * w + x) * planes + z;
+                if h.wide {
+                    out[at * 2..at * 2 + 2].copy_from_slice(&v.to_ne_bytes());
+                } else {
+                    out[at] = v as u8;
+                }
             }
         }
     }
-    if h.wide {
-        Image::from_u16(h.width, h.height, layout, &out)
-    } else {
-        Image::from_u8(h.width, h.height, layout, out.iter().map(|&v| v as u8).collect())
-    }
+    Image::from_raw(h.width, h.height, layout, sample, out)
 }
 
 /// Append one run-length encoded row (one packet list and a terminator).
@@ -383,6 +383,13 @@ mod tests {
     fn feature_config_a_row_without_its_terminator_still_reads() {
         let f = rle_file(1, &[520], 2, &[0x81, 42]);
         assert_eq!(decode(&f, &Limits::default()).unwrap().data(), &[42]);
+    }
+
+    /// A refused pixel buffer or row buffer is an error, and does not abort.
+    #[test]
+    fn feature_config_a_refused_allocation_is_an_error() {
+        let f = rle_file(1, &[520], 3, &[0x81, 42, 0]);
+        assert!(crate::options::refusal::count(|| decode(&f, &Limits::default())) > 1);
     }
 
     #[test]

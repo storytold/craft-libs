@@ -85,7 +85,8 @@ pub enum ColorSamplerCommand {
     Clear,
 }
 
-/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order.
+/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order. Each point is
+/// the centre of the pixel it samples: the marks are drawn there and a press is measured from there, at every zoom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColorSamplers {
     points: Vec<[f64; 2]>,
@@ -167,28 +168,35 @@ impl ColorSamplers {
     }
 }
 
-/// The pixel under `pos`, if it is on a document of `size` pixels.
+/// The centre of the pixel under `pos`, if it is on a document of `size` pixels.
 fn pixel(pos: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
     let [x, y] = pos.map(f64::floor);
-    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x, y])
+    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x + 0.5, y + 0.5])
 }
 
 /// The style of the sampler marks.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorSamplerMarksStyle {
-    #[style(metrics)]
+    /// The marks take no room of their own.
+    #[style(metrics, closed = "the marks are painted over their canvas and take no room of their own")]
     metrics: Metrics,
-    /// The reticle and its number.
-    ink: StyleColor,
+    /// The reticle and its number. With [`displayed`](ColorSamplerMarks::displayed) the marks take their colours and
+    /// their sizes from the canvas's pixels, and none of these fields.
+    pub ink: StyleColor,
     /// The outline under the reticle and the number's shadow, so the marks read on any image.
-    halo: StyleColor,
-    /// The reticle's radius.
-    radius: f32,
-    /// How far the ticks reach past the circle.
-    tick: f32,
-    /// The number's offset from the reticle's centre, and its shadow's offset from the number.
-    shadow: f32,
+    pub halo: StyleColor,
+    /// The reticle's radius, and the number's offset from its centre.
+    pub radius: f32,
+    /// How long the ticks are.
+    pub tick: f32,
+    /// The room between the circle and its ticks. The marks painted in the displayed colour have pixels of their own,
+    /// which none of these sizes change.
+    pub tick_gap: f32,
+    /// The radius of a dot at the reticle's centre; none by default.
+    pub dot: f32,
+    /// The shadow's offset from the number.
+    pub shadow: f32,
 }
 
 /// The marker's reach, by this crate's design: the circle's pixels span this many device pixels off the centre pixel
@@ -296,6 +304,8 @@ impl Component for ColorSamplerMarks<'_> {
             halo: cx.color(tokens.color.overlay.halo),
             radius: tokens.size.handle.md,
             tick: tokens.space.gap.tight,
+            tick_gap: 0.0,
+            dot: 0.0,
             shadow: tokens.stroke.thin,
         }
     }
@@ -329,12 +339,17 @@ impl Component for ColorSamplerMarks<'_> {
                     let reticle = |width: StrokeWidth, color: StyleColor| {
                         draw.stroke(&PaintShape::Circle(at, style.radius), width, color);
                         for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-                            let line = vec![at + direction * style.radius, at + direction * (style.radius + style.tick)];
+                            let from = style.radius + style.tick_gap.max(0.0);
+                            let line = vec![at + direction * from, at + direction * (from + style.tick)];
                             draw.stroke(&PaintShape::Path(line), width, color);
                         }
                     };
                     reticle(StrokeWidth::Medium, style.halo);
                     reticle(StrokeWidth::Hairline, style.ink);
+                    if style.dot > 0.0 {
+                        draw.fill(&PaintShape::Circle(at, style.dot + style.shadow), style.halo);
+                        draw.fill(&PaintShape::Circle(at, style.dot), style.ink);
+                    }
                     let number = (index + 1).to_string();
                     let anchor = at + vec2(style.radius, -style.radius);
                     for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {
@@ -378,7 +393,7 @@ pub enum SamplerEvent {
     /// A point was placed at `at`.
     #[non_exhaustive]
     Add {
-        /// Where, in document pixels.
+        /// Where, in document pixels: the centre of a pixel.
         at: [f64; 2],
     },
     /// Point `index` was moved to `to`.
@@ -386,7 +401,7 @@ pub enum SamplerEvent {
     Move {
         /// The point's index.
         index: usize,
-        /// Where it went, in document pixels.
+        /// Where it went, in document pixels: the centre of a pixel.
         to: [f64; 2],
     },
     /// Point `index` was removed.

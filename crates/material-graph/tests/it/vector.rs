@@ -42,6 +42,29 @@ fn svg_shapes_and_transforms() {
     let _ = parse_path("M 1 2 L 3 q a b c 1e");
 }
 
+/// Pieces that turn different ways cancel where they overlap, which leaves gaps in the stroke.
+#[test]
+fn the_pieces_of_a_thin_stroke_turn_one_way_anywhere_in_a_large_image() {
+    let line = |x: f32, y: f32| Poly { pts: vec![[x, y], [x + 1.0, y + 0.5], [x + 2.0, y], [x + 1.5, y + 1.0]], closed: true };
+    for (x, y) in [(0.0, 0.0), (1000.0, 4000.0), (4000.0, 4000.0), (8000.0, 5000.0)] {
+        let pieces = stroke(&[line(x, y)], 0.25);
+        assert_eq!(pieces.len(), 8, "four sides and four joints");
+        for piece in pieces {
+            let near: Vec<[f64; 2]> = piece.pts.iter().map(|p| [f64::from(p[0]) - f64::from(x), f64::from(p[1]) - f64::from(y)]).collect();
+            let area: f64 = near.iter().zip(near.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+            assert!(area > 0.0, "a piece at ({x}, {y}) turns the other way: {near:?}");
+        }
+    }
+
+    let segment = Poly { pts: vec![[1e6, 1e6], [0.0, 0.0]], closed: false };
+    let pieces = stroke(&[segment], 0.02);
+    assert_eq!(pieces.len(), 1, "one segment quad");
+    let pts = &pieces[0].pts;
+    let area: f64 =
+        pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1])).sum();
+    assert!(area > 0.0, "the segment quad must have positive area: {pts:?}");
+}
+
 #[test]
 fn svg_and_text_nodes() {
     let svg = r##"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00ff00"/></svg>"##;

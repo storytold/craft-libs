@@ -4,7 +4,7 @@
 //! adapter, and the first tree handed over after that must still carry the text.
 
 use super::Politeness;
-use crate::runtime::egui::{access as adapter, pass, repaint};
+use crate::runtime::egui::{access as adapter, focus as egui_focus, pass, repaint};
 use crate::runtime::env::Label;
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::memory::global;
@@ -21,6 +21,10 @@ struct FocusEntry {
     group: Id,
     item: Id,
     label: Option<Label>,
+    /// The egui widget that held focus when the group reported the item.
+    focus: Option<Id>,
+    /// Focus moved to another widget before the pass ended, so the pass does not show it where the group saw it.
+    left: bool,
 }
 
 /// How long the status node keeps an announcement after its frame, in seconds. The host hands the tree to the
@@ -71,7 +75,8 @@ fn record(ctx: &Context, viewport: ViewportId, at: f64, text: String, politeness
     }
 }
 
-/// Reports a group's focused item. Its label is announced when an accepted pass first shows focus on that item.
+/// Reports a group's focused item. Its label is announced when an accepted pass first shows focus on that item: a pass
+/// that moves focus on after the report announces nothing for it, and the next pass reports where focus went.
 #[doc(hidden)]
 pub fn announce_focus_entry(ctx: &Context, group: Id, item: Id, label: Option<Label>) {
     if crate::runtime::measure::effect(ctx, "announce_focus_entry") {
@@ -80,14 +85,32 @@ pub fn announce_focus_entry(ctx: &Context, group: Id, item: Id, label: Option<La
             || (group, item, label.clone()),
             |ctx, (group, item, label)| announce_focus_entry(ctx, *group, *item, label.clone()),
         );
+        let focus = egui_focus::focused(ctx);
         let will_announce = PerViewport::<Announced>::with(ctx, pass::current_viewport(ctx), |announced| {
             let will_announce = label.is_some() && announced.focused.get(&group) != Some(&item);
-            announced.pending_focus.push(FocusEntry { group, item, label });
+            announced.pending_focus.push(FocusEntry { group, item, label, focus, left: false });
             will_announce
         });
         if will_announce {
             repaint::request(ctx);
         }
+    }
+}
+
+/// The end hook, once the pass's focus moves are made: marks the focus entries that focus left after they were reported.
+/// The next pass reports them again if focus is still on their item.
+pub(crate) fn end_focus(ctx: &Context) {
+    let focus = egui_focus::focused(ctx);
+    let left = PerViewport::<Announced>::with(ctx, pass::current_viewport(ctx), |announced| {
+        let mut any = false;
+        for entry in announced.pending_focus.iter_mut().filter(|entry| entry.focus != focus) {
+            entry.left = true;
+            any = true;
+        }
+        any
+    });
+    if left {
+        repaint::request(ctx);
     }
 }
 
@@ -115,7 +138,8 @@ pub(crate) fn begin_pass(ctx: &Context, restarted: bool) {
         announced.previous_marked = std::mem::take(&mut announced.current_marked);
         announced.focused.retain(|group, _| pending_focus.iter().any(|entry| entry.group == *group));
         let mut labels = Vec::new();
-        for entry in pending_focus {
+        // An entry focus left keeps its group's last item, so focus that moved within the item announces it no second time.
+        for entry in pending_focus.into_iter().filter(|entry| !entry.left) {
             let previous = announced.focused.insert(entry.group, entry.item);
             if previous != Some(entry.item)
                 && let Some(label) = entry.label
