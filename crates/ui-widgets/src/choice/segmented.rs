@@ -99,8 +99,8 @@ pub struct Segmented<'a, T: Value + 'static> {
     none: Option<T>,
     /// The folded button's cell in this pass, while the strip is folded.
     folded: Option<Rect>,
-    /// What the segments of this pass cover, which the line of a framed strip goes round.
-    covered: Option<Rect>,
+    /// What the segments of this pass cover, row by row, which the lines of a framed strip go round.
+    covered: Vec<Rect>,
 }
 
 /// How a [`Segmented`] row dresses its segments.
@@ -159,7 +159,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
             framed: false,
             none: None,
             folded: None,
-            covered: None,
+            covered: Vec::new(),
         }
         .label(label)
     }
@@ -413,10 +413,13 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             self.arrange(cx, rect.width())
         };
         let current = self.position_of(cx.value());
-        let mut covered: Option<Rect> = None;
+        let mut covered: Vec<Rect> = Vec::new();
         for (slot, (at, entry)) in self.segments().enumerate() {
             let cell = placement.rect(slot, rect, gap, rtl);
-            covered = Some(covered.map_or(cell, |covered| covered.union(cell)));
+            match covered.last_mut() {
+                Some(row) if (row.top() - cell.top()).abs() < 0.5 => *row = row.union(cell),
+                _ => covered.push(cell),
+            }
             let mut part = cx.part(Self::part(at), cell);
             let named = entry.icon_spec().is_some() || cell.width() < placement.wants[slot] - 0.5;
             let tip = match (entry.why_disabled(), entry.description_text()) {
@@ -515,8 +518,14 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         for (at, entry) in self.segments() {
             ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));
         }
-        if let Some(covered) = self.covered.filter(|_| self.framed) {
-            ui.draw().stroke(&PaintShape::Rect(covered, cx.style.radius), StrokeWidth::Thin, cx.style.frame);
+        if self.framed {
+            let draw = ui.draw();
+            for row in &self.covered {
+                // a disabled strip at high contrast has the broken edge, as disabled controls do
+                if !draw.disabled_outline(*row, cx.style.radius, cx.state()) {
+                    draw.stroke(&PaintShape::Rect(*row, cx.style.radius), StrokeWidth::Thin, cx.style.frame);
+                }
+            }
         }
         // The faces of a disabled row leave the outline to the row. A plain segment has an edge to break only while it is
         // picked, so the row outlines the others.
