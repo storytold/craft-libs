@@ -98,6 +98,7 @@ macro_rules! stays {
 // audit compares it exactly; a coordinate is a `Pos2` or a `Rect`.
 stays!(craft_behavior::PartRef, craft_behavior::Sense, craft_behavior::WheelRoom, crate::runtime::env::Label);
 stays!((), bool, f32, f64, u8, u16, u32, u64, usize, i32, i64, String, Arc<str>, &'static str, egui::Id, egui::LayerId, egui::TextureId);
+stays!(egui::ViewportId);
 
 impl<T: Shift> Shift for Option<T> {
     fn shifted(&self, by: &RecordShift) -> Self {
@@ -182,6 +183,17 @@ impl Shift for craft_behavior::HitShape {
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
         self.snapped(to, within)
+    }
+}
+
+impl Shift for craft_behavior::dock::Zones {
+    fn shifted(&self, by: &RecordShift) -> Self {
+        self.with_rects(self.rects().map(|rect| rect.shifted(by)))
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        let ([body, inner], [to_body, to_inner]) = (self.rects(), to.rects());
+        self.with_rects([body.snapped(&to_body, within), inner.snapped(&to_inner, within)])
     }
 }
 

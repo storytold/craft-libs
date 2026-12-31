@@ -11,14 +11,16 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, Draw, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+use craft_ui::runtime::memory::with_shown;
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, RuleLook, StyleColor, StyleCx};
+use egui::{Color32, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The plot of the graph: the area inside the border, where levels `0..=levels` map to.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
@@ -144,40 +146,46 @@ impl Map {
     }
 }
 
-/// The look of a plot: the frame, the histogram inks, the diagonal and the curves per channel; the quarter grid is
-/// divider rules. The graph, the preview and the contour thumbnails have one.
+/// The look of a plot: the frame, the histogram inks, the grid, the diagonal and the curves per channel. The graph, the preview and the contour thumbnails have one.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PlotLook {
-    frame: PlotFrame,
-    inks: HistogramInks,
-    baseline: StyleColor,
-    /// The curve in each channel's colour, in `ChannelColor::ALL` order.
-    curves: [StyleColor; ChannelColor::ALL.len()],
-    /// The curves of the other channels: each colour faded towards the plot.
-    others: [StyleColor; ChannelColor::ALL.len()],
+    /// The plot's well and, on a framed plot, its edge.
+    pub frame: PlotFrame,
+    /// The colours of the histogram behind the curves, which draws in their `backdrop` alone.
+    pub inks: HistogramInks,
+    /// The diagonal or the middle guide of a framed plot, and the guides through a dragged point: `line.control_edge`.
+    pub baseline: StyleColor,
+    /// The quarter grid, or a fine grid of tenths: divider rules. `None` draws no grid.
+    pub grid: Option<RuleLook>,
+    /// The curve in each channel's colour, in `ChannelColor::ALL` order. While another channel is edited, it draws
+    /// faded towards the plot.
+    pub curves: [StyleColor; ChannelColor::ALL.len()],
     /// A grading panel's master curve ([`CurvePlot::Bare`], the `data.luma` channel): the luminance ink
-    /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
-    luma: [StyleColor; 2],
+    /// (`data.luma`) its scopes draw luma in.
+    pub luma: StyleColor,
     /// How far in from the border the value area starts.
-    pad: f32,
+    pub pad: f32,
 }
 
 /// Share of the plot colour the other channels' curves take on.
 const OTHER_FADE: f32 = 0.2;
 
+struct BackdropOptions {
+    fine_grid: bool,
+    baseline: bool,
+}
+
 impl PlotLook {
     pub(crate) fn new(cx: &StyleCx<'_>) -> Self {
         let colors = &cx.tokens.color;
-        let plot = cx.color(colors.surface.sunken);
-        let curves = ChannelColor::ALL.map(|c| c.curve(cx));
-        let luma = cx.color(colors.data.luma);
         PlotLook {
             frame: PlotFrame::new(cx),
             inks: HistogramInks::new(cx),
             baseline: cx.color(colors.line.control_edge),
-            curves,
-            others: curves.map(|c| c.mix(plot, OTHER_FADE)),
-            luma: [luma, luma.mix(plot, OTHER_FADE)],
+            grid: Some(cx.rule(RuleKind::Divider)),
+            curves: ChannelColor::ALL.map(|c| c.curve(cx)),
+            luma: cx.color(colors.data.luma),
             pad: cx.tokens.space.gap.inline,
         }
     }
@@ -199,17 +207,14 @@ impl PlotLook {
     /// The curve of `color` on a plot of `kind`: a grading panel's master curve is in the luminance ink.
     fn curve_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[0],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma,
             _ => self.curve(color),
         }
     }
 
     /// Another channel's curve of `color` on a plot of `kind`, faded towards the plot.
     fn other_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
-        match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[1],
-            _ => self.others[color.index()],
-        }
+        self.curve_on(color, kind).mix(StyleColor(self.frame.surface.fill), OTHER_FADE)
     }
 
     /// The backdrop and the quarter grid of the plot `plot` (the value area is inset by the pad), and for a framed plot
@@ -222,6 +227,19 @@ impl PlotLook {
         domain: CurveDomain,
         kind: CurvePlot,
     ) {
+        self.backdrop_options(painter, plot, histogram, domain, kind, BackdropOptions { fine_grid: false, baseline: true });
+    }
+
+    /// The editable graph can choose its grid and baseline without changing previews' defaults.
+    fn backdrop_options(
+        &self,
+        painter: &ContentPainterCx<'_>,
+        plot: Rect,
+        histogram: Option<&HistogramData>,
+        domain: CurveDomain,
+        kind: CurvePlot,
+        options: BackdropOptions,
+    ) {
         let framed = kind == CurvePlot::Framed;
         paint_frame(painter, plot, &self.frame, framed);
         let area = plot.shrink(self.pad);
@@ -229,12 +247,22 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
-            quarter_rules(draw, area, true);
+            if let (true, Some(rule)) = (options.fine_grid, &self.grid) {
+                for i in 1..10 {
+                    let f = i as f32 / 10.0;
+                    let x = area.left() + f * area.width();
+                    let y = area.top() + f * area.height();
+                    draw.rule_with(rule, pos2(x, area.top()), pos2(x, area.bottom()));
+                    draw.rule_with(rule, pos2(area.left(), y), pos2(area.right(), y));
+                }
+            } else if let Some(rule) = &self.grid {
+                quarter_rules(draw, area, true, rule);
+            }
             let ends = match domain {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
                 CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
             };
-            if framed {
+            if framed && options.baseline {
                 line(draw, ends, self.baseline);
             }
         });
@@ -258,37 +286,51 @@ pub(super) fn paint_line(draw: &Draw<'_>, outputs: &[f32], map: Map, color: Styl
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CurveGraphStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    look: PlotLook,
-    /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
-    least: f32,
-    most: f32,
+    pub focus: FocusLook,
+    /// The plot: its frame, the grid, the histogram behind it, the diagonal and the curves in their channels' colours.
+    pub look: PlotLook,
+    /// The least side of the graph, tone bars included; between it and `most` the graph takes the room it is given.
+    pub least: f32,
+    /// The greatest side of a graph that does not fill its width, tone bars included.
+    pub most: f32,
     /// The greatest height of a tone graph that fills its width.
-    grown: f32,
+    pub grown: f32,
     /// The height of a free or hue graph that fills its width: a strip.
-    strip: f32,
+    pub strip: f32,
     /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
     /// column): the standard plot height.
+    #[style(closed = "the room the graph is measured in is held to the same `size.plot.height`; a `TokenAdjust` changes both")]
     narrowest: f32,
-    /// Thickness of the tone bars and the gap between them and the plot.
-    bar: f32,
-    bar_gap: f32,
+    /// Thickness of the tone bars.
+    pub bar: f32,
+    /// The gap between the tone bars and the plot: `space.gap.inline`.
+    pub bar_gap: f32,
     /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets. The graph's rect reaches this far past
     /// the value area on every side.
-    hit: f32,
-    /// How far outside the plot a dragged interior point is removed.
-    drag_off: f32,
+    pub hit: f32,
+    /// How far outside the plot a dragged interior point is removed: never nearer than `hit`.
+    pub drag_off: f32,
     /// The side of a point's handle.
-    handle: f32,
-    point_fill: StyleColor,
-    point_edge: StyleColor,
-    chosen_fill: StyleColor,
-    halo: StyleColor,
+    pub handle: f32,
+    /// The outline of every point's handle. `None` keeps each point's own: a square corner, a round smooth point as
+    /// [`PointHandles`] says, a dot on a bare plot.
+    pub point_shape: Option<HandleShape>,
+    /// The fill of a framed plot's point that is not selected: `surface.sunken`. A bare plot's points are in their
+    /// curve's colour.
+    pub point_fill: StyleColor,
+    /// The outline of a framed plot's point that is not selected: `text.normal`.
+    pub point_edge: StyleColor,
+    /// The fill of a framed plot's selected point: `text.normal`.
+    pub chosen_fill: StyleColor,
+    /// The line round the selected point: `overlay.halo`.
+    pub halo: StyleColor,
     /// The light end of the tone bars per channel, in `ChannelColor::ALL` order. Image data, so a data colour.
-    bar_ends: [DataColor; ChannelColor::ALL.len()],
+    pub bar_ends: [DataColor; ChannelColor::ALL.len()],
 }
 
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
@@ -405,6 +447,15 @@ pub struct CurveGraph<'a> {
     /// How the plot is drawn.
     #[prop]
     plot: CurvePlot,
+    /// A ten-by-ten grid instead of the default quarter grid.
+    #[prop]
+    fine_grid: bool,
+    /// Whether the framed plot shows its unchanged-curve reference.
+    #[prop]
+    baseline: bool,
+    /// Horizontal and vertical guides through the point of an active drag, outside pencil mode.
+    #[prop]
+    intersections: bool,
     /// Pencil mode: a drag draws one output per input level.
     #[prop(flag)]
     pencil: bool,
@@ -445,6 +496,9 @@ pub struct CurveGraph<'a> {
     chosen: Option<usize>,
     /// The input under the pointer after `update`, for the output.
     hovered: Option<f32>,
+    /// Count actual text formatting calls in the dense graph trial.
+    #[cfg(test)]
+    pub(crate) point_formats: Option<&'a std::cell::Cell<usize>>,
 }
 
 impl<'a> CurveGraph<'a> {
@@ -460,6 +514,9 @@ impl<'a> CurveGraph<'a> {
             sampler: None,
             bars: true,
             plot: CurvePlot::Framed,
+            fine_grid: false,
+            baseline: true,
+            intersections: false,
             pencil: false,
             corners: false,
             domain: CurveDomain::Tone,
@@ -474,6 +531,8 @@ impl<'a> CurveGraph<'a> {
             fill_width: false,
             chosen: None,
             hovered: None,
+            #[cfg(test)]
+            point_formats: None,
         }
         .label(label)
         .ltr_axis()
@@ -560,6 +619,44 @@ impl<'a> CurveGraph<'a> {
             (false, None) => cx.format().number(f64::from(level), 0),
         }
     }
+
+    /// Only formatted text survives between passes. Report roles, bounds, actions and selection live.
+    fn refresh_labels(&self, labels: &mut PointLabels, cx: &Cx<'_, Self>, words: &Arc<CurveWords>, count: usize, name: impl Fn(usize) -> String) {
+        let format = cx.format().generation();
+        let scale = (self.levels.to_bits(), self.field_levels, self.percent);
+        if labels.points.len() == count
+            && labels.format == format
+            && labels.scale == scale
+            && labels.words.as_ref().is_some_and(|old| {
+                old.point == words.point
+                    && old.point_value == words.point_value
+                    && old.corner_value == words.corner_value
+                    && old.percent == words.percent
+            })
+        {
+            return;
+        }
+        *labels = PointLabels {
+            format,
+            scale,
+            words: Some(words.clone()),
+            points: (0..count).map(|i| PointLabel { name: name(i), value: None }).collect(),
+        };
+    }
+}
+
+#[derive(Clone, Default)]
+struct PointLabels {
+    words: Option<Arc<CurveWords>>,
+    format: u64,
+    scale: (u32, Option<u32>, bool),
+    points: Vec<PointLabel>,
+}
+
+#[derive(Clone)]
+struct PointLabel {
+    name: String,
+    value: Option<([u32; 2], bool, String)>,
 }
 
 /// The press this pass: the plot's, else the one on a point part. A press on a point's area outside the plot is
@@ -576,9 +673,9 @@ fn press_of(cx: &Cx<'_, CurveGraph<'_>>, points: usize) -> PressState {
 /// The pointer's effect on the points while a point is dragged: the curve after the pointer moved to `pos`, or `None`
 /// when nothing changed.
 fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Drag, pos: Pos2, selected: &mut Option<usize>) -> Option<Curve> {
-    let mut points = curve.points()?.to_vec();
+    let before = curve.points()?;
+    let mut points = before.to_vec();
     let mut flags = curve.corner_flags();
-    let before = points.clone();
     let outside = !map.area.expand(reach).contains(pos);
     let at = map.value_at(pos);
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
@@ -601,7 +698,7 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
         }
         None => false,
     };
-    follow_corners(&before, &points, &mut flags);
+    follow_corners(before, &points, &mut flags);
     if was.is_none()
         && let Some(i) = drag.index
         && drag.corner
@@ -640,6 +737,7 @@ impl Component for CurveGraph<'_> {
             hit: tokens.size.hit.target * GRAB_TARGETS,
             drag_off: tokens.size.icon.sm + tokens.space.gap.inline,
             handle: tokens.size.handle.md,
+            point_shape: None,
             point_fill: cx.color(colors.surface.sunken),
             point_edge: cx.color(colors.text.normal),
             chosen_fill: cx.color(colors.text.normal),
@@ -650,17 +748,19 @@ impl Component for CurveGraph<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
+        // The sides an app sets are kept in order: a graph is never narrower than the narrowest, nor its cap under its least.
+        let (narrowest, grown) = (style.narrowest.min(style.least), style.grown.max(style.least));
         // Offered less room than its least side, the graph narrows to that room, down to the narrowest, rather than
         // run past the end of the column it sits in.
         let least = match (cx.proposal, cx.room) {
-            (Proposal::Min, _) => style.narrowest,
-            (_, Some(room)) if room < style.least => room.max(style.narrowest),
+            (Proposal::Min, _) => narrowest,
+            (_, Some(room)) if room < style.least => room.max(narrowest),
             _ => style.least,
         };
         if self.fill_width {
             // A tone curve maps levels to levels, so it stays square up to its cap; a free or hue curve is a strip.
             let strip = self.domain != CurveDomain::Tone;
-            cx.picture_size(least, f32::INFINITY, |width| if strip { style.strip } else { width.min(style.grown) })
+            cx.picture_size(least, f32::INFINITY, |width| if strip { style.strip } else { width.min(grown) })
         } else {
             cx.picture_size(least, style.most, |width| width)
         }
@@ -832,15 +932,53 @@ impl Component for CurveGraph<'_> {
         access.value(value);
         let Some(points) = curve.and_then(Curve::points).filter(|_| !self.pencil) else { return };
         let count = cx.format().integer(n as u64);
-        for (i, p) in points.iter().enumerate() {
-            let name = words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())]);
-            let template = if curve.is_some_and(|curve| curve.is_corner(i)) { &words.corner_value } else { &words.point_value };
-            let value = template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())]);
+        #[cfg(test)]
+        let formatted = || {
+            if let Some(calls) = self.point_formats {
+                calls.set(calls.get() + 1);
+            }
+        };
+        let name = |i: usize| {
+            #[cfg(test)]
+            formatted();
+            words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())])
+        };
+        let corner = |i| curve.is_some_and(|curve| curve.is_corner(i));
+        let describe = |p: &[f32; 2], corner: bool| {
+            #[cfg(test)]
+            formatted();
+            let template = if corner { &words.corner_value } else { &words.point_value };
+            template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())])
+        };
+        let mut report = |i: usize, name, description| {
             let node = access.node(POINT.at(i as u64), Role::GRAPHICS_OBJECT);
             node.name = Name::Text(name);
-            node.description = Some(value);
+            node.description = Some(description);
             node.current(self.selection == Some(i));
+        };
+        // Skip small curves and cap each editor's retained text. The shown slot follows the graph's lifetime.
+        if !(128..=4096).contains(&n) {
+            for (i, p) in points.iter().enumerate() {
+                report(i, name(i), describe(p, corner(i)));
+            }
+            return;
         }
+        with_shown(&cx.response.ctx, cx.id, cx.id, |labels: &mut PointLabels| {
+            self.refresh_labels(labels, cx, &words, n, name);
+            for (i, (p, label)) in points.iter().zip(&mut labels.points).enumerate() {
+                let xy = p.map(f32::to_bits);
+                let corner = corner(i);
+                let value = match &label.value {
+                    Some((old, was, value)) if *old == xy && *was == corner => value.clone(),
+                    _ => {
+                        let value = describe(p, corner);
+                        label.value = Some((xy, corner, value.clone()));
+                        value
+                    }
+                };
+                report(i, label.name.clone(), value);
+            }
+        });
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -850,7 +988,14 @@ impl Component for CurveGraph<'_> {
         let color = self.color();
         {
             let painter = ui.content_painter(cx);
-            style.look.backdrop(&painter, frame.plot, self.histogram, self.domain, self.plot);
+            style.look.backdrop_options(
+                &painter,
+                frame.plot,
+                self.histogram,
+                self.domain,
+                self.plot,
+                BackdropOptions { fine_grid: self.fine_grid, baseline: self.baseline },
+            );
             let draw = ui.draw();
             for i in self.other_channels() {
                 paint_line(
@@ -864,6 +1009,17 @@ impl Component for CurveGraph<'_> {
                 let ink = style.look.curve_on(color, self.plot);
                 paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels, self.domain), frame.map, ink);
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
+                    // A selection alone is not a drag. Release, cancellation and a point removed off
+                    // the plot clear the held index, so no guide is left behind.
+                    if self.intersections
+                        && let Some(drag) = cx.recall::<Held>().drag.filter(|drag| drag.begun)
+                        && let Some(point) = drag.index.and_then(|i| points.get(i))
+                    {
+                        let at = frame.map.screen(*point);
+                        let area = frame.map.area;
+                        line(&draw, [pos2(at.x, area.top()), pos2(at.x, area.bottom())], style.look.baseline);
+                        line(&draw, [pos2(area.left(), at.y), pos2(area.right(), at.y)], style.look.baseline);
+                    }
                     for (i, p) in points.iter().enumerate() {
                         let smooth = (self.corners || self.handles == PointHandles::Round) && !curve.is_corner(i);
                         let at = frame.map.screen(*p);
@@ -907,23 +1063,20 @@ pub enum PointHandles {
 /// A point's handle: round for a smooth point when corners are on or the handles are round, square otherwise; the
 /// selected one filled.
 fn point(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, smooth: bool, selected: bool) {
-    let side = Vec2::splat(style.handle);
-    let shape = |grow: f32| match smooth {
-        true => PaintShape::Circle(center, style.handle / 2.0 + grow),
-        false => PaintShape::Rect(Rect::from_center_size(center, side + Vec2::splat(2.0 * grow)), CornerRadius::ZERO),
-    };
+    let own = if smooth { HandleShape::Circle } else { HandleShape::Square };
+    let shape = style.point_shape.unwrap_or(own).outline(center, style.handle);
     if selected {
-        draw.stroke(&shape(0.0), StrokeWidth::Thin, style.halo);
-        draw.fill(&shape(0.0), style.chosen_fill);
+        draw.stroke(&shape, StrokeWidth::Thin, style.halo);
+        draw.fill(&shape, style.chosen_fill);
     } else {
-        draw.fill(&shape(0.0), style.point_fill);
-        draw.stroke(&shape(0.0), StrokeWidth::Thin, style.point_edge);
+        draw.fill(&shape, style.point_fill);
+        draw.stroke(&shape, StrokeWidth::Thin, style.point_edge);
     }
 }
 
 /// A point of a bare plot: a dot in the curve's colour, ringed by the halo when selected.
 fn dot(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, color: StyleColor, selected: bool) {
-    let shape = PaintShape::Circle(center, style.handle / 2.0);
+    let shape = style.point_shape.unwrap_or(HandleShape::Circle).outline(center, style.handle);
     draw.fill(&shape, color);
     if selected {
         draw.stroke(&shape, StrokeWidth::Thin, style.halo);

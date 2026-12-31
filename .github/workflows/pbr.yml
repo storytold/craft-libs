@@ -28,8 +28,16 @@ jobs:
           - { mode: parallel, arguments: '--features parallel' }
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
+      # Its own cache entry, one for both modes: they differ only in the crates of the parallel feature.
+      # Without a name, it shares the key of other gate calls that pass neither a name nor a version.
+      cache-name: pbr
       os: '["ubuntu-latest"]'
       craft-fonts-ref: ''
       require-craft-fonts: false
       timeout-minutes: 30
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      env: PROPTEST_RNG_SEED=1592629887
+      # gate-profiles: allow(matrix.arguments only turns on a feature of craft-pbr)
       command: cargo test -p craft-pbr --locked ${{ matrix.arguments }}
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

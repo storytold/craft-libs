@@ -1,13 +1,13 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput, RowInput, label_start, leave_level, register_row, row_metrics};
+use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
-use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
+use crate::contract::overlay::{Anchor, Dismiss, OpenerEscape, Outside, Place, Popup};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
-    InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
+    InBar, InMenu, LeastWidth, MeasureCx, Meta as _, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::Divider;
 use crate::list::RowStyleCx as _;
@@ -17,7 +17,7 @@ use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
 use craft_keymap::{Chord, Key, mnemonic};
@@ -28,9 +28,12 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuStyle {
+    /// No padding beyond the container's, and no least size.
     #[style(metrics)]
+    #[style(closed = "a submenu hangs `pad` from its row, the padding of the menu's container; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The padding of the popup around the rows.
+    #[style(closed = "the menu's container pads the rows by the same token; a `TokenAdjust` changes both")]
     pad: f32,
 }
 
@@ -102,11 +105,13 @@ impl<T: Value> Outcome for MenuPick<T> {
 }
 
 /// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
-/// row closes the chain.
+/// row closes the chain. A submenu also closes on an Escape at its own row, which keeps the focus while a click or the
+/// pointer opened the submenu, so each Escape closes one level.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
-    let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
-    base.dismiss(Dismiss::new().outside(Outside::Absorb).on_activate(true)).focus(FocusPolicy::MENU.initial(Initial::Default))
+    let (base, opener) = if submenu { (Overlay::submenu(), OpenerEscape::Close) } else { (Overlay::menu(), OpenerEscape::Default) };
+    let dismiss = Dismiss::new().outside(Outside::Absorb).on_activate(true).opener_escape(opener);
+    base.dismiss(dismiss).focus(FocusPolicy::MENU.initial(Initial::Default))
 }
 
 /// A row of a menu that picks a caller's value: an entry, or a submenu of rows.
@@ -265,6 +270,10 @@ pub struct Menu<'a> {
     step: Option<MenuStep>,
     /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
     lettered: Vec<(char, egui::Id, bool)>,
+    /// Move keyboard focus to the row named by a mnemonic and wait for
+    /// confirmation. The default runs that row as soon as the letter arrives.
+    #[prop]
+    focus_mnemonics: bool,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -275,6 +284,13 @@ pub struct Menu<'a> {
 }
 
 impl<'a> Menu<'a> {
+    /// Resolves this menu, its rows and the submenus they open through `theme`.
+    #[must_use]
+    pub fn theme(mut self, theme: crate::contract::ThemeScope) -> Self {
+        self.props = self.props.theme(theme);
+        self
+    }
+
     /// A modeless bar layer above the menu, in its press family; it closes with the menu, and Escape closes the top
     /// layer first. The bar runs in the menu's end region, which the layer leaves empty in flow, so it takes no room.
     #[must_use]
@@ -306,6 +322,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -328,7 +345,9 @@ impl<'a> Menu<'a> {
     /// follow.
     #[must_use]
     pub fn wraps(mut self, wraps: bool) -> Self {
-        self.props.roving = self.props.roving.map(|roving| roving.wrap(wraps));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.wrap(wraps);
+        }
         self
     }
 
@@ -360,6 +379,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -531,6 +551,15 @@ impl<'a> Menu<'a> {
         head
     }
 
+    /// Closes the whole menu chain for a pick made in a menu body by a control that is no menu row (a swatch in a
+    /// submenu), as running a row does: focus returns to the stop that held it before the outermost menu opened, and
+    /// the menu the body runs in closes with every menu it opened from. Call it in the body, in the pass of the pick.
+    pub fn close_after_pick(ui: &Ui) {
+        let ctx = ui.ctx();
+        close_on_pick(ctx);
+        crate::runtime::overlay::note_pick(ctx);
+    }
+
     fn with_layer(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let overlay = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => overlay,
@@ -587,11 +616,11 @@ impl Component for Menu<'_> {
         }
         // Enter routed from the field arrives as the menu's own activation by key: the row it names runs, and the run
         // closes the menus, not the activation.
-        if cx.activation().is_some_and(|activation| activation.by_key)
+        if let Some(activation) = cx.activation().filter(|activation| activation.by_key)
             && let Some(row) = level.active_or_first()
         {
             cx.keep_open();
-            level.run(row);
+            level.run(cx.core.ctx.cumulative_pass_nr(), row, activation.repeat);
             frame::request_repaint(&cx.core.ctx);
         }
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
@@ -600,7 +629,9 @@ impl Component for Menu<'_> {
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }
         let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
-        self.props.roving = self.props.roving.map(|roving| roving.no_lead(!keyboard && !level.has_active()));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.no_lead(!keyboard && !level.has_active());
+        }
         if let Some(row) = level.active() {
             cx.roving_lead(row);
         }
@@ -616,14 +647,47 @@ impl Component for Menu<'_> {
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
+        // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs. Every press
+        // of the frame counts, in the order they were typed: each press of a shared letter moves on by one row, and an Enter
+        // typed after it runs that row.
         self.lettered = level.lettered_rows();
-        for &(letter, row, enabled) in &self.lettered {
+        let mut claimed: Vec<(Chord, char)> = Vec::new();
+        for &(letter, ..) in &self.lettered {
+            if claimed.iter().any(|(_, earlier)| *earlier == letter) {
+                continue;
+            }
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) && enabled {
-                level.run(row);
-                frame::request_repaint(&cx.core.ctx);
+            claimed.push((chord, letter));
+        }
+        let chords: Vec<Chord> = claimed.iter().map(|(chord, _)| *chord).collect();
+        let mut typed: Vec<(char, Option<usize>, bool)> = Vec::new();
+        while let Some((chord, place)) = crate::runtime::keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &chords) {
+            let Some(&(_, letter)) = claimed.iter().find(|(claimed, _)| *claimed == chord) else { continue };
+            if level.row_of_letter(letter).is_some() {
+                typed.push((letter, place, crate::runtime::keys::is_repeat(&cx.core.ctx, place)));
+            }
+        }
+        // A press goes ahead of a held letter's auto-repeat, whichever came first.
+        let pressed = typed.iter().any(|(.., repeat)| !repeat);
+        for (letter, place, repeat) in typed.into_iter().filter(|(.., repeat)| !(*repeat && pressed)) {
+            let Some((row, shared)) = level.row_of_letter(letter) else { continue };
+            frame::request_repaint(&cx.core.ctx);
+            // Enter or Space typed after the letter in the same frame was routed to the row that held the focus when
+            // the frame began: it goes to the row the letter chose.
+            if let Some(place) = place {
+                crate::runtime::keys::hand_over_activation(&cx.core.ctx, &level.row_ids(), row, place);
+            }
+            if self.focus_mnemonics || shared {
+                level.activate_row(row);
+                cx.roving_lead(row);
+                crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+            } else {
+                // A later press of the frame names the row to run in place of an earlier one: the earlier row may be
+                // greyed by now and leave its request unread. The row leaves out a held letter's auto-repeats when each
+                // run flips it.
+                level.run(cx.core.ctx.cumulative_pass_nr(), row, repeat);
             }
         }
     }
@@ -631,7 +695,7 @@ impl Component for Menu<'_> {
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
-        values.set(MenuWraps(self.props.roving.is_some_and(|roving| roving.wrap)));
+        values.set(MenuWraps(self.props.roving.as_deref().is_some_and(|roving| roving.wrap)));
     }
 
     /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one
@@ -675,12 +739,16 @@ const FIELD: HostedKey = ("field", 0);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuFieldRowStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between the label and the field: a [`MenuItemStyle`](super::MenuItemStyle)'s, as
+    /// the app adjusts it.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The label.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// What a [`MenuFieldRow`] returns. The field's output goes to the closure the row was built with.
@@ -751,11 +819,11 @@ impl Component for MenuFieldRow<'_> {
     type Output = MenuFieldRowOutput;
 
     fn style(cx: &StyleCx<'_>, _: MenuFieldRowStyleKey) -> MenuFieldRowStyle {
-        MenuFieldRowStyle {
-            surface: cx.command_row_look(),
-            metrics: row_metrics(cx, false),
-            text: TextLook::new(TypeRole::Body, cx.command_row_ink(cx.tokens.color.text.normal)),
-        }
+        // The label stands on the labels of the menu's other rows, in their type.
+        let row = cx.adjusted_style(MenuItem::style(cx, MenuItem::new(Label::default()).style_key()));
+        let mut text = row.text;
+        text.color = cx.command_row_ink(cx.tokens.color.text.normal);
+        MenuFieldRowStyle { surface: cx.command_row_look(), metrics: row.metrics, text }
     }
 
     /// The label after the level's mark and icon columns, the gap, and the field.
@@ -765,7 +833,7 @@ impl Component for MenuFieldRow<'_> {
         register_row(cx.ui.ctx(), &level, cx.id, cx.resolved.label, None, cx.resolved.enabled);
         self.measure_field(cx);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
-        let label = cx.layout_at(&TextRun::new(text.as_str()).role(cx.style.text.role), f32::INFINITY).size();
+        let label = cx.layout_at(&TextRun::new(text.as_str()).look(&cx.style.text), f32::INFINITY).size();
         let width = label_start(cx.ui.ctx()) + label.x + cx.gap() + self.size.x;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), label.y.max(self.size.y))
     }
@@ -803,7 +871,7 @@ impl Component for MenuFieldRow<'_> {
         input.activate(&ctx, cx.id, &level, enabled);
         self.active = enabled && level.active() == Some(cx.id);
         cx.host_row_children();
-        let typed = enabled && level.take_run(cx.id);
+        let typed = enabled && level.take_run(cx.id).is_some();
         let asked = enabled && (typed || (cx.activation().is_some() && !input.withheld));
         if asked {
             cx.keep_open();
@@ -830,7 +898,7 @@ impl Component for MenuFieldRow<'_> {
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
         let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = &cx.style.text;
-        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
+        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().look(look).color(cx.resolve(&look.color));
         let line = self.label_rect(cx.content_rect, rtl, label_start(&cx.core.ctx), cx.style.metrics.gap);
         {
             let draw = ui.draw();
@@ -856,12 +924,13 @@ impl Component for MenuFieldRow<'_> {
     }
 }
 
-/// The style of a menu's companion layer: the surface comes from the container.
+/// The style of the layer a menu's companion bar ([`Menu::companion`]) shows in: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct CompanionLayerStyle {
+pub struct CompanionLayerStyle {
+    /// Padding around the bar on top of the container's own, and the layer's least size: none.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a companion layer reports.

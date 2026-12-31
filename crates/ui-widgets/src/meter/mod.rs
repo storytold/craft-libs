@@ -154,8 +154,9 @@ impl MeterZone {
 #[derive(Clone, Copy, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LevelMeterStyle {
+    /// Padding around the bar and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The decibel range the bar shows.
     pub scale: MeterScale,
     /// The zone from the floor to `mid_from_db`.
@@ -317,9 +318,9 @@ impl Component for LevelMeter {
         let colors = &cx.tokens.color;
         let zone = |lit, unlit| MeterZone::new(cx.color(lit).egui(), cx.color(unlit).egui());
         let mut style = LevelMeterStyle::new(
-            zone(colors.status.good.fg, colors.status.good.bg),
-            zone(colors.status.warn.fg, colors.status.warn.bg),
-            zone(colors.status.bad.fg, colors.status.bad.bg),
+            zone(colors.status.good.text, colors.status.good.soft),
+            zone(colors.status.warn.text, colors.status.warn.soft),
+            zone(colors.status.bad.text, colors.status.bad.soft),
         )
         .rms(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))
         .hold(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))

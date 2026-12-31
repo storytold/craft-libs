@@ -1,17 +1,16 @@
 //! The update dialogs on craft-ui's dialog host: [`UpdatePromptDialog`] (a release is available)
-//! and [`UpdateCheckDialog`] (the result of a manual check), on [`Dialog`], with the app's name and icon from the
-//! host (`Host::app`, `Host::icon_png`), the developer and accent from the updater's [`App`], its icon when the host
-//! gives none, and the words from [`UpdateWords`].
+//! and [`UpdateCheckDialog`] (the result of a manual check), on [`Dialog`], with the app's name from the host
+//! (`Host::app`) and its icon as `AppIcon` draws it (the theme's app-icon set, else `Host::app_icon`), the developer
+//! and accent from the updater's [`App`], its icon when the host gives none, and the words from [`UpdateWords`].
 
-use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, OnceLock};
 
 use craft_theme::variant::{Emphasis, Tone, Variant};
 use craft_theme::{AccentSeeds, Rgba};
 use craft_ui::buttons::Link;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Pad, PadEdges, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
-use craft_ui::display::{Badge, Picture, PictureSize, Shade, Spinner, Text};
+use craft_ui::display::{AppIcon, AppIconSize, Badge, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbSize;
 use craft_ui::notices::Notice;
@@ -19,13 +18,14 @@ use craft_ui::runtime::env::{Env, Label, ThemeScope};
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::style::TypeRole;
-use egui::{ColorImage, Context, Ui};
+use craft_ui::style::{AppIconArt, TypeRole};
+use egui::{Context, Ui};
 
 use crate::app::App;
 use crate::release::{Release, safe_web_link};
 use crate::self_update;
 use crate::updater::Status;
+use craft_host::AppIconSource;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -34,9 +34,6 @@ pub(crate) mod tests;
 
 const PROMPT_KEY: &str = "updateDialog.prompt";
 const CHECK_KEY: &str = "updateDialog.check";
-
-/// The largest icon the dialogs decode, a side; app icons are 128 px.
-const ICON_MAX_SIDE: u32 = 1024;
 
 craft_ui::words! {
     /// The update dialogs' words, English by default.
@@ -101,20 +98,38 @@ pub enum UpdateChoice {
     Later,
 }
 
-/// A PNG app icon as an RGBA image, or `None` when it does not decode or is over 1024 px a side.
-pub fn icon_image(png: &[u8]) -> Option<ColorImage> {
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(ICON_MAX_SIDE);
-    limits.max_image_height = Some(ICON_MAX_SIDE);
-    reader.limits(limits);
-    let rgba = reader.decode().ok()?.to_rgba8();
-    let size = [usize::try_from(rgba.width()).ok()?, usize::try_from(rgba.height()).ok()?];
-    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+/// The updater's app's icon, built for the life of the dialog from its `App::icon_png` the first time the host's app
+/// has no icon; `None` inside when it has none or it fails its check.
+type IconCell = OnceLock<Option<Arc<AppIconArt>>>;
+
+/// How both update dialogs space their contents. Set this in the host's
+/// `RootEnv::values` or a scope around its dialog host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UpdateDialogSpacing {
+    /// Use the dialog's own margins and the usual row gap.
+    #[default]
+    Standard,
+    /// Add a regular inset to the body sides and the sides and bottom of the
+    /// button row. Separate actions by a section gap. The title keeps its margin.
+    Inset,
 }
 
-/// The app's decoded icon, kept for the life of the dialog; `None` inside when it has none or it does not decode.
-type IconCell = OnceLock<Option<ColorImage>>;
+impl UpdateDialogSpacing {
+    fn dialog(self, dialog: Dialog<'_>) -> Dialog<'_> {
+        match self {
+            Self::Standard => dialog,
+            Self::Inset => dialog.button_row_spacing(Pad::Regular, Gap::Section),
+        }
+    }
+
+    fn body(self) -> Stack<'static> {
+        match self {
+            Self::Standard => Stack::new(),
+            Self::Inset => Stack::new().pad(Pad::Regular).pad_edges(PadEdges::Inline),
+        }
+    }
+}
 
 /// How the update dialogs set their head: the app's mark and the version line. An app sets it once at its root
 /// (`RootEnv::values`).
@@ -138,8 +153,8 @@ impl UpdateHeadLook {
     }
 }
 
-/// The app the dialogs are for: the installed host's name and icon, and the updater's app (else the suite entry) for
-/// the icon the host lacks, the developer and the accent, and for the id and name when there is no host.
+/// The app the dialogs are for: the installed host's name, and the updater's app (else the suite entry) for the icon
+/// the host lacks, the developer and the accent, and for the id and name when there is no host.
 struct Subject {
     id: &'static str,
     name: &'static str,
@@ -156,7 +171,7 @@ impl Subject {
         Self {
             id: info.as_ref().map_or_else(|| app.map_or("", |app| app.id), |info| info.id),
             name: info.as_ref().map_or_else(|| app.map_or("", |app| app.name), |info| info.name),
-            icon_png: host.and_then(|host| host.icon_png()).or_else(|| app.and_then(|app| app.icon_png)),
+            icon_png: app.and_then(|app| app.icon_png),
             app,
         }
     }
@@ -168,24 +183,22 @@ impl Subject {
     }
 
     /// The icon, the name, the developer, the Update chip when `badge`, and `version_line`, as the head of both
-    /// dialogs. An app without a decodable icon shows its initial in the icon's place.
+    /// dialogs. The icon is the host's app's (`AppIcon::app`), else the updater's app's PNG; an app with neither shows
+    /// `AppIcon`'s placeholder.
     fn head(&self, ui: &mut Ui, words: &UpdateWords, icon: &IconCell, version_line: &str, badge: bool) {
-        let image = icon.get_or_init(|| self.icon_png.and_then(icon_image)).as_ref();
+        let own = Env::of(ui).view().app_icon().is_some();
+        let given = || icon.get_or_init(|| self.icon_png.and_then(|png| AppIconArt::of_source(&AppIconSource::new(png))).map(Arc::new)).clone();
         Row::new().show(ui, |ui, _| {
-            match image {
-                Some(image) => {
-                    // Under `UpdateHeadLook::Thumbnail` the app's mark is a medium thumbnail beside the name and version
-                    // lines, as the ArtCraft updater's head set it, not an inline icon of the first.
-                    let extent = match Env::of(ui).get::<UpdateHeadLook>() {
-                        UpdateHeadLook::Icon => PictureSize::Icon,
-                        UpdateHeadLook::Thumbnail => PictureSize::Thumb(ThumbSize::Medium),
-                    };
-                    Picture::new("", self.icon_key(), || image.clone()).extent(extent).show(ui);
-                }
-                None => {
-                    let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
-                    Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
-                }
+            // Under `UpdateHeadLook::Thumbnail` the app's mark is a medium thumbnail beside the name and version lines, as
+            // the ArtCraft updater's head set it, not an inline icon of the first.
+            let extent = match Env::of(ui).get::<UpdateHeadLook>() {
+                UpdateHeadLook::Icon => AppIconSize::Icon,
+                UpdateHeadLook::Thumbnail => AppIconSize::Thumb(ThumbSize::Medium),
+            };
+            if own {
+                AppIcon::app("").extent(extent).show(ui);
+            } else {
+                AppIcon::of("", self.id, given()).extent(extent).show(ui);
             }
             // The name with its developer after it on one line, the versions under them in the monospace face, as the
             // ArtCraft updater set its head.
@@ -202,13 +215,6 @@ impl Subject {
                 Text::new(version_line.to_owned()).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
             });
         });
-    }
-
-    /// The picture key of the app's icon.
-    fn icon_key(&self) -> u64 {
-        let mut hasher = std::hash::DefaultHasher::new();
-        self.id.hash(&mut hasher);
-        hasher.finish()
     }
 }
 
@@ -372,8 +378,10 @@ impl UpdatePromptDialog {
             Some(scope) => dialog.theme(scope),
             None => dialog,
         };
+        let spacing = env.get::<UpdateDialogSpacing>();
+        let dialog = spacing.dialog(dialog);
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enabled).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            spacing.body().show(ui, |ui, _| {
                 subject.head(ui, &words, icon, &version_line, true);
                 if let Some(status) = status {
                     Notice::new(Tone::Warn, status.clone()).show(ui);
@@ -684,8 +692,10 @@ impl UpdateCheckDialog {
             None => dialog,
         };
         let dialog = if matches!(status, Status::Updated(_)) { dialog.modeless() } else { dialog };
+        let spacing = env.get::<UpdateDialogSpacing>();
+        let dialog = spacing.dialog(dialog);
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            spacing.body().show(ui, |ui, _| {
                 if let Some(version) = &version {
                     let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
                     subject.head(ui, &words, icon, &version_line, true);

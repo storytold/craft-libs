@@ -64,6 +64,8 @@ impl Ramps {
             | Source::SolidFrom(_)
             | Source::ShiftedFrom { .. }
             | Source::OnSolid(_)
+            | Source::Follows(_)
+            | Source::DisabledSolid(_)
             | Source::Lighting(_) => return None,
         })
     }
@@ -159,13 +161,13 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
     // pass too. On-solid text, solids taken from other tokens and aliases that are a pair's
     // foreground are the pass's own choice, so they are not re-derived afterwards.
     follow(&mut c, &unpinned, &pinned, mode, controls, true);
+    let held = held(&pinned, mode, controls);
     if high {
         // A boundary that has to be identifiable is drawn opaque.
         c.set(ColorToken::AccentBorder, over(c.accent.border, c.surface.panel));
     }
     let before_pass = c;
-    let pass =
-        Pass { pinned: &pinned, ramp: &unpinned, high, correct_pins: high || controls == ControlDerivation::Distinct, mode, anchors: &anchors };
+    let pass = Pass { pinned: &held, ramp: &unpinned, high, correct_pins: high || controls == ControlDerivation::Distinct, mode, anchors: &anchors };
     let mut moves = Moves::new();
     for (i, rule) in rules.iter().enumerate() {
         fix_rule(&mut c, &pass, rule, &rules[..=i], &mut moves);
@@ -173,7 +175,7 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
     follow(&mut c, &unpinned, &pinned, mode, controls, false);
     // An unpinned outline is the accent the pass settled on, which later rules may still move.
     if !pinned.contains(&ColorToken::AccentBorder) {
-        c.set(ColorToken::AccentBorder, c.accent.solid);
+        c.set(ColorToken::AccentBorder, c.accent.indicator);
     }
     moves.retain(|&t, _| c.get(t) != before_pass.get(t));
     let steps = ColorSteps {
@@ -183,8 +185,8 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
         before_pass,
         anchors: anchors.report(),
         moves,
-        pairs_before: measure(&before_pass, &rules, high),
-        pairs: measure(&c, &rules, high),
+        pairs_before: measure(&before_pass, &rules, high, &held),
+        pairs: measure(&c, &rules, high, &held),
     };
     (c, steps)
 }
@@ -203,11 +205,20 @@ fn derived_values(
     let mut out = *unpinned;
     for &t in ColorToken::ALL {
         let value = match controls.source(t, mode) {
-            Source::Same(_) | Source::Faded(..) | Source::SolidFrom(_) | Source::ShiftedFrom { .. } | Source::OnSolid(_) | Source::Lighting(_)
+            Source::Same(_)
+            | Source::Faded(..)
+            | Source::SolidFrom(_)
+            | Source::ShiftedFrom { .. }
+            | Source::OnSolid(_)
+            | Source::Lighting(_)
+            | Source::Follows(_)
+            | Source::DisabledSolid(_)
                 if !pinned.contains(&t) =>
             {
                 before_pass.get(t)
             }
+            Source::Follows(other) => before_pass.get(other),
+            Source::DisabledSolid(other) => crate::variant::disabled_solid(before_pass.get(other), before_pass.get(ColorToken::StateDisabledFill)),
             Source::Same(other) | Source::SolidFrom(other) => unpinned.get(other),
             Source::Faded(other, a) => unpinned.get(other).with_alpha(a),
             Source::ShiftedFrom { base, from, to, away_from, min } => {
@@ -404,16 +415,23 @@ fn direct(r: &Ramps, src: Source) -> Option<Rgba> {
         Source::StatusMix { kind, from, to, t } => mix(r.status.get(kind).step(from), r.status.get(kind).step(to), t),
         Source::Fixed(c) => c,
         Source::Oklch(l, c, h) => super::color::Oklch { l, c, h }.to_rgba(),
-        Source::Same(_) | Source::Faded(..) | Source::SolidFrom(_) | Source::ShiftedFrom { .. } | Source::OnSolid(_) | Source::Lighting(_) => {
+        Source::Same(_)
+        | Source::Faded(..)
+        | Source::SolidFrom(_)
+        | Source::ShiftedFrom { .. }
+        | Source::OnSolid(_)
+        | Source::Lighting(_)
+        | Source::Follows(_)
+        | Source::DisabledSolid(_) => {
             return None;
         }
     })
 }
 
-/// Sets every unpinned token whose source refers to other tokens; on-solid text, solids taken
-/// from other tokens and aliases that are a pair's foreground only when `on_solid`.
+/// Sets every unpinned token whose source refers to other tokens, each after the tokens it reads; on-solid text,
+/// solids taken from other tokens and aliases that are a pair's foreground only when `on_solid`.
 fn follow(c: &mut ColorTokens, ramp: &ColorTokens, pinned: &BTreeSet<ColorToken>, mode: Mode, controls: ControlDerivation, on_solid: bool) {
-    for &t in ColorToken::ALL {
+    for t in derivation_order(mode, controls) {
         if pinned.contains(&t) {
             continue;
         }
@@ -426,8 +444,53 @@ fn follow(c: &mut ColorTokens, ramp: &ColorTokens, pinned: &BTreeSet<ColorToken>
                 c.set(t, shifted(c.get(base), ramp.get(from), ramp.get(to), c.get(away_from), min))
             }
             Source::OnSolid(solids) if on_solid => c.set(t, best_extreme(c, solids)),
+            Source::Follows(other) if on_solid => c.set(t, c.get(other)),
+            Source::DisabledSolid(other) => c.set(t, crate::variant::disabled_solid(c.get(other), c.state.disabled_fill)),
             _ => {}
         }
+    }
+}
+
+/// The tokens the contrast pass treats as pinned: the pinned ones, and each token that follows a held one
+/// ([`Source::Follows`]) and is not pinned itself.
+fn held(pinned: &BTreeSet<ColorToken>, mode: Mode, controls: ControlDerivation) -> BTreeSet<ColorToken> {
+    let mut held = pinned.clone();
+    for t in derivation_order(mode, controls) {
+        if let Source::Follows(other) = controls.source(t, mode)
+            && held.contains(&other)
+        {
+            held.insert(t);
+        }
+    }
+    held
+}
+
+/// Every token, each after the tokens its source reads; in declaration order where that already holds.
+fn derivation_order(mode: Mode, controls: ControlDerivation) -> Vec<ColorToken> {
+    fn visit(t: ColorToken, mode: Mode, controls: ControlDerivation, seen: &mut BTreeSet<ColorToken>, out: &mut Vec<ColorToken>) {
+        if seen.insert(t) {
+            for read in reads(controls.source(t, mode)) {
+                visit(read, mode, controls, seen, out);
+            }
+            out.push(t);
+        }
+    }
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::with_capacity(ColorToken::ALL.len()));
+    for &t in ColorToken::ALL {
+        visit(t, mode, controls, &mut seen, &mut out);
+    }
+    out
+}
+
+/// The tokens a source reads the current values of.
+fn reads(source: Source) -> Vec<ColorToken> {
+    match source {
+        Source::Same(other) | Source::Faded(other, _) | Source::SolidFrom(other) | Source::Follows(other) => vec![other],
+        Source::ShiftedFrom { base, away_from, .. } => vec![base, away_from],
+        Source::DisabledSolid(other) => vec![other, ColorToken::StateDisabledFill],
+        Source::Lighting(_) => vec![ColorToken::SurfacePanel],
+        Source::OnSolid(solids) => solids.to_vec(),
+        _ => Vec::new(),
     }
 }
 
@@ -460,8 +523,7 @@ fn shifted(base: Rgba, from: Rgba, to: Rgba, text: Rgba, min: f64) -> Rgba {
 
 /// White or black, whichever has the higher lowest ratio on `solids`.
 fn best_extreme(c: &ColorTokens, solids: &[ColorToken]) -> Rgba {
-    let worst = |e: Rgba| solids.iter().map(|&s| contrast_ratio(e, bg_color(c, Bg::Token(s)))).fold(f64::INFINITY, f64::min);
-    if worst(Rgba::WHITE) >= worst(Rgba::BLACK) { Rgba::WHITE } else { Rgba::BLACK }
+    crate::contrast::extreme_ink(solids.iter().map(|&s| bg_color(c, Bg::Token(s))))
 }
 
 /// Linear interpolation in OKLab, opaque.
@@ -519,14 +581,14 @@ fn minimum(rule: &PairRule, high: bool) -> f64 {
 /// the anchored backgrounds it fails on are pulled toward their anchors either way.
 fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule], moves: &mut Moves) {
     let (pinned, high) = (pass.pinned, pass.high);
-    // An unpinned solid taken from another token starts from that token's value as the rules
-    // fixed so far left it.
+    // An unpinned solid taken from another token, and an unpinned token that follows another, starts from that
+    // token's value as the rules fixed so far left it.
     for &b in rule.bgs {
         if let Bg::Token(t) = b
             && !pinned.contains(&t)
         {
             match values::source(t, pass.mode) {
-                Source::SolidFrom(other) => c.set(t, c.get(other)),
+                Source::SolidFrom(other) | Source::Follows(other) => c.set(t, c.get(other)),
                 Source::ShiftedFrom { base, from, to, away_from, min } => {
                     c.set(t, shifted(c.get(base), pass.ramp.get(from), pass.ramp.get(to), c.get(away_from), min));
                 }
@@ -534,17 +596,26 @@ fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule]
             }
         }
     }
-    let s = Step { pass, bgs: rule.bgs, min: minimum(rule, high), done };
+    for &fg in rule.fgs {
+        if let Source::Follows(other) = values::source(fg, pass.mode)
+            && !pinned.contains(&fg)
+        {
+            c.set(fg, c.get(other));
+        }
+    }
+    let bgs: Vec<Bg> = shown_bgs(rule, pinned).collect();
+    let s = Step { pass, bgs: &bgs, min: minimum(rule, high), done };
     // With correction enabled, a fill may move when text alone cannot reach `min`.
     let moves_fills = pass.correct_pins && !rule.on_solid;
     for round in 0..2 {
         for &fg in rule.fgs {
             if pinned.contains(&fg) && !pass.correct_pins {
-                // Pinned text stays and the pairs it misses are reported. The anchored greys
-                // under it still move; the solids under it stay where the theme's ramps put them
-                // (PhotoCraft's white on its accent must not darken the hover and pressed
-                // accents), and move in high contrast.
-                if !rule.on_solid {
+                // Pinned text stays and the pairs it misses on pinned fills are reported. The
+                // anchored greys under it still move, and so does a solid the theme leaves to its
+                // ramps (a pressed indicator under pinned white marks) where the text misses it.
+                if rule.on_solid {
+                    move_solids(c, &s, fg, moves);
+                } else {
                     pull(c, &s, fg, moves);
                 }
                 continue;
@@ -717,7 +788,7 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
         let (mut trial, mut m) = (*c, moves.clone());
         trial.set(fg, extreme);
         move_solids(&mut trial, s, fg, &mut m);
-        let fails = measure(&trial, s.done, s.pass.high).iter().filter(|m| !m.passes()).count();
+        let fails = measure(&trial, s.done, s.pass.high, s.pass.pinned).iter().filter(|m| !m.passes()).count();
         if best.as_ref().is_none_or(|(f, ..)| fails < *f) {
             best = Some((fails, trial, m));
         }
@@ -728,15 +799,21 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
     }
 }
 
-/// Every pair of `rules`, one per foreground and background token. Both halo backdrops report
-/// as one pair, with the lower ratio.
-fn measure(c: &ColorTokens, rules: &[PairRule], high: bool) -> Vec<ContrastCheck> {
+/// The backgrounds of `rule` a theme with these pins shows: all but the [bars](values::BARS) it does not set, whose colour
+/// the rule's chrome pair already measures.
+fn shown_bgs(rule: &PairRule, pinned: &BTreeSet<ColorToken>) -> impl Iterator<Item = Bg> {
+    rule.bgs.iter().copied().filter(|bg| !matches!(bg, Bg::Token(t) if values::BARS.contains(t) && !pinned.contains(t)))
+}
+
+/// Every pair of `rules`, one per foreground and background token a theme with these pins shows ([`shown_bgs`]). Both
+/// halo backdrops report as one pair, with the lower ratio.
+fn measure(c: &ColorTokens, rules: &[PairRule], high: bool, pinned: &BTreeSet<ColorToken>) -> Vec<ContrastCheck> {
     let mut out: Vec<ContrastCheck> = Vec::new();
     for rule in rules {
         let minimum = minimum(rule, high);
         for &fg in rule.fgs {
             let (f, start) = (c.get(fg), out.len());
-            for &bg in rule.bgs {
+            for bg in shown_bgs(rule, pinned) {
                 let r = ratio(f, bg_color(c, bg));
                 let bg = bg_token(bg);
                 match out.iter_mut().skip(start).find(|m| m.bg == bg) {

@@ -5,8 +5,12 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
-use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
+use crate::runtime::memory::Resting;
+use craft_behavior::{Axis, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -30,18 +34,37 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         menu_open: false,
         view: egui::Rect::EVERYTHING,
     };
-    let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
+    let env = Env::of(ui).derive_local(|scoped| {
+        scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
+    });
+    let installed = Env::install_for(ui, env);
     let shown = body(ui, id);
     Env::restore(ui.ctx(), installed);
     shown
 }
 
 /// Measures `item` as the item at `at` of a set, under the id and the item facts [`show_item`] shows it with.
+///
+/// The item is measured as it is. One built for this call goes to [`measure_built_item`], which runs an app's
+/// `Change`s on it, as showing it does. One its owner shows afterwards takes them from
+/// [`Props::with_changes`](super::Props::with_changes) before it is measured. An item that took neither is measured
+/// without the changes it is shown with, and a debug build stops there; where no scope changes its type nothing differs.
 pub fn measure_item<C>(ui: &mut Ui, item: &mut C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
 where
     C: super::Component + super::Props + super::Show,
 {
     with_item_facts(ui, at, |ui, id| super::run::measure_under(item, ui, Some(id), proposal, None))
+}
+
+/// [`measure_item`] for an item built for this call: it is measured with the changes the app makes to it (`Change`), as
+/// [`show_item`] shows it.
+pub fn measure_built_item<C>(ui: &mut Ui, item: C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
+where
+    C: super::Component + super::Props + super::Show,
+{
+    let mut item = super::Props::with_changes(item, ui);
+    measure_item(ui, &mut item, at, proposal)
 }
 
 /// Shows `item` in `rect` as the item at `at` of a set, with the item facts a collection installs.
@@ -68,8 +91,9 @@ mod marquee;
 mod request;
 
 pub use drag::{SweepApply, SweepStep};
-pub use header::ColumnCommands;
+pub use empty_text::EmptyTextStyle;
 pub(crate) use header::HeaderFacts;
+pub use header::{ColumnCommands, HeaderTextStyle};
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
@@ -91,6 +115,7 @@ pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;
+mod retained;
 mod reveal;
 
 /// The rows the item step builds in a pass and where it puts them: what `PartsCx::rect_of`, `offset` and `rows_view`
@@ -167,24 +192,99 @@ impl<K> Default for Lead<K> {
 struct Renaming<K> {
     key: Option<K>,
     draft: String,
+    /// The item's text when the editor opened, even if its displayed text changes during the edit.
+    original: Option<String>,
     gesture: GestureId,
     focused: bool,
     /// The field has held the focus: losing it afterwards ends the rename.
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// The collection's label, which a rename's begin event carries.
+    label: Arc<str>,
+    /// The rename goes on after a Shift+Enter commit and its name has not changed since: its begin event is not reported.
+    unbegun: bool,
+    /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
+    /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
+    /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
+    /// keys typed in the open field would otherwise count as a start from the keyboard. `Some(true)` does not turn the
+    /// ring on: a press in the field hides it, as a press anywhere does, and it stays hidden at the end.
+    ring: Option<bool>,
 }
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming {
+            key: None,
+            draft: String::new(),
+            original: None,
+            gesture: GestureId::default(),
+            focused: false,
+            held: false,
+            proposed: false,
+            label: Arc::default(),
+            unbegun: false,
+            ring: None,
+        }
+    }
+}
+
+impl<K> Renaming<K> {
+    /// Closes the rename field. `ring` stays until the end of the pass, or until a rename asked for in it begins.
+    fn close(&mut self) {
+        *self = Renaming { ring: self.ring, ..Renaming::default() };
     }
 }
 
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The item layout of the last pass, kept per collection in session memory.
+impl Resting for Scrolled {
+    fn at_rest(&self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.anchor.is_none()
+    }
+}
+
+impl Resting for LeftEnd {
+    fn at_rest(&self) -> bool {
+        !self.left && self.end.is_none()
+    }
+}
+
+impl<K> Resting for Lead<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, here and below, so a new one has to say when it is at rest.
+        let Lead { key, at, column, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && stamp.is_none() && rested.is_none()
+    }
+}
+
+impl<K> Resting for Renaming<K> {
+    fn at_rest(&self) -> bool {
+        let Renaming { key, draft, original, gesture, focused, held, proposed, label, unbegun, ring } = self;
+        key.is_none()
+            && draft.is_empty()
+            && original.is_none()
+            && *gesture == GestureId::default()
+            && !(*focused || *held || *proposed || *unbegun)
+            && label.is_empty()
+            && ring.is_none()
+    }
+}
+
+impl<S: Default + PartialEq> Resting for Held<S> {
+    fn at_rest(&self) -> bool {
+        self.0 == S::default()
+    }
+}
+
+impl Resting for craft_behavior::MiddleScroll {
+    fn at_rest(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The full-width item layout of the last pass, kept in the collection's shown memory: the next pass reuses its room.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
@@ -203,11 +303,55 @@ impl<S: Default> Default for Held<S> {
     }
 }
 
-/// The rows the item step walks in a pass: the source the caller gave, or the view `Collection::filtered` made of it,
-/// which the hooks own for the pass.
+/// The rows for this pass. A filtered source holds the view and the caller's source. When the view supplies no
+/// position, an indexed auto-row source looks up the key directly. Other sources build a map from keys to their
+/// first positions on the first lookup.
 enum Source<'s, K> {
     Given(&'s dyn ItemSource<K>),
-    Filtered(Box<dyn ItemSource<K> + 's>),
+    Filtered { given: &'s dyn ItemSource<K>, view: Box<dyn ItemSource<K> + 's>, positions: OnceCell<HashMap<K, usize>> },
+}
+
+impl<K: Clone + Eq + Hash> Source<'_, K> {
+    /// A hash of the view's caller positions in row order, or `None` for an unfiltered source.
+    /// Skips section stops because they build no items.
+    fn caller_positions_hash(&self) -> Option<u64> {
+        let Source::Filtered { view, .. } = self else {
+            return None;
+        };
+        let mut hash = DefaultHasher::new();
+        for at in 0..view.len() {
+            if !view.section_stop(at) {
+                self.caller_at(at, None).hash(&mut hash);
+            }
+        }
+        Some(hash.finish())
+    }
+
+    /// The position `ItemCx::at` reads. Uses `given_at` when supplied. Otherwise, it looks up the key with
+    /// `index_of` on an indexed auto-row source or with the position map on other sources. Reads the view's key
+    /// if the lookup needs it and `key` is absent. Falls back to the view index when the key is missing.
+    fn caller_at(&self, at: usize, key: Option<&K>) -> usize {
+        match self {
+            Source::Given(_) => at,
+            Source::Filtered { given, view, positions } => view.given_at(at).unwrap_or_else(|| {
+                let index_of = |key: &K| {
+                    if given.indexed_auto_rows() {
+                        return given.index_of(key);
+                    }
+                    let positions = positions.get_or_init(|| {
+                        let len = given.len();
+                        let mut positions = HashMap::with_capacity(len);
+                        for at in 0..len {
+                            positions.entry(given.key(at)).or_insert(at);
+                        }
+                        positions
+                    });
+                    positions.get(key).copied()
+                };
+                key.map_or_else(|| index_of(&view.key(at)), index_of).unwrap_or(at)
+            }),
+        }
+    }
 }
 
 impl<'s, K> std::ops::Deref for Source<'s, K> {
@@ -216,7 +360,7 @@ impl<'s, K> std::ops::Deref for Source<'s, K> {
     fn deref(&self) -> &(dyn ItemSource<K> + 's) {
         match self {
             Source::Given(given) => *given,
-            Source::Filtered(view) => &**view,
+            Source::Filtered { view, .. } => &**view,
         }
     }
 }
@@ -226,18 +370,23 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     source: Source<'s, C::Key>,
     item: &'s mut ItemFn<'r, C>,
     layout: Option<Arc<C::ItemLayout>>,
+    /// The full-width rows, kept while `layout` holds the rows beside the scroll bar.
+    across: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
     /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
-    /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
+    /// One level of a sub-row's indent (`Collection::sub_row_indent`).
     indent_step: f32,
     /// The axes (x, y) the collection takes from its content under a body sized from its content: the height in every
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
     /// across the width the column settles on.
     from_content: (bool, bool),
+    /// The largest row and the rows side by side as this run measured them, for a probe, which reads no record
+    /// (`ItemsHooks::largest`).
+    rows_measured: Option<(Vec2, super::collection::Line)>,
     scrolls: bool,
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
@@ -246,6 +395,11 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The room the style's padding takes around the header and rows, less what the collection counts itself
+    /// (`Collection::padding_in_layout`). `inner_room` takes it off, and step 5 adds the style's padding back.
+    style_pad: Insets,
+    /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
+    least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
@@ -275,6 +429,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
     horizontal_bar: f32,
+    /// The scroll bars and edge marks, from step 2 (`ShapeHooks::shared_looks`).
+    scroll_look: Option<std::sync::Arc<crate::style::ScrollStyle>>,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -298,6 +454,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     renaming_at_read: Option<C::Key>,
     renaming: Renaming<C::Key>,
     ended_rename: bool,
+    /// How many events the pass held once the lead followed its source: a `LeadMoved` after them is the user's move, not
+    /// the lead settling on the rows the host changed.
+    user_events_from: usize,
     /// The rename that ended was left by Tab from row `.0`, forward when `.1`: the rename continues on the next shown
     /// renamable row once the rows are drawn.
     tab_rename: Option<(usize, bool)>,
@@ -308,12 +467,15 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     header: Header,
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
-    page_reveal: Option<usize>,
+    /// With it, when that was asked.
+    page_reveal: Option<(usize, crate::runtime::moment::Moment)>,
+    /// When what this pass's input asks of the rows was asked (`input_moment`).
+    input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
-    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<usize>,
+    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -328,9 +490,17 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
 enum Revealing {
     /// The row at this index.
     Row(usize),
-    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
-    /// and bottom, down from the body's top.
-    Tail(f32, f32),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show.
+    Tail(TailSpan),
+}
+
+/// A span of the body below the rows, its top and bottom down from the body's top, and when a control in the body asked
+/// to show it.
+#[derive(Clone, Copy, Debug)]
+struct TailSpan {
+    top: f32,
+    bottom: f32,
+    asked: crate::runtime::moment::Moment,
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -358,16 +528,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             source: Source::Given(source),
             item,
             layout: None,
+            across: None,
             columns: 0,
             previous: None,
             content: Vec2::ZERO,
             room: Vec2::ZERO,
             indent_step: 0.0,
             from_content: (false, false),
+            rows_measured: None,
             scrolls: true,
             own_wheel: false,
             in_view: false,
             capped: false,
+            style_pad: Insets::default(),
+            least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             selection: C::Selection::default(),
@@ -386,6 +560,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             bar_zooms: false,
             measured_bar: 0.0,
             horizontal_bar: 0.0,
+            scroll_look: None,
             end_anchor: false,
             end_align: false,
             from_end: None,
@@ -397,12 +572,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: Lead::default(),
             renaming: Renaming::default(),
             ended_rename: false,
+            user_events_from: 0,
             tab_rename: None,
             refocus: false,
             xf: None,
             header: Header::default(),
             drags: Drags::default(),
             page_reveal: None,
+            input_at: crate::runtime::moment::Moment::default(),
             revealing: None,
             reveal_around: None,
             lead_at_read: None,
@@ -414,9 +591,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 }
 
-fn key_hash<K: std::hash::Hash>(key: &K) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+fn key_hash<K: Hash>(key: &K) -> u64 {
+    let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
     hasher.finish()
 }
@@ -426,8 +602,9 @@ impl crate::style::StyleCx<'_> {
     /// The size `face` has, measured from the `Ui` the collection hook fills this context from, so a collection's
     /// `item_layout` measures a button's label and icon in the pass it lays out in. Zero in a context no collection
     /// filled, which has nothing to measure in.
-    pub fn face<S: crate::contract::Show>(&self, mut face: S) -> egui::Vec2 {
+    pub fn face<S: crate::contract::Show>(&self, face: S) -> egui::Vec2 {
         let Some(ui) = self.measuring else { return egui::Vec2::ZERO };
+        let mut face = crate::contract::Props::with_changes(face, ui);
         crate::contract::measure_under(&mut face, ui, None, craft_behavior::Proposal::Ideal, None)
     }
 }

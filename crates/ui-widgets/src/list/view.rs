@@ -3,17 +3,17 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, PairTest, RowNameCheck, RowTab, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderMove, Role,
-    RowHeight, RowState, SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, RenameTab, ReorderMove,
+    Role, RowHeight, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use crate::tile_grid::GroupHeads;
 use craft_behavior::{ColumnKey, DisplayOrder, ItemLayout as _, ItemSource, Metrics, ScrollPos, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
@@ -41,14 +41,19 @@ impl DocumentRows {
     }
 }
 
-/// The style of the list: the focus ring around the whole list, and no other look beyond its container's surface.
+/// The style of the list: the focus ring around the whole list, and the surface an app gives it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// A surface under the whole list: a frame round it, a fill. The `metrics` padding keeps the rows off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -78,6 +83,14 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Scrolls the row of `key` into view once.
     #[prop]
     reveal: Option<K>,
+    /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
+    #[prop]
+    center_reveal: bool,
+    /// Moves the keyboard lead to the row of `key` without scrolling, so the next arrow key starts there. Pass this
+    /// only in the pass that needs the move, since each show that passes it applies the request. A disabled row or
+    /// section header is skipped, and a bound [`keyboard_lead`](List::keyboard_lead) takes precedence.
+    #[prop]
+    lead_to: Option<K>,
     /// A tree: rows are indented by depth and groups open and close.
     #[prop]
     tree: bool,
@@ -87,6 +100,13 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which rows may be renamed; a rename request on another row does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// What Tab and Shift+Tab in an open rename do at a row: they commit, select the next row to stop at and open its
+    /// field where the row says so. Without it they keep the selection and open the field of the next renamable row.
+    #[prop(func = "Fn(&K) -> RenameTab")]
+    rename_tab: Option<RowTab<'a, K>>,
+    /// A refusal for the proposed name in the inline editor.
+    #[prop(func = "Fn(&K, &str) -> Option<Label>")]
+    rename_check: Option<RowNameCheck<'a, K>>,
     /// The text a row's rename field opens with, `None` for the row's text: an empty draft when several rows are picked
     /// takes a name for all of them. Enter on a proposed draft nobody typed in commits it.
     #[prop(func = "Fn(&K) -> Option<String>")]
@@ -111,6 +131,18 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// otherwise it shows no mark and takes no drop.
     #[prop(func = "Fn(&ListDrag<K>) -> bool")]
     top_level_takes: Option<DragTest<'a, K>>,
+    /// Which drags of the list's own rows lie only at the top level of a tree that lands rows into groups: such a drag
+    /// takes the nearest gap between two top-level rows wherever it is over them, and never goes into one.
+    #[prop(func = "Fn(&ListDrag<K>) -> bool")]
+    top_level_only: Option<DragTest<'a, K>>,
+    /// Whether two rows share a parent, for `DragScope::Siblings` over rows shown without the groups that hold them. Unset,
+    /// the list reads it from the rows' depths.
+    #[prop(func = "Fn(&K, &K) -> bool")]
+    siblings: Option<PairTest<'a, K>>,
+    /// Whether a selected row, the second, moves along when the first is dragged or moved by a stacking key. Unset, every
+    /// row of the drag's scope does.
+    #[prop(func = "Fn(&K, &K) -> bool")]
+    drags_with: Option<PairTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -162,7 +194,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
-    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    /// Chooses the dragged rows, the selection by default. Only [`DragScope::Siblings`] also applies to the stacking keys.
     pub fn drag_scope(mut self, scope: DragScope) -> Self {
         self.items = self.items.drag_scope(scope);
         self
@@ -179,9 +211,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             keyboard_lead: None,
             column_layout: None,
             reveal: None,
+            center_reveal: false,
+            lead_to: None,
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
+            rename_tab: None,
+            rename_check: None,
             rename_draft: None,
             can_drag: None,
             drops: Vec::new(),
@@ -189,6 +225,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             accepts: None,
             accepts_move: None,
             top_level_takes: None,
+            top_level_only: None,
+            siblings: None,
+            drags_with: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -322,7 +361,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
     type Output = CollectionResponse<K, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
-        ListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
+        ListStyle { metrics: Metrics::default(), focus: cx.focus_look(), surface: None }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -399,6 +438,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.reveal.as_ref()
     }
 
+    fn center_reveal(&self) -> bool {
+        self.center_reveal
+    }
+
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        super::row::sub_row_indent(cx)
+    }
+
+    fn lead_to(&self) -> Option<&K> {
+        self.lead_to.as_ref()
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
@@ -466,8 +517,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.rename_draft.as_ref().and_then(|draft| draft.text(key))
     }
 
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.rename_check.as_ref()?.problem(key, name)
+    }
+
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
+    }
+
+    fn rename_tab(&self, key: &K) -> Option<RenameTab> {
+        self.rename_tab.as_ref().map(|tab| tab.at(key))
     }
 
     fn can_drag(&self, key: &K) -> bool {
@@ -504,9 +563,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.top_level_takes.as_ref().is_none_or(|test| test.passes(drag))
     }
 
+    fn top_level_only(&self, drag: &ListDrag<K>) -> bool {
+        self.top_level_only.as_ref().is_some_and(|test| test.passes(drag))
+    }
+
+    fn siblings(&self, a: &K, b: &K) -> Option<bool> {
+        self.siblings.as_ref().map(|test| test.passes(a, b))
+    }
+
+    fn drags_with(&self, grabbed: &K, row: &K) -> bool {
+        self.drags_with.as_ref().is_none_or(|test| test.passes(grabbed, row))
+    }
+
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }
@@ -618,6 +688,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 }
 
 impl<K> ItemSource<K> for Filtered<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.at[at])
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.at[at])
     }
@@ -628,5 +702,9 @@ impl<K> ItemSource<K> for Filtered<'_, K> {
 
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.source.sub_row(self.at[at])
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.source.menu_on_click(self.at[at])
     }
 }

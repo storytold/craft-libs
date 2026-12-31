@@ -30,6 +30,11 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
+| `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
+| `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
+| `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
+| `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
+| `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -522,3 +527,96 @@ Dropping the patch: remove it once a Krilla release keeps the space itself, or o
 versions the apps ship extract a space between adjacent `/ActualText` spans. To check, export a
 line such as `á é ñ ä x` without the patch, copy it from PDFium, and search for `é ñ`; if both
 return the original spaces exactly once, the patch is no longer needed.
+
+## 22: custom structure types
+
+`TagKind::custom(name, role)` makes a structure type with the application's own `name`
+(for example `Story`) that stands for a standard kind (`role`, for example `Section`). The
+element is written as `/S /<name>`; a PDF before 2.0 gets `/RoleMap <</<name> /Sect>>`, and a
+PDF 2.0 gets the element in the krilla namespace with a `RoleMapNS` entry to the standard
+structure namespace, the way `Datetime` and `Terms` already are. Names that are standard or
+built-in types, and roles with no PDF 2.0 type (`Article`, `TOC`, ...), are refused with
+`CustomTagError`. Nothing changes for documents that don't use `TagKind::custom`.
+
+`generated.rs` has no generator in this vendored copy, so the `Custom` variant is added by
+hand beside the generated ones.
+
+Tests: `crates/pdf/tests/structure_types.rs`.
+
+Dropping the patch: remove it once Krilla can write application-named structure types.
+
+## 23: grayscale group color space for shading opacity soft masks
+
+`Mask::new_from_shading` encodes a gradient's stop or corner opacities as a `/Luminosity` soft
+mask whose stream draws a single `ShadingFunction` in `luma::color_space(no_device_cs)`
+(`/DeviceGray`, or sGrey when `no_device_cs` is set). Previously, the soft mask's `/G` Form
+XObject used the document's blending color space (`/DeviceRGB` under `GroupColorSpace::Rgb`, or
+`/DeviceCMYK` under `GroupColorSpace::Cmyk` without `no_device_cs`). Readers that apply color
+management between the shading's `/DeviceGray` space and the group's `/DeviceRGB` space (such as
+Illustrator) brighten the opacity gradient significantly.
+
+This patch records `luma_group: true` on masks created by `Mask::new_from_shading`, maps them to
+`GroupRole::GradientOpacity`, and writes `luma::color_space(no_device_cs)` (`/DeviceGray`, or
+sGrey when `no_device_cs` is set) as the mask group's `/CS` so it matches the opacity shading.
+Explicit masks created via `Mask::new` keep their existing group color space role.
+
+Tests: `crates/pdf/tests/print_color.rs`
+(`gradient_opacity_mask_uses_gray_group_colorspace`,
+`gradient_opacity_mask_renders_linear_ramp`).
+
+Dropping the patch: remove it once Krilla writes a matching grayscale `/CS` for
+`Mask::new_from_shading`'s soft-mask group.
+
+## 26: chunks freed as they are written
+
+`ChunkContainer::finish` numbers all objects first and then copies every chunk into the output
+buffer. Upstream keeps all chunks until the function returns, so the chunks and the finished file
+are in memory together. With the patch, `take_sources` moves the chunks into one list in the order
+they are written, and `write_chunks` drops each one before it writes the next, so only one chunk at
+a time is in memory next to its written copy. A file that is mostly one large chunk still needs
+room for that chunk twice. With `rayon`, a worker thread that has just finished a chunk can hold it
+until its closure returns. The output buffer is reserved in one step at its estimated size, so the
+saving is in the memory the process touches, and a sum of the allocated sizes does not show it.
+
+A placed PDF (`draw_pdf_page`, feature `pdf`) is renumbered twice. Its first chunk is dropped after
+the first renumbering; upstream keeps both copies until `finish` returns.
+
+The written bytes do not change.
+
+Tests: the unit tests of `src/chunk_container.rs`, which `scripts/test-pdf-backends.sh` runs, and
+`an_attached_file_is_listed_in_the_catalog` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once Krilla frees the chunks while it writes the file.
+
+## 27: DeviceN colors that hold registration
+
+A DeviceN space can't name the colorant `All` (ISO 32000-1, 8.6.6.5), so a gradient between
+registration and a spot names every ink, and registration is one tint of all of them. The tint
+transform of patch 06 then combines the CMYK alternate of every spot with the process inks:
+where the plates aren't shown, 50% registration is darker than 50% of each process ink.
+
+- `DeviceNSpace::with_registration()` returns the same colorants with another tint transform,
+  and `None` for a space without all four process inks. The transform takes the least tint of a
+  color from the tint of each spot. Registration shows as its tint of the process inks, and a
+  mix of registration and a spot shows both without counting the spot twice. The tints in the
+  file, and so the plates, are the same.
+- Such a space keeps `/Colorants` and has no `/Subtype /NChannel` or `/Process` entry. A reader
+  of an NChannel space may mix the colorants itself instead of using the tint transform.
+- A gradient keeps registration only when all of its stops share one space. When patch 07
+  rewrites stops in different spaces into one DeviceN space, that space has no registration.
+- `DeviceNSpace::new` gives a space without it, whose bytes don't change.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_registration_space_has_no_nchannel_entries`,
+`a_gradient_keeps_registration_when_its_stops_share_the_space`,
+`registration_shows_as_its_tint_of_the_process_inks`).
+
+Dropping the patch: remove it once Krilla has DeviceN colors with registration.
+
+## 28: PNG palettes that end inside a color
+
+`png` 0.18 panics when it expands a palette that ends inside a color. `Image::from_png` returns an error for an indexed PNG with such a palette, so the
+deferred decoder and the bitmap glyphs of a font don't get to it.
+
+Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once the `png` release Krilla uses returns an error.
