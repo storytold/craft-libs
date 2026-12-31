@@ -451,7 +451,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
     band: Option<BrowserBand<'a, K>>,
     /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_items` alone, or
-    /// nothing.
+    /// nothing. With nothing, the grid's group headers also take no rename request or rename key, unless
+    /// `label_double_click_rename` is on.
     #[prop]
     row_menu: PresetRowMenu,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
@@ -1425,8 +1426,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .accepts(accepts)
             .card_columns(usize::from(columns));
         // A group header renames from the row menu in the grid as in the list; a double click renames it only when
-        // opted in.
-        grid = if label_double_click_rename { grid.can_rename_groups() } else { grid.can_rename_groups_on_request() };
+        // opted in. With no row menu the browser only picks, so a header opens no editor whose name nobody takes.
+        if label_double_click_rename {
+            grid = grid.can_rename_groups();
+        } else if row_menu != PresetRowMenu::Off {
+            grid = grid.can_rename_groups_on_request();
+        }
         if reorder.is_some() {
             grid = grid.reorder(ReorderRule::new());
         }
@@ -1769,7 +1774,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
-        let renamable = source.can_rename(&target);
+        // The grid edits a header's title, so a blank one there has nothing to rename.
+        let renamable = source.can_rename(&target) && !(group && view == PresetView::Grid && rows[at].label.trim().is_empty());
         let movable = !group && source.can_move(&target);
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();

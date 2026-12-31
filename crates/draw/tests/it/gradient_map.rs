@@ -61,3 +61,22 @@ fn gradient_map_names_the_current_preset_and_shows_how_to_add_a_stop() {
     assert!(active.dither);
     visible(&fixture, "Custom");
 }
+
+/// The picker only picks, so F2 on a group header opens no name field that would drop what is typed.
+#[trial]
+fn the_gradient_map_picker_opens_no_name_field_on_a_group() {
+    let stops = GradientStops::new(vec![ColorStop::new(0.0, Srgba::rgb(0.0, 0.0, 0.0)), ColorStop::new(1.0, Srgba::rgb(1.0, 1.0, 1.0))]);
+    let presets = [GradientGroup::new("Basics", vec![GradientItem::new("Black to White", stops.clone())])];
+    let value = GradientMap::new(stops, false, true);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = GradientMapEditor::new("Gradient Map", &value).presets(&presets).show(ui);
+    });
+    fixture.room(egui::vec2(380.0, 330.0)).settle();
+    let picker = fixture.by_label("Preset").expect("a named preset picker");
+    fixture.click(&picker).settle();
+    let header = fixture.by_label("Basics").expect("the open picker lists the group");
+    fixture.click(&header).settle();
+    let before = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
+    fixture.key(egui::Key::F2, egui::Modifiers::NONE).settle();
+    assert_eq!(fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len(), before, "no name field opens");
+}

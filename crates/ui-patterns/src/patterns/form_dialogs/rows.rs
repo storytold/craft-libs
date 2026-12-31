@@ -4,7 +4,7 @@ use super::dialog::FormLook;
 use super::fields::{DialogFields, FieldValue};
 use super::file_list::{FileList, FileListMode, FileListPicker};
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendKeys, BlendShortcut, BlendStep, blend_entries};
-use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource};
+use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetRowMenu, PresetSource};
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
@@ -1484,7 +1484,9 @@ impl<'p> Pass<'p> {
             ..*line
         };
         line.show(ui, |ui| {
-            let picked = PresetPicker::pattern(line.name.clone(), Bind::given(current.clone()), source, Bind::kept()).show(ui).picked;
+            // The row only picks: with no row menu, no group header opens an editor whose name would be dropped.
+            let picker = PresetPicker::pattern(line.name.clone(), Bind::given(current.clone()), source, Bind::kept()).row_menu(PresetRowMenu::Off);
+            let picked = picker.show(ui).picked;
             if let Some(id) = picked.filter(|id| rows.iter().any(|row| matches!(row.kind, PresetKind::Item) && row.key == *id)) {
                 self.work.set(line.key, FieldValue::Text(id));
             }

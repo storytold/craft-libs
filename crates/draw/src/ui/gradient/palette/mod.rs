@@ -197,7 +197,8 @@ impl<'a> GradientPalette<'a> {
         // The browser has one cell shape for the grid and the list, so any tile makes every cell square.
         let square = groups.iter().flat_map(|g| &g.items).any(|item| item.tile != GradientTile::Ramp);
         let inputs = PaletteInputs { groups, recent, recent_label: self.recent_label, rows: self.rows, sampler: self.sampler, square };
-        let source = PresetSource::new(inputs, PresetFns::new(preset_rows).thumb(paint_thumb));
+        // Rename is off: the palette's hosts take picks, so a typed name would be dropped.
+        let source = PresetSource::new(inputs, PresetFns::new(preset_rows).thumb(paint_thumb).can_rename(|_, _| false));
         let most = Env::of(ui).tokens.size.control.sm * MAX_ROWS;
         let shape = if square { CellShape::Square } else { CellShape::ratio(wide, high) };
         let mut browser = PresetBrowser::new(self.label, self.state, &source).cell_shape(shape).tiles(PresetTiles::Chips).room_height(most);

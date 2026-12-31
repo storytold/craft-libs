@@ -12,7 +12,7 @@ use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
+use craft_ui::patterns::presets::{PresetPicker, PresetRowMenu, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
@@ -342,7 +342,12 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let current = stored.map(str::to_owned).or(first.clone());
             let picker = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit)
+                .show(ui, |ui, _| {
+                    PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept())
+                        .row_menu(PresetRowMenu::Off)
+                        .show(ui)
+                        .edit
+                })
                 .inner;
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {

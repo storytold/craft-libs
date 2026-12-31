@@ -4,7 +4,7 @@ use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{
-    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
@@ -1341,4 +1341,61 @@ fn the_grid_row_menu_renames_a_group_the_source_may_rename() {
         let renames: Vec<_> = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
         assert_eq!(renames, vec![PresetEvent::rename(GROUP, "Renamed")], "the menu's rename reports the typed name");
     }
+}
+
+/// A browser with no row menu (a selection-only chooser) opens no name field on a group header in the grid: F2 there
+/// reports no rename. With the standard menu the same keys rename the group.
+#[trial]
+fn a_grid_with_no_row_menu_opens_no_field_on_a_group_header() {
+    for (menu, renames_group) in [(PresetRowMenu::Standard, true), (PresetRowMenu::Off, false)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::Grid).row_menu(menu).show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+        let at = painted(&fixture, "Group").center();
+        fixture.click_at(at).settle();
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
+        assert_eq!(fields, usize::from(renames_group), "{menu:?}: the name field");
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let renames: Vec<_> = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
+        let expected = if renames_group { vec![PresetEvent::rename(GROUP, "Renamed")] } else { Vec::new() };
+        assert_eq!(renames, expected, "{menu:?}");
+    }
+}
+
+/// A grid header with a blank title has no name to edit, so its row menu lists Rename Group… disabled.
+#[trial]
+fn a_grid_group_with_a_blank_title_lists_rename_disabled() {
+    use craft_ui::contract::Role;
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, " ", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::Grid).show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+    // The header has no painted text to aim at: it spans the browser's width, above the first tile.
+    let tile = fixture.by_label("Alpha").expect("the preset's tile").rect;
+    let at = pos2(tile.left() + 40.0, tile.top() - 8.0);
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![Event::PointerMoved(at)]);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false)]);
+    fixture.idle(2);
+    let tree = fixture.tree();
+    let item = fixture
+        .by_role(Role::MENU_ITEM)
+        .into_iter()
+        .find(|row| tree.name_of(row.node) == Some("Rename Group…"))
+        .expect("the group's row menu lists Rename Group…");
+    assert!(tree.is_disabled_key(item.node), "Rename Group… is disabled on a blank title");
 }

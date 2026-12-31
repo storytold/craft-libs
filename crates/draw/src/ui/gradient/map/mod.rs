@@ -126,7 +126,8 @@ impl<'a> GradientMapEditor<'a> {
             (words.preset.clone(), words.custom.clone(), words.import_presets.clone(), words.stops.clone());
         let (reverse_label, dither_label) = (words.reverse.clone(), words.dither.clone());
         let shown = Stack::new().label(self.label.clone()).show(ui, |ui, cx| {
-            let source = PresetSource::new(self.presets, PresetFns::new(preset_rows).thumb(paint_preset));
+            // The picker only picks, so nothing it lists is renamed.
+            let source = PresetSource::new(self.presets, PresetFns::new(preset_rows).thumb(paint_preset).can_rename(|_, _| false));
             // Stop tags identify host data, so they do not determine which preset's colours match.
             let matches = |&key: &GradientRef| {
                 preset_colors(self.presets, key)

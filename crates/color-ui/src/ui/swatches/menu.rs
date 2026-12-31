@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Selection};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
@@ -177,7 +177,7 @@ fn new_swatch_edit(groups: &[SwatchGroup], st: &mut SwatchesState, foreground: S
     let color = SwatchColor::Rgb(foreground.to_rgb_array().map(|v| v.clamp(0.0, 1.0)));
     let name = free_name(groups, words.swatch_n.as_str());
     let key = SwatchKey::Swatch(name.clone());
-    st.selection = craft_behavior::Selection::single(key.clone());
+    st.selection = Selection::single(key.clone());
     st.rename = Some(key);
     Some(SwatchEdit::add(group, name, color))
 }
@@ -200,6 +200,12 @@ fn delete_edit(rows: &RowIndex<'_>, key: &SwatchKey) -> Option<SwatchEdit> {
     })
 }
 
+/// Moves the selection's hold on the row `old` to `new`, after a rename changed the row's key.
+fn rekey(selection: &mut Selection<SwatchKey>, old: &SwatchKey, new: &SwatchKey) {
+    let held = selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut());
+    held.filter(|key| **key == *old).for_each(|key| key.clone_from(new));
+}
+
 /// The edits one event of the browser makes over the groups of `rows`, in order; selection and rename requests go to
 /// `st`.
 pub(super) fn event_edits(
@@ -217,19 +223,19 @@ pub(super) fn event_edits(
                 return Vec::new();
             };
             let (old_key, new_key) = (SwatchKey::Swatch(old.clone()), SwatchKey::Swatch(name.clone()));
-            let swap = |key: &mut SwatchKey| {
-                if *key == old_key {
-                    *key = new_key.clone();
-                }
-            };
-            let selection = &mut st.selection;
-            selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()).for_each(swap);
+            rekey(&mut st.selection, &old_key, &new_key);
             vec![SwatchEdit::Rename { swatch: old, name }]
         }
         PresetEvent::Rename { key: SwatchKey::Group(old), text, .. } => {
             let Some(name) = rows.group(&old).and_then(|i| group_rename(groups, i, &text)).filter(|name| *name != old) else {
                 return Vec::new();
             };
+            // The group's rows are keyed by its name: its selection and fold move to the new one.
+            let (old_key, new_key) = (SwatchKey::Group(old.clone()), SwatchKey::Group(name.clone()));
+            rekey(&mut st.selection, &old_key, &new_key);
+            if st.browser.toggled.remove(&old_key) {
+                st.browser.toggled.insert(new_key);
+            }
             vec![SwatchEdit::RenameGroup { group: old, name }]
         }
         PresetEvent::Delete(key) => delete_edit(rows, &key).into_iter().collect(),

@@ -166,3 +166,17 @@ fn a_style_tile_samples_its_parameter_from_the_start_point_outward() {
     assert!(t(rect, 0.9, 0.5) > t(circle, 0.9, 0.5) + 0.05, "along an axis a rectangle rises faster than a circle");
     assert!((t(rect, 0.7, 0.7) - t(rect, 0.7, 0.5)).abs() < 1e-4, "a rectangle's isoline is square");
 }
+
+/// The palette only picks, so F2 on a group header or a preset opens no name field that would drop what is typed.
+#[trial]
+fn the_palette_opens_no_name_field() {
+    let mut rig = shown();
+    let fields = |fixture: &Fixture| fixture.by_role(Role::TEXT_INPUT).len();
+    let before = fields(&rig.fixture);
+    for text in ["Red to blue", "Basics"] {
+        let target = rig.fixture.by_label(text).expect("the palette lists it");
+        rig.fixture.click(&target).settle();
+        rig.fixture.key(egui::Key::F2, egui::Modifiers::NONE).settle();
+        assert_eq!(fields(&rig.fixture), before, "{text}: no name field opens");
+    }
+}

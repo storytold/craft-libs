@@ -2682,3 +2682,30 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     // The new activation policy must preserve the form row's existing Escape writeback semantics.
     assert_eq!(cancelled[0], cancelled[1]);
 }
+
+/// A pattern row only picks, so F2 on a group header of its popover opens no name field that would drop what is typed.
+#[trial]
+fn a_pattern_row_opens_no_name_field_on_a_group() {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::group("nature".to_owned(), "Nature", 0), PresetRow::item("grass".to_owned(), "Grass", 1)])
+            .thumb(|_, cx, rect, _| cx.checker(rect)),
+    );
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let params = vec![Param::new("fill", "Fill", ParamKind::pattern(None))];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).patterns(&rows).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the pattern field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let header = fixture.by_label("Nature").expect("the popover lists the group");
+    fixture.click(&header);
+    fixture.idle(3);
+    let before = fixture.by_role(Role::TEXT_INPUT).len();
+    fixture.key(Key::F2, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(fixture.by_role(Role::TEXT_INPUT).len(), before, "no name field opens");
+}

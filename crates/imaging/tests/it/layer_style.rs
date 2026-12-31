@@ -546,3 +546,32 @@ fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
         assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
     }
 }
+
+/// A pattern field only picks, so F2 on a group header of its popover opens no name field that would drop what is
+/// typed.
+#[trial]
+fn a_pattern_field_opens_no_name_field_on_a_group() {
+    let mut overlay = spec(EffectKind::PatternOverlay);
+    overlay.fields = vec![EffectField { key: "pattern".into(), label: "Pattern".into(), kind: FieldKind::Pattern }];
+    let style = LayerStyle { effects: vec![instance(1, EffectKind::PatternOverlay, true)], ..LayerStyle::default() };
+    let mut draft = LayerStyleDraft::new(style);
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let mut held = host(draft, vec![overlay]);
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::group("g".to_owned(), "Basics", 0), PresetRow::item("dots".to_owned(), "Dots", 1)])
+            .thumb(|_, cx, rect, _| cx.checker(rect)),
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayerStyleDialog::new("Layer Style", &held.draft, &held.channels).specs(&held.specs).patterns(&rows).show(ui);
+        out.apply_view(&mut held.draft);
+    });
+    fixture.room(ROOM).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the pattern field shows");
+    fixture.click(&field).settle();
+    let header = fixture.by_label("Basics").expect("the popover lists the group");
+    fixture.click(&header).settle();
+    let before = fixture.by_role(Role::TEXT_INPUT).len();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    assert_eq!(fixture.by_role(Role::TEXT_INPUT).len(), before, "no name field opens");
+}

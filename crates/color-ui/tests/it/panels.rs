@@ -1934,7 +1934,11 @@ fn a_mixed_swatches_selection_rejects_reorder_and_deletes_each_entry_once() {
     let reorders = Rc::new(Cell::new(0));
     let (seen, moves, held) = (edits.clone(), reorders.clone(), state.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let out = SwatchesPanel::new(&groups, Bind::bound(&mut *held.borrow_mut()), RED).select(SelectMode::Multi).select_groups(true).show(ui);
+        let out = SwatchesPanel::new(&groups, Bind::bound(&mut *held.borrow_mut()), RED)
+            .select(SelectMode::Multi)
+            .select_groups(true)
+            .document(1u32)
+            .show(ui);
         seen.borrow_mut().extend(out.edits);
         for event in out.events {
             if matches!(event, craft_ui::patterns::presets::PresetEvent::Reorder(_)) {
@@ -2626,4 +2630,38 @@ fn a_current_colors_pick_is_marked_at_the_end_it_moved() {
         assert!(ring_at(&mut fixture, end), "Alt {alt}: the picked colour is marked at the end it moved");
         assert!(!ring_at(&mut fixture, picked), "Alt {alt}: the drag's point no longer shows the picked colour");
     }
+}
+
+/// A group renamed in the grid keeps its selection and stays folded under its new name.
+#[trial]
+fn a_renamed_group_keeps_its_selection_and_stays_folded() {
+    let group =
+        |name: &str, entry: &str| SwatchGroup { name: name.to_owned(), entries: vec![SwatchEntry::new(entry.to_owned(), SwatchColor::Gray(0.5))] };
+    let library = SwatchLibrary::new(vec![group("Old", "Ash"), group("Other", "Slate")]);
+    let old = SwatchKey::Group("Old".to_owned());
+    let mut state = SwatchesState::default();
+    state.selection = Selection::single(old.clone());
+    state.browser.toggled.insert(old.clone());
+    let shared = Rc::new(RefCell::new((library, state)));
+    let shown = shared.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (library, state) = &mut *shown.borrow_mut();
+        let out = SwatchesPanel::new(&library.groups, Bind::bound(state), RED).select_groups(true).document(1u32).show(ui);
+        for edit in &out.edits {
+            assert!(library.apply(edit), "the edit names a row of the library");
+        }
+    });
+    fixture.room(Vec2::new(320.0, 480.0)).settle();
+    // As the panel menu's Rename Group… asks.
+    shared.borrow_mut().1.rename = Some(old.clone());
+    fixture.idle(4);
+    fixture.type_text("New").key(Key::Enter, Modifiers::NONE).settle();
+
+    let (library, state) = &*shared.borrow();
+    assert_eq!(library.groups[0].name, "New", "the panel reported the rename");
+    let new = SwatchKey::Group("New".to_owned());
+    assert_eq!(state.selection.items, vec![new.clone()], "the group stays selected");
+    assert_eq!(state.selection.lead, Some(new.clone()), "and stays the lead");
+    assert!(state.browser.toggled.contains(&new) && !state.browser.toggled.contains(&old), "and folded: {:?}", state.browser.toggled);
+    assert!(fixture.by_label("Ash, Gray 50%").is_none(), "its swatch stays hidden");
 }
