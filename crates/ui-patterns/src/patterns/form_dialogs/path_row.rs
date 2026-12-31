@@ -7,6 +7,7 @@ use crate::buttons::{Button, IconButton};
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::focus::FocusRequest;
 use crate::text::TextField;
 use craft_behavior::{EditEvents, IconId};
 use craft_host::{PickId, PickRequest};
@@ -153,6 +154,9 @@ pub struct PathRow<'a> {
     entry: PathEntry,
     /// The target of the text field's edit ([`TextField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// Asks for focus on the text field in this pass, once ([`Props::request_focus`](crate::contract::Props::request_focus)).
+    #[prop(name = "request_focus")]
+    focus_request: Option<FocusRequest>,
     /// Optional UTF-16 budget for edits to the text field. Defaults remain unbounded; picker answers stay whole paths.
     #[prop]
     max_utf16_units: Option<usize>,
@@ -182,6 +186,7 @@ impl<'a> PathRow<'a> {
             action_tooltips: Vec::new(),
             entry: PathEntry::Typed,
             edit_target: None,
+            focus_request: None,
             max_utf16_units: None,
         }
     }
@@ -219,6 +224,7 @@ impl<'a> PathRow<'a> {
             action_tooltips,
             entry,
             edit_target,
+            focus_request,
             max_utf16_units,
         } = self;
         let picked_only = entry == PathEntry::Picked;
@@ -252,6 +258,9 @@ impl<'a> PathRow<'a> {
             }
             if let Some(target) = edit_target {
                 field = field.edit_target(target);
+            }
+            if let Some(request) = focus_request {
+                field = field.request_focus(request);
             }
             if let Some(limit) = max_utf16_units {
                 field = field.max_utf16_units(limit);
