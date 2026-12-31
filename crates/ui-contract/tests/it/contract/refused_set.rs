@@ -176,6 +176,21 @@ fn a_commit_without_a_proposal_after_a_refused_set_holds_the_original_value() {
     assert_eq!(sets(&committed), vec![(Mixed::Same(1), 1)], "the response reports the unchanged commit");
 }
 
+/// A gesture that begins in the pass that refuses the commit of the one before it runs on, from the restored value.
+#[trial]
+fn a_gesture_begun_after_a_refused_commit_runs_on_without_the_refused_proposal() {
+    let mut frames = Frames::new();
+    let mut value = 1u8;
+    bound_pass(&mut frames, &mut value, &[Op::Begin]);
+    bound_pass(&mut frames, &mut value, &[Op::Propose(REFUSED), Op::Commit, Op::Begin]);
+    assert_eq!(value, 1, "the refused commit restores the value");
+    let next = bound_pass(&mut frames, &mut value, &[]);
+    assert_eq!((value, next.painted), (1, Some(Some(1))), "the new gesture shows the restored value");
+    let committed = bound_pass(&mut frames, &mut value, &[Op::Propose(3), Op::Commit]);
+    assert_eq!(value, 3, "the new gesture commits its own proposal");
+    assert!(!committed.out.events.iter().any(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Set { .. })), "no third gesture began");
+}
+
 /// A gesture begun before a refused `set`, in the same pass or an earlier one, and committed without a proposal holds the
 /// original value and keeps the refusal.
 #[trial]
