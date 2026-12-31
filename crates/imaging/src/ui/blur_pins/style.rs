@@ -20,7 +20,7 @@ pub struct BlurPinsStyle {
     #[style(metrics)]
     #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// The size of a shape handle: its `side`, the diameter of a round one. Its colours are the `marker`'s.
+    /// The size of a shape handle, its `side`, and its `shape`. Its colours are the `marker`'s.
     pub handle: HandleLook,
     /// The ring's radius, and how near a press grabs a pin or a handle: change `grab` with `handle` and `marker`.
     pub reach: PinReach,
@@ -32,7 +32,7 @@ pub struct BlurPinsStyle {
     pub feather_extra: f32,
     /// A turn handle's extra radius.
     pub turn_extra: f32,
-    /// The rounding handle's corner radius.
+    /// The rounding handle's corner radius while it is square.
     pub round_corner: f32,
     /// The pins, the ring and the lines: the marker's ring over its halo; a handle is filled with the ring colour and
     /// edged with the halo.

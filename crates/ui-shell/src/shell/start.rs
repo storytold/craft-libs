@@ -12,7 +12,7 @@ use crate::buttons::{Button, ControlPlace, Link};
 use crate::choice::Segmented;
 use crate::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, Entry, Gap, NoValue, Outcome, Pad, PadEdges, Pattern, Props, Remember as _, RowAlign, Scroll,
-    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, pad_of,
 };
 use crate::display::{Divider, Icon, Shade, Text};
 use crate::layout_components::{Row, Stack};
@@ -25,7 +25,7 @@ use crate::runtime::commands::{self, CommandRef, FireSource};
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
-use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
+use crate::style::{ComponentStyle, Corners, DataColor, Metrics, StyleCx, StyleKey, SurfaceKind, SurroundLook, TypeRole, resolve_style, rgba_color};
 use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid, TileMark};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
@@ -142,7 +142,7 @@ pub enum StartAction {
 }
 
 /// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
-/// (`RootEnv::values`); the default is `Regular`.
+/// (`RootEnv::values`), or sets [`StartScreenStyle::page_pad`]; the default is `Regular`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -156,8 +156,45 @@ pub enum GreetingInset {
     PageMargin,
 }
 
+/// The room a [`StartScreen`] leaves round its parts, in points on each side along each axis, at least 0. An app changes it with an
+/// `Adjust`, for the whole app or in the area it shows the screen in; it runs on the look of the layout shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct StartScreenStyle {
+    /// Between the page and the edges of its room, inside what scrolls. [`GreetingInset`] chooses what a greeting page
+    /// starts from. A Column page takes the room below its column only as far as the view leaves it.
+    pub page_pad: Vec2,
+    /// Round the rail of New, Open and the links beside the page.
+    pub rail_pad: Vec2,
+}
+
+impl ComponentStyle for StartScreenStyle {
+    fn metrics(&self) -> Metrics {
+        Metrics::new()
+    }
+
+    crate::__open_style_fields!(page_pad rail_pad);
+}
+
+/// The layout the style is for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StartScreenStyleKey(StartLayout);
+
+impl StyleKey for StartScreenStyleKey {}
+
+fn start_screen_style(cx: &StyleCx<'_>, StartScreenStyleKey(layout): StartScreenStyleKey) -> StartScreenStyle {
+    let regular = Vec2::splat(pad_of(cx.tokens, Pad::Regular));
+    let page_pad = match (layout, cx.env::<GreetingInset>()) {
+        (StartLayout::Column, _) => vec2(pad_of(cx.tokens, Pad::Page), cx.tokens.size.page.margin),
+        (StartLayout::Greeting, GreetingInset::PageMargin) => Vec2::splat(pad_of(cx.tokens, Pad::PageMargin)),
+        (StartLayout::Greeting, GreetingInset::Roomy) => Vec2::splat(pad_of(cx.tokens, Pad::Roomy)),
+        _ => regular,
+    };
+    StartScreenStyle { page_pad, rail_pad: regular }
+}
+
 /// How the start screen is laid out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StartLayout {
     /// The recent files and templates as a gallery.
@@ -856,7 +893,11 @@ impl StartScreen<'_> {
             paint_surround(ui.painter(), CheckerArea::Rect(room, CornerRadius::ZERO), &look.shown(env.canvas_pattern));
         }
 
-        let rail_stack = || Stack::new().gap(Gap::Tight).pad(Pad::Regular).label(words.start_links.clone());
+        // The home page stands in its room as the gallery does, whatever the layout.
+        let place = StartScreenStyleKey(if home.is_some() && layout != StartLayout::Column { StartLayout::Gallery } else { layout });
+        let StartScreenStyle { page_pad, rail_pad } = *resolve_style(&StyleCx::of_env(ui.ctx(), &env), place, ui.ctx(), start_screen_style);
+        let (page_pad, rail_pad) = (page_pad.max(Vec2::ZERO), rail_pad.max(Vec2::ZERO));
+        let rail_stack = || Stack::new().gap(Gap::Tight).pad_points(rail_pad).label(words.start_links.clone());
         let rail_body = |ui: &mut Ui| {
             new_and_open(&page, ui, Sizing::Content);
             if offers_new || offers_open {
@@ -864,17 +905,10 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        // A Greeting page stands the padding its app's `GreetingInset` asks from the room's edges (the regular padding
-        // by default); the gallery keeps the regular padding of a body beside its rail.
-        let page_pad = match (layout, env.get::<GreetingInset>()) {
-            (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
-            (StartLayout::Greeting, GreetingInset::Roomy) => Pad::Roomy,
-            _ => Pad::Regular,
-        };
-        let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
+        let page_stack = || Stack::new().gap(Gap::Section).pad_points(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
-        let page_content = || Stack::new().gap(Gap::Section).pad(page_pad);
+        let page_content = || Stack::new().gap(Gap::Section).pad_points(page_pad);
         // The host's sections at `place`, each one child of the page, so they stand one section gap apart.
         let host_sections = |ui: &mut Ui, place: StartPlace| {
             for (_, body) in sections.iter().filter(|(held, _)| *held == place) {
@@ -948,10 +982,11 @@ impl StartScreen<'_> {
         };
 
         if layout == StartLayout::Column {
-            let PageSizes { column, margin, .. } = env.tokens.size.page;
-            // The page senses its own surface for the empty-room double click, as the other layouts do. The page margin
-            // stands beside the column; `size.page.margin` above it and below it.
-            let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
+            let PageSizes { column, .. } = env.tokens.size.page;
+            let margin = page_pad.y;
+            // The page senses its own surface for the empty-room double click, as the other layouts do. The page's
+            // padding stands beside the column, above it and below it.
+            let page_stack = Stack::new().fill().pad_points(page_pad).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
             // The page pads only its sides, so its view is as high as its room.
             let view_height = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
@@ -1007,7 +1042,7 @@ impl StartScreen<'_> {
         }
 
         if let Some(home) = home {
-            let response = home.show(ui, &page, links, |ui, cx, center, wide| page_body(ui, cx, true, Some((center, wide))));
+            let response = home.show(ui, &page, links, (page_pad, rail_pad), |ui, cx, center, wide| page_body(ui, cx, true, Some((center, wide))));
             return StartOutput { response, actions: actions.into_inner() };
         }
 
@@ -1041,7 +1076,16 @@ impl StartScreen<'_> {
 }
 
 impl HomeLayout<'_> {
-    fn show(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], mut sections: impl FnMut(&mut Ui, &mut BodyCx<'_>, f32, bool)) -> Response {
+    /// Shows the page with `pads` round the page and the rail (`StartScreenStyle`).
+    fn show(
+        &self,
+        ui: &mut Ui,
+        page: &Page<'_>,
+        links: &[StartLink],
+        pads: (Vec2, Vec2),
+        mut sections: impl FnMut(&mut Ui, &mut BodyCx<'_>, f32, bool),
+    ) -> Response {
+        let (page_pad, rail_pad) = pads;
         // Keep the opening gesture on the fixed surface, outside the two independent scrolling regions.
         Stack::new()
             .fill()
@@ -1054,7 +1098,7 @@ impl HomeLayout<'_> {
                 let wide = room.width() >= HOME_BREAKPOINT;
                 let rtl = page.env.direction.is_rtl();
                 let gap = if wide { Gap::CardRow } else { Gap::Section };
-                let stack = || Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical());
+                let stack = || Stack::new().id_salt("home-page").fill().pad_points(page_pad).gap(gap).scroll(Scroll::vertical());
                 let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>, middle: f32| {
                     if !wide {
                         let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
@@ -1079,7 +1123,7 @@ impl HomeLayout<'_> {
                 };
                 let content = if wide {
                     let (rail, content) = home_columns(room, rtl);
-                    self.rail(ui, page, links, rail);
+                    self.rail(ui, page, links, (rail, rail_pad));
                     content
                 } else {
                     Rect::from_center_size(room.center(), vec2(room.width().min(HOME_COMPACT_WIDTH), room.height()))
@@ -1092,8 +1136,8 @@ impl HomeLayout<'_> {
             .output
     }
 
-    fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], rect: Rect) {
-        let stack = || Stack::new().id_salt("home-rail").pad(Pad::Regular).gap(Gap::Section);
+    fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], (rect, pad): (Rect, Vec2)) {
+        let stack = || Stack::new().id_salt("home-rail").pad_points(pad).gap(Gap::Section);
         let top = |ui: &mut Ui| {
             let _ = Stack::new().id_salt("home-actions").gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                 home_new_and_open(page, ui);

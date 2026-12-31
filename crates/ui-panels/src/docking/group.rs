@@ -19,7 +19,7 @@ use crate::contract::{
 use crate::display::{Elide, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
+use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth, TextRun};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
@@ -449,6 +449,10 @@ pub struct DockGroupStyle {
     pub focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
     pub current: StyleColor,
+    /// A rule across an open group under its tabs or title and the host's items beside them, however many lines they take,
+    /// and above a caption or strip; `None` by default. A group with no header has none. The current group shows its
+    /// `current` rule there in its place.
+    pub rule: Option<RuleLook>,
     /// The height of the header with the tabs: `DockSizes::strip`.
     #[style(
         closed = "the dock keeps this height for every header, whatever an `Adjust` gives a tab or a button in it; a `TokenAdjust` changes them all"
@@ -609,6 +613,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     rect: Rect,
     /// The measured height of a centered header, including a title on its own line.
     centered_header_height: Option<f32>,
+    /// The lower edge of the tabs or the title and the host's items beside them, as the header last laid them out; `None`
+    /// without a header.
+    tabs_bottom: Option<f32>,
     /// The group's component id this pass, which the header registers so a host's request reaches the group.
     id: Id,
     reported: Reported,
@@ -664,6 +671,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             size: Vec2::ZERO,
             rect: Rect::NOTHING,
             centered_header_height: None,
+            tabs_bottom: None,
             id: Id::NULL,
             reported: Reported::default(),
         }
@@ -915,7 +923,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     fn style(cx: &StyleCx<'_>, _: DockGroupStyleKey<P>) -> DockGroupStyle {
         let sizes = DockSizes::style(cx);
-        DockGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), current: cx.color(cx.tokens.color.line.focus), header: sizes.strip, sizes }
+        DockGroupStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            current: cx.color(cx.tokens.color.line.focus),
+            rule: None,
+            header: sizes.strip,
+            sizes,
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -1164,16 +1179,22 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             ui.face(CLOSE, Self::close_face(panel, &cx.words::<DockWords>()));
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
-        if self.current && !self.minimized {
+        let rule = cx.style.rule.zip(self.tabs_bottom);
+        if !self.minimized && (self.current || rule.is_some()) {
             let header = self.centered_header_height.unwrap_or(cx.style.header);
-            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + header), cx.rect.max);
-            // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
+            let top = rule.map_or(cx.rect.top() + header, |(_, bottom)| bottom);
+            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), top), cx.rect.max);
+            // The current group's rule across the body's top edge, as production marked its focused panel, is a band just
             // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
             // the edge would split it over the two rows the edge runs between, each at half strength).
             if body.is_positive() {
                 let draw = ui.draw();
-                let band = Rect::from_min_max(body.left_top(), Pos2::new(body.right(), body.top() + draw.width(StrokeWidth::Thin)));
-                draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), cx.style.current);
+                if self.current {
+                    let band = Rect::from_min_max(body.left_top(), Pos2::new(body.right(), body.top() + draw.width(StrokeWidth::Thin)));
+                    draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), cx.style.current);
+                } else if let Some((rule, _)) = &rule {
+                    draw.edge_rule_with(rule, body, RectSide::Top);
+                }
             }
         }
     }
@@ -1696,6 +1717,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             ui.set_min_height(room.bottom() - first_row.top());
         }
         self.extra = extra;
+        self.tabs_bottom = Some(ui.min_rect().bottom());
         self.reported.title_double_pressed |= title_double_pressed.get();
         // A press on the group's empty body focuses its panel, as in Photoshop; an app's own egui body keeps its presses.
         // A press on the empty room of the header's items focuses it too.

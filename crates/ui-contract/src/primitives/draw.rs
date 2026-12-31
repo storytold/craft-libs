@@ -748,8 +748,65 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::AutoScrollMark::shapes(look, anchor));
     }
 
-    /// Paints the reset mark of `look` centred on `center`: the dot while the value `differs`, else the ring.
+    /// Paints the app's own icon for the [mark](crate::style::marks) `name` in `rect`; `false` when the app gave none,
+    /// so the caller draws the shared mark. A mark that points along the line flips in a right-to-left interface.
+    pub fn own_mark(&self, name: &'static str, rect: Rect, color: impl Into<StrokeColor>) -> bool {
+        let color = match color.into() {
+            StrokeColor::Theme(color) => color.egui(),
+            StrokeColor::Data(color) => self.data_color(color),
+        };
+        let mirrored = self.env.direction == Direction::Rtl && crate::style::marks::flips(name);
+        super::icon::paint_own_mark(self.painter, self.env.tokens, rect, name, color, mirrored)
+    }
+
+    /// The check mark in `square`, or the app's own.
+    pub fn check_mark(&self, square: Rect, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::CHECK, square, color) {
+            self.stroke(&super::glyph::check(square), StrokeWidth::Medium, color);
+        }
+    }
+
+    /// The dash of a mixed value across `square`, or the app's own mark.
+    pub fn mixed_mark(&self, square: Rect, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::MIXED, square, color) {
+            self.stroke(&super::glyph::dash(square), StrokeWidth::Medium, color);
+        }
+    }
+
+    /// The dot of the radio or status [mark](crate::style::marks) `name` at `center` in a mark `side` points wide, or the
+    /// app's own.
+    pub fn dot_mark(&self, name: &'static str, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(name, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            self.fill(&super::glyph::dot(center, side), color);
+        }
+    }
+
+    /// The filled ring of a chosen radio row at `center` in a mark `side` points wide, or the app's own: the size of the
+    /// ring the other rows show ([`empty_radio_mark`](Self::empty_radio_mark)), so a column of marks stays even.
+    pub fn filled_radio_mark(&self, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::RADIO, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            let ring = super::glyph::ring(center, side);
+            self.fill(&ring, color);
+            self.stroke(&ring, StrokeWidth::Thin, color);
+        }
+    }
+
+    /// The ring of an empty radio mark at `center` in a mark `side` points wide, or the app's own.
+    pub fn empty_radio_mark(&self, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::RADIO_EMPTY, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            self.stroke(&super::glyph::ring(center, side), StrokeWidth::Thin, color);
+        }
+    }
+
+    /// Paints the reset mark of `look` centred on `center`: the dot while the value `differs`, else the ring; or the
+    /// app's own icon for either.
     pub fn reset_mark(&self, look: &crate::style::ResetMarkLook, center: Pos2, differs: bool) {
+        let name = if differs { crate::style::marks::RESET_DIFFERS } else { crate::style::marks::RESET_AT_DEFAULT };
+        let square = Rect::from_center_size(center, Vec2::splat(look.diameter));
+        let color = if differs { look.color } else { look.ring };
+        if self.own_mark(name, square, color) {
+            return;
+        }
         self.painter.extend(super::ResetMark::shapes(look, center, differs));
     }
 
@@ -759,7 +816,13 @@ impl<'a> Draw<'a> {
             Some(color) => marker.with_fill(self.data_color(DataColor::new(color))),
             None => *marker,
         };
-        self.painter.extend(marker.shapes(look));
+        self.painter.extend(marker.fill_shapes(look));
+        // The app's icon takes the place of the ring and its halo.
+        let square = Rect::from_center_size(marker.at(), Vec2::splat(2.0 * marker.outer_radius(look)));
+        let color = if marker.is_selected() { look.selected } else { look.ring };
+        if !self.own_mark(crate::style::marks::MARKER, square, color) {
+            self.painter.extend(marker.ring_shapes(look));
+        }
     }
 
     /// Paints the line of `kind` from `from` to `to`.
@@ -773,6 +836,12 @@ impl<'a> Draw<'a> {
     pub fn edge_rule(&self, kind: RuleKind, rect: Rect, side: RectSide) {
         let look = rule_look(self.env.tokens, kind);
         self.painter.extend(super::rule::Rule::edge(&look, rect, side, self.painter.pixels_per_point()));
+    }
+
+    /// Paints the line `look` along the `side` edge of `rect`, as `edge_rule` does: a rule in a component's own colour or
+    /// width.
+    pub fn edge_rule_with(&self, look: &crate::style::RuleLook, rect: Rect, side: RectSide) {
+        self.painter.extend(super::rule::Rule::edge(look, rect, side, self.painter.pixels_per_point()));
     }
 
     /// Paints the scroll bar in `track` along `axis` for `span`, in the bar's `state` (`ScrollBar::shapes`;
@@ -1006,18 +1075,21 @@ impl<'a> Draw<'a> {
             }
             WellFill::Mixed => {
                 self.paint(shape, sunken, None);
+                let color = StyleColor(crate::style::rgba_color(colors.text.muted));
                 let mut width = self.width(StrokeWidth::Medium);
-                let mut mark = bounds;
+                let (mut mark, mut own) = (bounds, bounds);
                 if let Some(room) = room {
                     if !room.is_positive() {
                         return;
                     }
                     // `glyph::dash` is half as long as its rect is wide.
                     mark = Rect::from_center_size(room.center(), Vec2::new(bounds.width().min(2.0 * room.width()), room.height()));
+                    own = Rect::from_center_size(room.center(), bounds.size().min(room.size()));
                     width = width.min(room.height());
                 }
-                let dash = Stroke::new(width, crate::style::rgba_color(colors.text.muted));
-                self.paint(&super::glyph::dash(mark), None, Some(dash));
+                if !self.own_mark(crate::style::marks::MIXED, own, color) {
+                    self.paint(&super::glyph::dash(mark), None, Some(Stroke::new(width, color.egui())));
+                }
             }
             WellFill::Question => {
                 self.paint(shape, sunken, None);

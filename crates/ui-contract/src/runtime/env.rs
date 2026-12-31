@@ -1116,7 +1116,8 @@ impl Env {
         let resolved = root.resolved(ctx);
         // An id that is not a valid `AppId` names no theme pins, so it resolves as no app.
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
-        let inputs = TokenInputs::of(root, resolved, app);
+        let mut inputs = TokenInputs::of(root, resolved, app);
+        inputs.own_icons.app = crate::style::Frozen::own_icons(ctx);
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);

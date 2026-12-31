@@ -10,7 +10,7 @@ use crate::contract::{
     WordSetCx as _,
 };
 use crate::docking::SplitFramesCx as _;
-use crate::docking::stack::{StackSection, StackSections, section_heights};
+use crate::docking::stack::{StackSection, StackSections};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
@@ -1215,12 +1215,12 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
         match node {
             Node::Tabs { panels, .. } => {
                 let bare = matches!(&panels[..], [only] if self.spec(only).canvas);
-                let strip = if bare { 0.0 } else { self.sizes.strip };
+                let strip = if bare { 0.0 } else { self.sizes.open_strip() };
                 let low = panels.iter().map(least).fold(0.0, f32::max);
                 [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
             }
             Node::Stack { entries, .. } => {
-                let low = entries.iter().map(|entry| self.sizes.strip + if entry.open { least(&entry.panel) } else { 0.0 }).sum();
+                let low = entries.iter().map(|entry| if entry.open { self.sizes.open_strip() + least(&entry.panel) } else { self.sizes.strip }).sum();
                 [low, f32::INFINITY]
             }
             _ => [0.0, f32::INFINITY],
@@ -2918,7 +2918,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         StackSection::new(entry.open).height(entry.height).limits(limits.min.y, limits.max.map_or(f32::INFINITY, |max| max.y))
                     })
                     .collect();
-                let heights = section_heights(&sections, rect.height(), scene.sizes.strip);
+                let heights = scene.sizes.section_heights(&sections, rect.height());
                 let shown = StackSections::new(sections).show_at(ui, rect, |ui, inner| {
                     let mut top = rect.top();
                     for (entry, height) in entries.iter().zip(&heights) {

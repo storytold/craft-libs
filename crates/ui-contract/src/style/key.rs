@@ -125,6 +125,12 @@ impl EnvKey {
         self.folded(env.0)
     }
 
+    /// The key of what a context with this key makes from the tokens whose key is `tokens`, which a replaced style may
+    /// have put in place of the scope's (`StyleCx::tokens`): each set of tokens gives a key of its own.
+    pub(crate) fn with_tokens(self, tokens: u64) -> Self {
+        EnvKey(self.0 ^ tokens)
+    }
+
     /// This key with one more input folded in: a face's styles depend on the host's ink as well.
     pub(crate) fn folded(self, input: u64) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

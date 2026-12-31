@@ -28,6 +28,7 @@ pub struct ThemeScope {
     density: Option<Size>,
     message: bool,
     adjustments: Vec<&'static crate::style::TokenAdjust>,
+    own_icons: Vec<&'static crate::style::OwnIcons>,
 }
 
 impl ThemeScope {
@@ -81,6 +82,12 @@ impl ThemeScope {
         self
     }
 
+    /// Draws the app's own icons of `list` in the scope, over those of the scopes around it.
+    pub fn own_icons(mut self, list: &'static crate::style::OwnIcons) -> Self {
+        self.own_icons.push(list);
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -104,6 +111,7 @@ impl ThemeScope {
             inputs.changes.push(TokenChange::MessageBox);
         }
         inputs.changes.extend(self.adjustments.iter().copied().map(TokenChange::Adjust));
+        inputs.own_icons.scopes.extend(&self.own_icons);
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -119,6 +127,7 @@ impl PartialEq for ThemeScope {
             && self.density == other.density
             && self.message == other.message
             && self.adjustments == other.adjustments
+            && self.own_icons == other.own_icons
     }
 }
 
@@ -132,6 +141,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("density", &self.density)
             .field("message", &self.message)
             .field("adjustments", &self.adjustments)
+            .field("own_icons", &self.own_icons)
             .finish()
     }
 }
@@ -195,6 +205,8 @@ pub struct Overrides {
     pub theme: Option<ThemeScope>,
     /// The token changes `adjust_tokens` added; they run after those of `theme`.
     token_adjustments: Vec<&'static crate::style::TokenAdjust>,
+    /// The lists `own_icons` added; they go over those of `theme`.
+    own_icons: Vec<&'static crate::style::OwnIcons>,
     /// The changes `change` added.
     changes: Vec<&'static dyn super::changes::AnyChange>,
     /// The adjustments `adjust` added.
@@ -230,6 +242,12 @@ impl Overrides {
         self
     }
 
+    /// Draws the app's own icons of `list` in the scope, over those of `theme` and of the scopes around this one.
+    pub fn own_icons(&mut self, list: &'static crate::style::OwnIcons) -> &mut Self {
+        self.own_icons.push(list);
+        self
+    }
+
     /// Changes the styles of the adjustment's type in the scope, the components composites are made of included. It
     /// runs after the app's adjustments and those of the scopes around this one.
     pub fn adjust(&mut self, adjust: &'static dyn crate::style::AnyAdjust) -> &mut Self {
@@ -238,9 +256,11 @@ impl Overrides {
     }
 
     fn apply(self, ctx: &Context, scoped: &mut Scoped) {
-        if self.theme.is_some() || !self.token_adjustments.is_empty() {
-            let theme = self.theme.unwrap_or_default();
-            self.token_adjustments.iter().fold(theme, |theme, adjust| theme.adjust(adjust)).apply(ctx, scoped);
+        if self.theme.is_some() || !self.token_adjustments.is_empty() || !self.own_icons.is_empty() {
+            let mut theme = self.theme.unwrap_or_default();
+            theme.adjustments.extend(self.token_adjustments);
+            theme.own_icons.extend(self.own_icons);
+            theme.apply(ctx, scoped);
         }
         if let Some(size) = self.size {
             scoped.size = size;

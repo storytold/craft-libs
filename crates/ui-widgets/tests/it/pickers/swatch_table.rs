@@ -7,10 +7,11 @@ use std::rc::Rc;
 use craft_behavior::Preview;
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::choice::{SwatchArrangement, SwatchTable};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::choice::{SwatchArrangement, SwatchTable, SwatchTableStyle};
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
@@ -123,6 +124,26 @@ fn a_set_number_of_cells_to_a_row_wraps_in_a_narrower_room() {
     for i in 0..32 {
         assert_eq!(capped.by_label(&format!("Cell {i}")).is_some(), i < on_first * 2, "cell {i} under the two-row cap");
     }
+}
+
+/// Spanning cells keep a width to press when the app's gaps alone are wider than the room.
+#[trial]
+fn spanning_cells_keep_a_width_beside_gaps_wider_than_the_room() {
+    static WIDE_GAP: Adjust<SwatchTableStyle> = Adjust::new("test.wide-gap", |style, _| style.gap = 13.0);
+    let entries: Vec<(Label, Srgba)> = (0_u8..10).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 10.0, 0.4, 0.6))).collect();
+    let picked = Rc::new(Cell::new(None));
+    let out = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = SwatchTable::new("Colors", &entries).per_row(10).span(true).adjust(&WIDE_GAP).show_all(ui).selected {
+            out.set(Some(at));
+        }
+    });
+    fixture.room(vec2(100.0, 200.0)).settle();
+    let cells: Vec<Rect> = (0..10).map(|i| fixture.by_label(&format!("Cell {i}")).expect("every entry shows").rect).collect();
+    assert!(cells.iter().all(|cell| cell.width() > 1.0 && cell.right() <= 100.5), "the cells have a width in the room: {cells:?}");
+    assert!(cells.windows(2).all(|pair| pair[1].left() - pair[0].right() > 1.0), "the cells stand apart: {cells:?}");
+    fixture.click_at(cells[7].center()).settle();
+    assert_eq!(picked.get(), Some(7), "a press picks the cell");
 }
 
 /// The arrows and End reach only the cells a row cap shows, however many the room fits on a row.
