@@ -852,6 +852,8 @@ impl WindowHost {
         };
         match frame {
             Frame::Inset(inset) => {
+                // Inset controls follow the window edge, including their bounds in `lights_room`.
+                replay::note_input(&self.ctx, inputs::Input::SafeRect);
                 let measured = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
                 Frame::Inset(inset.with_lights_right(inset.lights_right || measured).at_zoom(self.ctx.zoom_factor()))
             }

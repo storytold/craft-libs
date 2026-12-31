@@ -184,9 +184,10 @@ impl<'a> EnvView<'a> {
     }
 
     /// The platform and the running viewport's window facts: the OS, the capabilities and the window's kind,
-    /// chrome, state, insets and focus.
+    /// chrome, state, insets and focus. A full shell read also follows changes to the viewport's safe rect.
     pub fn shell(&self) -> &'a ShellInfo {
         crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::Shell);
+        crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::SafeRect);
         &self.scoped.shell
     }
 

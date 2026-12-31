@@ -563,11 +563,11 @@ pub(crate) enum Call {
     Measuring { room: Option<Rect>, flow: Flow },
 }
 
-/// How a kept run replays at another place: the shift its record moves by, and whether the clip moved with the room.
+/// How a kept run replays at another place, and whether nested lazy children must see the same scroll view.
 #[derive(Clone, Copy, Debug)]
 struct Moved {
     shift: RecordShift,
-    with_clip: bool,
+    needs_same_view: bool,
 }
 
 impl Place {
@@ -586,8 +586,10 @@ impl Place {
     /// other record moves by the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
     /// callback) on an untransformed layer (`transformed`: egui's AccessKit bounds are layer space only there). Its
-    /// clip rects follow the clip when either:
-    /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
+    /// clip rects follow the clip when:
+    /// - the clip moved with the room: every rect and clip moves exactly, whatever the clip cut;
+    /// - the clip moved with the room and only shrank outside the room and its interactive bounds: every cut
+    ///   through the content stays in the same place and no culled paint or hit target can become visible;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
     ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
@@ -623,14 +625,26 @@ impl Place {
             return None;
         }
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
-        let with_clip = now.clip == self.clip.translate(offset);
-        if !with_clip {
+        let captured = shift.rect(self.clip);
+        let needs_same_view = if now.clip == captured {
+            true
+        } else {
             let interactive = self.interactive_rect(rect);
-            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+            if !shift.rect(interactive).intersect(now.clip).is_positive() {
                 return None;
             }
-        }
-        Some(Moved { shift, with_clip })
+            let cut = !self.clip.contains_rect(interactive);
+            if cut {
+                // A fixed-width panel can follow the right edge as the window narrows. Keep a partially
+                // visible row only if the removed strip lies entirely beyond the translated panel.
+                let bounds = shift.rect(self.room.union(interactive));
+                if !captured.contains_rect(now.clip) || captured.intersect(bounds) != now.clip.intersect(bounds) {
+                    return None;
+                }
+            }
+            cut
+        };
+        Some(Moved { shift, needs_same_view })
     }
 }
 
@@ -638,14 +652,14 @@ impl Place {
 /// egui's UI rounding, which every widget rect is rounded to, and a whole physical pixel, which paint snaps to
 /// (`Surface`, text). A move between them leaves a rounded rect off the grid a run there rounds it to. Both roundings
 /// take a half step away from zero (`f32::round`), so a coordinate on a half step rounds to the same place after the
-/// move only on the same side of zero: the area keeps its side of zero along each axis.
+/// move only on the same side of zero. An axis with no displacement keeps every rounded coordinate as it was.
 pub(crate) fn keeps_placement(area: Rect, offset: Vec2, pixels_per_point: f32) -> bool {
     let moved = area.translate(offset);
     let one_side = |(min, max): (f32, f32), (to_min, to_max): (f32, f32)| (min >= 0.0 && to_min >= 0.0) || (max <= 0.0 && to_max <= 0.0);
     offset == offset.round_ui()
         && offset == offset.round_to_pixels(pixels_per_point)
-        && one_side((area.min.x, area.max.x), (moved.min.x, moved.max.x))
-        && one_side((area.min.y, area.max.y), (moved.min.y, moved.max.y))
+        && (offset.x == 0.0 || one_side((area.min.x, area.max.x), (moved.min.x, moved.max.x)))
+        && (offset.y == 0.0 || one_side((area.min.y, area.max.y), (moved.min.y, moved.max.y)))
 }
 
 /// The last measuring run of a measure-only child: content a pass measures and never shows, as a page `Pages` holds
@@ -1293,7 +1307,7 @@ pub(crate) fn settled(
         // A measuring run cannot tell the place: it replays where the run was.
         let moved = |settled: &Settled| match place {
             Some(place) => settled.place.shift_to(settled.rect, place, &settled.record, transformed),
-            None => Some(Moved { shift: RecordShift::none(settled.place.clip), with_clip: true }),
+            None => Some(Moved { shift: RecordShift::none(settled.place.clip), needs_same_view: true }),
         };
         let settled = entry.settled.clone().filter(|_| replays).and_then(|settled| Some((moved(&settled)?, settled)));
         if real && replays && settled.is_none() {
@@ -1330,13 +1344,13 @@ pub(crate) fn settled(
     });
     // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
     // read and the commands queued for its instances are read outside the store.
-    let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
+    let (size, fills, content_fills, handed, content_facts, Moved { shift, needs_same_view }, settled) = settled?;
     let rect = shift.rect(settled.rect);
     // Whole-member clipping can change even for a run that fits in its old clip.
     let whole_members = settled.record.facts.clips_whole_scroll_members
         || settled.view.is_some_and(|view| view.whole_rows)
         || view.is_some_and(|view| view.whole_rows);
-    let views = place.and_then(|_| (with_clip || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    let views = place.and_then(|_| (needs_same_view || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();

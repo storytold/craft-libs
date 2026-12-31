@@ -1136,7 +1136,9 @@ impl Env {
         // are tracked inputs: a view that read them runs when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         let focused = crate::runtime::egui::viewports::input_focused(ctx, viewport);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe, focused));
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), focused));
+        // Inset controls use the full viewport even if the visible part stops at a monitor edge.
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::SafeRect, (safe, ctx.viewport_rect()));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
