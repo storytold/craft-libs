@@ -151,8 +151,9 @@ pub struct DockConfig {
     /// A locked workspace holds its sizes too. Lock Workspace
     /// ([`WorkspaceCommands::Lock`](super::WorkspaceCommands::Lock)) refuses moves and closes; with this on, the dividers
     /// between groups and accordion sections, the inner edges of dock columns, the edges of flyouts and the edges of
-    /// floating windows also stay where they are, for the pointer, the keyboard and assistive technology. The panels keep
-    /// working. Off by default: a locked workspace still resizes.
+    /// floating windows inside the main window also stay where they are, for the pointer, the keyboard and assistive
+    /// technology. A floating window that is an OS window of its own still resizes. The panels keep working. Off by
+    /// default: a locked workspace still resizes.
     pub lock_holds_sizes: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
     /// filled rounded pill ([`PanelTabLook::Pill`]), on that pill with an upper-case caption label

@@ -5357,8 +5357,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .filter(|spec| spec.least_width_from_content && !spec.host_body)
                 .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
                 .limits;
-            let resizable =
-                !scene.holds_sizes() && specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content);
+            // The hold is for windows inside the main window: an OS window resizes as the system does it.
+            let held = scene.holds_sizes() && opening.spec.is_none();
+            let resizable = !held && specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content);
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
                 .limits(limits)
