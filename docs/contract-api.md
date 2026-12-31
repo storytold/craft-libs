@@ -858,7 +858,7 @@ When a component's remembered state is due for eviction.
 
 - `craft_behavior::extent_layout::ExtentLayout`: `pub struct ExtentLayout`. Rows of any height, one below the other: a long list or tree whose owner keeps the heights in an [`ExtentIndex`] and changes them there as rows are measured, come and go.
   - `pub fn new(extents: ExtentIndex, width: f32) -> Self`. One row per extent of `extents`, `width` wide, with no columns.
-  - `pub fn auto_rows(mut self) -> Self`. Rows as tall as they measure themselves: the item step measures the rows it shows and gives their heights to this layout, and a row it has not measured keeps its extent.
+  - `pub fn auto_rows(mut self) -> Self`. Rows as tall as they measure themselves, for a caller that keeps no heights of its own: the item step measures the rows it shows and gives their heights to this layout, and a row not measured at this width keeps its extent.
   - `pub fn columns(mut self, columns: Vec<(ColumnKey, f32)>) -> Self`. The columns with their widths, from the start edge.
   - `pub fn tree(mut self) -> Self`. Rows that expand and collapse.
   - `pub fn extents(&self) -> &ExtentIndex`. The heights of the rows, with those the item step measured.

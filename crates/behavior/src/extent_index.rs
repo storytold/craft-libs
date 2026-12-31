@@ -10,7 +10,7 @@ const BRANCH_CHILDREN: usize = 16;
 /// Sums count whole units of 2^-40 point, so adding and subtracting them never rounds.
 const UNITS_PER_POINT: f64 = (1_u64 << 40) as f64;
 /// The greatest extent of one row, 2^40 points: a sum of as many rows as memory holds then fits a `u128`.
-const MAX_EXTENT: f32 = (1_u64 << 40) as f32;
+pub(crate) const MAX_EXTENT: f32 = (1_u64 << 40) as f32;
 
 /// The extents of a sequence of rows, for a list of tens of thousands of rows whose heights arrive a few at a time and
 /// whose rows are inserted, removed and replaced anywhere. A row's position is its index; its start is the sum of the
@@ -37,8 +37,13 @@ const MAX_EXTENT: f32 = (1_u64 << 40) as f32;
 /// A row's extent is an `f32`, as every height a layout takes or gives is. A negative or NaN extent counts as 0, one
 /// above 2^40 points as 2^40, and an extent is stored to the nearest 2^-40 point, which changes none of 2^-17 point or
 /// more. Sums are whole numbers of 2^-40 point, so they depend only on the extents the index holds now, never on the edits
-/// that led there. `start` and `total` round that sum once, to the nearest `f64`. Where adding the extents up in
-/// `f64` would round nothing, which holds for the heights of any real list, they equal that sum exactly.
+/// that led there. `start` and `total` round that sum once, to the nearest `f64` (of two as near, the even one).
+///
+/// Nothing is rounded while every extent that is not 0 is at least 2^-m point and the total at most 2^(30-m) points, for
+/// an m up to 17: with rows of a point or more, up to a total of 2^30 points. There `start(i) + f64::from(extent(i))` is
+/// `start(i + 1)`, and `at(start(i))` is `(i, 0.0)` for a row that is not 0. Past it `start` still never decreases, but
+/// the sum of a start and an extent can miss the next start by about 1.5 units in the last place, and `at(start(i))` can
+/// name the row before. So keep a place in the list as a row and an offset into it, and never look a row up by its start.
 #[derive(Clone, Debug, Default)]
 pub struct ExtentIndex {
     root: Subtree,
@@ -87,7 +92,8 @@ impl ExtentIndex {
         }
         // The last row that starts at or before the position: the row after it starts later, so this one holds it.
         let row = self.root.starting_before(unit + 1).checked_sub(1)?;
-        Some((row, (pos - self.start(row)).max(0.0)))
+        // Never below 0: the row's exact start is at most `pos`, and rounding it to an `f64` cannot pass the `f64` `pos`.
+        Some((row, pos - self.start(row)))
     }
 
     /// The rows that intersect `from..to`, in order. A row of extent 0 inside the range is in it; one where the range
@@ -374,7 +380,13 @@ fn branches(height: usize, children: Vec<Subtree>) -> Vec<Subtree> {
 fn shared_out<T>(entries: Vec<T>, most: usize, node: impl Fn(Vec<T>) -> Node) -> Vec<Subtree> {
     let (len, nodes) = (entries.len(), entries.len().div_ceil(most));
     let mut entries = entries.into_iter();
-    (1..=nodes).map(|nth| Subtree::new(node(entries.by_ref().take(len * nth / nodes - len * (nth - 1) / nodes).collect()))).collect()
+    (0..nodes).map(|nth| Subtree::new(node(entries.by_ref().take(share(len, nodes, nth)).collect()))).collect()
+}
+
+/// How many of `len` entries node `nth` of `nodes` takes: the first ones take one more where they do not divide evenly.
+/// No product of the two, which a 32-bit `usize` could not hold at half a million rows.
+fn share(len: usize, nodes: usize, nth: usize) -> usize {
+    len / nodes + usize::from(nth < len % nodes)
 }
 
 #[cfg(test)]
@@ -398,6 +410,13 @@ mod tests {
                 }
                 branch.height
             }
+        }
+    }
+
+    impl ExtentIndex {
+        /// What the changes since the clone `old` wrote (`written`).
+        pub(crate) fn written_since(&self, old: &Self) -> usize {
+            written(&old.root, &self.root)
         }
     }
 
@@ -437,9 +456,19 @@ mod tests {
         for (name, change) in changes {
             let (total, mut new) = (old.total(), old.clone());
             change(&mut new);
-            let written = written(&old.root, &new.root);
+            let written = new.written_since(&old);
             assert!(written > 0 && written < ROWS / 50, "{name} wrote {written} entries");
             assert!(new.total() != total && old.total() == total && old.len() == ROWS, "{name} changes its own index only");
+        }
+    }
+
+    /// Lengths near the greatest `usize`, where a product with the number of nodes overflows on any machine.
+    #[test]
+    fn nodes_share_a_length_evenly_however_long_it_is() {
+        for len in [usize::MAX, usize::MAX - 1, usize::MAX / 2 + 7, 1_000, 999, 7] {
+            let shares: Vec<usize> = (0..7).map(|nth| share(len, 7, nth)).collect();
+            assert_eq!(shares.iter().sum::<usize>(), len);
+            assert!(shares[0] - shares[6] <= 1 && shares.is_sorted_by(|a, b| a >= b), "{len}: {shares:?}");
         }
     }
 

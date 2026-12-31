@@ -1,16 +1,17 @@
 //! `ExtentLayout`: rows of any height in one column, over an `ExtentIndex` the caller keeps.
 
 use crate::columns::ColumnKey;
-use crate::extent_index::ExtentIndex;
+use crate::extent_index::{ExtentIndex, MAX_EXTENT};
 use crate::item_layout::{ItemLayout, column_cells, column_under};
 use crate::nav::NavShape;
 use crate::scroll::ScrollPos;
 use emath::{Pos2, Rect, Vec2};
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Rows of any height, one below the other: a long list or tree whose owner keeps the heights in an [`ExtentIndex`] and
 /// changes them there as rows are measured, come and go. Where `SpanLayout::sized` reads the size of every row each time
-/// it is built, this takes a clone of the index, which costs the same for ten rows and for a hundred thousand.
+/// it is built, this takes a clone of the index, which costs the same for ten rows and for a hundred thousand, as does a
+/// clone of the layout.
 ///
 /// It places rows as `SpanLayout::sized` does for the same heights, but for a first row of height 0: that one takes no
 /// hit at the very top, as no row of height 0 does. The rows of a tree are the shown ones, in order. A row past the last
@@ -20,24 +21,33 @@ pub struct ExtentLayout {
     extents: ExtentIndex,
     width: f32,
     /// The columns with their widths, from the start edge.
-    columns: Vec<(ColumnKey, f32)>,
+    columns: Arc<[(ColumnKey, f32)]>,
     /// The strip before the first column, outside every column.
     column_lead: f32,
     tree: bool,
     auto: bool,
-    /// The rows as wide as they measured (`set_fit`), by position.
-    fits: BTreeMap<usize, f32>,
+    /// The width of each row up to the last that is as wide as it measured (`set_fit`), `NO_FIT` for the others: an index
+    /// for its cheap clone, not for its sums.
+    fits: ExtentIndex,
 }
 
+/// The entry of a row as wide as the rows are, above every width: the greatest extent an index keeps.
+const NO_FIT: f32 = MAX_EXTENT;
+
 impl ExtentLayout {
-    /// One row per extent of `extents`, `width` wide, with no columns. The heights are the caller's: the item step
-    /// measures no row.
+    /// One row per extent of `extents`, `width` wide, with no columns. The heights are the caller's, who measures the rows
+    /// and keeps them in the index: the item step measures no row and gives this layout no height.
+    ///
+    /// The index must have as many rows as the collection's source. With more, the collection asks the source for rows it
+    /// does not have; with fewer, the last rows of the source never show.
     pub fn new(extents: ExtentIndex, width: f32) -> Self {
-        Self { extents, width, columns: Vec::new(), column_lead: 0.0, tree: false, auto: false, fits: BTreeMap::new() }
+        Self { extents, width, columns: Arc::new([]), column_lead: 0.0, tree: false, auto: false, fits: ExtentIndex::default() }
     }
 
-    /// Rows as tall as they measure themselves: the item step measures the rows it shows and gives their heights to this
-    /// layout, and a row it has not measured keeps its extent. The caller's own index does not change.
+    /// Rows as tall as they measure themselves, for a caller that keeps no heights of its own: the item step measures the
+    /// rows it shows and gives their heights to this layout, and a row not measured at this width keeps its extent. The
+    /// caller's index does not change. The extent of an unmeasured row must be above 0, a guess at its height: a row of 0
+    /// is not in view, so it would never be measured.
     #[must_use]
     pub fn auto_rows(mut self) -> Self {
         self.auto = true;
@@ -63,9 +73,14 @@ impl ExtentLayout {
         &self.extents
     }
 
+    /// The width row `at` measured, where it is as wide as that.
+    fn fit(&self, at: usize) -> Option<f32> {
+        (at < self.fits.len()).then(|| self.fits.extent(at)).filter(|&fit| fit < NO_FIT)
+    }
+
     /// The width of row `at`: the rows', or less where it is as wide as it measured.
     fn width_of(&self, at: usize) -> f32 {
-        self.fits.get(&at).map_or(self.width, |fit| fit.min(self.width))
+        self.fit(at).map_or(self.width, |fit| fit.min(self.width))
     }
 
     /// Rows are as wide as their columns where those together are wider than the rows.
@@ -91,7 +106,7 @@ impl ItemLayout for ExtentLayout {
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         let (at, _) = self.extents.at(f64::from(point.y) + offset.y)?;
         // A row as wide as it measured takes no point past its end.
-        (!self.fits.contains_key(&at) || f64::from(point.x) + offset.x < f64::from(self.width_of(at))).then_some(at)
+        self.fit(at).is_none_or(|fit| f64::from(point.x) + offset.x < f64::from(fit.min(self.width))).then_some(at)
     }
 
     fn nav(&self) -> NavShape {
@@ -103,7 +118,7 @@ impl ItemLayout for ExtentLayout {
     }
 
     fn set_columns(&mut self, columns: &[(ColumnKey, f32)]) {
-        self.columns = columns.to_vec();
+        self.columns = columns.into();
         self.widen_to_columns();
     }
 
@@ -126,6 +141,12 @@ impl ItemLayout for ExtentLayout {
 
     fn is_auto(&self, at: usize) -> bool {
         self.auto && at < self.extents.len()
+    }
+
+    /// The width, for rows that measure themselves: a height measured at another width says nothing about this one, so it
+    /// must not replace the row's extent after a resize.
+    fn height_cache_key(&self) -> Option<u64> {
+        self.auto.then(|| u64::from(self.width.to_bits()))
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
@@ -155,9 +176,33 @@ impl ItemLayout for ExtentLayout {
     }
 
     fn set_fit(&mut self, at: usize, width: Option<f32>) {
-        match width {
-            Some(width) => self.fits.insert(at, width),
-            None => self.fits.remove(&at),
-        };
+        let known = self.fits.len();
+        if at < known {
+            self.fits.set(at, width.unwrap_or(NO_FIT));
+        } else if let Some(width) = width
+            && at < self.extents.len()
+        {
+            self.fits.insert(known, std::iter::repeat_n(NO_FIT, at - known).chain([width]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layout_kept_from_the_last_pass_costs_no_copy_of_its_rows_or_their_widths() {
+        const ROWS: usize = 100_000;
+        let mut old = ExtentLayout::new(ExtentIndex::new(std::iter::repeat_n(20.0, ROWS)), 100.0).columns(vec![(ColumnKey::index(0), 40.0)]);
+        (0..ROWS).for_each(|at| old.set_fit(at, Some(50.0)));
+        let mut new = old.clone().auto_rows();
+        new.set_fit(ROWS / 3, Some(70.0));
+        new.set_height(ROWS / 3, 30.0);
+        let written = new.fits.written_since(&old.fits) + new.extents.written_since(&old.extents);
+        assert!(written > 0 && written < ROWS / 50, "wrote {written} entries");
+        assert!(Arc::ptr_eq(&new.columns, &old.columns), "the columns are shared");
+        let width = |layout: &ExtentLayout| layout.rect(ROWS / 3, ScrollPos::default()).width();
+        assert!(width(&new) > width(&old), "the kept layout stays as it was");
     }
 }

@@ -182,7 +182,7 @@ fn assert_alike(draws: &mut Draws, extent: &ExtentLayout, span: &SpanLayout, row
     assert_eq!((extent.mirrors(), extent.nav(), extent.item_count(rows)), (span.mirrors(), span.nav(), span.item_count(rows)));
     assert_eq!((extent.row_len(0), extent.column_shift(0, 1), extent.auto_widths()), (span.row_len(0), span.column_shift(0, 1), span.auto_widths()));
     assert_eq!((extent.grid().is_none(), extent.first_navigable()), (span.grid().is_none(), span.first_navigable()));
-    assert_eq!((extent.height_cache_key(), extent.column_count()), (span.height_cache_key(), span.column_count()));
+    assert_eq!(extent.column_count(), span.column_count());
     for column in 0..=span.column_count() {
         assert_eq!((extent.column_key(column), extent.column_shown(column)), (span.column_key(column), span.column_shown(column)));
     }
@@ -254,6 +254,69 @@ fn an_extent_layout_places_rows_as_a_sized_span_layout_does() {
             assert_alike(&mut draws, &extent, &span, rows);
             dress(&mut draws, rows, [&mut extent, &mut span]);
             assert_alike(&mut draws, &extent, &span, rows);
+        }
+    }
+}
+
+/// The collection keeps the heights it measured under this key. `SpanLayout` has none: after a resize it places rows by
+/// the heights of the old width until they are measured again.
+#[test]
+fn heights_measured_at_one_width_are_not_kept_for_another() {
+    let layout = |width| ExtentLayout::new(ExtentIndex::new([20.0]), width).auto_rows();
+    let widened = layout(100.0).columns(vec![(ColumnKey::index(0), 300.0)]);
+    assert_eq!(layout(100.0).height_cache_key(), layout(100.0).height_cache_key());
+    assert_ne!(layout(100.0).height_cache_key(), layout(300.0).height_cache_key());
+    assert_eq!(widened.height_cache_key(), layout(300.0).height_cache_key(), "columns that widen the rows count");
+}
+
+#[test]
+fn a_span_takes_neither_the_row_that_starts_at_its_end_nor_rows_of_no_extent_at_its_ends() {
+    let index = ExtentIndex::new([10.0, 0.0, 10.0]);
+    assert_eq!((index.span(0.0, 10.0), index.span(10.0, 20.0)), (0..1, 2..3));
+    assert_eq!((index.span(9.75, 10.25), index.span(-5.0, 0.0), index.span(20.0, 30.0)), (0..3, 0..0, 0..0));
+    let hidden_ends = ExtentIndex::new([0.0, 10.0, 0.0]);
+    assert_eq!((hidden_ends.span(0.0, 10.0), hidden_ends.span(-1.0, 10.0)), (1..2, 1..2));
+}
+
+/// The parts a sum counts in: 2^-40 point.
+const PART: f64 = 1.0 / (1_u64 << 40) as f64;
+
+#[test]
+fn extents_and_sums_round_to_the_nearest_and_positions_between_parts_find_their_row() {
+    let kept = |parts: f64| f64::from(ExtentIndex::new([(parts * PART) as f32]).extent(0)) / PART;
+    assert_eq!([0.499, 0.5, 1.25, 1.5, 1.75].map(kept), [0.0, 1.0, 1.0, 2.0, 2.0]);
+    // From 2^14 points an `f64` counts in four parts.
+    let long = 16_384.0;
+    for (parts, rounded) in [(1, 0.0), (2, 0.0), (3, 4.0), (5, 4.0), (6, 8.0), (7, 8.0)] {
+        let index = ExtentIndex::new([long, (f64::from(parts) * PART) as f32, 1.0]);
+        assert_eq!(index.start(2), f64::from(long) + rounded * PART, "{parts} parts more");
+    }
+    let small = ExtentIndex::new(std::iter::repeat_n(PART as f32, 4));
+    assert_eq!((small.span(0.0, 1.5 * PART), small.span(0.0, 2.0 * PART), small.span(1.5 * PART, 2.5 * PART)), (0..2, 0..2, 1..3));
+    assert_eq!(small.at(1.5 * PART), Some((1, 0.5 * PART)));
+}
+
+/// A tree four levels high, so that a sum left stale on any level of it shows.
+#[test]
+fn changes_deep_in_a_long_index_reach_every_sum_above_them() {
+    let mut draws = Draws(0x5eed_9a7f);
+    let mut rows: Vec<f32> = (0..40_000).map(|_| draws.height()).collect();
+    let mut index = ExtentIndex::new(rows.iter().copied());
+    for step in 0..60 {
+        for _ in 0..20 {
+            let (at, height) = (draws.upto(rows.len() - 1), draws.height());
+            index.set(at, height);
+            rows[at] = height;
+        }
+        edit(&mut draws, &mut index, &mut rows, 40, Draws::height);
+        let sums = sums(&rows);
+        assert_eq!((index.len(), index.total()), (rows.len(), sums[rows.len()]), "step {step}");
+        for _ in 0..200 {
+            let at = draws.upto(rows.len());
+            let pos = sums[at] + 0.25;
+            let row = sums.partition_point(|&start| start <= pos) - 1;
+            assert_eq!(index.start(at), sums[at], "row {at}, step {step}");
+            assert_eq!(index.at(pos), (row < rows.len()).then(|| (row, pos - sums[row])), "position {pos}, step {step}");
         }
     }
 }
