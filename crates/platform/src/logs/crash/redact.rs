@@ -40,12 +40,13 @@ pub(super) fn paths(message: &str) -> String {
     let mut before = None;
     // The place up to which the message is a path that was replaced.
     let mut skip = 0;
+    let mut seen = Seen::default();
     for (at, character) in message.char_indices() {
         if at >= skip {
             let text = message.get(at..).unwrap_or_default();
-            if starts_path(before, text) {
+            if starts_path(before, text, &mut seen) {
                 out.push_str(PATH);
-                skip = at + path_len(before, text);
+                skip = at + path_len(before, text, &mut seen);
             } else {
                 out.push(character);
             }
@@ -55,8 +56,19 @@ pub(super) fn paths(message: &str) -> String {
     out
 }
 
+/// What the looks at a message have shown about the rest of it, so that no part is read again from each place before it.
+/// The time for a message then grows with its length, not with the square of it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    /// No path from the root of the current drive starts at a place with more text after its backslash than this.
+    /// `None` before the first run of names was rejected.
+    rejected_above: Option<usize>,
+    /// No double quote closes a path from here on.
+    unclosed: bool,
+}
+
 /// Whether a path starts with `text`, which follows the character `before`.
-fn starts_path(before: Option<char>, text: &str) -> bool {
+fn starts_path(before: Option<char>, text: &str, seen: &mut Seen) -> bool {
     if before.is_some_and(|before| before.is_ascii_alphanumeric()) {
         return false;
     }
@@ -72,7 +84,7 @@ fn starts_path(before: Option<char>, text: &str) -> bool {
         return share.starts_with(names_file);
     }
     if let Some(rooted) = text.strip_prefix('\\') {
-        return before != Some('\\') && is_rooted(rooted);
+        return before != Some('\\') && is_rooted(rooted, seen);
     }
     if let Some(home) = text.strip_prefix('~') {
         let user_end = |c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
@@ -93,9 +105,17 @@ fn starts_path(before: Option<char>, text: &str) -> bool {
 
 /// Whether `text`, which follows a backslash, goes on as a path from the root of the current drive. Escapes (`\n`, `\d\s`)
 /// look like names of one character, so one of its names has to be longer, or its only name has an extension.
-fn is_rooted(text: &str) -> bool {
+///
+/// A run of one-character names that leads to no path is rejected as a whole: a look from a later name of it reads the
+/// same names to the same end.
+fn is_rooted(text: &str, seen: &mut Seen) -> bool {
+    if seen.rejected_above.is_some_and(|rejected| text.len() > rejected) {
+        return false;
+    }
     let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-') || !c.is_ascii();
     let mut only = true;
+    // The length of the text from the current name on.
+    let mut left = text.len();
     for part in text.split('\\') {
         let name = part.split(|c| !in_name(c)).next().unwrap_or_default();
         let ends = name.len() < part.len();
@@ -103,11 +123,16 @@ fn is_rooted(text: &str) -> bool {
         if only && (ends || name.len() == text.len()) {
             return name.split_once('.').is_some_and(|(stem, extension)| !stem.is_empty() && extension.starts_with(char::is_alphanumeric));
         }
-        if long || ends || name.is_empty() {
-            return long;
+        if long {
+            return true;
+        }
+        if ends || name.is_empty() {
+            break;
         }
         only = false;
+        left = left.saturating_sub(part.len() + 1);
     }
+    seen.rejected_above = Some(left);
     false
 }
 
@@ -117,11 +142,13 @@ fn names_file(character: char) -> bool {
 }
 
 /// The length of the path that `text` starts with, after the character `before`.
-fn path_len(before: Option<char>, text: &str) -> usize {
-    if before == Some('"')
-        && let Some(end) = closing_quote(text)
-    {
-        return end;
+fn path_len(before: Option<char>, text: &str, seen: &mut Seen) -> usize {
+    if before == Some('"') && !seen.unclosed {
+        if let Some(end) = closing_quote(text) {
+            return end;
+        }
+        // A look from a later quote reads the same characters: a backslash before that quote does not reach past it.
+        seen.unclosed = true;
     }
     let text = text.split('\n').next().unwrap_or_default();
     text.rfind(" (os error ").filter(|at| text.get(*at..).is_some_and(is_error_number)).unwrap_or(text.len())
@@ -152,7 +179,49 @@ fn is_error_number(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{message, paths};
+    use super::{Seen, is_rooted, message, path_len, paths, starts_path};
+
+    // One look rejects a whole run of short names, and one look finds that no quote closes, so a long message is not read
+    // again from each of its backslashes or quotes.
+    #[test]
+    fn rejected_text_is_read_once() {
+        let mut seen = Seen::default();
+        assert!(!is_rooted(&r"_\".repeat(1000), &mut seen));
+        assert_eq!(seen, Seen { rejected_above: Some(0), unclosed: false }, "the run goes to the end");
+        let mut seen = Seen::default();
+        assert!(!is_rooted(r"_\_\_! and more", &mut seen));
+        assert_eq!(seen, Seen { rejected_above: Some("_! and more".len()), unclosed: false }, "the run ends at its last name");
+        let mut seen = Seen::default();
+        assert_eq!(path_len(Some('"'), "c:/a\n\"c:/b\n", &mut seen), "c:/a".len());
+        assert_eq!(seen, Seen { rejected_above: None, unclosed: true });
+
+        let names = r"\_".repeat(1000);
+        assert_eq!(paths(&names), names);
+        assert_eq!(paths(&"\"c:/a\n".repeat(1000)), "\"<path>\n".repeat(1000));
+    }
+
+    // What earlier looks have shown changes no answer, in every text of up to six of these characters.
+    #[test]
+    fn earlier_looks_change_no_answer() {
+        let mut texts = vec![String::new()];
+        for _ in 0..6 {
+            texts = texts.iter().flat_map(|text| ['\\', '_', '!', '.', '"', '/', 'a'].map(|next| format!("{text}{next}"))).collect();
+            for text in &texts {
+                let (mut before, mut seen) = (None, Seen::default());
+                for (at, character) in text.char_indices() {
+                    let rest = text.get(at..).unwrap_or_default();
+                    let starts = starts_path(before, rest, &mut seen);
+                    assert_eq!(starts, starts_path(before, rest, &mut Seen::default()), "{text} at {at}");
+                    if starts {
+                        let len = path_len(before, rest, &mut seen);
+                        assert_eq!(len, path_len(before, rest, &mut Seen::default()), "{text} at {at}");
+                    }
+                    before = Some(character);
+                }
+            }
+        }
+        assert_eq!(texts.len(), 7_usize.pow(6));
+    }
 
     // Each path goes whole, also with spaces, quotes and punctuation in its names, and what the message says around it stays.
     #[test]

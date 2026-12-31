@@ -4,17 +4,18 @@ use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use craft_control_protocol::connections::{Connections, Seat, discard_received};
+use craft_ui::runtime::frame::Drawing;
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error};
+use crate::control::{ControlRequest, ControlResponse, Dispatch, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error_after};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES,
@@ -32,7 +33,7 @@ pub struct ServerLimits {
     pub max_response: usize,
     /// The time a connection has to authenticate.
     pub auth_deadline: Duration,
-    /// The time a request waits for a frame to pick it up before it is withdrawn ([`PICKUP_DEADLINE`]).
+    /// The time a request waits for a frame of a window that is not drawn before it is withdrawn ([`PICKUP_DEADLINE`]).
     pub pickup_deadline: Duration,
 }
 
@@ -58,7 +59,7 @@ impl ServerLimits {
         Self { auth_deadline: d, ..self }
     }
 
-    /// Sets the time a request waits for a frame to pick it up.
+    /// Sets the time a request waits for a frame of a window that is not drawn.
     pub fn pickup_deadline(self, d: Duration) -> Self {
         Self { pickup_deadline: d, ..self }
     }
@@ -350,20 +351,11 @@ fn serve_connection(
                 let deadline = motion::now() + REPLY_DEADLINE;
                 let (mut req, rrx) = ControlRequest::new(method, params);
                 req.deadline = Some(deadline);
-                let dispatch = req.dispatch.clone();
+                let waiting = Waiting { dispatch: req.dispatch.clone(), deadline, pickup: limits.pickup_deadline, host, seen: host.drawing() };
                 if tx.send(req).is_err() {
                     break;
                 }
-                host.repaint_in(ViewportId::ROOT, -1.0);
-                // No frame picked it up in time: the window is not drawn, so withdraw it rather than wait or run late.
-                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(REPLY_DEADLINE)).unwrap_or_else(|_| {
-                    if dispatch.withdraw() {
-                        json!({"ok": false, "error": undrawn_error()})
-                    } else {
-                        rrx.recv_timeout(deadline.saturating_duration_since(motion::now()))
-                            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}))
-                    }
-                });
+                let mut r = waiting.reply(&rrx);
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }
@@ -378,6 +370,69 @@ fn serve_connection(
     let stream = reader.get_ref().get_ref();
     close_after_reply(stream, &motion::now);
     let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// The least time between two looks at a busy window.
+const BUSY_POLL: Duration = Duration::from_millis(100);
+
+/// A request in the app's queue, from its connection's side.
+struct Waiting<'a> {
+    dispatch: Dispatch,
+    /// When the connection stops waiting, whatever the window does.
+    deadline: Instant,
+    /// How long a window that is not drawn may leave the request in the queue.
+    pickup: Duration,
+    host: &'a WindowHost,
+    /// The root window's passes at the last look.
+    seen: Drawing,
+}
+
+impl Waiting<'_> {
+    /// The app's reply, or why there is none. A window that is not drawn answers nothing, so its request is withdrawn
+    /// after [`Self::pickup`] rather than run late; a busy one keeps it until the deadline.
+    fn reply(mut self, replies: &Receiver<ControlResponse>) -> Value {
+        let mut wait = self.pickup;
+        loop {
+            self.host.repaint_in(ViewportId::ROOT, -1.0);
+            let ended = match replies.recv_timeout(wait.min(self.left())) {
+                Ok(reply) => return reply,
+                Err(ended) => ended,
+            };
+            if self.dispatch.started() {
+                return replies.recv_timeout(self.left()).unwrap_or_else(|_| self.given_up());
+            }
+            if self.left().is_zero() {
+                return self.given_up();
+            }
+            if ended == RecvTimeoutError::Disconnected || !self.is_drawn() {
+                return self.withdrawn(replies);
+            }
+            wait = self.pickup.max(BUSY_POLL);
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(motion::now())
+    }
+
+    /// Whether a pass runs, or the root window has ended one since the last look.
+    fn is_drawn(&mut self) -> bool {
+        let before = std::mem::replace(&mut self.seen, self.host.drawing());
+        self.seen.in_pass || self.seen.root_passes != before.root_passes
+    }
+
+    /// Takes the request back, unless a frame claims it first.
+    fn withdrawn(&self, replies: &Receiver<ControlResponse>) -> Value {
+        if self.dispatch.withdraw() {
+            json!({"ok": false, "error": undrawn_error_after(self.pickup)})
+        } else {
+            replies.recv_timeout(self.left()).unwrap_or_else(|_| self.given_up())
+        }
+    }
+
+    fn given_up(&self) -> Value {
+        json!({"ok": false, "error": self.dispatch.give_up()})
+    }
 }
 
 /// Writes `reply` and flushes it through the socket `reader` reads, the connection's only handle; answers whether both

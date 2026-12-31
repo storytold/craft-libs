@@ -153,6 +153,12 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
+    /// Whether a pass runs now, and how many the root window has ended. Any thread may ask, also while a pass runs: the
+    /// control server tells a window that is busy from one that is not drawn by it.
+    pub fn drawing(&self) -> crate::runtime::frame::Drawing {
+        crate::runtime::frame::drawing(&self.ctx)
+    }
+
     /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
     /// the app's windows to the front without activating the app, so the painted window is on screen while the
     /// focus stays with the app the user is in.

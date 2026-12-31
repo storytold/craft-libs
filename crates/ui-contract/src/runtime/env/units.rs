@@ -463,7 +463,8 @@ impl LengthUnits {
     }
 
     /// A number typed without a unit is in `unit` rather than in the shown unit (a preference such as "numbers
-    /// without units are points").
+    /// without units are points"). A field that draws the unit apart from its text keeps its length when the number it
+    /// shows is typed again.
     #[must_use]
     pub const fn bare_in(mut self, unit: UnitKind) -> Self {
         self.bare = Some(unit);
