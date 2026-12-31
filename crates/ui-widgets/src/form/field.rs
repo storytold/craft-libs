@@ -45,6 +45,8 @@ impl Help {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
+#[allow(deprecated, reason = "the derived `Default` names the default variant")]
+#[deprecated(note = "give the readouts an `Adjust<FieldRowStyle>` that sets `metrics.min_size.y` to `cx.control().height`")]
 pub enum ReadoutHeight {
     /// Fit the row to its text and other content.
     #[default]
@@ -139,7 +141,8 @@ impl<'a> Field<'a> {
     }
 
     /// A readout field: its body shows the static `text` (a `Text` in the body closure), which the field reports as its
-    /// node's value for assistive technology. Its height follows the app's [`ReadoutHeight`].
+    /// node's value for assistive technology. The row fits its content; an `Adjust<FieldRowStyle>` that sets
+    /// `metrics.min_size.y` to `cx.control().height` makes it as high as an editable field.
     #[must_use]
     pub fn value(mut self, text: impl Into<String>) -> Self {
         self.value = Some(text.into());
@@ -191,6 +194,7 @@ impl Component for Field<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: FieldStyleKey) -> FieldRowStyle {
+        #[allow(deprecated, reason = "the switch works until it is removed")]
         let metrics = if key.readout && cx.env::<ReadoutHeight>() == ReadoutHeight::Control {
             Metrics::new().min_size(Vec2::new(0.0, cx.control().height))
         } else {

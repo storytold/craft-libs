@@ -3,7 +3,7 @@
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Field, Fields, GenericArgument, PathArguments, Type};
+use syn::{Attribute, Data, DeriveInput, Field, Fields, GenericArgument, PathArguments, Type};
 
 /// The named fields of a struct, or an error naming `derive`.
 pub(crate) fn named_fields(input: &DeriveInput, derive: &str) -> syn::Result<Vec<Field>> {
@@ -22,6 +22,19 @@ pub(crate) fn fields_or_unit(input: &DeriveInput, derive: &str) -> syn::Result<V
         Data::Struct(data) if matches!(data.fields, Fields::Unit) => Ok(Vec::new()),
         _ => named_fields(input, derive),
     }
+}
+
+/// `#[allow(deprecated)]` for an impl a derive writes when `input`, a variant or a field of it is deprecated: the impl
+/// names them, which is no use of them to warn about.
+pub(crate) fn allow_deprecated(input: &DeriveInput) -> Option<TokenStream> {
+    let deprecated = |attrs: &[Attribute]| attrs.iter().any(|attr| attr.path().is_ident("deprecated"));
+    let field = |fields: &Fields| fields.iter().any(|field| deprecated(&field.attrs));
+    let inside = match &input.data {
+        Data::Struct(data) => field(&data.fields),
+        Data::Enum(data) => data.variants.iter().any(|variant| deprecated(&variant.attrs) || field(&variant.fields)),
+        Data::Union(_) => false,
+    };
+    (inside || deprecated(&input.attrs)).then(|| quote!(#[allow(deprecated)]))
 }
 
 /// `T` of `Wrapper<T>` when `ty` is a path whose last segment is `wrapper` with one type argument.

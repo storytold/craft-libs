@@ -7,7 +7,7 @@
 //! for is not checked: its key is written here.
 
 use crate::plain::{EscapeRule, FieldChecks, ParamEscape, field_checks};
-use crate::util::ui_crate;
+use crate::util::{allow_deprecated, ui_crate};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
@@ -183,6 +183,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     let k = ui_crate();
     let trait_path = quote!(#k::contract::MemoProps);
     let ident = &input.ident;
+    let allow = allow_deprecated(&input);
     let (_, type_generics, _) = input.generics.split_for_impl();
     if every_pass(&input)?.is_some() {
         if let Some(attr) = memo_field_attrs(&input).next() {
@@ -195,6 +196,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         let (impl_generics, _, where_clause) = generics.split_for_impl();
         return Ok(quote! {
             #[automatically_derived]
+            #allow
             impl #impl_generics #trait_path for #ident #type_generics #where_clause {
                 fn key(&self, key: &mut #k::contract::MemoKey) {
                     key.changes_every_pass();
@@ -236,6 +238,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     Ok(quote! {
         #[automatically_derived]
+        #allow
         impl #impl_generics #trait_path for #ident #type_generics #where_clause {
             #[allow(unused_variables)]
             fn key(&self, key: &mut #k::contract::MemoKey) {

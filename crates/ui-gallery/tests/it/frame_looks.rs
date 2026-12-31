@@ -23,17 +23,19 @@ use craft_text::ui::path_text::PathTextMarkersStyle;
 use craft_timeline::ui::ClipLook;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{HoverRectLine, OutlineStyle};
-use craft_ui::choice::{SwatchRoom, SwatchTable, SwatchTableStyle};
+use craft_ui::choice::{Checkbox, SwatchRoom, SwatchTable, SwatchTableStyle};
 use craft_ui::contract::{
-    Bind, ContainerStyle, Pad, PanelRules, Props as _, Role, Scroll, SectionRhythm, Show as _, ShowContainer as _, Sizing, pad_of,
+    Bind, Change, ContainerStyle, FieldLayout, Pad, PanelRules, Props as _, Role, Scroll, SectionRhythm, Show as _, ShowContainer as _, Sizing,
+    pad_of,
 };
-use craft_ui::dialog::DialogFrameStyle;
+use craft_ui::dialog::{Dialog, DialogFrame, DialogFrameStyle, Prompt};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockGroupStyle, FloatingGroupLook, FloatingGroupStyle};
+use craft_ui::form::{Field, FieldRowStyle};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListRowStyle, ListStyle, StripeLook, UndoListStyle};
 use craft_ui::runtime::env::{Label, Overrides, with_env};
-use craft_ui::sections::{Panel, PanelStyle, Section, SectionStyle};
+use craft_ui::sections::{DialogRole, FooterButton, Panel, PanelStyle, Section, SectionStyle, TitleActionLook, TitleRow};
 use craft_ui::shell::{GreetingInset, RecentSort, RecentView, StartLayout, StartLink, StartScreen, StartScreenStyle};
 use craft_ui::style::{
     Adjust, HandleShape, RuleLook, RuleWidth, ScrollBarLook, ScrollFades, ScrollStyle, StyleColor, StyleCx, SurfaceKind, SurfaceLook, ZoomEnds,
@@ -43,6 +45,7 @@ use craft_ui::table::TableStyle;
 use craft_ui::tabs::TabStripStyle;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use craft_ui::tile_grid::TileGridStyle;
 use craft_ui_gallery::viewer::display_name;
 use egui::{Rect, Shape, Ui, Vec2, pos2};
@@ -950,4 +953,59 @@ fn an_adjustment_sets_the_rhythm_of_sections_and_wins_over_the_switch() {
         ROOM_AFTER_RULE(scope);
     };
     assert!(shown(over) == shown(both), "the switch changes what the adjustment set");
+}
+
+/// Title rows whose actions stand in outlined squares.
+const FRAMED_ACTIONS: Scope = |scope| {
+    static CHANGE: Change<TitleRow<'static>> = TitleRow::change("test.frame.framed-actions", |row, _| row.action_look(TitleActionLook::Framed));
+    scope.change(&CHANGE);
+};
+
+fn titled_dialog(ui: &mut Ui) {
+    let mut open = true;
+    Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+        ruled_sections(ui);
+    });
+}
+
+fn titled_prompt(ui: &mut Ui) {
+    let mut open = true;
+    let _ = Prompt::new("Grid", "Snap to grid?").answers([FooterButton::new("OK", DialogRole::Accept)]).opened(Bind::bound(&mut open)).show(ui);
+}
+
+fn framed_dialog(ui: &mut Ui) {
+    DialogFrame::new("Grid").closable(true).show(ui, |ui, _| ruled_sections(ui));
+}
+
+/// A change of the title rows round the dialogs frames their close x as the switch does.
+#[trial]
+#[allow(deprecated, reason = "checks what replaces the deprecated switch")]
+fn a_change_frames_the_close_of_dialogs() {
+    let framed: Scope = |scope| {
+        scope.values.set(craft_ui::dialog::DialogCloseLook::Framed);
+    };
+    check_switch(framed, FRAMED_ACTIONS, &[titled_dialog, titled_prompt, framed_dialog].map(Drawn::Scene));
+}
+
+fn mixed_form(ui: &mut Ui) {
+    let (mut name, mut on) = (String::from("Main Edit"), true);
+    Stack::new().show(ui, |ui, _| {
+        Field::new("Name").show(ui, |ui, _| TextField::new("Name", Bind::bound(&mut name)).show(ui));
+        Field::new("Snap").show(ui, |ui, _| Checkbox::new(Bind::bound(&mut on)).show(ui));
+        for profile in ["Main", "High"] {
+            Field::new("Profile").value(profile).show(ui, |ui, _| Text::new(profile).show(ui));
+        }
+        Field::new("Level").layout(FieldLayout::Above).value("4.1").show(ui, |ui, _| Text::new("4.1").show(ui));
+    });
+}
+
+/// An adjustment gives readouts the height of a control as the switch does.
+#[trial]
+#[allow(deprecated, reason = "checks what replaces the deprecated switch")]
+fn an_adjustment_sets_the_height_of_readouts() {
+    adjusts!(CONTROL_HIGH: FieldRowStyle, |style, cx| style.metrics.min_size.y = cx.control().height);
+    let control: Scope = |scope| {
+        scope.values.set(craft_ui::form::ReadoutHeight::Control);
+    };
+    check_switch(control, CONTROL_HIGH, &[Drawn::Scene(mixed_form)]);
 }

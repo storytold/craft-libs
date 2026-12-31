@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::display::Text;
-use craft_ui::form::{AfterSlider, Field, ReadoutHeight, SliderField, SliderFieldLayout};
+use craft_ui::form::{AfterSlider, Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::focus::AccessActionKind;
@@ -41,7 +41,9 @@ fn a_readout_field_uses_its_text_height_by_default() {
 
 /// A form that mixes readouts and editable fields can keep one row pitch.
 #[trial]
+#[allow(deprecated, reason = "checks the deprecated switch until it is removed")]
 fn a_readout_field_is_as_tall_as_an_editable_one() {
+    use craft_ui::form::ReadoutHeight;
     let mut root = RootEnv::default();
     root.values.set(ReadoutHeight::Control);
     let (editable, readout) = readout_fields(root);

@@ -1,6 +1,6 @@
 //! `#[derive(EnvValue)]` with `#[env(style)]` and `#[env(root = ..)]`.
 
-use crate::util::ui_crate;
+use crate::util::{allow_deprecated, ui_crate};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Expr};
@@ -39,8 +39,10 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     });
-    let marker = style.then(|| quote!(impl #impl_generics #k::runtime::env::StyleValue for #ident #type_generics #where_clause {}));
+    let allow = allow_deprecated(&input);
+    let marker = style.then(|| quote!(#allow impl #impl_generics #k::runtime::env::StyleValue for #ident #type_generics #where_clause {}));
     Ok(quote! {
+        #allow
         impl #impl_generics #k::runtime::env::EnvValue for #ident #type_generics #where_clause {
             #affects
 
