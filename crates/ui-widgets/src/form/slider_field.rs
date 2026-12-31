@@ -863,8 +863,8 @@ impl Look {
 
 /// The name of the slider and the number field: the composite's own label, or, without one, the label of the enclosing
 /// field that names it (the inline row's "Opacity: slider, field"). The group takes that label from its field; its parts
-/// are read on their own, so each carries it too.
-fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
+/// are read on their own, so each carries it too. A number field announces its wheel edits under this name.
+pub(crate) fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
     if !own.as_str().is_empty() {
         return own;
     }

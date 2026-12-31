@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
+
+- In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
+  layout change brings under a still pointer takes the wheel only after the pointer moves or presses. Until then the
+  wheel goes on scrolling the panel. Before, the first turn after a pause of 0.3 seconds changed the control's value. A
+  focused control takes the wheel as before.
+- A wheel gesture that changes a number field without the keyboard focus announces the field's name and final value to
+  assistive technology once, when the gesture ends. Before, nothing was announced.
+- A wheel turn that starts in the same pass as a binding refuses the turn before it stays an edit of its own. Before, it
+  was dropped without a commit or a cancel, and its value stayed even when the binding refused it.
+
 ### craft-metafile: a WMF keeps the picture that only its embedded EMF has
 
 - A WMF that carries the EMF it was converted from is drawn from that EMF when the conversion left out a picture with
