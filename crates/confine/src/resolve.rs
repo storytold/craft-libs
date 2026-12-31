@@ -48,6 +48,11 @@ mod unix {
 
     /// Resolves a root and returns its held directory descriptor.
     pub(crate) fn resolve_root(path: &Path) -> Result<(PathBuf, OwnedFd), Reason> {
+        // Collapsing `..` before the walk can widen a root past a link: `/r/alias/..` with `alias` pointing at
+        // `/r/narrow/deep` would name `/r`, not `/r/narrow`. A root with a parent step is refused.
+        if path.components().any(|part| part == Component::ParentDir) {
+            return Err(Reason::OutsideRoots);
+        }
         let (path, dir) = resolve_path(path, true, &|_| true)?;
         Ok((path, dir.ok_or_else(|| Reason::Io(std::io::ErrorKind::NotFound.into()))?))
     }
