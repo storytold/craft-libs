@@ -18,6 +18,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a side or both under no paper number, the custom number, or a number that the driver lists without a size. An app can
   then keep a custom 210.1 x 297 mm sheet apart from A4, whose sides a driver can round to the same numbers.
 
+### craft-proof: which of two Language packs is read first
+
+- `packs::spelling_order` gives the order in which the spelling of a language reads Language packs, whether or not they
+  are installed. `SpellingOrder::reads_before` tells whether one pack is read before another, and
+  `SpellingOrder::looks_for` tells a pack that is looked for by name from another region's pack.
+- `packs::pack_region` is public. It gives the locale a pack stands for: `es-es` for `es` and `de-de` for `de`.
+- With both `es` and `es-es` installed (or `de` and `de-de`), hyphenation uses the patterns of the second when those of
+  the first do not load. Before, another region's pack could come first.
+
 ### craft-theme, craft-ui-panels: strong field edges in High contrast, and a name for the title bar of a floating window
 
 - In High contrast, `line.control_edge` has a 3:1 minimum on the panel, raised and sunken surfaces, on the chrome and on each bar
