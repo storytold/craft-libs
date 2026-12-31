@@ -772,7 +772,7 @@ mod tests {
     /// The segments a slice does not cut are the shape's own, to the bit.
     #[test]
     fn a_slice_keeps_the_whole_segments_it_passes() {
-        let whole = ParametricShape::new(ShapeKind::Ellipse, Point::ZERO, 83.7, 61.3);
+        let whole = ParametricShape::new(ShapeKind::Ellipse, Point::ZERO, 83.1, 61.3);
         let ellipse = whole.path().unwrap();
         let sp = &ellipse.subpaths[0];
         let cut = ParametricShape { slice_start: 10.0, slice_end: 350.0, ..whole }.path_with_open_slice(true).unwrap();
