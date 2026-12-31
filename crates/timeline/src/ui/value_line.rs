@@ -437,6 +437,7 @@ pub struct ValueLine<'a> {
     tool: ValueTool,
     hint: Option<Label>,
     read_only: bool,
+    pen: bool,
 }
 
 /// `part` with `hint` as its tooltip, when there is one.
@@ -454,7 +455,7 @@ impl<'a> ValueLine<'a> {
     // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
     // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
-        ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None, read_only: false }
+        ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None, read_only: false, pen: false }
     }
 
     /// A read-only line offers no numeric actions and drops `SetValue` requests.
@@ -469,6 +470,19 @@ impl<'a> ValueLine<'a> {
     pub fn tool(mut self, tool: ValueTool) -> Self {
         self.tool = tool;
         self
+    }
+
+    /// Whether the keys this line adds are the Pen's: where a click adds a key the pointer is then the pen with a plus,
+    /// else a crosshair.
+    #[must_use]
+    pub fn pen(mut self, pen: bool) -> Self {
+        self.pen = pen;
+        self
+    }
+
+    /// The pointer where a click adds a key.
+    fn add_pointer(&self) -> Cursor {
+        if self.pen { pen_pointer(Some(CursorBadge::Add)) } else { Cursor::System(CursorIcon::Crosshair) }
     }
 
     /// The tooltip every part of the line shows: the hint of what the line lies over (a clip's), so the pointer over
@@ -697,7 +711,7 @@ impl<'a> ValueLine<'a> {
             hinted(cx.part(band, self.band), hint)
                 .sense(Sense::CLICK)
                 .priority(LINE_PRIORITY)
-                .cursor(pen_pointer(Some(CursorBadge::Add)))
+                .cursor(self.add_pointer())
                 .pointer_only("the host's keyframe commands add a key without the pointer");
         }
         if let Some(surface) = self.surface(axis) {
@@ -710,8 +724,7 @@ impl<'a> ValueLine<'a> {
         } else if self.tool == ValueTool::Edit {
             let points = self.screen_points(axis);
             if !points.is_empty() {
-                // where a click adds a key, the pen with a plus
-                let cursor = if adding { pen_pointer(Some(CursorBadge::Add)) } else { Cursor::System(CursorIcon::ResizeVertical) };
+                let cursor = if adding { self.add_pointer() } else { Cursor::System(CursorIcon::ResizeVertical) };
                 // No context click: a secondary click on the line reaches the clip body under it. The line stacks over
                 // its own band, which shares its rank: a press on the line drags the level, one off it adds a key.
                 hinted(cx.part(self.line_part(), HitShape::polyline(points, false)), hint)
