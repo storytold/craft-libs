@@ -485,7 +485,9 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize, strict: bool) -> R
         if strict { checked_boxes(bytes, from, to, budget) } else { Ok(boxes(bytes, from, to, budget)) }
     };
     let (mut cmp1, mut iad1, mut rendered) = (None, None, None);
+    let mut codecs = 0usize;
     for c in children(e.body.saturating_add(CRAW_CHILDREN_AT), e.end, budget)? {
+        codecs += usize::from(matches!(&c.kind, b"JPEG" | b"HEVC" | b"CMP1"));
         match &c.kind {
             b"JPEG" => rendered = Some(Cr3TrackKind::Jpeg),
             // HDR-capable cameras also put an HEVC preview in a CRAW entry,
@@ -501,6 +503,9 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize, strict: bool) -> R
             }
             _ => {}
         }
+    }
+    if strict && codecs > 1 {
+        return Err("ambiguous CRAW sample entry codec");
     }
     // A present, malformed CMP1 must remain a raw descriptor so its corruption
     // is reported. Only an explicitly identified rendered codec can establish
@@ -542,6 +547,17 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
     let (mut kind, mut sizes, mut constant_size, mut sample_count, mut chunk_offsets, mut stsc) = (None, None, None, None, None, None);
     for b in checked_boxes(bytes, stbl.body, stbl.end, budget)? {
         let body = bytes.get(b.body..b.end).ok_or("truncated track box")?;
+        // Choosing one of two tables could hide the samples the other one describes.
+        let repeated = match &b.kind {
+            b"stsd" => kind.is_some(),
+            b"stsc" => stsc.is_some(),
+            b"stsz" => sample_count.is_some(),
+            b"stco" | b"co64" => chunk_offsets.is_some(),
+            _ => false,
+        };
+        if repeated {
+            return Err("track repeats a sample table");
+        }
         match &b.kind {
             b"stsd" => {
                 if be32(body, 0).ok_or("truncated stsd")? != 0 || be32(body, 4).ok_or("truncated stsd")? != 1 {
@@ -825,6 +841,37 @@ mod tests {
         let at = file.windows(4).position(|w| w == b"stsc").unwrap() + 16;
         file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(matches!(read(&file), Err("more samples mapped than sized")));
+    }
+
+    #[test]
+    fn strict_tracks_refuse_ambiguous_tables_and_codecs() {
+        let read = |file: &[u8]| {
+            let mut budget = MAX_BOXES;
+            let track = &checked_boxes(file, 0, file.len(), &mut budget).unwrap()[0];
+            trak_samples(file, track, &mut budget)
+        };
+        // The later raw description would otherwise hide the timed metadata samples.
+        let table = |kind: &[u8; 4], words: &[u32]| full(kind, &words.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>());
+        let raw = full(b"stsd", &[&1u32.to_be_bytes()[..], &craw(16, 16, &bx(b"CMP1", &[0; 4]))].concat());
+        let extras = [
+            raw,
+            table(b"stsc", &[1, 1, 1, 1]),
+            table(b"stsz", &[1, 1]),
+            table(b"co64", &[1, 0, 0]),
+            table(b"stco", &[1, 0]),
+            // Not a sample table: an unrelated extra box stays acceptable.
+            table(b"stts", &[0]),
+        ];
+        let valid = trak(bx(b"CTMD", &[]), 0, 1);
+        let stbl_body = valid.windows(4).position(|w| w == b"stbl").unwrap() + 4;
+        for (i, extra) in extras.iter().enumerate() {
+            let stbl = [&valid[stbl_body..], extra].concat();
+            let track = read(&bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl)))));
+            assert_eq!(track.is_ok(), i == 5, "extra table {i}");
+        }
+        for codecs in [[b"JPEG", b"HEVC"], [b"JPEG", b"CMP1"], [b"CMP1", b"JPEG"]] {
+            assert!(read(&trak(craw(16, 16, &codecs.map(|kind| bx(kind, &[0; 4])).concat()), 0, 1)).is_err());
+        }
     }
 
     #[test]

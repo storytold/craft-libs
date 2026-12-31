@@ -91,7 +91,7 @@ impl MetadataInventory {
 /// The most bytes an Extended XMP packet may have, and the most chunks it may be split into.
 const MAX_EXTENDED_XMP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EXTENDED_XMP_CHUNKS: usize = 4096;
-/// The most bytes a compressed PNG iTXt XMP packet may inflate to.
+/// The most bytes a compressed PNG XMP packet may inflate to.
 const MAX_PNG_XMP_BYTES: usize = 4 << 20;
 /// Decoded metadata kept over the input size (which is already in memory), shared by the whole
 /// inventory build so repeated compressed metadata blocks cannot amplify memory without bound.
@@ -813,6 +813,18 @@ fn png_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                 let text = png_xmp_text(fields, builder.remaining())?;
                 builder.add_xmp(text, XmpKind::Standard)?;
             }
+            // Some writers put XMP in the Latin-1 text chunks, and PNG readers accept it there.
+            b"tEXt" | b"zTXt" if let Some(value) = data.strip_prefix(b"XML:com.adobe.xmp\0") => {
+                let text = if kind == b"tEXt" {
+                    png_utf8(value)?
+                } else {
+                    let Some((0, stream)) = value.split_first() else {
+                        return Err(InventoryError::Unreadable("unknown PNG XMP compression".into()));
+                    };
+                    png_utf8(&png_inflate(stream, builder.remaining())?)?
+                };
+                builder.add_xmp(text, XmpKind::Standard)?;
+            }
             b"IEND" => {
                 if len != 0 || chunk_end != bytes.len() {
                     return Err(InventoryError::Incomplete(INVALID.into()));
@@ -834,13 +846,20 @@ fn png_xmp_text(fields: &[u8], remaining: usize) -> Result<String, InventoryErro
     let text = match flags {
         [0, 0] => text,
         [1, 0] => {
-            let limit = MAX_PNG_XMP_BYTES.min(remaining);
-            inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(text, limit)
-                .map_err(|_| InventoryError::Unreadable("invalid or oversized compressed PNG XMP".into()))?;
+            inflated = png_inflate(text, remaining)?;
             inflated.as_slice()
         }
         _ => return Err(InventoryError::Unreadable("unknown PNG XMP compression".into())),
     };
+    png_utf8(text)
+}
+
+fn png_inflate(stream: &[u8], remaining: usize) -> Result<Vec<u8>, InventoryError> {
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, MAX_PNG_XMP_BYTES.min(remaining))
+        .map_err(|_| InventoryError::Unreadable("invalid or oversized compressed PNG XMP".into()))
+}
+
+fn png_utf8(text: &[u8]) -> Result<String, InventoryError> {
     std::str::from_utf8(text).map(str::to_owned).map_err(|_| InventoryError::Unreadable("invalid PNG XMP text".into()))
 }
 
@@ -921,6 +940,25 @@ fn cr3_preview_jpeg(body: &[u8]) -> Result<&[u8], InventoryError> {
     body.get(16..).ok_or_else(|| InventoryError::Unreadable("truncated CR3 preview JPEG".into()))
 }
 
+/// Add the `PRVW`/`THMB` boxes in `bytes[from..to]` (a range outside the media data) that the box
+/// walk did not reach. The RAW preview reader finds them by their tag, whichever box holds them:
+/// cameras keep `PRVW` in a vendor `uuid` box whose body starts with other fields.
+fn cr3_unwalked_previews<'a>(bytes: &'a [u8], from: usize, to: usize, previews: &mut Vec<(usize, &'a [u8])>) -> Result<(), InventoryError> {
+    let walked: std::collections::BTreeSet<usize> = previews.iter().map(|&(at, _)| at).collect();
+    let region = bytes.get(from..to).unwrap_or_default();
+    // size, tag, 12 header bytes, JPEG length, then the JPEG's start marker
+    for (i, head) in region.windows(26).enumerate() {
+        if !matches!(&head[4..8], b"PRVW" | b"THMB") || head[24..] != [0xff, 0xd8] || walked.contains(&(from + i + 8)) {
+            continue;
+        }
+        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let body = size.checked_sub(8).and_then(|len| region.get(i + 8..)?.get(..len));
+        let body = body.ok_or_else(|| InventoryError::Incomplete("CR3 preview box extends past its container".into()))?;
+        previews.push((from + i + 8, body));
+    }
+    Ok(())
+}
+
 fn cr3_timed_exif_blocks(sample: &[u8]) -> Result<Vec<&[u8]>, InventoryError> {
     let le32 = |at: usize| sample.get(at..at.checked_add(4)?).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
     let mut blocks = Vec::new();
@@ -973,7 +1011,8 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         checked_boxes(bytes, 0, bytes.len(), &mut budget).map_err(|error| InventoryError::Incomplete(format!("malformed CR3 container: {error}")))?;
     let mut xmp_raw: Vec<&[u8]> = Vec::new();
     let mut cmt: [Option<&[u8]>; 4] = [None; 4];
-    let mut preview_bodies: Vec<&[u8]> = Vec::new();
+    // Each preview box's payload, with where it starts in the file.
+    let mut previews: Vec<(usize, &[u8])> = Vec::new();
     let mut trak_boxes: Vec<crate::cr3::BoxRef> = Vec::new();
     for block in &top {
         if &block.kind == b"uuid" && block.uuid == Some(XMP_UUID) {
@@ -982,7 +1021,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         }
         if matches!(&block.kind, b"PRVW" | b"THMB") {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 PRVW box".into()))?;
-            preview_bodies.push(payload);
+            previews.push((block.body, payload));
         }
         if &block.kind != b"moov" {
             continue;
@@ -1014,12 +1053,19 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                         }
                         cmt[slot] = Some(payload);
                     }
-                    b"THMB" | b"PRVW" => preview_bodies.push(payload),
+                    b"THMB" | b"PRVW" => previews.push((item.body, payload)),
                     _ => {}
                 }
             }
         }
     }
+    let mut outside_media = 0;
+    for media in top.iter().filter(|block| &block.kind == b"mdat") {
+        cr3_unwalked_previews(bytes, outside_media, media.body, &mut previews)?;
+        outside_media = media.end;
+    }
+    cr3_unwalked_previews(bytes, outside_media, bytes.len(), &mut previews)?;
+    previews.sort_by_key(|&(at, _)| at);
     for block in cmt.iter().flatten() {
         validate_tiff_block(block, "CR3 Exif block")?;
     }
@@ -1027,7 +1073,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         return Err(InventoryError::Incomplete("CR3 Exif metadata is missing its IFD0 block".into()));
     }
     let merged = if cmt[0].is_some() {
-        let cr3 = Cr3 { cmt, thumbnail: preview_bodies.first().copied(), xmp: xmp_raw.first().copied(), tracks: Vec::new() };
+        let cr3 = Cr3 { cmt, thumbnail: previews.first().map(|&(_, body)| body), xmp: xmp_raw.first().copied(), tracks: Vec::new() };
         Some(merged_exif(&cr3).ok_or_else(|| InventoryError::Incomplete("CR3 Exif metadata could not be merged".into()))?)
     } else {
         None
@@ -1045,8 +1091,9 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     for block in cmt.into_iter().flatten() {
         builder.add_exif(block)?;
     }
-    for preview in preview_bodies {
+    for (_, preview) in previews {
         let jpeg = cr3_preview_jpeg(preview)?;
+        builder.charge_scan(0, jpeg.len())?;
         jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
             InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 preview: {reason}")),
             InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("CR3 preview: {reason}")),
@@ -1496,6 +1543,24 @@ mod tests {
     }
 
     #[test]
+    fn png_latin1_text_chunks_cannot_hide_xmp() {
+        let packet = xmp("xmlns:exif='http://ns.adobe.com/exif/1.0/' exif:GPSLatitude='37,46N'");
+        let png = |kind: &[u8; 4], keyword: &[u8], value: &[u8]| {
+            [b"\x89PNG\r\n\x1a\n".to_vec(), png_chunk(kind, &[keyword, b"\0", value].concat()), png_chunk(b"IEND", &[])].concat()
+        };
+        let deflated = |method: u8| [&[method][..], &miniz_oxide::deflate::compress_to_vec_zlib(packet.as_bytes(), 6)].concat();
+        const KEYWORD: &[u8] = b"XML:com.adobe.xmp";
+        for file in [png(b"tEXt", KEYWORD, packet.as_bytes()), png(b"zTXt", KEYWORD, &deflated(0))] {
+            let inv = inventory(&file).unwrap();
+            assert_eq!(inv.xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
+        }
+        for (kind, value) in [(b"tEXt", b"<x>\xff</x>".to_vec()), (b"zTXt", deflated(1)), (b"zTXt", b"\0not zlib".to_vec()), (b"zTXt", Vec::new())] {
+            assert!(matches!(inventory(&png(kind, KEYWORD, &value)), Err(InventoryError::Unreadable(_))));
+        }
+        assert!(inventory(&png(b"tEXt", b"Comment", b"\xff")).unwrap().xmp.is_empty());
+    }
+
+    #[test]
     fn webp_walks_to_the_riff_end_or_refuses() {
         let packet = xmp("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='Rome'");
         let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
@@ -1629,6 +1694,28 @@ mod tests {
         file.extend(bx(b"mdat", &sample));
         let inv = inventory(&file).unwrap();
         assert_eq!(inv.exif, vec![tiff]);
+    }
+
+    #[test]
+    fn cr3_previews_in_any_box_outside_media_data_are_inventoried() {
+        let packet = xmp("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='Rome'");
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let preview = |jpeg: &[u8]| [&[0; 12][..], &(jpeg.len() as u32).to_be_bytes(), jpeg].concat();
+        let ftyp = bx(b"ftyp", b"crx \0\0\0\0crx ");
+        let jpeg = simple_jpeg(&packet);
+        for kind in [b"THMB", b"PRVW"] {
+            // A leading field, as some vendor uuid boxes have, means the body is not a plain box list.
+            for prefix in [&[][..], &[0, 0, 0, 0, 0, 0, 0, 1]] {
+                let uuid = |jpeg: &[u8]| bx(b"uuid", &[&[0x85; 16][..], prefix, &bx(kind, &preview(jpeg))].concat());
+                for file in [[ftyp.clone(), uuid(&jpeg)].concat(), [ftyp.clone(), bx(b"mdat", &[0; 9]), bx(b"moov", &uuid(&jpeg))].concat()] {
+                    assert_eq!(inventory(&file).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet]);
+                }
+                // A preview that cannot be walked to its end is refused, not skipped.
+                assert!(matches!(inventory(&[ftyp.clone(), uuid(&jpeg[..jpeg.len() - 2])].concat()), Err(InventoryError::Incomplete(_))));
+            }
+            // Pixel data that looks like a preview box is not one.
+            assert!(inventory(&[ftyp.clone(), bx(b"mdat", &bx(kind, &preview(&jpeg)))].concat()).unwrap().xmp.is_empty());
+        }
     }
 
     #[test]
