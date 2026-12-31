@@ -199,13 +199,16 @@ impl Component for ListRow<'_> {
             _ => cx.room,
         };
         let room = offered.unwrap_or(0.0);
-        let columns = self
-            .toggles
-            .iter()
-            .map(|toggle| &toggle.column)
-            .chain(self.texts.iter().map(|text| &text.column))
-            .chain(self.statuses.iter().map(|status| &status.column));
-        let toggles: f32 = columns.filter_map(|key| self.cells.iter().find(|(column, _)| column == key)).map(|(_, cell)| cell.width()).sum();
+        // The room of the columns the row fills or keeps, and of toggle columns outside the label span.
+        let span = self.label_span(&self.cells);
+        let beside = |at: usize, key: &ColumnKey| {
+            self.kept_columns.contains(key)
+                || self.toggles.iter().any(|toggle| toggle.column == *key)
+                || self.texts.iter().any(|text| text.column == *key)
+                || self.statuses.iter().any(|status| status.column == *key)
+                || (self.toggle_columns.contains(key) && span.is_none_or(|(_, first, last)| at < first || at > last))
+        };
+        let toggles: f32 = self.cells.iter().enumerate().filter(|(at, (column, _))| beside(*at, column)).map(|(_, (_, cell))| cell.width()).sum();
         self.measure_hosted(cx);
         // A document label is laid out as it paints, at the document's size; its colour does not change its size.
         let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {

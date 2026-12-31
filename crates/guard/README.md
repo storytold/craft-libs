@@ -49,6 +49,9 @@ program is ended at its time limit.
 When the process exits successfully and its output cannot be read to the end, `work` and `run` give an error and
 `capture` gives `None`. A process that it leaves behind with the same output open has this effect too.
 
+After a successful exit `work` also waits until the function that writes the input returns, and gives its error. It waits
+for what is left of the time limit, two seconds at least, or until `stop` gives `true`.
+
 ## Systems
 
 | | Memory of a process | How a process is held to its limit |

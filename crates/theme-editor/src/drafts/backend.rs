@@ -238,7 +238,8 @@ struct Held {
 /// The files of one change of the item: what the change writes replaces the text it was read from, or nothing. Every
 /// read after the first fails when another window of the app has changed the item since, and the item is read again just
 /// before the backup, the write and the move of a damaged item. The change holds the files' lock, so on disk no window
-/// comes between; files without a lock have the last read and the write one after the other in one call.
+/// comes between; files without a lock have the last read and the write one after the other in one call. A blank item reads
+/// as missing, so a flush writes it also when the store has only its defaults.
 struct Unchanged {
     files: Arc<dyn SettingsFiles>,
     /// The item's path. Any other file reads as missing: the item's backup is older than what this window knows, so a
@@ -251,8 +252,13 @@ struct Unchanged {
 impl Unchanged {
     /// Whether the item had nothing but white space when the change read it.
     fn was_blank(&self) -> bool {
-        matches!(&*lock(&self.seen), Some(Some(bytes)) if std::str::from_utf8(bytes).is_ok_and(|text| text.trim().is_empty()))
+        matches!(&*lock(&self.seen), Some(Some(bytes)) if is_blank(bytes))
     }
+}
+
+/// Whether `bytes` are nothing but white space.
+fn is_blank(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| text.trim().is_empty())
 }
 
 impl SettingsFiles for Unchanged {
@@ -264,7 +270,7 @@ impl SettingsFiles for Unchanged {
         if *lock(&self.seen).get_or_insert_with(|| bytes.clone()) != bytes {
             return Err(io::Error::other("another window of the app changed the theme drafts"));
         }
-        Ok(bytes)
+        Ok(bytes.filter(|bytes| !is_blank(bytes)))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
@@ -369,8 +375,11 @@ impl SettingsBox {
         let mut item = known.item.clone();
         item.settle();
         change(&mut item);
+        // An empty set in place of the last draft is what the store has already for a blank item, whose backup would bring
+        // the draft back at the next start.
+        let emptied = files.was_blank() && item != known.item;
         store.set(item.clone());
-        if store.is_dirty() {
+        if store.is_dirty() || emptied {
             store.flush().map_err(|error| error.to_string())?;
         }
         *known = Known { item, lost: false };
