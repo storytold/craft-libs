@@ -218,12 +218,14 @@ fn files_problems(entry: &Entry, found: &mut Vec<Problem>) {
             need(!entry.account_needed, "a file that needs an account cannot have a second address".into());
             let host = https_host(second);
             need(host.is_some(), "the second address is not a plain https address".into());
-            need(!follows_a_branch(second), "the second address follows a branch or the latest release".into());
+            // The revision has a place of its own there, so a folder of the repository can have any name.
             if host == Some("huggingface.co") {
                 let path = second.strip_prefix("https://huggingface.co/").unwrap_or_default();
                 let mut parts = path.split(['?', '#']).next().unwrap_or_default().split('/').skip(2);
                 let pinned = parts.next() == Some("resolve") && parts.next().is_some_and(is_revision);
                 need(pinned, "the second address on huggingface.co needs a full commit id after `/resolve/`".into());
+            } else {
+                need(!follows_a_branch(second), "the second address follows a branch or the latest release".into());
             }
             need(*second != file.address, "the second address is the first one".into());
         }

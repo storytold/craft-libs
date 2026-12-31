@@ -11,6 +11,9 @@ use super::{Checker, Fault};
 /// The most redirects that one request follows.
 const MAX_REDIRECTS: usize = 5;
 
+/// The longest time that an address counts as busy, whatever its host asks for.
+const MAX_BUSY: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// What a request asks for.
 #[derive(Clone, Copy)]
 pub(super) struct Ask {
@@ -75,6 +78,11 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     text(headers, "retry-after")?.parse().ok().map(Duration::from_secs)
 }
 
+/// One second more than the host asks for, because it counts in whole seconds.
+const fn with_rounding(wait: Duration) -> Duration {
+    wait.saturating_add(Duration::from_secs(1))
+}
+
 /// How long a rate limit lasts, if the host says.
 fn asked_wait(headers: &HeaderMap) -> Option<Duration> {
     retry_after(headers).or_else(|| {
@@ -132,10 +140,7 @@ impl Checker {
                 done => return done,
             };
             let wait = match fault {
-                // One second more, because the host counts in whole seconds.
-                Fault::TooManyRequests { wait: Some(wait) } | Fault::HostError { wait: Some(wait), .. } => {
-                    wait.saturating_add(Duration::from_secs(1))
-                }
+                Fault::TooManyRequests { wait: Some(wait) } | Fault::HostError { wait: Some(wait), .. } => with_rounding(wait),
                 _ => pause,
             };
             if wait > self.limits.longest_wait {
@@ -152,6 +157,9 @@ impl Checker {
         let first = Url::parse(address).map_err(|err| Fault::Address(err.to_string()))?;
         let mut url = first.clone();
         let mut facts = Facts::default();
+        // Without a fragment, which is no part of the request.
+        let file = format!("{}{}", first.host, first.path);
+        self.check_busy(&file)?;
         for _ in 0..=MAX_REDIRECTS {
             let response = self.send(&url, ask)?;
             let headers = response.headers();
@@ -183,14 +191,41 @@ impl Checker {
                     return Err(Fault::AccountNeeded { confirmed: text(headers, "x-error-code") == Some("GatedRepo") });
                 }
                 404 | 410 | 451 if at_first_host => return Err(Fault::Gone { status: response.status().as_u16() }),
-                429 => return Err(Fault::TooManyRequests { wait: asked_wait(headers) }),
-                status @ (408 | 425 | 500..=599) => return Err(Fault::HostError { status, wait: retry_after(headers) }),
+                429 => return Err(self.keep_busy(&file, Fault::TooManyRequests { wait: asked_wait(headers) })),
+                status @ (408 | 425 | 500..=599) => {
+                    return Err(self.keep_busy(&file, Fault::HostError { status, wait: retry_after(headers) }));
+                }
                 // The host's storage does not have what the host sends people to.
                 status if !at_first_host => return Err(Fault::HostError { status, wait: None }),
                 status => return Err(Fault::Status(status)),
             }
         }
         Err(Fault::TooManyRedirects)
+    }
+
+    /// Gives `fault` back. When it asks for a longer wait than a check makes, the later requests to
+    /// `address` end with it until that time.
+    fn keep_busy(&self, address: &str, fault: Fault) -> Fault {
+        if let Fault::TooManyRequests { wait: Some(wait) } | Fault::HostError { wait: Some(wait), .. } = &fault
+            && with_rounding(*wait) > self.limits.longest_wait
+            && let Some(until) = Instant::now().checked_add((*wait).min(MAX_BUSY))
+        {
+            self.busy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(address.to_owned(), (until, fault.clone()));
+        }
+        fault
+    }
+
+    /// The error, with the rest of the wait, while `address` still takes no requests.
+    fn check_busy(&self, address: &str) -> Result<(), Fault> {
+        let mut busy = self.busy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        busy.retain(|_, (until, _)| *until > now);
+        let Some((until, fault)) = busy.get(address) else { return Ok(()) };
+        let mut fault = fault.clone();
+        if let Fault::TooManyRequests { wait } | Fault::HostError { wait, .. } = &mut fault {
+            *wait = Some(until.saturating_duration_since(now));
+        }
+        Err(fault)
     }
 
     fn send(&self, url: &Url, ask: Ask) -> Result<ureq::http::Response<ureq::Body>, Fault> {

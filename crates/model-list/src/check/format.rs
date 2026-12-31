@@ -62,11 +62,17 @@ impl FormatReader {
             Format::Safetensors => self.safetensors_header().err(),
             Format::Onnx => self.onnx.broken.then(|| "the file is not made like an ONNX file".into()),
             Format::Json => {
-                let first = self.kept.iter().find(|byte| !byte.is_ascii_whitespace());
-                (!matches!(first, Some(b'{' | b'['))).then(|| "the file does not start like JSON settings".into())
+                let first = self.kept.iter().find(|byte| !is_json_space(byte));
+                // Spaces alone do not decide: the settings can start after them.
+                (!matches!(first, None | Some(b'{' | b'['))).then(|| "the file does not start like JSON settings".into())
             }
             Format::OnnxData => None,
         }
+    }
+
+    /// Whether the settings have nothing but spaces so far.
+    pub(super) fn is_blank_json(&self) -> bool {
+        self.format == Format::Json && self.kept.iter().all(is_json_space)
     }
 
     /// What speaks against the format after the last piece.
@@ -117,6 +123,11 @@ impl FormatReader {
         };
         read().err()
     }
+}
+
+/// The four characters that JSON allows between its parts.
+const fn is_json_space(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 /// The places of the tensors after the header.

@@ -108,8 +108,10 @@ fn a_bad_entry_is_left_out_with_a_reason_and_the_others_stay() {
     assert!(reasons("no entry".into()).contains("invalid type"));
     let second = ("/files/0/second_address", "https://example.org/resolve/release/model.onnx".into());
     assert_eq!(read(&[with(std::slice::from_ref(&second))]).left_out, []);
-    let pinned = format!("https://huggingface.co/maker/other/resolve/{REVISION}/model.onnx");
-    assert_eq!(read(&[with(&[("/files/0/second_address", pinned.into())])]).left_out, []);
+    for path in ["model.onnx", "head/model.onnx"] {
+        let pinned = format!("https://huggingface.co/maker/other/resolve/{REVISION}/{path}");
+        assert_eq!(read(&[with(&[("/files/0/second_address", pinned.into())])]).left_out, [], "{path}");
+    }
     assert!(reasons(with(&[second, ("/account_needed", true.into())])).contains("cannot have a second address"));
 }
 
