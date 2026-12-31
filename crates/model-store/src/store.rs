@@ -214,7 +214,9 @@ impl Store {
 
     /// Makes an installed model of the download with this number from [`Store::check`].
     pub(crate) fn finish(&self, model: &Model, number: u64) -> Result<(), StoreError> {
-        if self.checked().downloads.get(&model.id) != Some(&number) {
+        // held to the end, so that no other download of the model starts in the folder that is moved
+        let mut checked = self.checked();
+        if checked.downloads.get(&model.id) != Some(&number) {
             return Err(StoreError::DownloadGone);
         }
         let parts = self.part(model);
@@ -223,7 +225,7 @@ impl Store {
         }
         write_marker(&parts, &model.files)?;
         replace(&self.folder(model), &parts, &self.old(model), self.options.rename)?;
-        self.checked().downloads.remove(&model.id);
+        checked.downloads.remove(&model.id);
         self.changed().remove(&model.id);
         Ok(())
     }
@@ -266,6 +268,9 @@ impl Store {
     /// Deletes an installed model, its older revision and what there is of its download.
     pub fn remove(&self, model: &Model) -> Result<(), StoreError> {
         self.offers(model)?;
+        // held to the end, so that no install of a finished download brings the model back meanwhile
+        let mut checked = self.checked();
+        checked.downloads.remove(&model.id);
         // first, because the next start would bring it back when the model is gone
         for entry in std::fs::read_dir(&self.parts)? {
             let entry = entry?;
@@ -274,7 +279,7 @@ impl Store {
             }
         }
         remove(&self.folder(model))?;
-        self.discard(model)
+        Ok(remove(&self.part(model))?)
     }
 }
 
@@ -357,6 +362,8 @@ pub(crate) mod tests {
     use super::{
         LONGEST_MARKER, MARKER, Model, ModelFile, Path, RESERVE, Store, StoreError, StoreOptions, io, length, make, read_text, rename, replace,
     };
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use tempfile::TempDir;
 
     pub(crate) fn place() -> TempDir {
@@ -539,6 +546,47 @@ pub(crate) mod tests {
         std::fs::remove_file(file).unwrap();
         assert!(matches!(store.finish(&new, number), Err(StoreError::DownloadGone)));
         assert!(open(&place, &[&old], plenty).is_installed(&old));
+    }
+
+    #[test]
+    fn no_download_of_a_model_starts_while_its_files_move() {
+        thread_local! {
+            static MOVING: RefCell<Option<Rc<Store>>> = const { RefCell::new(None) };
+            static FREE: Cell<Option<bool>> = const { Cell::new(None) };
+        }
+
+        let place = place();
+        let a = model("a", "a.bin");
+        // a download starts with the lock that is looked at here
+        let looks = StoreOptions {
+            free_space: plenty,
+            rename: |from, to| {
+                FREE.set(MOVING.with_borrow(|store| store.as_ref().map(|store| store.checked.try_lock().is_ok())));
+                rename(from, to)
+            },
+        };
+        let store = Rc::new(Store::open(place.path(), vec![a.clone()], looks).unwrap());
+        MOVING.set(Some(Rc::clone(&store)));
+        install(&store, &a);
+        assert_eq!(FREE.get(), Some(false), "the next download waits");
+        assert!(store.is_installed(&a));
+        store.prepare(&a).unwrap();
+    }
+
+    /// A removal that fails half way leaves no download that can still be installed.
+    #[test]
+    fn a_download_is_not_installed_after_a_removal_has_started() {
+        let place = place();
+        let a = model("a", "a.bin");
+        let store = open(&place, &[&a], plenty);
+        std::fs::write(store.prepare(&a).unwrap().join("a.bin"), [0; 10]).unwrap();
+        let number = store.check(&a);
+        let kept = place.path().join("kept");
+        std::fs::rename(&store.parts, &kept).unwrap();
+        assert!(store.remove(&a).is_err(), "the folder of the downloads cannot be read");
+        std::fs::rename(&kept, &store.parts).unwrap();
+        assert!(matches!(store.finish(&a, number), Err(StoreError::DownloadGone)));
+        assert!(!store.is_installed(&a));
     }
 
     /// The program ended while it replaced the model, and the disk has the name of the waiting copy in the letters of
