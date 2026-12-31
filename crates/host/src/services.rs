@@ -120,6 +120,37 @@ pub trait SectionStore: Send + Sync {
         self.write(key, table);
         Ok(())
     }
+
+    /// Writes `table` only if the section still matches the result of [`try_read`](Self::try_read).
+    /// `Ok(false)` means it changed: start the edit again, including any checks on the old values.
+    /// The default checks just before [`try_write`](Self::try_write), but another writer can still
+    /// get in between. Stores with a lock should compare and replace under that lock.
+    fn try_write_if_unchanged(&self, key: &str, expected: Option<&toml::Table>, table: toml::Table) -> std::io::Result<bool> {
+        if !same_section(self.try_read(key)?.as_ref(), expected) {
+            return Ok(false);
+        }
+        self.try_write(key, table)?;
+        Ok(true)
+    }
+}
+
+/// Compare the tables for [`SectionStore::try_write_if_unchanged`]. Compare floats by their bits:
+/// an unchanged TOML `nan` must not block every edit, and the sign of a zero can change.
+pub fn same_section(a: Option<&toml::Table>, b: Option<&toml::Table>) -> bool {
+    fn same_value(a: &toml::Value, b: &toml::Value) -> bool {
+        use toml::Value;
+        match (a, b) {
+            (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+            (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same_value(v, w)),
+            (Value::Table(x), Value::Table(y)) => same_section(Some(x), Some(y)),
+            _ => a == b,
+        }
+    }
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.len() == y.len() && x.iter().all(|(key, v)| y.get(key).is_some_and(|w| same_value(v, w))),
+        _ => false,
+    }
 }
 
 /// A library feature's settings: one serde struct, saved under `KEY`. Not craft-settings'
@@ -140,6 +171,15 @@ impl SectionStore for MemorySections {
 
     fn write(&self, key: &str, table: toml::Table) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned(), table);
+    }
+
+    fn try_write_if_unchanged(&self, key: &str, expected: Option<&toml::Table>, table: toml::Table) -> std::io::Result<bool> {
+        let mut sections = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !same_section(sections.get(key), expected) {
+            return Ok(false);
+        }
+        sections.insert(key.to_owned(), table);
+        Ok(true)
     }
 }
 

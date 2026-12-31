@@ -109,11 +109,12 @@ impl From<io::Error> for PresetFolderError {
 ///   [`import`](Self::import) takes the file's stem as the name and numbers a taken one ("X 2",
 ///   "X 3", …). The name rules are the same in settings, so every preset can be exported as
 ///   `<name>.json`.
-/// - **Writes.** A file is written atomically (`craft_atomic::atomic_write`). A settings write
-///   reads the section, changes this kind's table and writes the section back
-///   ([`SectionStore::try_write`]). A refusal fails the edit. Success need not mean a durable
-///   save: `SharedSettings` still saves later. Reads skip a corrupt or oversized file or entry
-///   and leave it where it is.
+/// - **Writes.** A file is written atomically (`craft_atomic::atomic_write`). A settings edit
+///   checks that the section still matches the one used for the name checks and the edit
+///   ([`SectionStore::try_write_if_unchanged`]). On `Io(ErrorKind::WouldBlock)` retry the whole
+///   edit. Stores without a lock can still miss a concurrent write, in particular between browser
+///   tabs. Success need not mean a durable save: `SharedSettings` still saves later. Reads skip a
+///   corrupt or oversized file or entry and leave it where it is.
 /// - **No folder** (`new(None, ..)`): an empty list, and every write is
 ///   `Io(ErrorKind::Unsupported)`.
 /// - **Threads.** One save, load or delete the user asked for may run in the pass (one small
@@ -279,20 +280,17 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
         serde_json::from_value(serde_json::Value::Object(fields)).map_err(unreadable)
     }
 
-    /// Use one section for the name checks, the entry and the edit. A second read might fail
-    /// or return a different table, losing another kind or a sibling preset on write-back.
+    /// Check names and read entries from the same section. Keep it intact for the write-back check.
     fn entries(&self) -> Result<Entries<'_>, PresetFolderError> {
         match &self.place {
             #[cfg(not(target_arch = "wasm32"))]
             PresetPlace::Folder(dir) => Ok(Entries::Folder(dir.as_deref())),
             PresetPlace::Settings(store) => {
-                let mut section = store.try_read(PRESETS_SECTION).map_err(PresetFolderError::Io)?.unwrap_or_default();
-                let table = match section.remove(&self.kind) {
-                    None => toml::Table::new(),
-                    Some(toml::Value::Table(table)) => table,
-                    Some(_) => return Err(PresetFolderError::Unreadable("the preset kind is not a table".into())),
-                };
-                Ok(Entries::Settings { store: store.as_ref(), section, kind: &self.kind, table })
+                let section = store.try_read(PRESETS_SECTION).map_err(PresetFolderError::Io)?;
+                if section.as_ref().and_then(|s| s.get(&self.kind)).is_some_and(|v| !v.is_table()) {
+                    return Err(wrong_kind());
+                }
+                Ok(Entries::Settings(PresetSection { store: store.as_ref(), section, kind: &self.kind }))
             }
         }
     }
@@ -301,12 +299,33 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
 enum Entries<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     Folder(Option<&'a Path>),
-    Settings {
-        store: &'a dyn SectionStore,
-        section: toml::Table,
-        kind: &'a str,
-        table: toml::Table,
-    },
+    Settings(PresetSection<'a>),
+}
+
+struct PresetSection<'a> {
+    store: &'a dyn SectionStore,
+    section: Option<toml::Table>,
+    kind: &'a str,
+}
+
+fn wrong_kind() -> PresetFolderError {
+    PresetFolderError::Unreadable("the preset kind is not a table".into())
+}
+
+impl PresetSection<'_> {
+    fn table(&self) -> Option<&toml::Table> {
+        self.section.as_ref()?.get(self.kind)?.as_table()
+    }
+
+    fn edit(self, change: impl FnOnce(&mut toml::Table) -> Result<(), PresetFolderError>) -> Result<(), PresetFolderError> {
+        let mut next = self.section.clone().unwrap_or_default();
+        let kind = next.entry(self.kind).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        change(kind.as_table_mut().ok_or_else(wrong_kind)?)?;
+        if !self.store.try_write_if_unchanged(PRESETS_SECTION, self.section.as_ref(), next).map_err(PresetFolderError::Io)? {
+            return Err(PresetFolderError::Io(io::Error::new(io::ErrorKind::WouldBlock, "the presets changed during the edit")));
+        }
+        Ok(())
+    }
 }
 
 impl Entries<'_> {
@@ -327,7 +346,7 @@ impl Entries<'_> {
                     })
                     .collect()
             }
-            Self::Settings { table, .. } => table.iter().filter(|(_, v)| v.is_str()).map(|(k, _)| k.clone()).collect(),
+            Self::Settings(section) => section.table().into_iter().flatten().filter(|(_, v)| v.is_str()).map(|(k, _)| k.clone()).collect(),
         }
     }
 
@@ -336,7 +355,7 @@ impl Entries<'_> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Folder(_) => self.entry_names().iter().map(|name| name.to_lowercase()).collect(),
-            Self::Settings { table, .. } => table.keys().map(|name| name.to_lowercase()).collect(),
+            Self::Settings(section) => section.table().into_iter().flatten().map(|(name, _)| name.to_lowercase()).collect(),
         }
     }
 
@@ -359,7 +378,8 @@ impl Entries<'_> {
                 }
                 Ok(bytes)
             }
-            Self::Settings { table, .. } => {
+            Self::Settings(section) => {
+                let table = section.table().ok_or(PresetFolderError::NotFound)?;
                 let text = table.get(stored).and_then(toml::Value::as_str).ok_or(PresetFolderError::NotFound)?;
                 if text.len() as u64 > MAX_FILE_BYTES {
                     return Err(PresetFolderError::TooLarge);
@@ -393,7 +413,7 @@ impl Entries<'_> {
                     .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
                 Ok(())
             }
-            Self::Settings { store, mut section, kind, mut table } => {
+            Self::Settings(section) => section.edit(|table| {
                 let text = String::from_utf8(bytes.to_vec()).map_err(|_| PresetFolderError::Unreadable("the preset is not text".into()))?;
                 if table.get(to).is_some_and(|value| !value.is_str()) {
                     return Err(PresetFolderError::Unreadable("the preset entry is not text".into()));
@@ -402,9 +422,8 @@ impl Entries<'_> {
                     table.remove(old);
                 }
                 table.insert(to.to_owned(), toml::Value::String(text));
-                section.insert(kind.to_owned(), toml::Value::Table(table));
-                store.try_write(PRESETS_SECTION, section).map_err(PresetFolderError::Io)
-            }
+                Ok(())
+            }),
         }
     }
 
@@ -416,13 +435,10 @@ impl Entries<'_> {
                 std::fs::remove_file(entry_path(dir, stored))?;
                 Ok(())
             }
-            Self::Settings { store, mut section, kind, mut table } => {
-                if table.remove(stored).is_none() {
-                    return Err(PresetFolderError::NotFound);
-                }
-                section.insert(kind.to_owned(), toml::Value::Table(table));
-                store.try_write(PRESETS_SECTION, section).map_err(PresetFolderError::Io)
-            }
+            Self::Settings(section) => section.edit(|table| {
+                table.remove(stored).ok_or(PresetFolderError::NotFound)?;
+                Ok(())
+            }),
         }
     }
 }

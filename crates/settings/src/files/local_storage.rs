@@ -7,6 +7,8 @@ use std::sync::Arc;
 use craft_host::SectionStore;
 
 use super::{Items, SettingsFiles};
+use crate::document;
+use toml_edit::DocumentMut;
 
 /// How many names to try when keeping a damaged file or section.
 const MAX_ASIDE: u32 = 1000;
@@ -101,7 +103,8 @@ impl SettingsFiles for LocalStorageFiles {
 }
 
 /// A [`SectionStore`] over browser storage. Give each app its own prefix: each section is a TOML
-/// document under `<prefix>:section:<key>`. Reads go back to storage, not a copy in this tab.
+/// document under `<prefix>:section:<key>`. Reads ask storage each time, but the browser may not
+/// show another tab's write during a synchronous edit. Checking and setting are separate calls.
 /// Unparseable text reads as absent and is copied to `<prefix>:aside-<n>:<key>` before replacement.
 /// If the copy fails the original stays in place. There is no lock between tabs.
 #[derive(Clone)]
@@ -124,6 +127,39 @@ impl LocalStorageSections {
 
     fn item(&self, key: &str) -> String {
         format!("{}:section:{key}", self.prefix)
+    }
+
+    fn decode(text: &str) -> io::Result<Option<(DocumentMut, toml::Table)>> {
+        // Malformed text is backed up on replacement. A valid table that would lose keys is not missing.
+        let Ok(doc) = document::parse(text) else { return Ok(None) };
+        let section = toml::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        document::check_section(doc.as_table(), &section)?;
+        Ok(Some((doc, section)))
+    }
+
+    fn write_if(&self, key: &str, table: toml::Table, accept: impl FnOnce(Option<&toml::Table>) -> bool) -> io::Result<bool> {
+        let fresh = toml_edit::ser::to_document(&table).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let item = self.item(key);
+        let old = self.items.get(&item)?;
+        let mut current = old.as_deref().map(Self::decode).transpose()?.flatten();
+        if !accept(current.as_ref().map(|(_, section)| section)) {
+            return Ok(false);
+        }
+        let text = if let Some((doc, _)) = &mut current {
+            document::edit_section(doc.as_table_mut(), fresh.as_table(), &table);
+            document::render(doc)
+        } else {
+            document::render(&fresh)
+        };
+        let Some((parsed, _)) = Self::decode(&text)? else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "cannot read the new settings section"));
+        };
+        document::check_section(parsed.as_table(), &table)?;
+        if let (Some(old), None) = (old, current) {
+            self.keep_damaged(key, &old)?;
+        }
+        self.items.set(&item, &text)?;
+        Ok(true)
     }
 
     fn keep_damaged(&self, key: &str, text: &str) -> io::Result<()> {
@@ -155,17 +191,15 @@ impl SectionStore for LocalStorageSections {
     }
 
     fn try_read(&self, key: &str) -> io::Result<Option<toml::Table>> {
-        Ok(self.items.get(&self.item(key))?.and_then(|text| toml::from_str(&text).ok()))
+        let Some(text) = self.items.get(&self.item(key))? else { return Ok(None) };
+        Ok(Self::decode(&text)?.map(|(_, section)| section))
     }
 
     fn try_write(&self, key: &str, table: toml::Table) -> io::Result<()> {
-        let text = toml_edit::ser::to_document(&table).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?.to_string();
-        let item = self.item(key);
-        if let Some(old) = self.items.get(&item)?
-            && toml::from_str::<toml::Table>(&old).is_err()
-        {
-            self.keep_damaged(key, &old)?;
-        }
-        self.items.set(&item, &text)
+        self.write_if(key, table, |_| true).map(|_| ())
+    }
+
+    fn try_write_if_unchanged(&self, key: &str, expected: Option<&toml::Table>, table: toml::Table) -> io::Result<bool> {
+        self.write_if(key, table, |current| craft_host::same_section(current, expected))
     }
 }

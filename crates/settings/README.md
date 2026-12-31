@@ -231,8 +231,20 @@ the rest of `recovery` and `testing`.
 For presets without a settings file, pass `Arc::new(LocalStorageSections::new(prefix))` to
 `PresetFolder::in_settings` in a browser. Use a prefix reserved for this app. Each section is
 one localStorage item. A blocked read, a failed backup of damaged text or a refused write fails
-that edit. `SectionStore::try_write` reports immediate errors only: `SharedSettings` still defers
-saving to `tick` or `flush`. Browser storage does not lock out other tabs.
+that edit. If the store detects a change to the section before replacement, the edit fails with
+`Io(ErrorKind::WouldBlock)`. Retry the whole edit so that it checks the names again.
+`MemorySections` and `SharedSettings` compare and replace under their lock. The default check
+and the browser check are separate from the write. A tab may not see another tab's save during
+an edit, and another writer can still get in between the check and the write.
+
+For preset edits, `SharedSettings` distinguishes missing keys from unreadable sections, accepts
+regular and inline tables and checks the rendered TOML before changing the document. Saving to
+disk still waits for `tick` or `flush`. When another writer has changed the file, the store checks
+that each section with a pending edit reads back as merged, both in memory and from the rendered
+text. If not, the save fails before any backup or write and the edit stays pending. An edit that
+was undone leaves the other writer's section alone. `LocalStorageSections` checks the replacement
+text even for direct writes. It treats malformed text as absent and backs it up before replacement.
+A valid TOML table that loses keys on decoding fails the edit with `Io(ErrorKind::InvalidData)`.
 
 In a browser `OpenOptions::default()` stores files in localStorage through
 `LocalStorageFiles::new(4 << 20)`, which keeps settings files as `Items`, the browser storage layer the suite
