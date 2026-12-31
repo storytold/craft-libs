@@ -2651,6 +2651,28 @@ mod tests {
         }
     }
 
+    /// A subpath whose anchor lies further from the piece than the tolerance is not the one to cut, also when the
+    /// insides of its curves run on the piece.
+    #[test]
+    fn cut_out_leaves_a_path_that_strays_from_the_piece_at_an_anchor() {
+        use craft_geom::Anchor;
+        let tol = 0.001;
+        let p = Point::new;
+        let line = |x0: f64, x1: f64| SubPath::polyline(&[p(x0, 0.0), p(x1, 0.0)], false);
+        for off in [0.0, 3.0 * tol] {
+            // A quarter, half and three quarters of the way along, its curves are within the tolerance.
+            let anchors = vec![
+                Anchor::with_handles(p(0.0, 0.0), p(0.0, 0.0), p(10.0 / 3.0, off / 9.0)),
+                Anchor::with_handles(p(10.0, off), p(20.0 / 3.0, -4.0 * off / 9.0), p(40.0 / 3.0, -4.0 * off / 9.0)),
+                Anchor::with_handles(p(20.0, 0.0), p(50.0 / 3.0, off / 9.0), p(20.0, 0.0)),
+                Anchor::corner(p(100.0, 0.0)),
+            ];
+            let path = PathData::new(vec![line(45.0, 55.0), SubPath::new(anchors, false)]);
+            let rest = crate::cut_out(&path, &line(0.0, 100.0), false, tol);
+            assert_eq!(rest, (off == 0.0).then(|| PathData::single(line(45.0, 55.0))), "{off} away");
+        }
+    }
+
     /// A loop of one curve, closed by a segment with no length, goes whole: that segment is not left.
     #[test]
     fn cut_out_takes_a_whole_loop_of_one_curve() {

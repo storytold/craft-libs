@@ -4,6 +4,57 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
+
+- `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
+  a path is the nearest number to the true one, also for a curve with a point far away, a shape as thin as the least
+  number and a very large curve. `SubPath::area` still takes a segment for a line when both of its handles lie on their
+  anchors but for a tiny distance.
+- A union with a path that fills nothing keeps the points of the others.
+- A union with a finer precision than the default keeps a curve apart from a line close beside it.
+- A piece that a cut takes from a path keeps the exact points of the path's anchors.
+- Shape Builder no longer cuts a subpath that strays from the piece at an anchor.
+
+### craft-ui-contract, craft-ui-widgets: focus, text fields and accessibility in passes that are discarded
+
+- An accessibility tree with a fault is reported only when its pass is shown. A pass that is discarded, also by an output
+  hook of a later plugin, reports nothing.
+- A text field that leaves in a discarded pass of a frame keeps its caret when it returns in the next pass. The fields of
+  a window that was closed and opened again do not join those of the window before, and a copied place takes no field that
+  leaves in the copy.
+- The window cycle announces a pane that it goes on to only when the pane keeps the focus.
+- A list row with a document label keeps its whole label before its further shortcuts, by the size of the text that it
+  paints.
+
+### craft-agent, craft-runner, craft-pages, craft-font-manager: smaller corrections
+
+- `craft-agent` keeps a conversation that is saved while an older one gets its name back.
+- `craft-runner` tells the runner of an installation that the app canceled while the connection was lost, once the same
+  runner answers again, also when the app has dropped its `Runner` by then. Before, the installation went on. A job that
+  is canceled no longer ends with the error of its worker.
+- Renaming several pages in `craft-pages` leaves out a picked row that the app has removed.
+- The font preview of `craft-font-manager` downloads the rules for a text with the Mongolian vowel separator (U+180E),
+  which picks the form of the letters beside it. Before, it drew the text with the glyphs of the sample alone.
+
+### craft-svg, usvg: a fallback font gives the mark that a font lacks after an accented letter
+
+- When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
+  gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: fewer wrong findings and fewer missed ones
+
+- `contract/dialog-id` follows a `Ui` that a branch gives to a local, a comparison of a constant with a value from
+  runtime, and loops with a struct pattern or quoted tokens in a macro.
+- `test/short-limit` and `test/replay-count` take `mem::drop` for that of the standard library only with its import,
+  which can be `use std::*`.
+  `test/short-limit` keeps the limit of one branch when the other has an error, and `test/replay-count` keeps a count
+  that a pattern hides for one branch.
+- `test/socket-wait` follows a copy of the reference to a scope. `test/committed-text` tells a module in braces from one
+  in another file.
+- `ci/freebsd-lint` reads quotes in commands and in path lists.
+- `file/private-mode` takes `::std` for the standard library in imports, and checks a `>` or `<=` comparison of a mode
+  that the bits of others decide.
+
 ### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
 
 - Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
@@ -147,8 +198,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-image-codecs, craft-affinity, craft-metafile: checks of damaged and unusual files
 
-- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. The places that it
-  keeps to continue from are at least the asked number of bytes apart.
+- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. It does not look for
+  the end of data that goes on for more than 32 KiB after the rows. The places that it keeps to continue from are at
+  least 2 MiB of decompressed data apart, and fewer when they would take more than the memory that the caller allows.
 - `craft-affinity` asks its source for the memory of the table offsets and of the copy that orders a 16-bit tile.
 - A skewed bitmap in a metafile whose corners round to a line is no longer drawn outside of its clip.
 

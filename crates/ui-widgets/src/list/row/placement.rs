@@ -919,6 +919,16 @@ impl ListRow<'_> {
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
         let mut label_floor = sizes.min_label;
         let whole_label = widths.label_text.unwrap_or(label_floor).max(label_floor);
+        let whole_label = match &self.document {
+            // The centred label below has the same inset at both ends, so it fits whole only with half of the free room
+            // before it and half after it.
+            Some(rows) if rows.align == HAlign::Center => {
+                let start = base + indent_full + column + leading_width;
+                let inset = (band_width - whole_label) / 2.0;
+                if start > inset { f32::INFINITY } else { band_width - inset - start }
+            }
+            _ => whole_label,
+        };
         // Optional items fit at their least beside the required items at their full widths.
         // Keeping a further shortcut reserves room for the whole label from then on.
         for (at, item) in items.iter().enumerate() {
