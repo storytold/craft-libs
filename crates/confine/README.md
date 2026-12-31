@@ -28,7 +28,8 @@ A refusal during verification of a newly created handle can leave an empty file 
 ## Platforms
 
 Linux requires kernel 5.6 or later and uses `openat2` beneath an open root descriptor. macOS and FreeBSD check that the running kernel honors their
-beneath-root open flags before accepting a root. Other Unix platforms walk one component at a time without following links.
+beneath-root open flags before accepting a root. Other Unix platforms refuse every confined open with `Reason::Unsupported`,
+so a root can be configured there but no file can be opened through it.
 Windows opens each component relative to a held directory and compares the normalized names
 reported by the handles. It refuses mapped network drives, drive-relative paths and alternate
 data streams. Local Windows volumes must support hard links so the file's link count can be checked.

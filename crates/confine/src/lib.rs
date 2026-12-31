@@ -16,7 +16,7 @@
 //! - Network paths and device names are refused from their text, before any file system call.
 //! - A regular file with more than one link is refused, because a link can reach outside a root.
 //!
-//! Confined opens are supported on Unix and Windows.
+//! Confined opens work on Linux, macOS, FreeBSD and Windows. Other Unix platforms return `Reason::Unsupported`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
