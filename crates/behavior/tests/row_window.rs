@@ -480,6 +480,9 @@ fn a_height_the_source_takes_back_is_measured_again() {
     for (key, _, height) in after {
         assert_eq!(height, rows.height(key, 400.0) + if waits(key) { 30.0 } else { 0.0 }, "row {key}");
     }
+    // One that the source forgets for a reason of its own is not known either.
+    rows.kept.as_ref().unwrap().borrow_mut().clear();
+    assert_ne!(window.arrange(&rows, with(30), VIEW, 2.0 * LATER).showing, Showing::Rows);
 }
 
 /// While the width changes with every frame, and while a row is written with every frame, each frame shows the rows as they

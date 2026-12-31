@@ -90,11 +90,6 @@ impl<K: Clone + Eq + Hash> Placed<K> {
         self.arranged.as_ref().is_some_and(|arranged| arranged.rows.binary_search(&at).is_ok())
     }
 
-    /// Whether the rows are those of the last frame, at the heights they had then.
-    pub(super) fn is_held(&self) -> bool {
-        self.showing() == Some(Showing::Held)
-    }
-
     fn showing(&self) -> Option<Showing> {
         self.arranged.as_ref().map(|arranged| arranged.showing)
     }
@@ -305,7 +300,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 return;
             }
         }
-        crate::runtime::focus::note_body_scroll(&core.ctx, core.id);
+        // The offset moves with it, which `scroll_rows` marks as the person's own scrolling.
         self.arrange_window(&core.ctx);
     }
 
@@ -413,8 +408,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match &self.window {
             // A row that is only kept alive: a placeholder stands for it, or nothing.
             Some(window) if !window.shows(at) => Rect::from_min_size(row.min, Vec2::ZERO),
-            // The row may be higher now than it is held at.
-            Some(window) if window.is_held() => clip.intersect(row),
             _ => clip,
         }
     }

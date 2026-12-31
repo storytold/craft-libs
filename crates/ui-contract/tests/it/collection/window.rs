@@ -4,8 +4,8 @@
 use super::kit::{Dismissed, RowOut};
 use craft_behavior::testing::{measure_rows, moved_rows, painted_rows};
 use craft_behavior::{
-    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, ItemSource, ListWindow, MeasureId, MeasuredExtent, Overscan, Proposal, RowEntry,
-    RowExtent, RowWindow, Selection, SelectionModel as _,
+    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, FacesNow, ItemSource, ListWindow, MeasureId, MeasuredExtent, Overscan, Proposal,
+    RowEntry, RowExtent, RowWindow, Selection, SelectionModel as _,
 };
 use craft_ui::contract::{
     Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PaintUi, PlaceholderRow,
@@ -49,6 +49,8 @@ fn height(key: u64, written: u32, width: f32) -> f32 {
 struct Log {
     keys: Vec<u64>,
     written: HashMap<u64, u32>,
+    /// The faces that came. Each makes every row a point higher, without a word of the source.
+    faces: u16,
     measures: Measures,
     /// How often the pass asked anything of an entry.
     reads: Cell<usize>,
@@ -56,7 +58,7 @@ struct Log {
 
 impl Log {
     fn new(rows: u64) -> Self {
-        Log { keys: (0..rows).collect(), written: HashMap::new(), measures: Measures::Worker, reads: Cell::new(0) }
+        Log { keys: (0..rows).collect(), written: HashMap::new(), faces: 0, measures: Measures::Worker, reads: Cell::new(0) }
     }
 
     fn written(&self, key: u64) -> u32 {
@@ -64,7 +66,7 @@ impl Log {
     }
 
     fn height(&self, at: usize, width: f32) -> f32 {
-        height(self.keys[at], self.written(self.keys[at]), width)
+        height(self.keys[at], self.written(self.keys[at]), width) + f32::from(self.faces)
     }
 
     fn count(&self) {
@@ -127,6 +129,13 @@ struct Slab {
     common: Common,
     key: u64,
     written: u32,
+    faces: u16,
+}
+
+impl Slab {
+    fn height(&self, width: f32) -> f32 {
+        height(self.key, self.written, width) + f32::from(self.faces)
+    }
 }
 
 impl Component for Slab {
@@ -140,12 +149,12 @@ impl Component for Slab {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let width = if let Proposal::Width(width) = cx.proposal { width } else { VIEW.x };
-        Vec2::new(width, height(self.key, self.written, width))
+        Vec2::new(width, self.height(width))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // It paints as high as it is by itself, which is not the height a held row has.
-        let own = Rect::from_min_size(cx.rect.min, Vec2::new(cx.rect.width(), height(self.key, self.written, cx.rect.width()).max(cx.rect.height())));
+        let own = Rect::from_min_size(cx.rect.min, Vec2::new(cx.rect.width(), self.height(cx.rect.width()).max(cx.rect.height())));
         ui.draw().data_fill(&PaintShape::Rect(own, CornerRadius::ZERO), DataColor::new(color(self.key)));
     }
 
@@ -179,6 +188,7 @@ struct LogList<'a> {
     window: &'a mut RowWindow<u64>,
     skeletons: &'a RefCell<Vec<Rect>>,
     measure: Option<MeasureId>,
+    faces: u16,
 }
 
 impl Component for LogList<'_> {
@@ -215,7 +225,7 @@ impl Collection for LogList<'_> {
     }
 
     fn extent_key(&self, _: &Ui, width: f32) -> Option<ExtentKey> {
-        self.measure.map(|measure| ExtentKey::new(width, 1.0, measure))
+        self.measure.map(|measure| ExtentKey::new(width, 1.0, measure).faces(FacesNow::new(0, 0, u64::from(self.faces))))
     }
 
     fn paint_placeholder(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>, row: PlaceholderRow) {
@@ -276,10 +286,11 @@ impl Rig {
                     window: &mut *window,
                     skeletons: &skeletons,
                     measure: *measure,
+                    faces: source.faces,
                 };
                 let out = list.id_salt("log").show_items(ui, &*source, &mut |key, cx| {
                     rows.borrow_mut().push((*key, cx.rect));
-                    Slab { common: Common::new(), key: *key, written: source.written(*key) }
+                    Slab { common: Common::new(), key: *key, written: source.written(*key), faces: source.faces }
                 });
                 hovered.set(out.hovered);
                 changes.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
@@ -864,6 +875,10 @@ fn rows_that_nobody_else_measures_are_measured_by_their_items() {
     rig.wheel(-3_000.0);
     assert!(!rig.window.is_busy() && rig.skeletons.is_empty());
     assert!(rig.rows.iter().all(|row| row.2 == height(row.0, 0, VIEW.x)));
+    // An item may show any text, so a face that comes measures it again.
+    rig.source.faces = 1;
+    rig.frame(Vec::new());
+    assert!(rig.seen().iter().all(|row| row.2 == height(row.0, 0, VIEW.x) + 1.0));
 }
 
 /// Where a row that waits comes between two in view, the last frame stays, cut to the heights it had, and asks for the frame
