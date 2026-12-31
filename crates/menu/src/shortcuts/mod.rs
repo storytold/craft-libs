@@ -491,7 +491,8 @@ pub struct Options {
     /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
     /// ignored.
     pub size: Option<egui::Vec2>,
-    /// true; false shows the table read-only with Close and Summarize.
+    /// true; false shows the table read-only with Close and Summarize. When it turns false while a question is open, the
+    /// dialog drops the question unanswered.
     pub editable: bool,
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
@@ -963,10 +964,10 @@ pub(crate) fn footer_undoes(options: &Options) -> bool {
     options.editable && options.layout != Layout::CommandLists
 }
 
-/// Whether a reassignment's message offers its own Undo: always, or under [`Options::single_undo`] only where the
-/// footer has none.
+/// Whether a reassignment's message offers its own Undo: in every editable dialog, or under [`Options::single_undo`]
+/// only where the footer has none. A read-only dialog's message offers none.
 pub(crate) fn message_undoes(options: &Options) -> bool {
-    !options.single_undo || !footer_undoes(options)
+    options.editable && (!options.single_undo || !footer_undoes(options))
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run. Each button is keyed
@@ -1086,7 +1087,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
                     UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
                     UndoButtons::History => (state.can_undo(), state.can_redo()),
                 };
-                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let steps = env.options.editable && !state.modal();
+                let (undo, redo) = (steps && undo, steps && redo);
                 let Some(step) = cx.take_step(undo, redo) else { break };
                 // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {

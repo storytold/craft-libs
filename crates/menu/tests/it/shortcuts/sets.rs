@@ -576,6 +576,67 @@ fn a_queued_switch_is_refused_when_its_target_disappears() {
     }
 }
 
+/// Don't Save goes back to the stored shortcuts of the user's set also when a new built-in took its name under the
+/// question: the set gets another name, stays active, and the import starts from its shortcuts.
+#[trial]
+fn dont_save_reloads_the_users_set_when_a_new_built_in_takes_its_name() {
+    let mut overrides = Overrides::new();
+    assert!(overrides.insert("file.save", vec!["F2".into()]));
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", overrides, &builtins()).expect("room for Mine");
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.shared.borrow_mut().km.set_overrides({
+        let mut edited = Overrides::new();
+        assert!(edited.insert("file.save", vec!["F3".into()]));
+        edited
+    });
+    rig.pass();
+    rig.action("Import…");
+    assert!(rig.has("Save changes to “Mine”?"));
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Don't Save");
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert_eq!(rig.active_set().as_deref(), Some("Mine 2"));
+    assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]));
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
+}
+
+/// A dialog that turns read-only drops the open question: the sets and the shortcuts stay as they are, Escape closes the
+/// dialog, and the question does not come back when the dialog can be edited again.
+#[trial]
+fn a_read_only_dialog_drops_the_open_question() {
+    for (action, question) in [
+        ("Delete", "Delete the set “Other”?"),
+        ("Reset All…", "Restore every default shortcut in this set?"),
+        ("Import…", "Save changes to “Other”?"),
+    ] {
+        let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        if action == "Import…" {
+            rig.action(action);
+        } else {
+            rig.click(action);
+        }
+        assert!(rig.has(question), "{action}");
+        rig.shared.borrow_mut().options.editable = false;
+        rig.pass();
+        assert!(!rig.has(question), "{action}");
+        assert_eq!(set_names(&rig), ["Mine", "Other"], "{action}");
+        assert_eq!(rig.bindings("file.save"), ["F2"], "{action}");
+        assert_eq!(stored_save(&rig, "Other"), None, "{action}");
+        assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })), "{action}");
+
+        rig.shared.borrow_mut().options.editable = true;
+        rig.pass();
+        assert!(!rig.has(question), "{action}");
+        rig.shared.borrow_mut().options.editable = false;
+        rig.pass();
+        rig.press(Modifiers::NONE, Key::Escape);
+        assert!(!rig.is_open(), "{action}");
+    }
+}
+
 /// A Rename form whose set is gone never renames the set that takes the name, whether the first refused rename or an
 /// import gave that set the name.
 #[trial]
