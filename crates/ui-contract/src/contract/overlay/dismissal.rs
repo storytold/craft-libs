@@ -97,6 +97,12 @@ pub(super) fn dismissal(
     // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
     // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
     let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
+    // A press on the opener that takes the focus is the opener's to answer: its click closes the layer, and one that
+    // found the layer closed by the press already would open it again.
+    let on_pressed_opener = layer.overlay.opener.as_ref().is_some_and(|first| {
+        let (opener, _) = first.active(ctx, layer.id, memory.opening);
+        opener.pressed && focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == opener.id)
+    });
     if dismiss.focus_left
         && !under_modal
         && let Some(policy) = scope
@@ -104,6 +110,7 @@ pub(super) fn dismissal(
         && was_inside
         && inside == Some(false)
         && !back_on_kept
+        && !on_pressed_opener
         && overlay::is_open(ctx, layer.id)
         && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {
