@@ -160,7 +160,8 @@ const PINNED: [u64; 40] = [
     0xe3c1_ae60_5d3b_a196,
     0xe3c1_ae60_5d3b_a196,
     0xcbf2_9ce4_8422_2325,
-    0x1fc7_051e_7579_b7e8,
+    // Outline of five shapes: the curves that nothing cuts keep the handles of the input.
+    0x1b0a_f301_6754_dc0c,
     0x7341_8218_6b27_2e28,
     0xda44_aba7_2032_55af,
     0x216c_8df9_f22e_54d2,

@@ -2880,7 +2880,7 @@ fn joining_a_touch_keeps_the_handle_at_the_other_end() {
     let (start, handle, end) = (Point::new(1e-5, 0.0), Point::new(12.0, 0.1), Point::new(20.0, 10.0));
     let mut curve = BezPath::new();
     curve.move_to(start);
-    curve.curve_to((5.0, 10.0), handle, end);
+    curve.curve_to(Point::new(5.0, 10.0), handle, end);
 
     assert!(join_touches([&mut line, &mut curve], 1e-6));
     let [kurbo::PathEl::MoveTo(moved), kurbo::PathEl::CurveTo(_, kept, fixed)] = curve.elements() else { panic!("{curve:?}") };
