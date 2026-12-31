@@ -73,7 +73,7 @@ jobs:
         selected=$(python3 -I "$RUNNER_TEMP/pr-tests.py" lint-packages --compare "$TEST_LINT_BASE")
         read -ra packages <<<"$selected"
         failed=0
-        for check in workspace-concurrency wasm-test-targets workspace-tests ci-deny-warnings workflow-profiles \
+        for check in workspace-concurrency wasm-test-targets workspace-tests test-groups ci-deny-warnings workflow-profiles \
           property-seeds git-downloads workflow-limits fetch-test-data pr-tests; do
           if [ -f "scripts/test-$check.py" ]; then
             python3 "scripts/test-$check.py" || failed=1

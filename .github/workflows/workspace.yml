@@ -196,6 +196,8 @@ jobs:
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-wasm-test-targets.py
           python3 scripts/test-workspace-tests.py
+          # Also fails when scripts/test-groups.py does not plan every test target exactly once.
+          python3 scripts/test-test-groups.py
           python3 scripts/test-ci-deny-warnings.py
           python3 scripts/test-workflow-profiles.py
           python3 scripts/test-property-seeds.py
