@@ -122,7 +122,7 @@
     {
       "path": "src/content.rs",
       "upstream_sha256": "9e59b2c77b73b36caedacfe80894d1cce7fd6fe6f7438ea24fda2019391a980c",
-      "sha256": "0329a47416f19cd36f8711149027d97c07a393b0025f02ff7e646d303ac384cd"
+      "sha256": "8b1651c9df3270a003796976c606c9dc9d22929370136206b8e27a4934cdaa09"
     },
     {
       "path": "src/data.rs",
@@ -137,7 +137,7 @@
     {
       "path": "src/error.rs",
       "upstream_sha256": "656b260bd99d250535099f17f2db8e6e6135e72c74fb6dff304371db9f646be5",
-      "sha256": "8d06efd85136668d1a491f2f04ba2d69e82347a89f275d9299998445f28172ac"
+      "sha256": "c395f29bc2329b9c3c1093c774524291cbc1ca213c538b4a00007b489f7fa297"
     },
     {
       "path": "src/geom.rs",
@@ -192,7 +192,7 @@
     {
       "path": "src/graphics/optional_content.rs",
       "upstream_sha256": null,
-      "sha256": "6ac9d9276434a8e6189dc8947a557303feea15353588b86ee09b4e97cadeddc5"
+      "sha256": "aa603a4825cb2471de4e4b5f8a4f69e6a8c09e7e234cd34be0cfc12bcc3fca2c"
     },
     {
       "path": "src/graphics/paint.rs",
@@ -327,7 +327,7 @@
     {
       "path": "src/surface.rs",
       "upstream_sha256": "94de0a0384fc69c9785c6595b3f2c7ed8319635c901b8dc12894e252ab3ef8da",
-      "sha256": "67e0f7db850084692132271364259fc42597f4a0f699ffad5d74c59834976040"
+      "sha256": "402272d61632539c80349b538d64a1475887d38f3c6ce1b7176e9f9912c31498"
     },
     {
       "path": "src/text/cid.rs",
@@ -367,7 +367,7 @@
     {
       "path": "src/text/group.rs",
       "upstream_sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05",
-      "sha256": "25fd23beda859efbe2de7f2089442c69933c6113d04498e39af70dd2959e1d64"
+      "sha256": "504fdf9d6bf2a3c77f94eb76985657bb9b885b855f9388d15798d3a1a4cb27a9"
     },
     {
       "path": "src/text/mod.rs",

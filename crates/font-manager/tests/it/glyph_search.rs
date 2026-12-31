@@ -128,9 +128,11 @@ struct Rig {
     state: Rc<RefCell<State>>,
 }
 
-/// A host that runs its jobs with `jobs`.
+/// A host that runs its jobs with `jobs` and writes numbers in English, whatever the system's region.
 fn host(jobs: Arc<dyn Jobs>) -> Arc<Host> {
-    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).build())
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &[]);
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).i18n(Arc::new(i18n)).build())
 }
 
 /// The panel over the font `One` of `source` with a search field, in a host that runs its jobs with `jobs`.
@@ -621,7 +623,7 @@ fn typing_over_a_large_font_builds_only_the_tiles_in_view() {
     for typed in ["h", "ha", "han"] {
         rig.search(typed);
     }
-    assert!(rig.says(&format!("{MORE} glyphs")), "every glyph with the name is found");
+    assert!(rig.says("20,000 glyphs"), "every glyph with the name is found");
     assert_eq!(asked.load(Ordering::Relaxed), 1);
     assert!(described.load(Ordering::Relaxed) < MORE as usize / 2, "{} cells described", described.load(Ordering::Relaxed));
 }

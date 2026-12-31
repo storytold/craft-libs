@@ -44,7 +44,7 @@ use craft_behavior::dock::{
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense, Value};
-use craft_host::target::WindowKind;
+use craft_host::target::{WindowKind, WindowState};
 use egui::{Context, Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportId};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -99,14 +99,15 @@ pub struct DockAreaOutput<P> {
     /// The changes the user made through the area that the workspace took, in order: divider sizes and a floating
     /// window's move or resize (also in `edit`, as gestures), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out, and so is one whose edit the
-    /// binding's check refuses. A check that answers an action with another workspace (`Validity::Fix`) can change what no
-    /// action says: `edit` holds the workspace it answered with. A divider or window gesture that ends back at its start,
-    /// by Escape or a refused commit, gives its sizes back here too; a column whose width was never set gets the width it
-    /// shows at, since no action takes a width back. A given workspace is never written. Use [`Self::edit`] to stage the
-    /// changes with the dock's window ID floor, or [`Self::install_edit`] to install the final snapshot. A host that
-    /// replays these actions and can restore an older snapshot (undo) replays them into a candidate and installs it with
-    /// [`Self::install`]. Staging the candidate acknowledges no native report, so a report stays outstanding until the
-    /// installation.
+    /// binding's check refuses. A locked workspace still takes the resize of a floating window, told here as an
+    /// `Action::MoveFloating`; a host that replays it applies it without the lock. A check that answers an action with
+    /// another workspace (`Validity::Fix`) can change what no action says: `edit` holds the workspace it answered with. A
+    /// divider or window gesture that ends back at its start, by Escape or a refused commit, gives its sizes back here too;
+    /// a column whose width was never set gets the width it shows at, since no action takes a width back. A given workspace
+    /// is never written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or
+    /// [`Self::install_edit`] to install the final snapshot. A host that replays these actions and can restore an older
+    /// snapshot (undo) replays them into a candidate and installs it with [`Self::install`]. Staging the candidate
+    /// acknowledges no native report, so a report stays outstanding until the installation.
     pub actions: Vec<Action<P>>,
     /// The actions the panel bodies requested through [`request_actions`](crate::docking::request_actions) while the
     /// pass ran, in the order they came. The area applies none of them, to either binding: the host applies them
@@ -725,17 +726,20 @@ struct Proposed<P> {
     /// Whether a target of the dock took this drop, so its rect is the place let go: a move of a floating window that has
     /// a native placement also records that place there.
     dropped: bool,
+    /// Whether this is the resize of an OS window, which a locked workspace takes: only the panels' own permissions can
+    /// refuse it.
+    resized: bool,
 }
 
 impl<P> From<Action<P>> for Proposed<P> {
     fn from(action: Action<P>) -> Self {
-        Self { action, then: Vec::new(), dropped: false }
+        Self { action, then: Vec::new(), dropped: false, resized: false }
     }
 }
 
 impl<P> From<DockDropped<P>> for Proposed<P> {
     fn from(drop: DockDropped<P>) -> Self {
-        Self { action: drop.action, then: drop.then, dropped: true }
+        Self { action: drop.action, then: drop.then, dropped: true, resized: false }
     }
 }
 
@@ -1985,7 +1989,8 @@ fn above_floor<P: Clone + Eq + Hash>(mut snapshot: Arc<Workspace<P>>, floor: u64
     snapshot
 }
 
-/// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
+/// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked` but for the
+/// resize of an OS window.
 /// A refused action and its follow-ups are left out of the result. The accepted actions form one edit, which a
 /// given workspace leaves for the host to apply, with the value the binding's check gives it; where the check refuses it
 /// or keeps `before`, neither the edit nor an action is reported. The column a move makes for a toolbar gets its steps with it
@@ -2006,7 +2011,8 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let window_floor = body.memory::<AreaMemory<P>>().window_floor;
     next.raise_window_floor(window_floor);
     let mut actions = Vec::new();
-    for Proposed { action, then, dropped } in proposed {
+    for Proposed { action, then, dropped, resized } in proposed {
+        let locked = locked && !resized;
         let held = next.layout().clone();
         if next.apply(action.clone(), locked, permissions).is_err() {
             continue;
@@ -2093,6 +2099,19 @@ struct Input<'i, P> {
 /// What the binding's check makes of an edit ([`checked_edit`]), with the dock's window id floor in its snapshots; `None`
 /// for one the check leaves out.
 type Judge<'j, P> = dyn Fn(EditEvent<Arc<Workspace<P>>>) -> Option<EditEvent<Arc<Workspace<P>>>> + 'j;
+
+/// `rect` at `size`, at its place: a resize of `kind` by the left side keeps the right one, and one by the top the bottom.
+fn resized_at(rect: Rect, kind: PlacementKind, size: Vec2) -> Rect {
+    let left = match kind {
+        PlacementKind::Size(ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft) => rect.right() - size.x,
+        _ => rect.left(),
+    };
+    let top = match kind {
+        PlacementKind::Size(ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight) => rect.bottom() - size.y,
+        _ => rect.top(),
+    };
+    Rect::from_min_size(Pos2::new(left, top), size)
+}
 
 /// `bounds` without its top `inset` points, never past its bottom.
 fn inset_top(bounds: Rect, inset: f32) -> Rect {
@@ -2577,6 +2596,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
                 action: origin.stored(proposed.action),
                 then: proposed.then.into_iter().map(|action| origin.stored(action)).collect(),
                 dropped: proposed.dropped,
+                resized: proposed.resized,
             }))
             .collect(),
         fitted,
@@ -3102,7 +3122,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         // The unpruned layout is the one the action applies to: its group's active tab may be one the host hides.
         let then = float_follow_ups(scene.unpruned, &action, panel, &|panel| scene.permissions(panel));
-        self.report.actions.push(Proposed { action, then, dropped: false });
+        self.report.actions.push(Proposed { action, then, dropped: false, resized: false });
     }
 
     /// Moves `panel` into the group of the move target at `at`, as Move Panel To.
@@ -4459,15 +4479,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let set = (to != steps).then(|| Action::set_column_steps(first.clone(), to));
         let size = Vec2::new(grid.width(to), chrome + self.stepped_height(ui, body, column, grid.width(to), true).unwrap_or(0.0));
-        let left = match change.kind {
-            PlacementKind::Size(ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft) => change.rect.right() - size.x,
-            _ => change.rect.left(),
-        };
-        let top = match change.kind {
-            PlacementKind::Size(ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight) => change.rect.bottom() - size.y,
-            _ => change.rect.top(),
-        };
-        Some((Rect::from_min_size(Pos2::new(left, top), size), set))
+        Some((resized_at(change.rect, change.kind, size), set))
     }
 
     /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
@@ -5486,18 +5498,28 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // The OS can have resized the strip in this pass: the place goes by the width it has now, which the
                     // column takes only with the pass's actions.
                     kept.collapsed = output.collapsed_width.or(kept.collapsed);
-                    if movable
-                        && let Some(change) = output.placed.filter(|change| change.phase == GesturePhase::Commit)
+                    // A lock refuses moves, not the resize of an OS window: its size is recorded at the place the layout
+                    // has, and the panels' own permissions judge it. The size of a maximized or full screen window is the
+                    // system's, and the layout keeps the one from before. The facts can miss a window that the user
+                    // zoomed on macOS.
+                    let host = WindowHost::of(&ctx);
+                    let facts = host.facts(viewport);
+                    let normal = facts.is_none_or(|facts| facts.state == WindowState::Normal) && !host.maximized_now(viewport);
+                    let sized = normal && (movable || scene.locked);
+                    let recorded = |change: &PlacementChange| change.phase == GesturePhase::Commit && if change.resizes { sized } else { movable };
+                    if let Some(change) = output.placed.filter(recorded)
                         && let Some(rect) = native::in_app(&ctx, change.rect)
                     {
                         // A resize of a collapsed window keeps its edge; a move ends where its strip was dropped, on a monitor
                         // whose scale the window now has.
-                        let scale = WindowHost::of(&ctx).facts(viewport).and_then(|facts| facts.scale);
-                        let bounds = native::bounds_for(&ctx, scene.bounds, scale);
+                        let bounds = native::bounds_for(&ctx, scene.bounds, facts.and_then(|facts| facts.scale));
+                        // The system can have moved the window before, which the lock left out.
+                        let rect = if scene.locked { resized_at(window.rect, change.kind, rect.size()) } else { rect };
                         let (rect, keeps) =
                             if change.resizes { (rect, shape.collapsed.map(|_| edge)) } else { shape.dropped(rect, bounds, scene.rtl) };
                         kept.edge = keeps.unwrap_or(kept.edge);
-                        self.report.actions.push(Action::move_floating_with_edge(anchor.clone(), rect, keeps).into());
+                        let action = Action::move_floating_with_edge(anchor.clone(), rect, keeps);
+                        self.report.actions.push(Proposed { action, then: Vec::new(), dropped: false, resized: change.resizes });
                     }
                     // The OS window's place changes in every pass of a move; the workspace records it once, when the move
                     // ends.

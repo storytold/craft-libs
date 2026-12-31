@@ -379,14 +379,69 @@ fn timestamps_far_past_year_9999_keep_their_full_year() {
 }
 
 // A line carries the time, the padded level, the thread, the target and the message; a message's
-// own trailing newline is dropped and its inner lines stay.
+// own trailing line break is dropped.
 #[test]
 fn a_line_carries_time_level_thread_target_and_message() {
     assert_eq!(
         format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
         "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
     );
-    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+    assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\tb\n"), "t ERROR [w] x: a\tb\n");
+    assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\r\n"), "t ERROR [w] x: a\n");
+}
+
+// A record escapes line breaks and other control characters in all its text fields.
+#[test]
+fn a_record_is_one_line_without_control_characters() {
+    let line = format_line("t\n\u{1b}", log::Level::Info, "w\nx", "y\r", "ok\nt ERROR [w] x: forged\u{1b}[2J\0\u{85}\u{2028}é");
+    assert_eq!(line, "t\\n\\u{1b} INFO  [w\\nx] y\\r: ok\\nt ERROR [w] x: forged\\u{1b}[2J\\u{0}\\u{85}\\u{2028}é\n");
+}
+
+// The paths of this run's log and of the earlier ones, latest first, without the log of an instance that still runs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_log_paths_are_this_runs_and_the_earlier_ones() {
+    let dir = temp_dir("paths");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(logger.log_paths(), LogPaths::default(), "no directory yet");
+    std::fs::create_dir_all(&dir).expect("make the directory");
+    let at = |secs| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    let write = |name: &str, secs| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").expect("write a log");
+        File::options().write(true).open(&path).and_then(|f| f.set_modified(at(secs))).expect("date it");
+        path
+    };
+    // Rotating makes them `.1` and `.2`.
+    write("photocraft.log", 400);
+    write("photocraft.1.log", 200);
+    let ended = write("photocraft-4000000001.log", 300);
+    let retired = write("photocraft-4000000002.1.log", 100);
+    write("photocraft-4000000003.log", 500);
+    write("crash-20000.log", 600);
+    std::fs::create_dir(dir.join("photocraft-4000000004.1.log")).expect("make a folder with a log's name");
+    let running = HeldFile(craft_atomic::open_lock_file(&dir.join("photocraft-4000000003.lock")).expect("open the lock"));
+    assert!(try_hold(&running.0).expect("lock"));
+    let current = logger.attach_dir(&dir).expect("attach");
+    let paths = logger.log_paths();
+    assert_eq!(paths.current, Some(current));
+    assert_eq!(paths.earlier, [dir.join("photocraft.1.log"), ended, dir.join("photocraft.2.log"), retired]);
+    // A second instance: the first one's log is no earlier run while the first one runs.
+    let second = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let own = second.attach_dir(&dir).expect("attach");
+    assert_eq!(second.log_paths().current, Some(own.clone()));
+    assert!(!second.log_paths().earlier.contains(&dir.join("photocraft.log")));
+    assert!(!logger.log_paths().earlier.contains(&own));
+    // Handed over, its log can be renamed by the new instance at any time.
+    logger.hand_over();
+    assert_eq!(logger.log_paths().current, None);
+    assert!(logger.take_back());
+    assert_eq!(logger.log_paths().current, Some(dir.join("photocraft.log")));
+    // Once the first one has ended, its log is an earlier run's.
+    drop(logger);
+    assert!(second.log_paths().earlier.contains(&dir.join("photocraft.log")));
+    drop((second, running));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // The logger applies its filter before anything is kept: a record logged before the directory is
@@ -476,6 +531,153 @@ fn a_handed_over_log_rotates_on_the_next_start() {
     assert!(current.ends_with("photocraft: the replacement run\n"), "{current}");
     assert!(!dir.join(format!("photocraft-{}.log", std::process::id())).exists());
     drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A log that was handed over is no ended run's while its run goes on, whatever name later starts give it. Taking it back
+// fails once another start has moved it, also when that start's run has ended.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_handed_over_log_is_no_earlier_one_while_its_run_goes_on() {
+    use log::Log;
+    let dir = temp_dir("hand-over-paths");
+    let start = || {
+        let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+        assert_eq!(logger.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+        logger
+    };
+    let numbered = |n: usize| dir.join(NAMES.numbered(n));
+    let first = start();
+    first.hand_over();
+    assert_eq!(first.log_paths(), LogPaths { current: None, earlier: Vec::new() }, "before the next start");
+    let second = start();
+    assert_eq!(second.log_paths(), LogPaths { current: Some(numbered(0)), earlier: Vec::new() }, "after it");
+    drop(second);
+    assert!(!first.take_back(), "the second run's log has the name");
+    assert_eq!(first.log_paths(), LogPaths { current: None, earlier: vec![numbered(0)] });
+    first.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("still here")).build());
+    assert!(read(&numbered(1)).ends_with("photocraft: still here\n"));
+    let third = start();
+    assert_eq!(third.log_paths().earlier, [numbered(1)], "the first run's log is the second one now");
+    drop(first);
+    let mut earlier = third.log_paths().earlier;
+    earlier.sort_unstable();
+    assert_eq!(earlier, [numbered(1), numbered(2)], "the first run has ended");
+    drop(third);
+    drop(start());
+    let left = (0..=KEEP).filter(|&n| dir.join(NAMES.writer_lock(n)).exists()).count();
+    assert_eq!(left, 0, "a start removes the locks of ended runs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A log that is still written does not move without the lock that says so, or it would pass for one of an ended run.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_handed_over_log_stays_when_its_lock_cannot_move() {
+    let dir = temp_dir("hand-over-blocked");
+    let logger = || AppLogger::new(NAMES, Filter::parse("info"), false);
+    let numbered = |n: usize| dir.join(NAMES.numbered(n));
+    let first = logger();
+    assert_eq!(first.attach_dir(&dir).expect("attach"), numbered(0));
+    first.hand_over();
+    let second = logger();
+    assert_eq!(second.attach_dir(&dir).expect("attach"), numbered(0));
+    drop(second);
+    std::fs::write(numbered(2), "older").expect("write the oldest log");
+    let in_the_way = dir.join(NAMES.writer_lock(2));
+    std::fs::create_dir(&in_the_way).expect("block the name of the moved lock");
+    let third = logger();
+    third.attach_dir(&dir).expect_err("the lock cannot move");
+    assert!(is_held(&dir.join(NAMES.writer_lock(1))), "the first run's log keeps its lock");
+    assert_eq!(read(&numbered(2)), "older", "no log is lost");
+    let mut paths = third.log_paths();
+    paths.earlier.sort_unstable();
+    let mut ended = vec![numbered(0), numbered(2)];
+    ended.sort_unstable();
+    assert_eq!(paths, LogPaths { current: None, earlier: ended }, "the first run goes on");
+    std::fs::remove_dir(&in_the_way).expect("free the name");
+    assert_eq!(third.attach_dir(&dir).expect("attach"), numbered(0));
+    assert_eq!(third.log_paths(), LogPaths { current: Some(numbered(0)), earlier: vec![numbered(1)] });
+    assert!(is_held(&dir.join(NAMES.writer_lock(2))), "the lock moved with the log");
+    drop((first, third));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Two runs still write their logs, and the older log cannot be replaced: each log keeps the lock of its own run.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn both_writer_locks_stay_when_a_log_cannot_move() {
+    let dir = temp_dir("locks-stay");
+    std::fs::create_dir_all(&dir).expect("create the folder");
+    let [newer, older] = [1, 2].map(|n| dir.join(NAMES.writer_lock(n)));
+    let hold = |path: &Path| {
+        let lock = HeldFile(craft_atomic::open_lock_file(path).expect("open the lock"));
+        assert!(try_hold(&lock.0).expect("lock"));
+        lock
+    };
+    let locks = [hold(&newer), hold(&older)];
+    std::fs::write(dir.join(NAMES.numbered(1)), "newer").expect("write the log");
+    // No file can take the name of a folder.
+    std::fs::create_dir(dir.join(NAMES.numbered(2))).expect("block the name of the moved log");
+    move_log(&dir, NAMES, 2).expect_err("the log cannot move");
+    assert_eq!([is_held(&newer), is_held(&older)], [true, true]);
+    let [first, second] = locks;
+    drop(second);
+    assert_eq!([is_held(&newer), is_held(&older)], [true, false], "each lock has its own name again");
+    drop(first);
+    assert!(!is_held(&newer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A run that cannot mark its log as still written keeps it, and the next start writes a log of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_log_without_a_writer_lock_is_not_handed_over() {
+    let dir = temp_dir("hand-over-no-lock");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = first.attach_dir(&dir).expect("attach");
+    assert_eq!(path, dir.join(NAMES.file()));
+    std::fs::create_dir(dir.join(NAMES.writer_lock(0))).expect("block the lock's name");
+    first.hand_over();
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let own = dir.join(NAMES.instance_log(std::process::id()));
+    assert_eq!(next.attach_dir(&dir).expect("attach the next run"), own);
+    assert_eq!(next.log_paths(), LogPaths { current: Some(own), earlier: Vec::new() }, "the first run goes on");
+    assert_eq!(first.log_paths(), LogPaths { current: Some(path), earlier: Vec::new() });
+    assert!(first.take_back(), "it was not given away");
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A run whose file was closed after the hand-over still finds that its log was moved.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_moved_log_is_not_taken_back_without_its_file() {
+    let dir = temp_dir("take-back-closed");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    first.hand_over();
+    first.sink.lock().expect("lock the sink").close();
+    drop(rotate(&dir, NAMES).expect("next start"));
+    assert!(!first.take_back(), "the next start's log has the name");
+    assert_eq!(first.log_paths().current, None);
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Without a file, this run has no log to attach to a report, and the directory's earlier logs are still listed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_on_standard_error_only_has_no_current_log() {
+    let dir = temp_dir("stderr-only-paths");
+    std::fs::create_dir_all(&dir).expect("make the directory");
+    std::fs::write(dir.join(NAMES.file()), "x").expect("write a log");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert_eq!(logger.log_paths().current, Some(path));
+    logger.stderr_only();
+    assert_eq!(logger.log_paths(), LogPaths { current: None, earlier: vec![dir.join("photocraft.1.log")] });
+    drop(logger);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -682,6 +884,16 @@ fn a_reused_pid_starts_its_instance_log_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_whose_name_is_no_text_has_an_identity() {
+    let identity = process_start();
+    std::fs::write("/proc/self/comm", b"\xff) 1").expect("set the name");
+    let stat = std::fs::read("/proc/self/stat").expect("read stat");
+    assert!(stat.windows(6).any(|part| part == b"(\xff) 1)"), "the test needs a name that is not UTF-8");
+    assert!(identity.is_some() && process_start() == identity);
+}
+
 // A restart whose marker could not be written, or holds no process identity (what a hand-over
 // writes where `process_start` is `None`), starts a new instance log but keeps the earlier run's
 // records in `<stem>-<pid>.<n>.log`, which pruning counts like other finished logs.
@@ -810,9 +1022,7 @@ fn pruning_keeps_the_new_archive_when_modification_times_tie() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// An instance log whose lock another logger in this process holds is not opened by a second
-// logger: the start reports file logging unavailable, and the file is neither moved aside nor
-// truncated under the first logger.
+// A second logger leaves a held instance log alone and reports no current file.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_held_instance_log_is_not_shared_with_a_second_logger() {
@@ -825,6 +1035,7 @@ fn a_held_instance_log_is_not_shared_with_a_second_logger() {
     let next = AppLogger::new(NAMES, Filter::parse("info"), false);
     next.sink.lock().expect("sink").write("pending record\n");
     assert!(next.attach_dir(&dir).is_err(), "attaching reports file logging unavailable");
+    assert_eq!(next.log_paths().current, None);
     let sink = next.sink.lock().expect("sink");
     assert!(sink.file.is_none() && sink.pending.is_empty() && sink.capped, "the logger switches to stderr only");
     drop(sink);
@@ -837,7 +1048,7 @@ fn a_held_instance_log_is_not_shared_with_a_second_logger() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A logger that already writes its instance log and attaches again keeps writing to that file.
+// Reattaching a held instance log keeps the logger writing to it and reporting its path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reattaching_an_instance_log_keeps_writing_to_it() {
@@ -847,16 +1058,17 @@ fn reattaching_an_instance_log_keeps_writing_to_it() {
     let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
     let path = logger.attach_dir(&dir).expect("attach");
     assert!(logger.attach_dir(&dir).is_err(), "the second attach reports the held log");
+    assert_eq!(logger.log_paths().current.as_deref(), Some(path.as_path()));
     let respelled = dir.join("..").join(dir.file_name().expect("name"));
     assert!(logger.attach_dir(&respelled).is_err(), "another spelling of the directory reports the held log");
+    assert_eq!(logger.log_paths().current.as_deref(), Some(path.as_path()));
     logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after reattach")).build());
     assert!(read(&path).ends_with("photocraft: after reattach\n"), "records still reach the file");
     drop((primary, logger));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A logger whose instance log is in one directory and that fails to attach the held instance log
-// of another directory switches to standard error only.
+// Failing to attach a held instance log elsewhere ends file logging and clears the current path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_held_instance_log_elsewhere_ends_file_logging() {
@@ -864,8 +1076,10 @@ fn a_held_instance_log_elsewhere_ends_file_logging() {
     let primaries = (rotate(&one, NAMES).expect("primary one"), rotate(&two, NAMES).expect("primary two"));
     let other = rotate(&two, NAMES).expect("instance two");
     let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
-    logger.attach_dir(&one).expect("attach one");
+    let path = logger.attach_dir(&one).expect("attach one");
+    assert_eq!(logger.log_paths().current, Some(path));
     assert!(logger.attach_dir(&two).is_err(), "the other directory's instance log is held");
+    assert_eq!(logger.log_paths().current, None);
     let sink = logger.sink.lock().expect("sink");
     assert!(sink.file.is_none() && sink.capped, "the logger switches to stderr only");
     drop(sink);
@@ -1100,9 +1314,63 @@ fn a_failed_restart_takes_the_log_back() {
     assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
     first.hand_over();
     assert!(first.take_back(), "nobody else holds the lock");
+    assert!(!dir.join(NAMES.writer_lock(0)).exists(), "the owner lock is enough again");
     let next = rotate(&dir, NAMES).expect("next start");
     assert_eq!(next.path, dir.join(format!("photocraft-{}.log", std::process::id())));
     assert!(!dir.join("photocraft.1.log").exists(), "the live log was not rotated away");
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `call` on `logger` while another instance lists the logs in `dir` and looks at the lock file `probed`, a look that
+/// takes that lock. The look ends once `call` waits for it or has returned.
+#[cfg(not(target_arch = "wasm32"))]
+fn during_a_look<T: Send>(logger: &AppLogger, dir: &Path, probed: &str, call: impl FnOnce(&AppLogger) -> T + Send) -> T {
+    use craft_testkit::deadline::{Signal, wait_until};
+    let listing = rotation_lock(dir).expect("the listing takes the rotation lock");
+    let look = HeldFile(craft_atomic::open_lock_file(&dir.join(probed)).expect("open the lock"));
+    assert!(try_hold(&look.0).expect("lock it"), "nobody holds the lock");
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| call(logger));
+        let again = Signal::new();
+        wait_until(std::time::Duration::from_secs(60), "the call to wait or to return", &again, || {
+            again.raise();
+            std::thread::yield_now();
+            // The call takes `attaching` before it waits for the listing.
+            caller.is_finished() || logger.attaching.try_lock().is_err()
+        });
+        drop(look);
+        drop(listing);
+        caller.join().expect("the call returns")
+    })
+}
+
+// A look at the owner lock by an instance that lists the logs is not a replacement that took it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_log_is_taken_back_while_another_instance_lists_the_logs() {
+    let dir = temp_dir("take-back-look");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = first.attach_dir(&dir).expect("attach");
+    first.hand_over();
+    assert!(during_a_look(&first, &dir, &NAMES.owner_lock(), AppLogger::take_back), "no instance took the lock");
+    assert_eq!(first.log_paths(), LogPaths { current: Some(path), earlier: Vec::new() });
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A look at the writer lock does not keep a run that hands its log over from marking it as still written.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_log_handed_over_while_another_instance_lists_the_logs_is_no_earlier_one() {
+    let dir = temp_dir("hand-over-look");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    first.attach_dir(&dir).expect("attach");
+    during_a_look(&first, &dir, &NAMES.writer_lock(0), AppLogger::hand_over);
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = next.attach_dir(&dir).expect("attach the next run");
+    assert_eq!(path, dir.join(NAMES.file()));
+    assert_eq!(next.log_paths(), LogPaths { current: Some(path), earlier: Vec::new() }, "the first run goes on");
     drop((first, next));
     let _ = std::fs::remove_dir_all(&dir);
 }

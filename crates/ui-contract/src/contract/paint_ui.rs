@@ -223,8 +223,9 @@ impl PaintUi<'_> {
     /// draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares
     /// is at least `lead` and the label wide, so the child still starts at the group's control edge. Where `rect` is too
     /// narrow for that, the label takes `lead` and its own width. The composite measures the room with
-    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`. A [`ColumnLead::column`] gives
-    /// the labels a composite stacks one width where no group around shares one.
+    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`. Set
+    /// [`ColumnLead::report_control_min`] when the measure supplies the child's least width. A [`ColumnLead::column`]
+    /// gives the labels a composite stacks one width where no group around shares one.
     pub fn labelled_in_column_after<C: Show>(
         &mut self,
         key: impl Hash + Debug,
@@ -254,16 +255,16 @@ impl PaintUi<'_> {
             return self.child_with(id, rect, child, None, None);
         }
         self.note_shown(rect);
-        let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
+        let under = label::leaf_under((self.ui.ctx(), &env), &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
         // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
         let (shared, row) = match column {
             Column::Shared | Column::After(_) if beside => {
-                let ColumnLead { lead, column: own_column } = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
+                let ColumnLead { lead, column: own_column, reports } = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
-                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least));
+                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least, reports));
                 let label::CaptionWidth { width, own, .. } = caption;
                 // Where no group shares a column, the composite's own column over its stacked labels holds.
                 let width = if caption.shared { width } else { width.max(own_column) };
@@ -305,7 +306,9 @@ impl PaintUi<'_> {
         };
         // Without a node of its own the composite leaves the label to the node its own `Ui` sits under.
         let parent = self.node.then_some(self.id);
-        let at = LeafLabel { id, owner: self.id, parent, row, egui_cell: false, text: &label, side: &side, under: &under };
+        // The caption-column read above owns the composite's report, including for a leaf that reads the column here.
+        let at =
+            LeafLabel { id, owner: self.id, parent, row, egui_cell: false, text: &label, side: &side, under: &under, reports_control_min: false };
         // The label placed after a lead takes its natural width, which the skip above holds against: the column's
         // floor is already in the shared column it skips.
         let env = if beside && matches!(column, Column::After(_)) {
@@ -521,12 +524,13 @@ impl PaintUi<'_> {
 pub struct ColumnLead {
     lead: f32,
     column: f32,
+    reports: bool,
 }
 
 impl ColumnLead {
     /// The first `lead` points of the label column kept free, and no column of the composite's own.
     pub const fn new(lead: f32) -> Self {
-        ColumnLead { lead, column: 0.0 }
+        ColumnLead { lead, column: 0.0, reports: false }
     }
 
     /// The label column is at least `width` wide, its lead included, where no group around shares one: the widest of
@@ -535,6 +539,16 @@ impl ColumnLead {
     #[must_use]
     pub const fn column(mut self, width: f32) -> Self {
         self.column = width;
+        self
+    }
+
+    /// Reports the child's least width to the shared column, which caps the column for every row of the group. Use this
+    /// with [`MeasureCx::label_column_with_control_min`](super::MeasureCx::label_column_with_control_min), so the
+    /// measuring run reports the same width. A column of glyph labels, a row sized by its content and a group without
+    /// a finite room have no cap, so nothing is reported there.
+    #[must_use]
+    pub const fn report_control_min(mut self) -> Self {
+        self.reports = true;
         self
     }
 }

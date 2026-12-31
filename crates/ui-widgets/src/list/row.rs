@@ -607,6 +607,8 @@ pub struct ListRow<'a> {
     /// The toggle columns whose cell in this row does not flip, from the same facts: their cells paint inactive and
     /// show no hover.
     pub(super) closed_toggles: Vec<ColumnKey>,
+    /// The toggle columns that stay empty while the row has no toggle in them (`keep_column`).
+    pub(super) kept_columns: Vec<ColumnKey>,
     pub(super) toggles: Vec<ToggleCell>,
     pub(super) texts: Vec<TextCell>,
     /// The status cells (`cell_status`), in the order added.
@@ -865,6 +867,7 @@ impl<'a> ListRow<'a> {
             toggle_columns: Vec::new(),
             toggle_keys: Vec::new(),
             closed_toggles: Vec::new(),
+            kept_columns: Vec::new(),
             toggles: Vec::new(),
             texts: Vec::new(),
             statuses: Vec::new(),
@@ -1057,6 +1060,19 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn toggle(mut self, cell: ToggleCell) -> Self {
         self.toggles.push(cell);
+        self
+    }
+
+    /// Keeps the toggle column `column` empty while this row has no toggle in it, so that the label starts where it does
+    /// in a row with the toggle. Without it the label takes the empty toggle columns next to it. `in_label_column` does
+    /// this for every toggle column before the label. A column that `cells(..)` does not list changes nothing.
+    /// Pass toggle columns only, because a kept column never holds the label. This only keeps the room: the collection's item source must answer `false` from `toggle_enabled` for a column
+    /// whose cell the row lacks, or a press or Space still toggles it.
+    #[must_use]
+    pub fn keep_column(mut self, column: ColumnKey) -> Self {
+        if !self.kept_columns.contains(&column) {
+            self.kept_columns.push(column);
+        }
         self
     }
 

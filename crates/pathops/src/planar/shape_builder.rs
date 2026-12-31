@@ -1,6 +1,7 @@
 use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
+use crate::addons::pathtools::slice;
 use crate::boolean::fill_bezpath;
 use crate::pathfinder::Found;
 use crate::{FilledSweep, PathOpsError};
@@ -795,19 +796,14 @@ fn snap_ends(mut sp: SubPath, to: [Point; 2], tol: f64) -> SubPath {
 }
 
 /// The run of `sp` from parameter `u0` to `u1` (`u0 < u1`, unrolled past the end of a closed one),
-/// open.
-fn span(sp: &SubPath, u0: f64, u1: f64) -> Option<SubPath> {
-    let n = sp.segment_count();
-    if n == 0 || !(u0.is_finite() && u1.is_finite()) {
+/// open ([`slice`]). A part of a segment that is only rounding, before the first anchor or past the
+/// last, is left out. None when the run has no length.
+pub(super) fn span(sp: &SubPath, u0: f64, u1: f64) -> Option<SubPath> {
+    if !(u0.is_finite() && u1.is_finite()) {
         return None;
     }
-    let first = u0.floor().max(0.0) as usize;
-    let last = (u1.ceil().max(0.0) as usize).min(first + 2 * n);
-    let segs: Vec<Seg> = (first..last)
-        .filter_map(|k| {
-            let (t0, t1) = ((u0 - k as f64).clamp(0.0, 1.0), (u1 - k as f64).clamp(0.0, 1.0));
-            (t1 - t0 > 1e-12).then(|| Seg { c: sp.segment(k % n).subsegment(t0..t1), line: sp.segment_is_line(k % n) })
-        })
-        .collect();
-    segs_to_subpath(&segs, false)
+    let u0 = if u0.ceil() - u0 <= 1e-12 { u0.ceil() } else { u0 };
+    let u1 = if u1 - u1.floor() <= 1e-12 { u1.floor() } else { u1 };
+    let run = slice(sp, (u0.clamp(0.0, f64::MAX), u1));
+    (run.segment_count() > 0).then_some(run)
 }
