@@ -4,6 +4,49 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-contract, craft-ui-panels, craft-ui-patterns: hidden tab strips, and a lock that holds the sizes
+
+- A tab group can hide its tab strip and give the room to the shown panel (`Action::SetTabsHidden`, saved with the
+  layout). A mark in the group's corner shows the strip again, by a click or from the keyboard. The new command
+  `DockCommands::HideTabs` is a toggle, so a shortcut or the command palette does both.
+  `DockConfig::hide_tabs_item` puts Hide Tabs in the panel menu and the tab menu and is off by default. Minimized
+  groups show their strips until restored, and headless groups have no Show Tabs mark.
+- `DockConfig::lock_holds_sizes`, off by default, makes a locked workspace hold its sizes: the dividers and the edges of
+  columns, flyouts and floating windows inside the main window no longer move by the pointer, the keyboard or assistive
+  technology. The panels keep working. Locking with this option commits an active resize of a floating window inside
+  the main window at the size reached.
+  Without it a locked workspace still resizes, as before.
+- The Size command is disabled in menus and the command palette for a layer without a free resize edge. A layer that
+  loses its last free edge during Size mode keeps the size it has, and the mode ends. A drag of a layer's edge also ends
+  at the size it has reached when the layer stops resizing by that edge; before, it went on until the release.
+- `PlacementChange::resizes` tells a resize of a layer from a move, also for a change by keys.
+- For a host that shows the parts of a dock itself: `DockGroup::tabs_hidden`, `Divider::held`, `Flyout::hold_size`, and
+  `hold_sizes` of `SplitArea`, `DockColumn`, `IconicColumn` and `StackSections`.
+
+### craft-font-manager: a search field in the Glyphs panel
+
+- `GlyphsPanel::search` takes the text of a search field over the grid. As the text is typed the grid lists the glyphs
+  of the shown category that match: a character, its code point (`U+0041` or `0041`), a glyph ID (`36` or `gid 36`) or a
+  part of a glyph name. A space alone leaves the grid unfiltered. `U+0020` finds the space. The best match is selected.
+  Up, Down, Page Up, Page Down and Enter go from the field to the grid. Enter inserts the selected match, and Escape
+  empties the field. Without a search binding the panel has no search field.
+- `GlyphSource::names` gives the panel a function that fills a `GlyphNames` with the glyph IDs and names of a face. The
+  panel runs it as a host job and keeps the names of the four most recently searched faces. A source without it is
+  searched by character and code point, and by the ID of a glyph that no character maps to.
+
+### craft-platform, craft-win32, craft-appkit: more facts about the system for a problem report
+
+- `diagnostics::FactReader::system` reads the macOS build number, whether the build runs translated, the package kind,
+  Flatpak permissions, missing printing programs, the computer model, the virtual machine or container, the displays with
+  their usable areas, the Linux desktop with its version, and the versions of the desktop portals.
+- `diagnostics::FactReader::folder` tells the kind of place that a file is in, its file system and free space, and whether
+  it is read-only or not downloaded. The answer holds no path.
+- Each fact has a time limit of 2 seconds. One without an answer says so, and a question that never ends keeps one thread:
+  the next question of its kind is not asked until it does.
+- The `diagnostics` feature now also uses `zbus` and `x11rb` on Linux, and AppKit and Core Graphics on macOS.
+- New in craft-win32: `display::screens`, `system::is_arm64`, `volume::of_path` and `volume::NoPrompts`. New in
+  craft-appkit: `sysctl`.
+
 ### craft-font-manager: glyphs with their own colors in the Glyphs panel
 
 - `GlyphSource::own_colors` says that the picture of a cell has its own colors, as a color emoji or a glyph of color

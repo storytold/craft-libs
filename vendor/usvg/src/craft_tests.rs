@@ -623,6 +623,137 @@ fn a_written_light_keeps_its_input() {
     assert_eq!(subregions(&read), subregions(&tree), "{written}");
 }
 
+/// The tree of a drawing with `definitions` whose `art` is in a viewport of 100 by 100, twice in one of
+/// 40 by 40 and in another of that size.
+fn in_two_viewports(definitions: &str, art: &str) -> Tree {
+    let (tree, ..) = parse(&format!(
+        r#"<defs>{definitions}</defs>
+        <svg width="100" height="100" viewBox="0 0 100 100">{art}</svg>
+        <svg width="100" height="100" viewBox="0 0 40 40">{art}{art}</svg>
+        <svg width="100" height="100" viewBox="-1 -1 40 40">{art}</svg>"#
+    ));
+    tree
+}
+
+/// The attributes that apply the definition of each kind to a square.
+const USES: [&str; 6] = [
+    r##"fill="url(#l)""##,
+    r##"fill="url(#r)""##,
+    r##"fill="url(#p)""##,
+    r##"clip-path="url(#c)""##,
+    r##"mask="url(#m)""##,
+    r##"filter="url(#f)""##,
+];
+
+/// The definitions that [`USES`] applies, each with percentages of the viewport.
+fn definitions_with_percentages() -> String {
+    let units = "userSpaceOnUse";
+    format!(
+        r#"<linearGradient id="l" gradientUnits="{units}" x2="50%"><stop/><stop offset="1" stop-color="red"/></linearGradient>
+        <radialGradient id="r" gradientUnits="{units}"><stop/><stop offset="1" stop-color="red"/></radialGradient>
+        <pattern id="p" patternUnits="{units}" width="50%" height="9"><rect width="9" height="9"/></pattern>
+        <clipPath id="c"><rect width="50%" height="9"/></clipPath>
+        <mask id="m" maskUnits="{units}" x="0" y="0" width="50%" height="9"><rect width="9" height="9" fill="white"/></mask>
+        <filter id="f" filterUnits="{units}" x="0" y="0" width="50%" height="9"><feFlood/></filter>"#
+    )
+}
+
+/// A definition with percentages is converted once for each size of viewport it is used in.
+#[test]
+fn a_shared_definition_has_the_lengths_of_each_viewport() {
+    let art: String = USES
+        .iter()
+        .map(|by| format!(r#"<rect width="9" height="9" {by}/>"#))
+        .collect();
+    let tree = in_two_viewports(&definitions_with_percentages(), &art);
+    let expected = [50.0, 20.0];
+    let of_gradients: Vec<f32> = tree.linear_gradients().iter().map(|g| g.x2()).collect();
+    assert_eq!(of_gradients, expected);
+    let of_gradients: Vec<f32> = tree.radial_gradients().iter().map(|g| g.cx()).collect();
+    assert_eq!(of_gradients, expected);
+    let of_patterns: Vec<f32> = tree.patterns().iter().map(|p| p.rect().width()).collect();
+    assert_eq!(of_patterns, expected);
+    // The viewports have clip paths of their own.
+    let of_clip_paths: Vec<f32> = (tree.clip_paths().iter())
+        .map(|c| c.root().bounding_box())
+        .filter(|b| b.height() == 9.0)
+        .map(|b| b.width())
+        .collect();
+    assert_eq!(of_clip_paths, expected);
+    let of_masks: Vec<f32> = tree.masks().iter().map(|m| m.rect().width()).collect();
+    assert_eq!(of_masks, expected);
+    let of_filters: Vec<f32> = tree.filters().iter().map(|f| f.rect().width()).collect();
+    assert_eq!(of_filters, expected);
+    assert_eq!(tree.filters()[0].id(), "f");
+}
+
+/// The new id of a definition is not the id of a shape, so a written drawing keeps the definition when it
+/// is read again.
+#[cfg(feature = "writer")]
+#[test]
+fn a_new_id_of_a_shared_definition_is_not_the_id_of_a_shape() {
+    let ids = [
+        "linearGradient1",
+        "radialGradient1",
+        "pattern1",
+        "clipPath1",
+        "mask1",
+        "filter1",
+    ];
+    let shapes = |with_ids: bool| -> String {
+        (USES.iter().zip(ids))
+            .map(|(by, id)| {
+                let id = if with_ids { id } else { "" };
+                format!(r#"<rect id="{id}" width="9" height="9" {by}/>"#)
+            })
+            .collect()
+    };
+    let (tree, ..) = parse(&format!(
+        r#"<defs>{}</defs>
+        <svg width="100" height="100" viewBox="0 0 100 100">{}</svg>
+        <svg width="100" height="100" viewBox="0 0 40 40">{}</svg>"#,
+        definitions_with_percentages(),
+        shapes(true),
+        shapes(false)
+    ));
+    let of_definitions = |tree: &Tree| -> Vec<Vec<String>> {
+        vec![
+            (tree.linear_gradients().iter().map(|g| g.id().to_string())).collect(),
+            (tree.radial_gradients().iter().map(|g| g.id().to_string())).collect(),
+            (tree.patterns().iter().map(|p| p.id().to_string())).collect(),
+            (tree.clip_paths().iter().map(|c| c.id().to_string())).collect(),
+            (tree.masks().iter().map(|m| m.id().to_string())).collect(),
+            (tree.filters().iter().map(|f| f.id().to_string())).collect(),
+        ]
+    };
+    let made = of_definitions(&tree);
+    for (made, id) in made.iter().zip(ids) {
+        assert!(made.len() >= 2, "{id}: {made:?}");
+        assert!(!made.iter().any(|made| made == id), "{id}: {made:?}");
+    }
+    let written = tree.to_string(&crate::WriteOptions::default());
+    let read = Tree::from_str(&written, &Options::default()).unwrap();
+    let counts = |ids: Vec<Vec<String>>| ids.iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(counts(of_definitions(&read)), counts(made), "{written}");
+}
+
+/// A definition without percentages is shared by all viewports, unless one that it uses has some.
+#[test]
+fn a_definition_is_shared_by_the_viewports_that_do_not_change_it() {
+    let gradient = |x2: &str| {
+        format!(
+            r#"<linearGradient id="l" gradientUnits="userSpaceOnUse" x2="{x2}"><stop/><stop offset="1" stop-color="red"/></linearGradient>"#
+        )
+    };
+    let mask = r##"<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="9" height="9"><rect width="9" height="9" fill="url(#l)"/></mask>"##;
+    let art = r##"<rect width="9" height="9" fill="url(#l)"/><rect width="9" height="9" mask="url(#m)"/>"##;
+    for (x2, count) in [("9", 1), ("9%", 2)] {
+        let tree = in_two_viewports(&format!("{}{mask}", gradient(x2)), art);
+        let counts = (tree.linear_gradients().len(), tree.masks().len());
+        assert_eq!(counts, (count, count), "{x2}");
+    }
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {
