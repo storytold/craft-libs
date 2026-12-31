@@ -52,8 +52,8 @@ pub struct Downloaded<'a> {
 
 impl Downloaded<'_> {
     /// Makes an installed model of the download, in place of an older revision. After an error the older
-    /// revision is still there. It is [`StoreError::DownloadGone`] when the download was removed meanwhile, or
-    /// when a later one of the model was started.
+    /// revision is still there. It returns [`StoreError::DownloadGone`] if files are missing or have changed size,
+    /// or if a later download of the model was started.
     pub fn install(self) -> Result<(), DownloadError> {
         self.store.finish(self.model, self.number).map_err(|e| match e {
             // the files can be the ones of a later download
@@ -78,17 +78,26 @@ impl Store {
         stop: &AtomicBool,
         mut progress: impl FnMut(Option<f32>),
     ) -> Result<Downloaded<'a>, DownloadError> {
+        self.offers(model)?;
+        if stop.load(Ordering::Relaxed) {
+            self.discard(model)?;
+            return Err(DownloadError::Stopped);
+        }
         let folder = self.prepare(model)?;
         let total = model.bytes();
         let head = Head { https_only: how.https_only, user_agent: how.user_agent, files: model.files.clone() };
         how.worker.current_dir(folder).stderr(Stdio::null());
 
         let is_full = Cell::new(false);
+        let invalid = Cell::new(false);
         let mut done = false;
         let mut error = None;
         let take = |record: Record| match record.kind {
-            kind::THERE => {
-                let there = record.bytes.try_into().map_or(0, u64::from_le_bytes);
+            kind::THERE if !invalid.get() => {
+                let Some(there) = there(record.bytes, total) else {
+                    invalid.set(true);
+                    return;
+                };
                 progress((total > 0).then_some(there as f32 / total as f32));
                 // another program can fill the disk meanwhile
                 is_full.set(is_full.get() || self.is_full());
@@ -98,11 +107,14 @@ impl Store {
             _ => {}
         };
         let input = Box::new(move |to: &mut dyn Write| write_head(to, &head));
-        let ends = || is_full.get() || stop.load(Ordering::Relaxed);
+        let ends = || invalid.get() || is_full.get() || stop.load(Ordering::Relaxed);
         let end = craft_guard::work(&mut how.worker, &how.limits, &ends, input, take);
         if stop.load(Ordering::Relaxed) {
             self.discard(model)?;
             return Err(DownloadError::Stopped);
+        }
+        if invalid.get() {
+            return Err(DownloadError::Crashed(end.unwrap_or(End::Stopped)));
         }
         match ended(end, &how.limits, error, done) {
             _ if is_full.get() => Err(full(self, model)),
@@ -111,6 +123,12 @@ impl Store {
             Err(e) => Err(e),
         }
     }
+}
+
+/// The count of a progress record. `None` when it has another length or is above `total`.
+fn there(bytes: Vec<u8>, total: u64) -> Option<u64> {
+    let count = u64::from_le_bytes(bytes.try_into().ok()?);
+    (count <= total).then_some(count)
 }
 
 /// Removes the download, and gives the error for a full disk.
@@ -133,8 +151,28 @@ fn ended(end: io::Result<End>, limits: &Limits, error: Option<String>, done: boo
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AtomicBool, Command, Download, DownloadError, Downloaded, Duration, End, Limits, Store, StoreError, ended, io, there};
     use crate::store::tests::{model, open, place, plenty};
+
+    #[test]
+    fn a_download_stopped_before_it_starts_discards_the_partial_file_even_on_a_full_disk() {
+        let place = place();
+        let a = model("a", "a.bin");
+        let parts = open(&place, &[&a], plenty).prepare(&a).unwrap();
+        std::fs::write(parts.join("a.bin"), [0; 5]).unwrap();
+        let store = open(&place, &[&a], |_| Some(0));
+        let how = Download::new(Command::new("unused"), "test");
+        assert!(matches!(store.download(&a, how, &AtomicBool::new(true), |_| panic!("Unexpected progress.")), Err(DownloadError::Stopped)));
+        assert!(!parts.exists());
+    }
+
+    #[test]
+    fn a_progress_record_has_eight_bytes_and_counts_at_most_the_model_size() {
+        assert_eq!(there(10u64.to_le_bytes().to_vec(), 10), Some(10));
+        assert_eq!(there(11u64.to_le_bytes().to_vec(), 10), None);
+        assert_eq!(there(vec![0; 7], 10), None);
+        assert_eq!(there(vec![0; 9], 10), None);
+    }
 
     #[test]
     fn a_download_that_fills_the_disk_at_its_end_is_removed() {
@@ -142,6 +180,7 @@ mod tests {
         let a = model("a", "a.bin");
         let (free, full) = (open(&place, &[&a], plenty), open(&place, &[&a], |_| Some(0)));
         let parts = free.prepare(&a).unwrap();
+        std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
         // the last step fails
         std::fs::remove_dir(place.path().join("models")).unwrap();
         let install = |store: &Store| Downloaded { store, model: &a, number: store.check(&a) }.install().unwrap_err();
@@ -169,6 +208,7 @@ mod tests {
 
         let old = download();
         store.prepare(&a).unwrap();
+        std::fs::write(parts.join("a.bin"), [0; 10]).unwrap();
         let new = download();
         assert!(is_gone(old), "the files are the ones of the next download");
         assert!(new.install().is_ok());

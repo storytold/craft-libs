@@ -1,6 +1,7 @@
 //! Runs small children against small limits. The largest child takes 250 MB.
 #![cfg(any(unix, windows))]
 
+use std::io;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -52,6 +53,25 @@ fn a_worker_gets_its_input_and_gives_records() {
     assert_eq!(end.unwrap(), End::Exit(Some(0)));
     assert_eq!(kinds, [1, 2]);
     assert!(back == input);
+}
+
+#[test]
+fn an_input_error_ends_the_worker_and_is_returned() {
+    let input = Box::new(|to: &mut dyn io::Write| {
+        to.write_all(b"12345")?;
+        Err(io::Error::other("The input failed."))
+    });
+    let error = work(&mut child("echo"), &limits(|_| ()), &|| false, input, |_| {}).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "The input failed.");
+}
+
+#[test]
+fn a_successful_worker_must_end_with_a_complete_record() {
+    let mut records = Vec::new();
+    let end = work(&mut child("cut-off"), &limits(|_| ()), &|| false, Box::new(|_| Ok(())), |record| records.push((record.kind, record.bytes)));
+    assert_eq!(records, [(1, b"good".to_vec())]);
+    assert_eq!(end.unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]

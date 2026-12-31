@@ -22,7 +22,7 @@ pub enum StoreError {
     },
     /// The model is not one of the store.
     NotOffered,
-    /// The files of a checked download were removed, or a later download has them.
+    /// A checked download is missing files, has files of the wrong size, or was superseded by a later download.
     DownloadGone,
 }
 
@@ -38,7 +38,7 @@ impl fmt::Display for StoreError {
                 reserve / 1_000_000
             ),
             Self::NotOffered => f.write_str("This model is not available here."),
-            Self::DownloadGone => f.write_str("The download is not there any more. Install the model again."),
+            Self::DownloadGone => f.write_str("The checked download is no longer available. Install the model again."),
         }
     }
 }
@@ -79,7 +79,7 @@ pub enum DownloadError {
     },
     /// The worker could not be started or watched.
     NotStarted(io::Error),
-    /// The worker ended without saying why.
+    /// The worker ended without a valid result.
     Crashed(End),
 }
 

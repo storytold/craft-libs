@@ -87,52 +87,86 @@ impl End {
 /// Writes what the child gets.
 pub type Input = Box<dyn FnOnce(&mut dyn Write) -> io::Result<()> + Send>;
 
-/// Runs `command` and gives each line that it prints to `line`. The limits are those of [`work`]. An error means that
-/// the child could not be started or watched, and it does not run any more then.
+/// Runs a worker that calls [`Worker::enter`](crate::Worker::enter) and gives each line it prints to `line`.
+/// Use [`capture`] for an ordinary program that reads its input to the end. The limits are those of [`work`].
+/// An error means that the child could not be started or watched, and it does not run any more then.
 pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -> io::Result<End> {
-    let nothing: Input = Box::new(|_| Ok(()));
-    supervise(command, limits, &|| false, nothing, read_lines, |text: String| line(&text))
+    supervise(command, limits, &|| false, Some(Box::new(|_| Ok(()))), read_lines, |text: String| line(&text))
 }
 
 /// Runs `command`, a program that calls [`Worker::enter_with`](crate::Worker::enter_with). It gets
 /// `input`, and each record that it gives goes to `record`.
 ///
 /// The child is measured ten times a second, and ended when it goes over a limit or when `stop` gives `true`.
-/// On Windows a job object holds the process to its memory limit too. An error is one of [`run`].
+/// On Windows a job object holds the process to its memory limit too. An error is one of [`run`], an input
+/// error, or an error reading records from a worker that exits successfully.
+///
+/// The worker must not leave behind a process that keeps its standard output open. The thread that reads
+/// that output ends only when the last process holding it open closes it or exits.
 pub fn work(command: &mut Command, limits: &Limits, stop: &dyn Fn() -> bool, input: Input, record: impl FnMut(Record)) -> io::Result<End> {
-    supervise(command, limits, stop, input, read_records, record)
+    supervise(command, limits, stop, Some(input), read_records, record)
 }
 
 fn supervise<T: Send + 'static>(
     command: &mut Command,
     limits: &Limits,
     stop: &dyn Fn() -> bool,
-    input: Input,
-    read: impl FnOnce(ChildStdout, &SyncSender<T>) + Send + 'static,
+    input: Option<Input>,
+    read: impl FnOnce(ChildStdout, &SyncSender<T>) -> io::Result<()> + Send + 'static,
     mut take: impl FnMut(T),
 ) -> io::Result<End> {
     let before = (limits.machine)();
     let start = Instant::now();
-    command.env(VARIABLE, format!("{} {}", limits.process, limits.device));
-    let mut running = Running(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
+    let stdin = if input.is_some() {
+        command.env(VARIABLE, format!("{} {}", limits.process, limits.device));
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut running = Running(command.stdin(stdin).stdout(Stdio::piped()).spawn()?);
     let child = &mut running.0;
     #[cfg(windows)]
     let _job = craft_win32::job::MemoryJob::around(child, limits.process)?;
     let (sender, given) = sync_channel(WAITING);
+    let (failed, input_errors) = sync_channel(1);
+    let (bad_output, output_errors) = sync_channel(1);
     // The child's input stays open until this function returns, and a worker ends when it closes. The
     // thread waits for `_open` to go away.
     let (_open, ended) = sync_channel::<()>(1);
     let (to, from, time) = (child.stdin.take(), child.stdout.take(), limits.time);
     // A worker waits for the first byte, so it does nothing before the job object holds it. Other
     // programs can end without reading it. A child that is ended breaks the pipe, which ends the write.
-    let writer = std::thread::Builder::new().spawn(move || {
-        if let Some(mut to) = to {
-            let _ = to.write_all(b"\n").and_then(|()| input(&mut to)).and_then(|()| to.flush());
+    if let (Some(mut to), Some(input)) = (to, input) {
+        std::thread::Builder::new().spawn(move || {
+            let result = to.write_all(b"\n").and_then(|()| input(&mut to)).and_then(|()| to.flush());
+            if let Err(e) = result
+                && e.kind() != io::ErrorKind::BrokenPipe
+            {
+                let _ = failed.send(e);
+            }
             let _ = ended.recv_timeout(time);
+        })?;
+    }
+    std::thread::Builder::new().spawn(move || {
+        // Report a read error before the output channel closes.
+        if let Some(from) = from
+            && let Err(e) = read(from, &sender)
+        {
+            let _ = bad_output.send(e);
         }
-    });
-    let reader = std::thread::Builder::new().spawn(move || from.map(|from| read(from, &sender)));
-    writer.and(reader).and_then(|_| watch(child, &given, limits, stop, before, start, &mut take))
+    })?;
+    let end = watch(child, &Pipes { given, input_errors }, limits, stop, before, start, &mut take)?;
+    if end == End::Exit(Some(0))
+        && let Ok(e) = output_errors.try_recv()
+    {
+        return Err(e);
+    }
+    Ok(end)
+}
+
+struct Pipes<T> {
+    given: Receiver<T>,
+    input_errors: Receiver<io::Error>,
 }
 
 /// A child that is ended when this goes away, also when the caller's code panics.
@@ -151,7 +185,7 @@ impl Drop for Running {
 
 fn watch<T>(
     child: &mut Child,
-    given: &Receiver<T>,
+    pipes: &Pipes<T>,
     limits: &Limits,
     stop: &dyn Fn() -> bool,
     before: Option<Machine>,
@@ -165,32 +199,41 @@ fn watch<T>(
         if stop() {
             return Ok(End::Stopped);
         }
-        if start.elapsed() > limits.time {
+        let input_error = pipes.input_errors.try_recv().ok();
+        let time_up = start.elapsed() > limits.time;
+        let quiet = heard.elapsed() > limits.quiet;
+        // a child that prints without a pause is looked at as often as a silent one
+        let look = looked.is_none_or(|at| at.elapsed() >= LOOK);
+        if (look || time_up || quiet || input_error.is_some())
+            && let Some(status) = child.try_wait()?
+        {
+            last(&pipes.given, take);
+            return Ok(match (status.code(), signal(status)) {
+                (Some(TOO_BIG), _) => End::TooBig(limits.process),
+                (None, Some(signal)) => End::Signal(signal),
+                (code, _) => End::Exit(code),
+            });
+        }
+        if let Some(e) = input_error {
+            return Err(e);
+        }
+        if time_up {
             return Ok(End::TimeUp);
         }
-        // a child that prints without a pause is looked at as often as a silent one
-        if looked.is_none_or(|at| at.elapsed() >= LOOK) {
+        if look {
             looked = Some(Instant::now());
             if let Some(end) = over(child.id(), limits, before) {
                 return Ok(end);
             }
-            if let Some(status) = child.try_wait()? {
-                last(given, take);
-                return Ok(match (status.code(), signal(status)) {
-                    (Some(TOO_BIG), _) => End::TooBig(limits.process),
-                    (None, Some(signal)) => End::Signal(signal),
-                    (code, _) => End::Exit(code),
-                });
-            }
         }
-        if heard.elapsed() > limits.quiet {
+        if quiet {
             return Ok(End::Quiet);
         }
         if !open {
             std::thread::sleep(LOOK);
             continue;
         }
-        match given.recv_timeout(LOOK) {
+        match pipes.given.recv_timeout(LOOK) {
             Ok(item) => {
                 take(item);
                 heard = Instant::now();
@@ -237,7 +280,7 @@ fn last<T>(given: &Receiver<T>, take: &mut impl FnMut(T)) {
     }
 }
 
-fn read_lines(output: impl Read, lines: &SyncSender<String>) {
+fn read_lines(output: impl Read, lines: &SyncSender<String>) -> io::Result<()> {
     let mut output = BufReader::new(output);
     let mut bytes = Vec::new();
     // ends with the child, whose output it reads
@@ -245,19 +288,21 @@ fn read_lines(output: impl Read, lines: &SyncSender<String>) {
         let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
         bytes.clear();
         if lines.send(text).is_err() {
-            return;
+            break;
         }
     }
+    Ok(())
 }
 
-fn read_records(output: impl Read, records: &SyncSender<Record>) {
+fn read_records(output: impl Read, records: &SyncSender<Record>) -> io::Result<()> {
     let mut output = BufReader::new(output);
     // ends with the child, whose output it reads
-    while let Some(record) = read_record(&mut output) {
+    while let Some(record) = read_record(&mut output)? {
         if records.send(record).is_err() {
-            return;
+            break;
         }
     }
+    Ok(())
 }
 
 /// What a short helper program prints, at most 64 KB of it. `None` when it fails or takes longer than
@@ -266,9 +311,9 @@ pub fn capture(command: &mut Command) -> Option<String> {
     const MOST: usize = 64 << 10;
     let limits = Limits::new(Duration::from_secs(5), 500_000_000);
     let mut text = String::new();
-    let end = run(command.stderr(Stdio::null()), &limits, |line| {
+    let end = supervise(command.stderr(Stdio::null()), &limits, &|| false, None, read_lines, |line| {
         if text.len() < MOST {
-            text.push_str(line);
+            text.push_str(&line);
             text.push('\n');
         }
     });
@@ -278,7 +323,7 @@ pub fn capture(command: &mut Command) -> Option<String> {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use super::*;
+    use super::{Command, Duration, End, Instant, Limits, Pipes, capture, run, size, sync_channel, watch};
 
     fn limits() -> Limits {
         Limits { machine: || None, ..Limits::new(Duration::from_secs(30), u64::MAX) }
@@ -290,6 +335,26 @@ mod tests {
         assert_eq!(says("echo ' one'; echo two").as_deref(), Some("one\ntwo"));
         assert_eq!(says("echo one; exit 1"), None);
         assert_eq!(says("true"), None);
+    }
+
+    #[test]
+    fn a_helper_reads_to_the_end_of_its_input() {
+        let text = capture(Command::new("sh").args(["-c", "cat; echo done"]));
+        assert_eq!(text.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn a_child_that_has_ended_keeps_its_exit_code_after_the_time_limits() {
+        let start = Instant::now() - Duration::from_secs(1);
+        let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        child.wait().unwrap();
+        let (sender, given) = sync_channel::<()>(1);
+        drop(sender);
+        let (_, input_errors) = sync_channel(1);
+        let pipes = Pipes { given, input_errors };
+        for limits in [Limits { time: Duration::ZERO, ..limits() }, Limits { quiet: Duration::ZERO, ..limits() }] {
+            assert_eq!(watch(&mut child, &pipes, &limits, &|| false, None, start, &mut |_| {}).unwrap(), End::Exit(Some(3)));
+        }
     }
 
     #[test]

@@ -67,7 +67,8 @@ pub struct Store {
 
 impl Store {
     /// The store in `folder`, which offers `models`. The folder is created when it is missing, and only this
-    /// user can open the folders in it. Downloads of models that are not offered any more are removed.
+    /// user can open the folders in it. The store tries to remove downloads of models it no longer offers.
+    /// Downloads it cannot remove stay until the next start, when it tries again.
     pub fn open(folder: &Path, models: Vec<Model>, options: StoreOptions) -> io::Result<Self> {
         let given = models.len();
         // two models never have one folder, also where `A` is `a`
@@ -152,7 +153,7 @@ impl Store {
         }
         let folder = self.folder(model);
         // a link could lead to files outside the store
-        if self.changed().contains(&model.id) || !std::fs::symlink_metadata(&folder).is_ok_and(|data| data.is_dir()) {
+        if self.changed().contains(&model.id) || !is_folder(&folder) {
             return false;
         }
         let checked = read_marker(&folder);
@@ -218,6 +219,9 @@ impl Store {
             return Err(StoreError::DownloadGone);
         }
         let parts = self.part(model);
+        if !is_folder(&parts) || !model.files.iter().all(|file| length(&parts.join(&file.name)) == Some(file.bytes)) {
+            return Err(StoreError::DownloadGone);
+        }
         write_marker(&parts, &model.files)?;
         replace(&self.folder(model), &parts, &self.old(model), self.options.rename)?;
         self.checked().downloads.remove(&model.id);
@@ -253,8 +257,11 @@ impl Store {
             return;
         }
         self.changed().insert(model.id.clone());
+        let folder = self.folder(model);
         // when this fails, the model is not installed until the program ends, and the next job checks it again
-        let _ = remove(&self.folder(model).join(MARKER));
+        if is_folder(&folder) {
+            let _ = remove(&folder.join(MARKER));
+        }
     }
 
     /// Deletes an installed model, its older revision and what there is of its download.
@@ -307,6 +314,10 @@ fn length(path: &Path) -> Option<u64> {
     std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file).map(|data| data.len())
 }
 
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|data| data.is_dir())
+}
+
 /// Renames with a few tries: on Windows another program can have a file open for a moment.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     retry_rename(RenameRetry::platform(), || std::fs::rename(from, to))
@@ -314,9 +325,9 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Moves `new` to `folder`. What was in `folder` waits in `old`, and comes back when the move fails.
 fn replace(folder: &Path, new: &Path, old: &Path, rename: Rename) -> io::Result<()> {
-    remove(old)?;
     let replaces = std::fs::symlink_metadata(folder).is_ok();
     if replaces {
+        remove(old)?;
         rename(folder, old)?;
     }
     if let Err(e) = rename(new, folder) {
@@ -343,7 +354,9 @@ fn remove(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use super::{
+        LONGEST_MARKER, MARKER, Model, ModelFile, Path, RESERVE, Store, StoreError, StoreOptions, io, length, make, read_text, rename, replace,
+    };
     use tempfile::TempDir;
 
     pub(crate) fn place() -> TempDir {
@@ -491,6 +504,38 @@ pub(crate) mod tests {
         replace(&folder, &new, &old, rename).unwrap();
         assert_eq!(read_text(&folder.join("a"), 10).unwrap(), "2");
         assert!(!new.exists() && !old.exists());
+    }
+
+    #[test]
+    fn a_failed_move_keeps_the_only_copy_of_the_older_revision() {
+        let place = place();
+        let [folder, new, old] = ["folder", "new", "old"].map(|name| place.path().join(name));
+        make(&old).unwrap();
+        std::fs::write(old.join("a"), "old").unwrap();
+        assert!(replace(&folder, &new, &old, rename).is_err());
+        assert_eq!(read_text(&old.join("a"), 10).unwrap(), "old");
+
+        make(&new).unwrap();
+        replace(&folder, &new, &old, rename).unwrap();
+        assert!(folder.is_dir());
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_download_with_a_missing_or_resized_file_keeps_the_installed_revision() {
+        let place = place();
+        let old = model("a", "old.bin");
+        install(&open(&place, &[&old], plenty), &old);
+        let new = model("a", "new.bin");
+        let store = open(&place, &[&new], plenty);
+        let file = store.prepare(&new).unwrap().join("new.bin");
+        std::fs::write(&file, [0; 10]).unwrap();
+        let number = store.check(&new);
+        std::fs::write(&file, [0; 9]).unwrap();
+        assert!(matches!(store.finish(&new, number), Err(StoreError::DownloadGone)));
+        std::fs::remove_file(file).unwrap();
+        assert!(matches!(store.finish(&new, number), Err(StoreError::DownloadGone)));
+        assert!(open(&place, &[&old], plenty).is_installed(&old));
     }
 
     /// The program ended while it replaced the model, and the disk has the name of the waiting copy in the letters of
@@ -643,6 +688,8 @@ pub(crate) mod tests {
         std::fs::rename(store.folder(&a), &elsewhere).unwrap();
         symlink(&elsewhere, store.folder(&a)).unwrap();
         assert!(!store.is_installed(&a));
+        store.forget(&a);
+        assert!(elsewhere.join(MARKER).is_file());
         store.remove(&a).unwrap();
         assert!(elsewhere.join("a.bin").exists());
 

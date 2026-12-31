@@ -2,7 +2,8 @@
 //!
 //! `guard-probe grow` takes 250 MB and waits, `guard-probe wait` does nothing, `guard-probe watched` says
 //! whether it has limits, `guard-probe chatter` prints without a pause, and `guard-probe echo` gives its
-//! input of 100,000 bytes back in two records. It does nothing on a system without processes.
+//! input of 100,000 bytes back in two records. `guard-probe cut-off` gives a good record and a cut-off
+//! record. It does nothing on a system without processes.
 
 fn main() {
     #[cfg(any(unix, windows))]
@@ -11,6 +12,7 @@ fn main() {
 
 #[cfg(any(unix, windows))]
 mod probe {
+    use std::io::{self, Write as _};
     use std::time::{Duration, Instant};
 
     use craft_guard::Worker;
@@ -43,6 +45,14 @@ mod probe {
                 println!("holds {} blocks", held.len());
             }
             "wait" => std::thread::sleep(LONGEST),
+            "cut-off" => {
+                if let Some(worker) = worker
+                    && worker.give(1, b"good").is_ok()
+                {
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(&[2, 3, 0, 0, 0, b'a']).and_then(|()| out.flush());
+                }
+            }
             "chatter" => {
                 while start.elapsed() < LONGEST {
                     println!("still here");

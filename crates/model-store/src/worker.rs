@@ -105,18 +105,52 @@ fn unsaved(e: &io::Error) -> String {
 }
 
 const CUT_OFF: &str = "The download was cut off. Install the model again to go on from there.";
-const WRONG_SIZE: &str = "The downloaded file does not have the expected size. It was removed.";
-const WRONG_SUM: &str = "The downloaded file is not the expected one, because its SHA-256 is different. It was removed.";
+const WRONG_SIZE: &str = "The downloaded file does not have the expected size.";
+const WRONG_SUM: &str = "The downloaded file is not the expected one, because its SHA-256 is different.";
 
-/// Gets what is missing of one file, and checks it. A file that is wrong is removed.
+fn request_error(error: ureq::Error) -> String {
+    use ureq::Error;
+
+    match error {
+        Error::RequireHttpsOnly(_) => "The address of the file is not encrypted.".to_owned(),
+        Error::BadUri(_) => "The address of the file is not valid.".to_owned(),
+        Error::ConnectProxyFailed(_) => "The connection to the proxy failed.".to_owned(),
+        Error::Protocol(_) => "The server returned an invalid HTTP response.".to_owned(),
+        Error::Rustls(_) => "The encrypted connection could not be made.".to_owned(),
+        Error::Io(ref e) if e.get_ref().is_none() => format!("The server could not be reached: {error}."),
+        Error::Io(e) => format!("The server could not be reached: {}.", e.kind()),
+        // Only display variants whose text cannot include an address.
+        Error::StatusCode(_)
+        | Error::Http(_)
+        | Error::Timeout(_)
+        | Error::HostNotFound
+        | Error::RedirectFailed
+        | Error::InvalidProxyUrl
+        | Error::ConnectionFailed
+        | Error::BodyExceedsLimit(_)
+        | Error::TooManyRedirects
+        | Error::LargeResponseHeader(_, _)
+        | Error::TlsRequired
+        | Error::BodyStalled => format!("The server could not be reached: {error}."),
+        _ => "The server could not be reached.".to_owned(),
+    }
+}
+
+fn remove_wrong_file(path: &Path, text: &str) -> String {
+    let failed = std::fs::remove_file(path).is_err_and(|e| e.kind() != io::ErrorKind::NotFound);
+    let ending = if failed { "The file could not be removed." } else { "It was removed." };
+    format!("{text} {ending}")
+}
+
+/// Gets what is missing of one file and checks it. If the check fails, the worker tries to remove the file.
 fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), String> {
     let path = Path::new(&file.name);
     let mut out = File::options().create(true).truncate(false).read(true).write(true).open(path).map_err(|e| unsaved(&e))?;
     let mut sum = Sha256::new();
     let mut there = add_up(&mut out, &mut sum, meter).map_err(|e| unsaved(&e))?;
-    let wrong = |text: &str| {
-        let _ = std::fs::remove_file(path);
-        Err(text.to_owned())
+    let wrong = |out: File, text: &str| {
+        drop(out);
+        Err(remove_wrong_file(path, text))
     };
     if there < file.bytes {
         // a compressed answer has another size, and a range of it is not one of the file
@@ -124,7 +158,7 @@ fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), S
         if there > 0 {
             request = request.header("Range", format!("bytes={there}-"));
         }
-        let answer = request.call().map_err(|e| format!("The server could not be reached: {e}."))?;
+        let answer = request.call().map_err(request_error)?;
         match length(&answer, there) {
             Answer::Rest(whole) if whole.is_none_or(|whole| whole == file.bytes) => {}
             Answer::Whole(whole) if whole.is_none_or(|whole| whole == file.bytes) => {
@@ -134,8 +168,8 @@ fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), S
                 meter.told = meter.told.min(meter.there);
                 (there, sum) = (0, Sha256::new());
             }
-            Answer::Rest(_) | Answer::Whole(_) => return wrong(WRONG_SIZE),
-            Answer::Other(status) if status == StatusCode::RANGE_NOT_SATISFIABLE => return wrong(WRONG_SIZE),
+            Answer::Rest(_) | Answer::Whole(_) => return wrong(out, WRONG_SIZE),
+            Answer::Other(status) if status == StatusCode::RANGE_NOT_SATISFIABLE => return wrong(out, WRONG_SIZE),
             Answer::Other(status) => return Err(format!("The server answered with the error {}.", status.as_u16())),
         }
         // one byte more than expected is enough to see that the file is wrong
@@ -148,7 +182,7 @@ fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), S
             let part = block.get(..n).unwrap_or_default();
             there = there.saturating_add(n as u64);
             if there > file.bytes {
-                return wrong(WRONG_SIZE);
+                return wrong(out, WRONG_SIZE);
             }
             sum.update(part);
             out.write_all(part).and_then(|()| meter.add(n)).map_err(|e| unsaved(&e))?;
@@ -159,9 +193,9 @@ fn get(agent: &ureq::Agent, file: &ModelFile, meter: &mut Meter) -> Result<(), S
         out.sync_all().map_err(|e| unsaved(&e))?;
     }
     if there > file.bytes {
-        return wrong(WRONG_SIZE);
+        return wrong(out, WRONG_SIZE);
     }
-    if file.has_sum(sum) { Ok(()) } else { wrong(WRONG_SUM) }
+    if file.has_sum(sum) { Ok(()) } else { wrong(out, WRONG_SUM) }
 }
 
 /// Adds what an earlier download left to `sum`, and gives its length. The file is at its end afterward.
@@ -189,20 +223,29 @@ fn length<T>(answer: &Response<T>, there: u64) -> Answer {
     match answer.status() {
         StatusCode::OK => Answer::Whole(header("content-length").and_then(|text| text.parse().ok())),
         StatusCode::PARTIAL_CONTENT => {
-            // `bytes 5-9/10`, or `*` in place of the 10
-            let range = header("content-range").and_then(|text| text.strip_prefix("bytes ")?.split_once('/'));
-            match range {
-                Some((part, whole)) if part.split_once('-').is_some_and(|(from, _)| from.parse() == Ok(there)) => Answer::Rest(whole.parse().ok()),
-                _ => Answer::Other(StatusCode::PARTIAL_CONTENT),
-            }
+            header("content-range").and_then(|text| range_length(text, there)).map_or(Answer::Other(StatusCode::PARTIAL_CONTENT), Answer::Rest)
         }
         other => Answer::Other(other),
     }
 }
 
+/// Reads a range such as `bytes 5-9/10`, or `bytes 5-9/*` when the whole size is unknown.
+fn range_length(text: &str, there: u64) -> Option<Option<u64>> {
+    let number = |text: &str| {
+        if text.bytes().all(|byte| byte.is_ascii_digit()) { text.parse::<u64>().ok() } else { None }
+    };
+    let (part, whole) = text.strip_prefix("bytes ")?.split_once('/')?;
+    let (from, to) = part.split_once('-')?;
+    let (from, to) = (number(from)?, number(to)?);
+    if from != there || to < from {
+        return None;
+    }
+    if whole == "*" { Some(None) } else { number(whole).filter(|&whole| whole > to).map(Some) }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Answer, Response, StatusCode, WRONG_SIZE, agent, length, remove_wrong_file, request_error};
 
     #[test]
     fn the_rest_has_to_start_where_the_file_ends() {
@@ -211,6 +254,9 @@ mod tests {
         assert!(matches!(length(&rest, 5), Answer::Rest(Some(10))));
         assert!(matches!(length(&rest, 4), Answer::Other(_)));
         assert!(matches!(length(&answer(206, "Content-Range", "bytes 5-9/*"), 5), Answer::Rest(None)));
+        for range in ["bits 5-9/10", "bytes 5-/10", "bytes 5-4/10", "bytes 5-9/9", "bytes 5-9/no", "bytes 5-9/*/10", "bytes +5-9/10"] {
+            assert!(matches!(length(&answer(206, "Content-Range", range), 5), Answer::Other(StatusCode::PARTIAL_CONTENT)), "{range}");
+        }
         assert!(matches!(length(&answer(206, "X", ""), 5), Answer::Other(_)));
         assert!(matches!(length(&answer(200, "Content-Length", "10"), 5), Answer::Whole(Some(10))));
         assert!(matches!(length(&answer(404, "Content-Length", "10"), 5), Answer::Other(StatusCode::NOT_FOUND)));
@@ -221,5 +267,29 @@ mod tests {
         // nothing is sent, because the scheme is looked at first
         let error = agent(true, "test").get("http://127.0.0.1:9/").call().unwrap_err();
         assert!(matches!(error, ureq::Error::RequireHttpsOnly(_)), "{error}");
+    }
+
+    #[test]
+    fn a_request_error_does_not_show_addresses() {
+        use ureq::Error;
+
+        let address = "http://localhost/private";
+        assert_eq!(request_error(Error::RequireHttpsOnly(address.into())), "The address of the file is not encrypted.");
+        assert_eq!(request_error(Error::BadUri(address.into())), "The address of the file is not valid.");
+        assert!(!request_error(Error::ConnectProxyFailed(address.into())).contains(address));
+        assert_eq!(request_error(Error::HostNotFound), "The server could not be reached: host not found.");
+    }
+
+    #[test]
+    fn a_wrong_file_is_reported_as_removed_only_if_it_is_gone() {
+        let place = tempfile::tempdir().unwrap();
+        let path = place.path().join("file");
+        std::fs::create_dir(&path).unwrap();
+        assert!(remove_wrong_file(&path, WRONG_SIZE).ends_with("The file could not be removed."));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"wrong").unwrap();
+        assert!(remove_wrong_file(&path, WRONG_SIZE).ends_with("It was removed."));
+        assert!(!path.exists());
+        assert!(remove_wrong_file(&path, WRONG_SIZE).ends_with("It was removed."));
     }
 }
