@@ -55,6 +55,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `file/private-mode` takes `::std` for the standard library in imports, and checks a `>` or `<=` comparison of a mode
   that the bits of others decide.
 
+### craft-color-ui: a color wheel can follow the height of its panel
+
+- `ColorWheel::room_height` takes the height that the app's layout leaves for the wheel. The wheel is then as large as
+  both its width and that height allow, without the usual largest size. A height below the wheel's least size counts as
+  that size. A wheel that is given no height keeps its size: it follows its width up to the largest size.
+
 ### craft-ui-contract, craft-behavior: a trackpad scroll keeps the modifiers it began with through its momentum
 
 - Pressing Cmd, Ctrl or Alt while a trackpad or Magic Mouse scroll still coasts no longer turns the rest of it into a
