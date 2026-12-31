@@ -1,0 +1,90 @@
+//! The names a PPD gives its options, choices and papers. A PPD (Adobe technical note 5003) may write
+//! any part of a name as hexadecimal codes, `ausw<E4>hlen`, in the encoding its `*LanguageEncoding`
+//! states.
+
+/// Longest name read, in characters: a bound on the work a broken file causes, well above the
+/// longest label kept ([`crate::ppd_label`]).
+const MAX_WRITTEN: usize = 2048;
+
+/// What the codes in a PPD's names stand for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    /// ISO Latin-1, which is the default, and Windows ANSI, which adds letters at 80 to 9F only.
+    Latin1,
+    Utf8,
+    /// One this module has no table for: only ASCII codes are read.
+    Other,
+}
+
+impl Encoding {
+    /// The encoding `ppd` states.
+    pub(crate) fn of(ppd: &str) -> Self {
+        let Some(stated) = ppd.lines().find_map(|l| l.strip_prefix("*LanguageEncoding:")) else { return Self::Latin1 };
+        match stated.trim().to_ascii_lowercase().as_str() {
+            "isolatin1" | "windowsansi" => Self::Latin1,
+            "utf-8" | "utf8" => Self::Utf8,
+            _ => Self::Other,
+        }
+    }
+
+    /// The name to show for `key`: `name` with its hexadecimal parts read, or `key` when that is
+    /// blank.
+    pub(crate) fn read(self, key: &str, name: &str) -> String {
+        let read = self.read_parts(name);
+        if read.trim().is_empty() { key.to_owned() } else { read }
+    }
+
+    /// `name` with its hexadecimal parts read. A part that is not pairs of digits, or whose codes
+    /// this encoding gives no letters for, stays as written.
+    fn read_parts(self, name: &str) -> String {
+        let name = name.char_indices().nth(MAX_WRITTEN).map_or(name, |(end, _)| &name[..end]);
+        let mut out = String::with_capacity(name.len());
+        let mut rest = name;
+        while let Some((before, after)) = rest.split_once('<') {
+            out.push_str(before);
+            // The bytes of one letter may be in parts of their own, `<C3><B1>`.
+            let part = hex_part(after);
+            let mut parts = part.clone();
+            while let Some((bytes, after)) = &mut parts
+                && let Some((more, next)) = after.strip_prefix('<').and_then(hex_part)
+            {
+                bytes.extend(more);
+                *after = next;
+            }
+            let read = |(bytes, after): (Vec<u8>, _)| Some((self.letters(&bytes)?, after));
+            if let Some((letters, after)) = parts.and_then(read).or_else(|| part.and_then(read)) {
+                out.push_str(&letters);
+                rest = after;
+            } else {
+                out.push('<');
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        // A line break written as a code would break the one line a name is shown on.
+        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        if out.contains(breaks) { out.replace(breaks, " ").split_whitespace().collect::<Vec<_>>().join(" ") } else { out }
+    }
+
+    fn letters(self, bytes: &[u8]) -> Option<String> {
+        match self {
+            Self::Utf8 => String::from_utf8(bytes.to_vec()).ok(),
+            Self::Latin1 if !bytes.iter().any(|b| (0x80..0xa0).contains(b)) => Some(bytes.iter().copied().map(char::from).collect()),
+            _ if bytes.is_ascii() => Some(bytes.iter().copied().map(char::from).collect()),
+            _ => None,
+        }
+    }
+}
+
+/// The bytes of the hexadecimal part whose `<` comes right before `text`, and the text after it.
+fn hex_part(text: &str) -> Option<(Vec<u8>, &str)> {
+    let (codes, after) = text.split_once('>')?;
+    Some((hex_bytes(codes)?, after))
+}
+
+/// The bytes of `codes`: pairs of hexadecimal digits, with spaces and tabs ignored.
+fn hex_bytes(codes: &str) -> Option<Vec<u8>> {
+    let digits = codes.chars().filter(|c| !matches!(c, ' ' | '\t')).map(|c| c.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+    let (pairs, odd) = digits.as_chunks::<2>();
+    (odd.is_empty() && !pairs.is_empty()).then(|| pairs.iter().filter_map(|[high, low]| u8::try_from(high * 16 + low).ok()).collect())
+}

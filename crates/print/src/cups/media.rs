@@ -217,6 +217,7 @@ fn media_entry<'a>(line: &'a str, keyword: &str) -> Option<(&'a str, &'a str, &'
 /// Read named forms, the default paper, and custom media ranges from a supplied CUPS PPD.
 pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
     let mut catalog = MediaCatalog::default();
+    let names = crate::ppd_names::Encoding::of(ppd);
     let mut labels = Vec::new();
     let mut default = None;
     let mut variable_size = false;
@@ -229,7 +230,7 @@ pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
         } else if let Some((key, label, value)) = media_entry(line, "PaperDimension") {
             let mut values = value.trim_matches('"').split_whitespace();
             if let (Some(w), Some(h), None) = (values.next().and_then(decimal), values.next().and_then(decimal), values.next()) {
-                catalog.add(key, label, (w, h));
+                catalog.add(key, &names.read(key, label), (w, h));
             }
         } else if let Some(value) = line.strip_prefix("*DefaultPageSize:") {
             default = Some(value.trim());
@@ -253,7 +254,7 @@ pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
         if size.label == size.key
             && let Some((_, label)) = labels.iter().find(|(key, _)| key.eq_ignore_ascii_case(&size.key))
         {
-            size.label = crate::ppd_label(label);
+            size.label = crate::ppd_label(&names.read(&size.key, label));
         }
     }
     catalog.set_default(default);

@@ -268,6 +268,33 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     assert_eq!(lp_args(&Job::default()), spool::lp_args_for(&Job::default(), cfg!(target_os = "macos")));
 }
 
+/// A PPD may write any part of a name as hexadecimal codes in the encoding it states.
+#[trial]
+fn codes_in_a_ppd_name_are_read() {
+    let names = |encoding: &str, name: &str| {
+        let ppd = format!("{encoding}*OpenGroup: G/{name}\n*OpenUI *K/{name}: PickOne\n*K C/{name}: \"\"\n*CloseUI: *K\n*CloseGroup: G\n");
+        let option = spool::parse_ppd(&ppd).remove(0);
+        assert_eq!((&option.label, &option.group), (&option.choices[0].1, &option.label));
+        option.label
+    };
+    let latin = "*LanguageEncoding: ISOLatin1\n";
+    assert_eq!(names(latin, "Papierquelle ausw<E4>hlen"), "Papierquelle auswählen");
+    assert_eq!(names("", "Tama<f1>o 50<25>"), "Tamaño 50%", "Latin-1 is the default");
+    assert_eq!(names(latin, "A<20 2F\t20>B"), "A / B", "spaces between the digits don't count");
+    assert_eq!(names("*LanguageEncoding: UTF-8\r\n", "<E7BA B8E5BC A0>"), "纸张");
+    assert_eq!(names(latin, "User Id<0A> (up to 8)"), "User Id (up to 8)", "a name is one line");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tray<E280A8>One"), "Tray One", "whatever the line break is");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1>o<zz>"), "Tamaño<zz>", "one letter in two parts");
+    assert_eq!(names(latin, "<E4><80>"), "ä<80>");
+    let blank = spool::parse_ppd("*OpenUI *K/<0A>: PickOne\n*K C/<20>: \"\"\n*CloseUI: *K\n").remove(0);
+    assert_eq!((blank.label.as_str(), blank.choices[0].1.as_str()), ("K", "C"), "a blank name shows the keyword");
+    // Not codes, or codes without a letter here: as written.
+    for as_written in ["Dense <thick>", "Weight <20", "<> none", "<E> odd"] {
+        assert_eq!(names(latin, as_written), as_written);
+    }
+    assert_eq!(names("*LanguageEncoding: JIS83-RKSJ\n", "<8E86> 1<2F>2"), "<8E86> 1/2");
+}
+
 #[trial]
 fn macos_offers_auto_select_where_the_driver_would_pick_its_default_tray() {
     // The Fiery PPD's own default tray is AutoSelect; its trays are AutoSelect, ManualFeed, Tray2.
