@@ -130,7 +130,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::MarqueeMode`: re-export of `craft_behavior::item_marquee::MarqueeMode`.
 - `craft_behavior::MarqueeSelect`: re-export of `craft_behavior::item_marquee::MarqueeSelect`.
 - `craft_behavior::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
-  - `pub fn from_parts(parts: &MeasureParts<'_>) -> Self`. The identity of a measure that measures with `parts`, the same in every run and on every platform.
+  - `pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self>`. The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part is missing: an empty name, no face or an empty one, or a scale that is not a number above zero.
 - `craft_behavior::MeasureParts`: `pub struct MeasureParts<'a> { pub engine: &'a str, pub fonts: &'a [&'a [u8]], pub types: &'a TypeTokens, pub pixels_per_point: f32, pub line_breaker: &'a str, pub language: &'a str, pub direction: Direction }`. All that a measured size depends on besides the text and the width.
 - `craft_behavior::MeasureResult`: re-export of `craft_behavior::list_window::MeasureResult`.
 - `craft_behavior::MeasureWork`: re-export of `craft_behavior::list_window::MeasureWork`.
@@ -271,9 +271,12 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::SpanLayout`: re-export of `craft_behavior::item_layout::SpanLayout`.
 - `craft_behavior::SpatialLayout`: re-export of `craft_behavior::spatial_layout::SpatialLayout`.
 - `craft_behavior::SurroundingUnit`: re-export of `craft_behavior::editor::SurroundingUnit`.
-- `craft_behavior::TextExtent`: `pub struct TextExtent { pub size: Vec2, pub lines: u32 }`. The size of a laid out text and where its lines end.
+- `craft_behavior::TextExtent`: `pub struct TextExtent`. The size of a laid out text and where its lines end.
   - `pub fn new(width: f32, line_ends: Vec<f32>) -> Self`. A text `width` wide, with lines that end at `line_ends`, counted from its top.
   - `pub fn uniform(width: f32, line: f32, lines: usize) -> Self`. A text `width` wide of `lines` lines that are all `line` high.
+  - `pub const fn size(&self) -> Vec2`. Its size: the width of its longest line, and the height of all lines.
+  - `pub const fn lines(&self) -> u32`. How many lines it has.
+  - `pub fn line_end(&self, at: usize) -> Option<f32>`. Where line `at` ends, counted from the top of the text; `None` where there is no such line.
 - `craft_behavior::TextMeasure`: `pub trait TextMeasure`. Measures the texts of a [`RowPlan`](super::RowPlan).
   - `fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent`. The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest width.
   - `fn identity(&self) -> MeasureId`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.
@@ -2055,11 +2058,14 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn content_hash(&self) -> ContentHash`. The hash of all that decides the extent.
   - `pub fn is_cut_off(&self) -> bool`. Whether a card or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show.
 - `craft_behavior::row_plan::MeasureId`: `pub struct MeasureId(pub u64)`. Stands for all that a [`TextMeasure`] measures with.
-  - `pub fn from_parts(parts: &MeasureParts<'_>) -> Self`. The identity of a measure that measures with `parts`, the same in every run and on every platform.
+  - `pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self>`. The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part is missing: an empty name, no face or an empty one, or a scale that is not a number above zero.
 - `craft_behavior::row_plan::MeasureParts`: `pub struct MeasureParts<'a> { pub engine: &'a str, pub fonts: &'a [&'a [u8]], pub types: &'a TypeTokens, pub pixels_per_point: f32, pub line_breaker: &'a str, pub language: &'a str, pub direction: Direction }`. All that a measured size depends on besides the text and the width.
-- `craft_behavior::row_plan::TextExtent`: `pub struct TextExtent { pub size: Vec2, pub lines: u32 }`. The size of a laid out text and where its lines end.
+- `craft_behavior::row_plan::TextExtent`: `pub struct TextExtent`. The size of a laid out text and where its lines end.
   - `pub fn new(width: f32, line_ends: Vec<f32>) -> Self`. A text `width` wide, with lines that end at `line_ends`, counted from its top.
   - `pub fn uniform(width: f32, line: f32, lines: usize) -> Self`. A text `width` wide of `lines` lines that are all `line` high.
+  - `pub const fn size(&self) -> Vec2`. Its size: the width of its longest line, and the height of all lines.
+  - `pub const fn lines(&self) -> u32`. How many lines it has.
+  - `pub fn line_end(&self, at: usize) -> Option<f32>`. Where line `at` ends, counted from the top of the text; `None` where there is no such line.
 - `craft_behavior::row_plan::TextMeasure`: `pub trait TextMeasure`. Measures the texts of a [`RowPlan`](super::RowPlan).
   - `fn measure(&mut self, text: &TextSpec, width: f32) -> TextExtent`. The size and the lines of `text` laid out `width` wide, which is what is left after its indent and its greatest width.
   - `fn identity(&self) -> MeasureId`. Stands for all that changes a measured size besides the text and the width. [`MeasureId::from_parts`] makes one and lists what that is.

@@ -280,7 +280,7 @@ fn a_clamp_does_not_measure_what_lies_past_its_cut() {
 #[test]
 fn lines_are_counted_only_where_the_text_engine_ends_the_same_ones() {
     let code = |parts: &[&str]| TextSpec::spans(parts.iter().map(|part| TextSpan::new(*part)).collect()).wrap(TextWrap::Line);
-    let lines = |text: &TextSpec| measure().measure(text, 50.0).lines;
+    let lines = |text: &TextSpec| measure().measure(text, 50.0).lines();
     for parts in [&["", "\nlast"], &["one\n", "\n"], &["\n\none\n", "two"], &["a\r", "\nb"], &["a\r\n", "\r\nb\r\n"]] {
         let text = code(parts);
         assert_eq!(text.counted_lines(), Some(lines(&text) as usize), "{parts:?}");
@@ -624,12 +624,54 @@ fn a_measure_with_another_part_has_another_identity() {
         MeasureParts { language: "tr", ..base },
         MeasureParts { direction: Direction::Rtl, ..base },
     ]
-    .map(|parts| MeasureId::from_parts(&parts).0)
+    .map(|parts| MeasureId::from_parts(&parts).expect("every part is there").0)
     .to_vec();
     let count = ids.len();
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), count);
+
+    let missing = [
+        MeasureParts { engine: "", ..base },
+        MeasureParts { fonts: &[], ..base },
+        MeasureParts { fonts: &[b"Sans 1", b""], ..base },
+        MeasureParts { pixels_per_point: f32::NAN, ..base },
+        MeasureParts { pixels_per_point: f32::INFINITY, ..base },
+        MeasureParts { pixels_per_point: 0.0, ..base },
+        MeasureParts { line_breaker: "", ..base },
+        MeasureParts { language: "", ..base },
+    ];
+    missing.iter().for_each(|parts| assert_eq!(MeasureId::from_parts(parts), None, "{parts:?}"));
+}
+
+/// A measure that loads a taller face for its second text.
+struct LoadsAFace(u64);
+
+impl TextMeasure for LoadsAFace {
+    fn measure(&mut self, _: &TextSpec, width: f32) -> TextExtent {
+        self.0 += 1;
+        TextExtent::uniform(width, if self.0 < 2 { 16.0 } else { 20.0 }, 1)
+    }
+
+    fn identity(&self) -> MeasureId {
+        MeasureId(self.0.min(2) / 2)
+    }
+}
+
+#[test]
+fn a_row_that_loads_a_face_while_it_is_measured_has_no_extent_for_the_old_fonts() {
+    let plan = RowPlan::new(["one", "two"].map(|text| PlanBlock::Text(TextSpec::new(text))).into());
+    let (mut fake, mut memo) = (LoadsAFace(0), PlanMemo::default());
+    let old = ExtentKey::new(100.0, 1.0, fake.identity());
+    let refused = plan.extent_for(&old, &mut fake, &mut memo).expect_err("the fonts changed");
+    assert_eq!((refused.key, refused.measure), (old.measure, fake.identity()));
+    // Another measure of the old fonts finds no text of the new ones in the memo.
+    let second = RowPlan::new(plan.blocks[1..].to_vec()).extent(100.0, &mut LoadsAFace(0), &mut memo).extent;
+    let new = ExtentKey::new(100.0, 1.0, refused.measure);
+    let kept = plan.extent_for(&new, &mut fake, &mut memo).expect("the fonts are loaded");
+    let blocks = &kept.placed().blocks;
+    assert!(second < blocks[1].extent, "the text was measured again, in the old fonts");
+    assert_eq!(blocks[0].extent, blocks[1].extent, "both texts are in the new fonts");
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub const MAX_PLAN_DEPTH: usize = 64;
 
 /// The version of the rules in this module. It is part of every [`ContentHash`]: raise it with a change that gives any plan
 /// another extent, so no saved extent of the old rules is used.
-const RULES: u32 = 1;
+const RULES: u32 = 2;
 
 /// What a row shows, from top to bottom.
 ///
@@ -247,15 +247,15 @@ impl RowPlan {
 
     /// The extent of the row laid out by `key`, which an [`ExtentCache`](crate::ExtentCache) can keep. This is the only way
     /// to one, so no extent of another width or of other fonts gets under the key. An error if `measure` is not the one the
-    /// key was made for.
+    /// key was made for, or is another one after than before: a face that was loaded for a text of this row. Then make a new
+    /// key and ask again.
     ///
     /// `memo` is as for [`extent`](Self::extent).
     pub fn extent_for(&self, key: &ExtentKey, measure: &mut dyn TextMeasure, memo: &mut PlanMemo) -> Result<KeyedExtent, KeyMismatch> {
-        let measured_with = measure.identity();
-        if measured_with != key.measure {
-            return Err(KeyMismatch { key: key.measure, measure: measured_with });
-        }
+        let check = |measure: MeasureId| if measure == key.measure { Ok(()) } else { Err(KeyMismatch { key: key.measure, measure }) };
+        check(measure.identity())?;
         let placed = self.extent(key.width(), measure, memo);
+        check(measure.identity())?;
         Ok(KeyedExtent { content: self.content_hash(), key: *key, placed })
     }
 
@@ -274,6 +274,10 @@ impl RowPlan {
         let room = if width > 0.0 { width } else { 0.0 };
         let (blocks, extent) = pass.column(&self.blocks, room, 0, f64::INFINITY);
         memo.texts.retain(|_, kept| std::mem::take(&mut kept.used));
+        if measure.identity() != id {
+            // Some texts were measured before a face was loaded and some after.
+            *memo = PlanMemo::default();
+        }
         PlanExtent { extent: given(extent), width: covered(&blocks), blocks }
     }
 

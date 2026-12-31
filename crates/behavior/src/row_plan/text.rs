@@ -203,8 +203,15 @@ pub struct MeasureId(pub u64);
 pub struct MeasureParts<'a> {
     /// The text engine and the code that makes its input from a [`TextSpec`], with their versions.
     pub engine: &'a str,
-    /// Every face in the order they stand in for each other, each with its name and its version or a digest of its data. A
-    /// face that is loaded on demand belongs here once it is loaded: a text that was measured before has another height
+    /// Every face of every font family, in the order the faces of a family stand in for each other. An entry names
+    ///
+    /// - the family it is in (the interface's, its semibold, the monospace one, that of tab titles), as each family has an
+    ///   order of its own: one list of faces without their families is the same for two setups that lay out differently,
+    /// - the face, with its version or a digest of its data,
+    /// - how the face is changed to fit the others: its factor on the size, its shift, whether it stands on the baseline of
+    ///   the first face or in the middle of the line.
+    ///
+    /// A face that is loaded on demand belongs here once it is loaded: a text that was measured before has another height
     /// after, so the identity must change then.
     pub fonts: &'a [&'a [u8]],
     /// The size, the line height and the font slot of every type role.
@@ -220,28 +227,32 @@ pub struct MeasureParts<'a> {
 }
 
 impl MeasureId {
-    /// The identity of a measure that measures with `parts`, the same in every run and on every platform.
-    pub fn from_parts(parts: &MeasureParts<'_>) -> Self {
+    /// The identity of a measure that measures with `parts`, the same in every run and on every platform. `None` where a part
+    /// is missing: an empty name, no face or an empty one, or a scale that is not a number above zero. Such an identity would
+    /// be shared by measures that do not measure the same.
+    pub fn from_parts(parts: &MeasureParts<'_>) -> Option<Self> {
         let MeasureParts { engine, fonts, types, pixels_per_point, line_breaker, language, direction } = parts;
+        let names = [engine, line_breaker, language];
+        let faces = !fonts.is_empty() && fonts.iter().all(|font| !font.is_empty());
+        if names.iter().any(|name| name.is_empty()) || !faces || !pixels_per_point.is_finite() || *pixels_per_point <= 0.0 {
+            return None;
+        }
         let mut hash = StableHash::new();
-        [engine, line_breaker, language].into_iter().for_each(|name| hash.part(name.as_bytes()));
+        names.into_iter().for_each(|name| hash.part(name.as_bytes()));
         hash.count(fonts.len());
         fonts.iter().for_each(|font| hash.part(font));
         // Writing into a hash never fails.
         let _ = write!(hash, "{types:?}/{direction:?}");
         hash.number(*pixels_per_point);
-        MeasureId(hash.short())
+        Some(MeasureId(hash.short()))
     }
 }
 
 /// The size of a laid out text and where its lines end.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[non_exhaustive]
 pub struct TextExtent {
-    /// Its size: the width of its longest line, and the height of all lines.
-    pub size: Vec2,
-    /// How many lines it has.
-    pub lines: u32,
+    pub(super) size: Vec2,
+    pub(super) lines: u32,
     pub(super) ends: LineEnds,
 }
 
@@ -262,6 +273,10 @@ impl Default for LineEnds {
 
 impl TextExtent {
     /// A text `width` wide, with lines that end at `line_ends`, counted from its top. The last of them is its height.
+    ///
+    /// Take the last one from the height of the whole text as it was laid out, and each other one from the top of the line
+    /// after it. Do not add up the heights of the lines: a text engine can round the height of a line and its place apart,
+    /// so the sum can be a thirty-second of a point off where the scale is not a whole number.
     pub fn new(width: f32, line_ends: Vec<f32>) -> Self {
         let height = line_ends.last().copied().unwrap_or(0.0);
         TextExtent { size: vec2(width, height), lines: line_count(line_ends.len()), ends: LineEnds::Each(line_ends.into()) }
@@ -270,6 +285,24 @@ impl TextExtent {
     /// A text `width` wide of `lines` lines that are all `line` high.
     pub fn uniform(width: f32, line: f32, lines: usize) -> Self {
         TextExtent { size: vec2(width, (f64::from(line) * lines as f64) as f32), lines: line_count(lines), ends: LineEnds::Alike(line) }
+    }
+
+    /// Its size: the width of its longest line, and the height of all lines.
+    pub const fn size(&self) -> Vec2 {
+        self.size
+    }
+
+    /// How many lines it has.
+    pub const fn lines(&self) -> u32 {
+        self.lines
+    }
+
+    /// Where line `at` ends, counted from the top of the text; `None` where there is no such line.
+    pub fn line_end(&self, at: usize) -> Option<f32> {
+        match &self.ends {
+            LineEnds::Alike(line) => (at < self.lines as usize).then(|| (f64::from(*line) * (at as f64 + 1.0)) as f32),
+            LineEnds::Each(ends) => ends.get(at).copied(),
+        }
     }
 }
 

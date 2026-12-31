@@ -32,8 +32,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `split_from` goes on from the last cut when it grows. Cards can nest without end: those deeper than `MAX_PLAN_DEPTH` do
   not show, and `is_cut_off` says so.
 - `ExtentCache` keeps heights by a row's content and by all it was laid out with (`ExtentKey`). Only
-  `RowPlan::extent_for` makes what it keeps, at the width and with the measure of the key. `MeasureId::from_parts` names all
-  that a text's size depends on. `MemoryExtentCache` keeps the rows used last, and turns into bytes and back, so a list that
+  `RowPlan::extent_for` makes what it keeps, at the width and with the measure of the key, and it refuses a row for which a
+  font was loaded while it was measured. `MeasureId::from_parts` names all that a text's size depends on, and gives none
+  where a part is missing. `MemoryExtentCache` keeps the rows used last, and turns into bytes and back, so a list that
   opens again needs to measure nothing.
 - `craft_behavior::testing` has `MonospaceMeasure`, a `TextMeasure` without fonts.
 
