@@ -61,9 +61,13 @@ fn a_mouse_press_hides_the_focus_ring_of_a_header_button() {
     });
     fixture.settle();
     let float = fixture.by_label("Float").expect("the Float button");
-    while fixture.tree().focused_key() != float.node {
+    for _ in 0..8 {
+        if fixture.tree().focused_key() == float.node {
+            break;
+        }
         fixture.key(Key::Tab, Modifiers::NONE).settle();
     }
+    assert_eq!(fixture.tree().focused_key(), float.node, "Tab reaches Float");
     assert!(ring_on_top(&fixture.frame_shapes(), float.rect), "Tab shows the ring");
     fixture.press(&float).settle();
     assert!(!ring_on_top(&fixture.frame_shapes(), float.rect), "a press hides it");
