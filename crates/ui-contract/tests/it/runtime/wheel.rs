@@ -1280,6 +1280,8 @@ struct ScrolledControl {
     shown: bool,
     /// Whether the panel's content fits, so that it registers no taker.
     fits: bool,
+    /// How much longer than at the start the panel's content is.
+    grown: f32,
 }
 
 impl ScrolledControl {
@@ -1289,7 +1291,8 @@ impl ScrolledControl {
     /// The control with its top at `top` and the pointer resting at [`AT`](Self::AT).
     fn new(top: f32) -> Self {
         let (panel, control) = (Id::unique("scrolled_control_panel"), Id::unique("scrolled_control"));
-        let mut this = ScrolledControl { frames: Frames::new(), panel, control, top: Cell::new(top), reflow: 0.0, shown: true, fits: false };
+        let mut this =
+            ScrolledControl { frames: Frames::new(), panel, control, top: Cell::new(top), reflow: 0.0, shown: true, fits: false, grown: 0.0 };
         this.turn(vec![pointer::moved(Self::AT)]);
         for _ in 0..2 {
             this.turn(Vec::new());
@@ -1300,12 +1303,13 @@ impl ScrolledControl {
     /// One frame of `events`: whether the panel scrolled and whether the control stepped.
     fn turn(&mut self, events: Vec<Event>) -> (bool, bool) {
         let (panel, control, top, reflow, shown, fits) = (self.panel, self.control, &self.top, self.reflow, self.shown, self.fits);
+        let grown = self.grown;
         let read = Cell::new((false, false));
         self.frames.frame(events, |ui| {
             let scroll = |owner| take_share(ui.ctx(), owner).map_or(0.0, |share| share.scroll.y);
             let (scrolled, stepped) = (scroll(panel), scroll(control));
             top.set(top.get() + scrolled + if stepped == 0.0 { 0.0 } else { reflow });
-            let room = WheelRoom::new(Vec2::new(0.0, 1000.0 - top.get()), Vec2::new(0.0, 1000.0 + top.get()));
+            let room = WheelRoom::new(Vec2::new(0.0, 1000.0 - top.get()), Vec2::new(0.0, 1000.0 + grown + top.get()));
             let view = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
             if !fits {
                 register(ui.ctx(), WheelTaker::new(panel, view).vertical(true).scrolls(true).room(room));
@@ -1379,14 +1383,15 @@ fn a_free_value_control_that_a_scroll_shows_or_moves_under_the_pointer_waits() {
     }
 
     // A key scrolls the panel, so no wheel gesture runs as the control shows; a control that shows in place takes the wheel.
-    for (moved, takes) in [(-5.0, (true, false)), (0.0, (false, true))] {
+    // The content grows by the control's row in the last case, and nothing scrolls.
+    for (moved, grown, takes) in [(-5.0, 0.0, (true, false)), (0.0, 0.0, (false, true)), (0.0, 20.0, (false, true))] {
         let mut keyed = ScrolledControl::new(95.0);
         keyed.shown = false;
         keyed.turn(Vec::new());
-        keyed.shown = true;
+        (keyed.shown, keyed.grown) = (true, grown);
         keyed.top.set(95.0 + moved);
         keyed.turn(Vec::new());
-        assert_eq!(keyed.new_gesture(Vec::new()), takes, "a control that shows as the panel moves by {moved}");
+        assert_eq!(keyed.new_gesture(Vec::new()), takes, "a control that shows as the panel moves by {moved} and grows by {grown}");
     }
     let mut nudged = ScrolledControl::new(95.0);
     nudged.top.set(90.0);

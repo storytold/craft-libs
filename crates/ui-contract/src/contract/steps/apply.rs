@@ -140,6 +140,8 @@ fn apply_binding<V: Value>(
             EditEvent::Begin { before, .. } => {
                 emitted = Some(before.clone());
                 began = true;
+                // The last proposal of a gesture that ended in this pass is not the new gesture's.
+                last_update = None;
             }
             EditEvent::Update { value, .. } => {
                 last_update = Some(value.clone());

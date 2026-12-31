@@ -481,6 +481,7 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
         Refused,
         Fixed,
         Blank,
+        /// Assistive technology sets the value, which focuses the field.
         AccessSet,
         StepButton,
     }
@@ -539,8 +540,6 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
             frames.frame(vec![release(up)], &mut show);
         } else if case == Case::AccessSet {
             frames.frame(vec![set_value(field.get().0, 75.0)], &mut show);
-            said.extend(take_output(&frames.ctx).announcements);
-            assert_eq!(said, ["Speed 52 rpm"], "SetValue ends and announces the wheel run immediately");
         } else if case != Case::Blank {
             // The pass that ends the first gesture starts the next one.
             frames.advance(craft_behavior::GESTURE_GAP * 2.0);
@@ -557,7 +556,7 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
             Case::Focused => (53.0, &[]),
             Case::Refused | Case::Fixed => (50.0, &[]),
             Case::Blank => (f64::INFINITY, &["Speed —"]),
-            Case::AccessSet => (75.0, &["Speed 52 rpm"]),
+            Case::AccessSet => (75.0, &[]),
             Case::StepButton => (53.0, &["Speed 52 rpm"]),
         };
         assert_eq!(value.get(), left, "{case:?}: the value the gesture left");

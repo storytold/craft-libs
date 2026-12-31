@@ -2681,7 +2681,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The binding's check has run: a value it refused canceled the run, and one it fixed is the commit's.
         if let Some(ended) = self.wheel_ended
             && let Some(after) = edit.events.iter().find_map(|event| match event {
-                EditEvent::Commit { id, before, after, .. } if *id == ended && before.same() != Some(after) => Some(after),
+                EditEvent::Commit { id, before, after, .. } if *id == ended => {
+                    Some(after).filter(|after| before.same().is_none_or(|before| !self.same_value(before, after)))
+                }
                 _ => None,
             })
         {

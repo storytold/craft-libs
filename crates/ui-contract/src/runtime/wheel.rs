@@ -571,7 +571,7 @@ impl State {
             let scrolled = || {
                 before.iter().filter(|old| old.scrolls && at.is_some_and(|at| old.rect.contains(at))).any(|old| {
                     self.gesture.owner == Some(old.owner)
-                        || last.iter().find(|taker| taker.owner == old.owner).is_some_and(|taker| taker.room != old.room)
+                        || last.iter().find(|taker| taker.owner == old.owner).is_some_and(|taker| offset_moved(old.room, taker.room))
                 })
             };
             self.brought.retain(|id| over.iter().any(|(owner, _)| *owner == *id));
@@ -873,6 +873,13 @@ impl State {
 /// none: it would hold the wheel over what already shows through it.
 pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>, clip: Option<Rect>) {
     register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), None, None, clip.map(Clip::new));
+}
+
+/// Whether a scroll region's offset changed between two passes that left it the rooms `old` and `new`. Content that grows
+/// or shrinks changes the room past the offset alone: the negative room on y, and one of the two on x, by the flow.
+fn offset_moved(old: Option<WheelRoom>, new: Option<WheelRoom>) -> bool {
+    let (Some(old), Some(new)) = (old, new) else { return false };
+    old.positive.y != new.positive.y || (old.positive.x != new.positive.x && old.negative.x != new.negative.x)
 }
 
 /// Registers a scroll body and the wheel room available at its reset offset. `reader` is the viewport whose pass ran
