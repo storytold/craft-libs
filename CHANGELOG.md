@@ -90,6 +90,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::selectable_plan_text` lets a person select and copy a text of a `RowPlan`, and `MeasureCx::plan_text_spans` says
   where its links lie. `PlanBlock::Card` has a `paint` number that says how its frame looks, which changes no height.
 
+### craft-ui-widgets: a list for conversations
+
+- `RichList` shows very many rows of any height, each described by a `RowPlan` (`RichRows`). It opens at its end or where it
+  was left (`RichListState`), follows its end while rows are written, and goes to any row by its key. Nothing on screen moves
+  when rows are measured, when a font comes or when the window gets another width.
+- `PlanRow` shows a `RowPlan` at the places its height was measured from: texts with links that can be selected, cards,
+  pictures, chips and "Show more". The app gives the numbers in the plan their looks and shows its own components in the
+  rooms that the plan keeps for them, which cannot make the row higher.
+- `RowWindow::reveal_row` also works before the first frame.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

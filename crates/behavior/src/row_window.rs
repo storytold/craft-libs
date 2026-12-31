@@ -267,14 +267,17 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         Some(at)
     }
 
-    /// As [`ListWindow::reveal`] for entry `at` of the source, whose key the list may not have read yet.
+    /// As [`ListWindow::reveal`] for entry `at` of the source, whose key the list may not have read yet. Before the first
+    /// [`arrange`](Self::arrange), and where the source changed since the last, the list goes there as it is arranged.
     pub fn reveal_row(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, align: RevealAlign) {
         if at >= source.len() {
             return;
         }
-        if let Some(key) = self.key.filter(|_| self.list.len() == source.len()) {
-            self.read(source, at, &key);
-        }
+        let Some(key) = self.key.filter(|_| self.list.len() == source.len()) else {
+            self.list.reveal_later(source.key(at), align);
+            return;
+        };
+        self.read(source, at, &key);
         self.list.reveal(&source.key(at), align);
     }
 

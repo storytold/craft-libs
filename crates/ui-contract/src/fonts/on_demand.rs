@@ -874,6 +874,16 @@ pub(crate) fn ask(ctx: &Context, chars: &[char]) {
     }
 }
 
+/// Whether faces are on their way to `ctx`: those its shelf has more, and those for a measured text that has none.
+pub(crate) fn is_loading(ctx: &Context) -> bool {
+    memory::with::<Loader, _>(ctx, |loader| {
+        loader
+            .0
+            .as_ref()
+            .is_some_and(|loader| loader.adding || !loader.measured.is_empty() || loader.registered.len() < loader.shelf.name().count as usize)
+    })
+}
+
 /// The proportional copy's name for the last registration if egui still has its insertion queued.
 pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
     let name = memory::with::<Loader, _>(ctx, |slot| {

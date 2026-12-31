@@ -6,9 +6,7 @@ use crate::contract::{PaintUi, Props as _, SelectMode};
 use crate::display::Badge;
 use crate::primitives::{HAlign, SpanPaint};
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
-use craft_behavior::{
-    ContentHash, DisplayOrder, FixedPart, FlowItem, Insets, PartKey, PlanBlock, RowPlan, Selection, TextSpan, TextSpec, TextWrap,
-};
+use craft_behavior::{ContentHash, DisplayOrder, FixedPart, FlowItem, Insets, PartKey, PlanBlock, RowPlan, Selection, TextSpan, TextSpec, TextWrap};
 use craft_theme::{TypeRole, Variant};
 use egui::{Ui, Vec2};
 use std::sync::Arc;

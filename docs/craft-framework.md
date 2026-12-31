@@ -1936,7 +1936,7 @@ The facade of the UI library ([3.2](#32-the-ui-library-crates)). It re-exports t
 
 #### craft-ui-bench
 
-Release-mode benchmark of the library's performance scenarios: the scenario list, the measurement and the report, with a counting allocator. Not published.
+Release-mode benchmark of the library's performance scenarios: the scenario list, the measurement and the report, with a counting allocator. The `conversation` binary measures a `RichList` of 4,500 and of 100,000 long messages on this machine's fonts, and fails if a message on screen moves by itself. Not published.
 
 #### craft-ui-canvas
 
@@ -2022,7 +2022,7 @@ Test kits the library crates' integration binaries share: components written wit
 | `form` | `Field`, `FieldGroup`, `SliderField` | exists |
 | `graph` | `NodeGraph`, `Node`, `NodeKind` | exists |
 | `layout_components` | `Stack`, `Row`, `Grid` | exists |
-| `list` | `List` and its rows: `ListRow`, `FindingsList`, `EventList`, `UndoList` | exists |
+| `list` | `List` and its rows: `ListRow`, `FindingsList`, `EventList`, `UndoList`; `RichList` for conversations and logs, whose rows are `PlanRow`s | exists |
 | `menu` | Menu presets with `MenuItem` rows, menu-bar keys and mnemonics | exists |
 | `meter` | `LevelMeter` on a `MeterScale`, `PeakHold`, `amplitude_to_db`, `db_to_amplitude` | exists |
 | `notices` | `Notice`, the settings notices and the notice center | exists |

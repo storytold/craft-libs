@@ -67,6 +67,8 @@ The shape is a fact of the type, set by what the caller supplies:
 
 A collection of very many rows of any height, such as a log or a conversation, returns a `RowWindow` from `Collection::window` and places its rows with `ExtentLayout`. The app keeps the window; it notices added, removed and rewritten rows by itself where `ItemSource::content` says what a row shows. Rows in view are measured in the frame, and a worker measures ahead of the scroll (`take_work`, `answer`). A frame then looks at the rows near the view only.
 
+Where a row can be told as plain data (texts, cards, pictures, chips, parts of a known height), do not write a collection: show a `RichList`. The app implements `RichRows`, which gives the `RowPlan` of a row, and keeps a `RichListState`. The list measures its rows with the app's jobs, shows bubbles for rows that are not measured, follows its end, and finds its heights again in the next run through an `ExtentStore`. `PlanRow` shows a plan in any other collection.
+
 A type that only assembles components has no pipeline. It is a pattern and implements the `Pattern` marker trait.
 
 The show traits are sealed. A component never has an inherent `show`; `contract/shadow` rejects one.

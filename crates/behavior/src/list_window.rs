@@ -482,9 +482,9 @@ struct Hold {
 /// was. A row's top is the same bit for bit from one window to the next while every extent that is not 0 is at least 2^-m
 /// point and the view with its overscan at most 2^(30-m) points long, for an m up to 17, however long the content is.
 ///
-/// While only the width, the view or its insets change, over any number of paints, the row held is the one of before the
-/// first of these changes, as long as it shows. So what was in view returns to its exact place when the width goes back to
-/// what it was (`mark_all_pending`, then the old extents), or the view to its old length.
+/// While only the width, the view, its insets or the fonts change, over any number of paints, the row held is the one of
+/// before the first of these changes, as long as it shows. So what was in view returns to its exact place when the width
+/// goes back to what it was (`mark_all_pending`, then the old extents), or the view to its old length.
 ///
 /// There are two exceptions:
 ///
@@ -949,6 +949,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// Restores `position` at the next `go_to_sought`.
     pub(crate) fn restore_later(&mut self, position: SavedPosition<K>) {
         self.sought = Some(Sought::Restore(position));
+    }
+
+    /// Reveals the row `key` at the next `go_to_sought`.
+    pub(crate) fn reveal_later(&mut self, key: K, align: RevealAlign) {
+        self.sought = Some(Sought::Reveal(key, align));
     }
 
     /// The row that a reveal or a restore waits for.

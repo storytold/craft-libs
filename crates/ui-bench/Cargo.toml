@@ -33,3 +33,7 @@ serde_json = { workspace = true }
 [[bin]]
 name = "foundation"
 path = "src/bin/foundation/main.rs"
+
+[[bin]]
+name = "conversation"
+path = "src/bin/conversation.rs"

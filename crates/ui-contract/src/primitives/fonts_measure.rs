@@ -116,6 +116,11 @@ impl FontsMeasure {
         self
     }
 
+    /// Whether a face is on its way for a text that has none ([`Reliance::Open`]), which takes a pass or some.
+    pub fn is_loading(&self) -> bool {
+        on_demand::is_loading(self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window))
+    }
+
     /// The laid-out text, and its whole text where the layout has only what a cut leaves of it.
     fn layout(&mut self, text: &TextSpec, width: f32) -> (TextLayout, Option<LayoutJob>) {
         let is_apart = self.apart.is_some();
