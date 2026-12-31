@@ -104,14 +104,20 @@ pub(crate) struct LeafLabel<'a> {
     pub egui_cell: bool,
     pub text: &'a Label,
     pub side: &'a SideLabel,
-    /// What the child inherits (`leaf_under`).
+    /// The size and inside label the child inherits, and the enabled state it resolves (`leaf_under`).
     pub under: &'a Under,
 }
 
-/// What the label step hands its leaf child in every measure and run: the enabled state `under` gives with the
-/// child's own (a disabled field's label does not scrub), the size, and the inside label of `side`.
-pub(crate) fn leaf_under<C: Show>(env: &Env, side: &SideLabel, child: &C, (enabled, size): (bool, craft_theme::ControlSize)) -> Under {
-    let enabled = enabled && child.common(crate::contract::Internal::new()).enabled.unwrap_or(true);
+/// What the label step hands its leaf child in every measure and run: the enabled state the child resolves under the
+/// one given, its own and its bound command's included (a disabled control's label does not scrub and shows its reason),
+/// the size, and the inside label of `side`.
+pub(crate) fn leaf_under<C: Show>(
+    (ctx, env): (&egui::Context, &Env),
+    side: &SideLabel,
+    child: &C,
+    (enabled, size): (bool, craft_theme::ControlSize),
+) -> Under {
+    let enabled = crate::contract::steps::child_enabled(ctx, env, child, enabled);
     Under { inside: super::props::inside(env.view(), side, enabled), ..Under::new(enabled, size) }
 }
 
@@ -461,7 +467,7 @@ fn flow_leaf_row<C: Show>(
     (trailing, in_cell): (Option<Trailing<'_>>, bool),
 ) -> C::Output {
     let mut child = crate::contract::changed(child, &env);
-    let under = leaf_under(&env, &side, &child, under);
+    let under = leaf_under((ui.ctx(), &env), &side, &child, under);
     let ideal = crate::contract::run::measure_under(&mut child, &*ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
     if !in_cell {
         wrap_before(ui, &env, (&label, &side), ideal.x);

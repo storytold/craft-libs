@@ -3,18 +3,18 @@
 
 use crate::collection::kit::{Count, Dismissed, ROW_H, RowOut};
 use craft_behavior::{PartKey, Sense, SpanLayout};
-use craft_ui::contract::tooltip::hovered_hint;
+use craft_ui::contract::tooltip::{DELAY, hovered_hint};
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, MemoView, PartsCx, Props as _, Role,
-    Show as _, ShowCollection as _, TooltipSpec, item_node,
+    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, MemoView, PaintUi, PartsCx, Props as _, Role,
+    Show as _, ShowCollection as _, ShowContainer as _, SideLabel, TooltipSpec, item_node,
 };
-use craft_ui::runtime::commands::{CommandRef, CommandState};
+use craft_ui::runtime::commands::{CommandRef, CommandState, ResolvedCommand};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
-use craft_ui_test_kit::contract::PlainStyle;
+use craft_ui_test_kit::contract::{Panel, PlainStyle};
 use egui::{Id, Pos2, Rect, Vec2, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -75,6 +75,82 @@ impl Component for Spot {
         if self.tipped_part {
             access.node(TIPPED, Role::BUTTON).name = craft_ui::contract::Name::Text("Tipped".to_owned());
         }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// The caption of the [`Explained`] control.
+const CAPTION: &str = "Amount";
+/// Why the [`Explained`] control is disabled.
+const REASON: &str = "Pick a layer first";
+
+/// A control bound to the command `explained`, with a tooltip that says why it is disabled.
+#[derive(Component)]
+struct Explained {
+    #[common]
+    common: Common,
+    /// It has an action of its own, so it stays enabled while its command is not.
+    own_action: bool,
+}
+
+impl Explained {
+    fn new(own_action: bool) -> Self {
+        Explained { common: Common::new(), own_action }.command(explained()).tooltip(TooltipSpec::new(OWN_TIP).disabled_text(REASON))
+    }
+}
+
+impl Component for Explained {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn command_enabled(&self, command: &ResolvedCommand) -> bool {
+        command.enabled || self.own_action
+    }
+
+    fn style(_: &StyleCx<'_>, _: ExplainedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        SPOT
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A composite that shows the [`Explained`] control with its caption (`PaintUi::labelled`).
+#[derive(Component)]
+struct Captioned {
+    #[common]
+    common: Common,
+    own_action: bool,
+}
+
+impl Component for Captioned {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: CaptionedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        vec2(SPOT.x * 2.0, SPOT.y)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.labelled("explained", cx.rect, CAPTION.into(), SideLabel::new(), Explained::new(self.own_action));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
@@ -338,6 +414,36 @@ fn a_hint_the_hovered_component_drops_is_gone_for_an_earlier_reader() {
     assert!(hint_at(&mut fixture, &read, Some(root_only), "with the hint").is_some(), "the command hint is up");
     fixture.command_state(explained(), CommandState::new());
     assert_eq!(hint_at(&mut fixture, &read, Some(root_only), "hint dropped"), None, "the dropped hint is gone");
+}
+
+/// The caption of a control that its command disables shows the control's reason, in a container's body and in a
+/// composite. The caption of one that is enabled shows none, also where the control stays enabled for an action of its
+/// own while its command is disabled.
+#[trial]
+fn the_caption_of_a_control_its_command_disables_shows_the_reason() {
+    for in_body in [true, false] {
+        for (command_enabled, own_action, reason) in [(false, false, Some(REASON)), (true, false, None), (false, true, None)] {
+            let mut fixture = Fixture::new(move |ui| {
+                if in_body {
+                    Panel::new().label("Panel").show(ui, |ui, cx| {
+                        cx.labelled(ui, "explained", CAPTION.into(), SideLabel::new(), Explained::new(own_action));
+                    });
+                } else {
+                    Captioned { common: Common::new(), own_action }.label("Captioned").show(ui);
+                }
+            });
+            fixture.room(vec2(400.0, 200.0));
+            fixture.command_state(explained(), CommandState::new().enabled(command_enabled));
+            fixture.settle();
+            let caption = fixture.texts().iter().find(|run| run.text.starts_with(CAPTION)).expect("the caption").rect.center();
+            fixture.frame(vec![pointer::moved(caption)]);
+            fixture.advance(DELAY).settle();
+            let case = format!("in a body: {in_body}, command enabled: {command_enabled}, own action: {own_action}");
+            assert_eq!(hovered_hint(fixture.ctx()).as_deref(), reason, "{case}");
+            let shown = fixture.texts().iter().filter(|run| run.text == REASON).count();
+            assert_eq!(shown, usize::from(reason.is_some()), "{case}: how often the reason shows");
+        }
+    }
 }
 
 /// A node with a tooltip or a bound command's hint reports hinted and a plain node does not, in the tree the fixture

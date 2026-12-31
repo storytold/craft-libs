@@ -1,21 +1,23 @@
 //! Rules of the pipeline's steps: the order the hooks run in, sizing passes, `measure_in`, activation, ids, focus
 //! on a part that goes away, the body size and the ink and app values a body hands down.
 
-use craft_behavior::Sense;
+use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, IdSource, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing,
+    Common, Component, Container, ContainerProps, Cx, FieldLayout, GlyphLabel, IdSource, LabelKind, MeasureCx, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing,
 };
+use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::{AppValues, EnvValue};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::{findings, steps};
 use craft_ui::testing::focus::named_id;
 use craft_ui::testing::memory::scoped;
-use craft_ui::testing::{Frames, is_measuring, trial};
+use craft_ui::testing::{Fixture, Frames, is_measuring, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Rect, Response, UiBuilder, Vec2};
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 type Log = RefCell<Vec<&'static str>>;
 
@@ -282,8 +284,6 @@ fn an_inert_bar_member_preserves_the_clip_and_the_next_siblings_visibility() {
 
 #[trial]
 fn an_inert_leaf_does_not_change_side_label_alignment_or_wrapping() {
-    use craft_ui::contract::SideLabel;
-
     for width in [100.0, 300.0, 600.0] {
         let layout = |inert: bool| {
             let mut frames = Frames::new();
@@ -334,7 +334,7 @@ impl Component for LabelledPainter {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let side = craft_ui::contract::SideLabel::new();
+        let side = SideLabel::new();
         ui.labelled("child", cx.rect, "Painted label".into(), side, InertPointer { common: Common::new(), inert: self.inert });
     }
 
@@ -345,8 +345,6 @@ impl Component for LabelledPainter {
 
 #[trial]
 fn an_inert_labelled_child_shows_no_label_in_a_body_and_in_a_composite() {
-    use craft_ui::contract::SideLabel;
-
     let shown = |inert: bool| {
         let mut frames = Frames::new();
         let log = Log::default();
@@ -372,7 +370,7 @@ fn an_inert_labelled_child_shows_no_label_in_a_body_and_in_a_composite() {
 /// An app's change can make a labelled child inert: its label goes with it, as for a child its owner built inert.
 #[trial]
 fn a_labelled_child_that_a_change_makes_inert_shows_no_label() {
-    use craft_ui::contract::{Change, SideLabel};
+    use craft_ui::contract::Change;
 
     static INERT: Change<InertPointer> = InertPointer::change("test.inert", |mut child, _| {
         child.inert = true;
@@ -407,6 +405,106 @@ fn a_labelled_child_that_a_change_makes_inert_shows_no_label() {
     };
     assert_eq!(shown(false), (true, [true; 2]), "without the change the children show");
     assert_eq!(shown(true), (false, [false; 2]), "the changed children take no room and show no label");
+}
+
+/// The width of a [`Grip`] whose inside label scrubs, and of one whose label does not.
+const GRIP_WIDTHS: [f32; 2] = [30.0, 10.0];
+
+/// A control bound to a command that is wider while its inside label scrubs.
+#[derive(Component)]
+struct Grip {
+    #[common]
+    common: Common,
+    painted: Rc<Cell<Option<bool>>>,
+}
+
+impl Component for Grip {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: GripStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let scrubs = cx.env.inside_label().is_some_and(|inside| inside.scrubs());
+        Vec2::new(if scrubs { GRIP_WIDTHS[0] } else { GRIP_WIDTHS[1] }, 20.0)
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.painted.set(cx.env.inside_label().map(|inside| inside.scrubs()));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A composite that measures and paints a [`Grip`] with a scrubbing label inside it.
+#[derive(Component)]
+struct GripPainter {
+    #[common]
+    common: Common,
+    measured: Rc<Cell<f32>>,
+    painted: Rc<Cell<Option<bool>>>,
+}
+
+impl GripPainter {
+    fn side() -> SideLabel {
+        SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("W"))).layout(FieldLayout::Inside).scrub(true)
+    }
+
+    fn grip(&self) -> Grip {
+        Grip { common: Common::new(), painted: Rc::clone(&self.painted) }.command(grip_command())
+    }
+}
+
+/// The command a [`Grip`] is bound to.
+fn grip_command() -> CommandRef {
+    CommandRef::new("insideLabelTrial.grip")
+}
+
+impl Component for GripPainter {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: GripPainterStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let size = cx.built_labelled("grip", &Self::side(), self.grip(), Proposal::Ideal);
+        self.measured.set(size.x);
+        size
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.labelled("grip", cx.rect, "Width".into(), Self::side(), self.grip());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A composite measures a labelled child with the inside label it paints: one that scrubs only while the child's command
+/// is enabled.
+#[trial]
+fn a_labelled_child_is_measured_with_the_inside_label_it_paints() {
+    for enabled in [true, false] {
+        let (measured, painted) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
+        let (width, scrubs) = (Rc::clone(&measured), Rc::clone(&painted));
+        let mut fixture = Fixture::new(move |ui| {
+            GripPainter { common: Common::new(), measured: Rc::clone(&width), painted: Rc::clone(&scrubs) }.label("Painter").show(ui);
+        });
+        fixture.command_state(grip_command(), CommandState::new().enabled(enabled));
+        fixture.settle();
+        assert_eq!(painted.get(), Some(enabled), "the painted label scrubs while the command is enabled: {enabled}");
+        let expected = GRIP_WIDTHS[usize::from(!enabled)];
+        assert!((measured.get() - expected).abs() < 0.01, "command enabled {enabled}: measured {}, expected {expected}", measured.get());
+    }
 }
 
 /// A control with a popup of its own, which opens when `ask` is set.

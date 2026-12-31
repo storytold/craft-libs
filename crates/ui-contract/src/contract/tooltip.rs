@@ -315,9 +315,12 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     // A field's tooltip stands in where the component shows nothing of its own, or only its label, and the field, which
     // shows it under the pointer, is not hovered: the pointer is on a control that takes it, or only the keyboard is on
     // the component. That is asked only while the pointer or the keyboard is on the component or its tooltip is still up.
+    // A component under the control the pointer is on (the row of a disabled check box takes the press the box does not)
+    // leaves the tooltip to that control.
     let up = || hovered || store::exists::<TipState>(&core.ctx, sub(core.id, "tip_state"));
     let bare = part.is_none() && core.resolved.tooltip.is_none() && input.rich.is_none();
-    let field = (bare && up()).then(|| scope::field_tip(&core.ctx)).flatten().filter(|field| !field_hovered(&core.ctx, field)).filter(|field| {
+    let stands_in = bare && up() && !(pointer_on && pointer::covered(&core.ctx, core.id));
+    let field = stands_in.then(|| scope::field_tip(&core.ctx)).flatten().filter(|field| !field_hovered(&core.ctx, field)).filter(|field| {
         // A message, a cut text and a command's hint say more than the component's own label, which gives way to the
         // reason a disabled field gives and to any tooltip of a field whose caption paints the same text.
         let label = message.is_none() && cut.is_none() && core.paint.borrow().elided.is_none();

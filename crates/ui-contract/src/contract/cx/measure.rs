@@ -318,7 +318,10 @@ impl<C: Component> MeasureCx<'_, C> {
     pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2 {
         let id = self.id.with(key);
         let mut under = self.under();
-        under.inside = crate::contract::label::inside(self.env, side, under.enabled);
+        // Under the env the child itself is measured and shown in, which holds no command scope of the composite's own.
+        let env = crate::runtime::env::Env::of(self.ui);
+        let enabled = crate::contract::steps::child_enabled(self.ui.ctx(), &env, child, under.enabled);
+        under.inside = crate::contract::label::inside(self.env, side, enabled);
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
     }
 

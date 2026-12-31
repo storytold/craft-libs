@@ -619,7 +619,7 @@ fn a_dimmed_rows_reason_shows_over_its_controls_and_its_caption() {
         ("a radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
         ("a document radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
     ];
-    let mut silent = Vec::new();
+    let mut wrong = Vec::new();
     for (kind, values, layout, controls) in kinds {
         let row = match kind {
             "a popup slider" => Param::new("row", "Size", values).popup_slider(),
@@ -646,15 +646,21 @@ fn a_dimmed_rows_reason_shows_over_its_controls_and_its_caption() {
         for (place, at) in places {
             fixture.frame(vec![pointer::moved(at)]);
             fixture.advance(DELAY).settle();
-            let shown = fixture.texts().iter().any(|run| run.text == REASON);
+            let shown = tooltip_texts(&fixture);
             let hint = hovered_hint(fixture.ctx());
-            if !shown || hint.as_deref() != Some(REASON) {
-                silent.push(format!("{kind} row, {place}: shown {shown}, hint {hint:?}"));
+            if shown != [REASON] || hint.as_deref() != Some(REASON) {
+                wrong.push(format!("{kind} row, {place}: shown {shown:?}, hint {hint:?}"));
             }
             fixture.frame(vec![pointer::gone()]).settle();
         }
     }
-    assert!(silent.is_empty(), "the reason is missing over {silent:#?}");
+    assert!(wrong.is_empty(), "the reason does not show alone and once over {wrong:#?}");
+}
+
+/// The texts in the tooltips that show, in order.
+fn tooltip_texts(fixture: &Fixture) -> Vec<String> {
+    let texts = |tip: Rect| fixture.texts().iter().filter(move |run| tip.contains(run.rect.center())).map(|run| run.text.clone());
+    fixture.by_role(Role::TOOLTIP).iter().flat_map(|tip| texts(tip.rect)).collect()
 }
 
 /// The slider of a row that can be edited shows the row's tooltip, not the caption that stands beside it, and so does
@@ -669,12 +675,7 @@ fn a_slider_rows_tooltip_shows_over_its_slider_and_its_caption() {
     for (place, at) in [("the slider", slider), ("the caption", caption)] {
         fixture.frame(vec![pointer::moved(at)]);
         fixture.advance(DELAY).settle();
-        let tips: Vec<String> = fixture
-            .by_role(Role::TOOLTIP)
-            .iter()
-            .flat_map(|tip| fixture.texts().iter().filter(|run| tip.rect.contains(run.rect.center())).map(|run| run.text.clone()).collect::<Vec<_>>())
-            .collect();
-        assert_eq!(tips, [TIP], "a rest on {place} shows the row's tooltip once");
+        assert_eq!(tooltip_texts(&fixture), [TIP], "a rest on {place} shows the row's tooltip once");
         fixture.frame(vec![pointer::gone()]).settle();
     }
 }
