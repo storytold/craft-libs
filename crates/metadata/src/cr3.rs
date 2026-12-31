@@ -566,6 +566,11 @@ pub(crate) struct Cr3TrackSamples {
     pub samples: Vec<(usize, usize)>,
 }
 
+/// The size of a full box body holding `count` entries of `entry` bytes; `None` when it overflows.
+fn table_len(count: usize, entry: usize) -> Option<usize> {
+    count.checked_mul(entry)?.checked_add(8)
+}
+
 pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Result<Cr3TrackSamples, &'static str> {
     let mut stbl = None;
     let mut stack = vec![(t.body, t.end, 0usize)];
@@ -665,7 +670,7 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
             }
             b"co64" => {
                 let count = be32(body, 4).ok_or("truncated co64")? as usize;
-                if be32(body, 0).ok_or("truncated co64")? != 0 || count == 0 || body.len() != 8 + count * 8 {
+                if be32(body, 0).ok_or("truncated co64")? != 0 || count == 0 || table_len(count, 8) != Some(body.len()) {
                     return Err("malformed co64 table");
                 }
                 let mut offsets = Vec::with_capacity(count);
@@ -676,7 +681,7 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
             }
             b"stco" => {
                 let count = be32(body, 4).ok_or("truncated stco")? as usize;
-                if be32(body, 0).ok_or("truncated stco")? != 0 || count == 0 || body.len() != 8 + count * 4 {
+                if be32(body, 0).ok_or("truncated stco")? != 0 || count == 0 || table_len(count, 4) != Some(body.len()) {
                     return Err("malformed stco table");
                 }
                 let mut offsets = Vec::with_capacity(count);

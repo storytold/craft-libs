@@ -91,8 +91,8 @@ impl MetadataInventory {
 /// The most bytes an Extended XMP packet may have, and the most chunks it may be split into.
 const MAX_EXTENDED_XMP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EXTENDED_XMP_CHUNKS: usize = 4096;
-/// The most bytes a compressed PNG XMP packet may inflate to.
-const MAX_PNG_XMP_BYTES: usize = 4 << 20;
+/// The most bytes a compressed PNG metadata text may inflate to.
+const MAX_PNG_TEXT_BYTES: usize = 4 << 20;
 /// Decoded metadata kept over the input size (which is already in memory), shared by the whole
 /// inventory build so repeated compressed metadata blocks cannot amplify memory without bound.
 const MAX_EXTRA_METADATA_BYTES: usize = 64 << 20;
@@ -326,9 +326,11 @@ impl InventoryBuilder {
             };
             let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
             if let Some(refs) = jpeg_refs {
-                jpeg_reference(text, refs)?;
+                xmp_reference(text, refs)?;
+                self.add_xmp(text.to_string(), XmpKind::Standard)?;
+            } else {
+                self.add_standalone_xmp(text)?;
             }
-            self.add_xmp(text.to_string(), XmpKind::Standard)?;
         }
         if let Some(entry) = ifd.get(craft_tiff::tags::IPTC_NAA) {
             let data = match &entry.value {
@@ -379,6 +381,17 @@ impl InventoryBuilder {
         }
         self.inventory.xmp.push(InventoryXmp { packet, kind });
         Ok(())
+    }
+
+    /// Add a standard packet from a container that has no place for Extended XMP: one that
+    /// announces an extension is refused, as the file cannot hold it.
+    fn add_standalone_xmp(&mut self, packet: &str) -> Result<(), InventoryError> {
+        let mut refs = Vec::new();
+        xmp_reference(packet, &mut refs)?;
+        if !refs.is_empty() {
+            return Err(InventoryError::Incomplete(MISSING_EXTENSION.into()));
+        }
+        self.add_xmp(packet.to_owned(), XmpKind::Standard)
     }
 
     fn set_embedded_extended(&mut self, packet: &str, guid: &str) -> Result<(), InventoryError> {
@@ -477,7 +490,8 @@ enum JpegMetadataEvent<'a> {
     Photoshop(&'a [u8]),
 }
 
-fn jpeg_reference(text: &str, refs: &mut Vec<String>) -> Result<(), InventoryError> {
+/// Add the Extended XMP packet that a standard packet announces to `refs`.
+fn xmp_reference(text: &str, refs: &mut Vec<String>) -> Result<(), InventoryError> {
     let parsed = crate::parse_xmp(text).map_err(|error| InventoryError::Unreadable(format!("malformed embedded XMP: {error}")))?;
     if parsed.properties_truncated {
         return Err(InventoryError::Unreadable("the embedded XMP property inventory exceeds the size limit".into()));
@@ -655,7 +669,7 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
         match event {
             JpegMetadataEvent::Standard(packet) => {
                 let text = std::str::from_utf8(packet).map_err(|_| InventoryError::Unreadable("malformed embedded XMP: invalid UTF-8".into()))?;
-                jpeg_reference(text, &mut referenced_guids)?;
+                xmp_reference(text, &mut referenced_guids)?;
                 builder.add_xmp(text.to_owned(), XmpKind::Standard)?;
             }
             JpegMetadataEvent::Exif(exif) => builder.add_exif_at(exif, depth, Some(&mut referenced_guids))?,
@@ -809,22 +823,7 @@ fn png_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         let data = bytes.get(header_end..data_end).ok_or_else(|| InventoryError::Incomplete(INVALID.into()))?;
         match kind {
             b"eXIf" => builder.add_exif(crate::strip_exif_header(data))?,
-            b"iTXt" if let Some(fields) = data.strip_prefix(b"XML:com.adobe.xmp\0") => {
-                let text = png_xmp_text(fields, builder.remaining())?;
-                builder.add_xmp(text, XmpKind::Standard)?;
-            }
-            // Some writers put XMP in the Latin-1 text chunks, and PNG readers accept it there.
-            b"tEXt" | b"zTXt" if let Some(value) = data.strip_prefix(b"XML:com.adobe.xmp\0") => {
-                let text = if kind == b"tEXt" {
-                    png_utf8(value)?
-                } else {
-                    let Some((0, stream)) = value.split_first() else {
-                        return Err(InventoryError::Unreadable("unknown PNG XMP compression".into()));
-                    };
-                    png_utf8(&png_inflate(stream, builder.remaining())?)?
-                };
-                builder.add_xmp(text, XmpKind::Standard)?;
-            }
+            b"tEXt" | b"zTXt" | b"iTXt" => png_text_inventory(kind, data, &mut builder)?,
             b"IEND" => {
                 if len != 0 || chunk_end != bytes.len() {
                     return Err(InventoryError::Incomplete(INVALID.into()));
@@ -838,29 +837,71 @@ fn png_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     Ok(builder.finish())
 }
 
-fn png_xmp_text(fields: &[u8], remaining: usize) -> Result<String, InventoryError> {
-    let flags = fields.get(..2).ok_or_else(|| InventoryError::Unreadable("truncated PNG XMP header".into()))?;
-    let rest = fields.get(2..).unwrap_or_default();
-    let text = rest.splitn(3, |&byte| byte == 0).nth(2).ok_or_else(|| InventoryError::Unreadable("truncated PNG XMP language fields".into()))?;
-    let inflated;
-    let text = match flags {
-        [0, 0] => text,
-        [1, 0] => {
-            inflated = png_inflate(text, remaining)?;
-            inflated.as_slice()
-        }
-        _ => return Err(InventoryError::Unreadable("unknown PNG XMP compression".into())),
+/// Collect the metadata a PNG text chunk holds: XMP under its reserved keyword (some writers use the
+/// Latin-1 chunks for it, and PNG readers accept it there), or an ImageMagick raw profile.
+fn png_text_inventory(kind: &[u8], data: &[u8], builder: &mut InventoryBuilder) -> Result<(), InventoryError> {
+    const PROFILE: &[u8] = b"raw profile type ";
+    let Some(nul) = data.iter().position(|&byte| byte == 0) else { return Ok(()) };
+    let (keyword, value) = (&data[..nul], &data[nul + 1..]);
+    if keyword == b"XML:com.adobe.xmp" {
+        let text = png_text_value(kind, value, builder.remaining())?;
+        return builder.add_standalone_xmp(&text);
+    }
+    let Some((_, name)) = keyword.split_at_checked(PROFILE.len()).filter(|(prefix, _)| prefix.eq_ignore_ascii_case(PROFILE)) else {
+        return Ok(());
     };
-    png_utf8(text)
+    let name = name.to_ascii_lowercase();
+    if matches!(name.as_slice(), b"icc" | b"icm") {
+        return Ok(());
+    }
+    let profile = png_raw_profile(&png_text_value(kind, value, builder.remaining())?)
+        .ok_or_else(|| InventoryError::Unreadable("malformed PNG raw profile".into()))?;
+    let xmp = profile.strip_prefix(XMP_SIG);
+    match name.as_slice() {
+        b"iptc" if profile.first() == Some(&0x1c) => builder.add_iptc(&profile),
+        b"iptc" | b"8bim" => photoshop_iptc_records(&profile)?.iter().try_for_each(|record| builder.add_iptc(record)),
+        b"xmp" | b"app1" if xmp.is_some() || name == b"xmp" => {
+            let text = std::str::from_utf8(xmp.unwrap_or(&profile)).map_err(|_| InventoryError::Unreadable("invalid PNG XMP text".into()))?;
+            builder.add_standalone_xmp(text)
+        }
+        b"exif" | b"app1" => builder.add_exif(crate::strip_exif_header(&profile)),
+        _ => Err(InventoryError::Unreadable("unknown PNG raw profile".into())),
+    }
 }
 
-fn png_inflate(stream: &[u8], remaining: usize) -> Result<Vec<u8>, InventoryError> {
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, MAX_PNG_XMP_BYTES.min(remaining))
-        .map_err(|_| InventoryError::Unreadable("invalid or oversized compressed PNG XMP".into()))
+/// The bytes of a raw profile: a line break, its name, its length, then that many bytes in hexadecimal.
+fn png_raw_profile(text: &str) -> Option<Vec<u8>> {
+    let mut lines = text.strip_prefix('\n')?.splitn(3, '\n');
+    let (_name, length, hex) = (lines.next()?, lines.next()?, lines.next()?);
+    let mut digits = hex.bytes().filter(|byte| !byte.is_ascii_whitespace()).map(|byte| char::from(byte).to_digit(16));
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    while let Some(high) = digits.next() {
+        out.push(u8::try_from((high? << 4) | digits.next()??).ok()?);
+    }
+    (length.trim().parse() == Ok(out.len())).then_some(out)
 }
 
-fn png_utf8(text: &[u8]) -> Result<String, InventoryError> {
-    std::str::from_utf8(text).map(str::to_owned).map_err(|_| InventoryError::Unreadable("invalid PNG XMP text".into()))
+/// The value of a PNG text chunk, after its keyword.
+fn png_text_value(kind: &[u8], value: &[u8], remaining: usize) -> Result<String, InventoryError> {
+    let (compressed, text) = match (kind, value) {
+        (b"tEXt", text) => (false, text),
+        (b"zTXt", [0, text @ ..]) => (true, text),
+        (b"iTXt", [flag @ (0 | 1), 0, rest @ ..]) => {
+            // The language and the translated keyword come first.
+            let text = rest.splitn(3, |&byte| byte == 0).nth(2);
+            (*flag == 1, text.ok_or_else(|| InventoryError::Unreadable("truncated PNG text language fields".into()))?)
+        }
+        _ => return Err(InventoryError::Unreadable("unknown PNG text compression".into())),
+    };
+    let inflated;
+    let text = if compressed {
+        inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(text, MAX_PNG_TEXT_BYTES.min(remaining))
+            .map_err(|_| InventoryError::Unreadable("invalid or oversized compressed PNG text".into()))?;
+        inflated.as_slice()
+    } else {
+        text
+    };
+    std::str::from_utf8(text).map(str::to_owned).map_err(|_| InventoryError::Unreadable("invalid PNG metadata text".into()))
 }
 
 fn webp_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
@@ -886,7 +927,7 @@ fn webp_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             b"EXIF" => builder.add_exif(crate::strip_exif_header(data))?,
             b"XMP " => {
                 let text = std::str::from_utf8(data).map_err(|_| InventoryError::Unreadable("invalid WebP XMP text".into()))?;
-                builder.add_xmp(text.to_string(), XmpKind::Standard)?;
+                builder.add_standalone_xmp(text)?;
             }
             b"ICCP" => builder.set_embedded_icc(Some(data.to_vec()))?,
             _ => {}
@@ -1005,19 +1046,30 @@ fn validate_tiff_block(block: &[u8], what: &str) -> Result<(), InventoryError> {
     Ok(())
 }
 
+/// A CR3 metadata source, inventoried in file order.
+enum Cr3Block<'a> {
+    Xmp(&'a [u8]),
+    Exif(&'a [u8]),
+    /// A JPEG with its own metadata, and what it is.
+    Jpeg(&'static str, &'a [u8]),
+    /// A timed metadata sample, which holds Exif blocks.
+    Timed(&'a [u8]),
+}
+
 fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let mut budget = MAX_BOXES;
     let top =
         checked_boxes(bytes, 0, bytes.len(), &mut budget).map_err(|error| InventoryError::Incomplete(format!("malformed CR3 container: {error}")))?;
-    let mut xmp_raw: Vec<&[u8]> = Vec::new();
+    let mut xmp_raw: Vec<(usize, &[u8])> = Vec::new();
     let mut cmt: [Option<&[u8]>; 4] = [None; 4];
+    let mut cmt_at = [0usize; 4];
     // Each preview box's payload, with where it starts in the file.
     let mut previews: Vec<(usize, &[u8])> = Vec::new();
     let mut trak_boxes: Vec<crate::cr3::BoxRef> = Vec::new();
     for block in &top {
         if &block.kind == b"uuid" && block.uuid == Some(XMP_UUID) {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 XMP box".into()))?;
-            xmp_raw.push(payload);
+            xmp_raw.push((block.body, payload));
         }
         if matches!(&block.kind, b"PRVW" | b"THMB") {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 PRVW box".into()))?;
@@ -1052,6 +1104,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                             return Err(InventoryError::Incomplete("CR3 repeats an Exif metadata box".into()));
                         }
                         cmt[slot] = Some(payload);
+                        cmt_at[slot] = item.body;
                     }
                     b"THMB" | b"PRVW" => previews.push((item.body, payload)),
                     _ => {}
@@ -1065,7 +1118,6 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         outside_media = media.end;
     }
     cr3_unwalked_previews(bytes, outside_media, bytes.len(), &mut previews)?;
-    previews.sort_by_key(|&(at, _)| at);
     for block in cmt.iter().flatten() {
         validate_tiff_block(block, "CR3 Exif block")?;
     }
@@ -1073,59 +1125,58 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         return Err(InventoryError::Incomplete("CR3 Exif metadata is missing its IFD0 block".into()));
     }
     let merged = if cmt[0].is_some() {
-        let cr3 = Cr3 { cmt, thumbnail: previews.first().map(|&(_, body)| body), xmp: xmp_raw.first().copied(), tracks: Vec::new() };
+        let cr3 = Cr3 { cmt, thumbnail: previews.first().map(|&(_, body)| body), xmp: xmp_raw.first().map(|&(_, raw)| raw), tracks: Vec::new() };
         Some(merged_exif(&cr3).ok_or_else(|| InventoryError::Incomplete("CR3 Exif metadata could not be merged".into()))?)
     } else {
         None
     };
 
     let mut builder = InventoryBuilder::new(bytes.len());
-    for raw in xmp_raw {
-        let raw = trim_trailing_nuls(raw);
-        let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid CR3 XMP text".into()))?;
-        builder.add_xmp(text.to_string(), XmpKind::Standard)?;
-    }
     if let Some(merged) = merged {
         builder.set_embedded_exif(&merged)?;
     }
-    for block in cmt.into_iter().flatten() {
-        builder.add_exif(block)?;
-    }
-    for (_, preview) in previews {
+    let mut blocks: Vec<(usize, Cr3Block)> = Vec::new();
+    blocks.extend(xmp_raw.into_iter().map(|(at, raw)| (at, Cr3Block::Xmp(raw))));
+    blocks.extend(cmt_at.into_iter().zip(cmt).filter_map(|(at, block)| Some((at, Cr3Block::Exif(block?)))));
+    for (at, preview) in previews {
         let jpeg = cr3_preview_jpeg(preview)?;
         builder.charge_scan(0, jpeg.len())?;
-        jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
-            InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 preview: {reason}")),
-            InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("CR3 preview: {reason}")),
-            InventoryError::Unsupported => InventoryError::Incomplete("CR3 preview is not a JPEG".into()),
-        })?;
+        blocks.push((at, Cr3Block::Jpeg("CR3 preview", jpeg)));
     }
     for trak in &trak_boxes {
         let track = crate::cr3::trak_samples(bytes, trak, &mut budget)
             .map_err(|reason| InventoryError::Incomplete(format!("malformed CR3 track: {reason}")))?;
-        match &track.kind {
-            Cr3TrackKind::Jpeg => {
-                for (at, len) in track.samples {
-                    builder.charge_scan(0, len - at)?;
-                    let jpeg = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track sample is truncated".into()))?;
-                    jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
-                        InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 JPEG track: {reason}")),
-                        InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("CR3 JPEG track: {reason}")),
-                        InventoryError::Unsupported => InventoryError::Incomplete("CR3 JPEG track is not a JPEG".into()),
-                    })?;
+        let jpeg = match &track.kind {
+            Cr3TrackKind::Jpeg => true,
+            Cr3TrackKind::Other([b'C', b'T', b'M', b'D']) => false,
+            Cr3TrackKind::Raw { .. } | Cr3TrackKind::Other(_) => continue,
+        };
+        for (at, end) in track.samples {
+            // Charged before it is listed, so repeated tracks cannot grow the list without bound.
+            builder.charge_scan(0, end - at)?;
+            let sample = bytes.get(at..end).ok_or_else(|| InventoryError::Incomplete("CR3 track sample is truncated".into()))?;
+            blocks.push((at, if jpeg { Cr3Block::Jpeg("CR3 JPEG track", sample) } else { Cr3Block::Timed(sample) }));
+        }
+    }
+    blocks.sort_by_key(|&(at, _)| at);
+    for (_, block) in blocks {
+        match block {
+            Cr3Block::Xmp(raw) => {
+                let text = std::str::from_utf8(trim_trailing_nuls(raw)).map_err(|_| InventoryError::Unreadable("invalid CR3 XMP text".into()))?;
+                builder.add_standalone_xmp(text)?;
+            }
+            Cr3Block::Exif(block) => builder.add_exif(block)?,
+            Cr3Block::Jpeg(what, jpeg) => jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
+                InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("{what}: {reason}")),
+                InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("{what}: {reason}")),
+                InventoryError::Unsupported => InventoryError::Incomplete(format!("{what} is not a JPEG")),
+            })?,
+            Cr3Block::Timed(sample) => {
+                for block in cr3_timed_exif_blocks(sample)? {
+                    validate_tiff_block(block, "CR3 timed Exif block")?;
+                    builder.add_exif(block)?;
                 }
             }
-            Cr3TrackKind::Other([b'C', b'T', b'M', b'D']) => {
-                for (at, len) in track.samples {
-                    builder.charge_scan(0, len - at)?;
-                    let sample = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata sample is truncated".into()))?;
-                    for block in cr3_timed_exif_blocks(sample)? {
-                        validate_tiff_block(block, "CR3 timed Exif block")?;
-                        builder.add_exif(block)?;
-                    }
-                }
-            }
-            Cr3TrackKind::Raw { .. } | Cr3TrackKind::Other(_) => {}
         }
     }
     Ok(builder.finish())
@@ -1179,7 +1230,7 @@ fn jxl_add_exif(builder: &mut InventoryBuilder, depth: usize, payload: &[u8]) ->
 fn jxl_add_xmp(builder: &mut InventoryBuilder, payload: &[u8]) -> Result<(), InventoryError> {
     let raw = trim_trailing_nuls(payload);
     let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid JPEG XL XMP text".into()))?;
-    builder.add_xmp(text.to_string(), XmpKind::Standard)
+    builder.add_standalone_xmp(text)
 }
 
 #[cfg(test)]
@@ -1561,6 +1612,77 @@ mod tests {
     }
 
     #[test]
+    fn png_raw_profiles_cannot_hide_metadata() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let profile = |data: &[u8]| {
+            let hex: Vec<String> = data.chunks(36).map(|line| line.iter().map(|b| format!("{b:02x}")).collect()).collect();
+            format!("\nprofile\n{:8}\n{}\n", data.len(), hex.join("\n")).into_bytes()
+        };
+        let png = |kind: &[u8; 4], name: &str, text: &[u8]| {
+            let deflated = || miniz_oxide::deflate::compress_to_vec_zlib(text, 6);
+            let value = match kind {
+                b"tEXt" => text.to_vec(),
+                b"zTXt" => [vec![0], deflated()].concat(),
+                _ => [vec![1, 0, 0, 0], deflated()].concat(),
+            };
+            let chunk = png_chunk(kind, &[b"Raw profile type ", name.as_bytes(), b"\0", &value].concat());
+            [b"\x89PNG\r\n\x1a\n".to_vec(), chunk, png_chunk(b"IEND", &[])].concat()
+        };
+        let city = b"\x1c\x02\x5a\x00\x04Rome".to_vec();
+        let resource = [b"8BIM\x04\x04\0\0\0\0\0\x09".to_vec(), city.clone(), vec![0]].concat();
+        let tiff = TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(tags::MAKE, Value::Ascii("Canon".into()))]).unwrap();
+        let exif = [b"Exif\0\0".to_vec(), tiff.clone()].concat();
+        let packet = xmp("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='Rome'");
+        let app1_xmp = [XMP_SIG, packet.as_bytes()].concat();
+        for kind in [b"tEXt", b"zTXt", b"iTXt"] {
+            let read = |name: &str, data: &[u8]| inventory(&png(kind, name, &profile(data)));
+            for (name, data) in [("iptc", &city), ("iptc", &resource), ("8bim", &resource)] {
+                assert_eq!(read(name, data).unwrap().iptc, std::slice::from_ref(&city), "{name}");
+            }
+            for (name, data) in [("exif", &exif), ("exif", &tiff), ("APP1", &exif)] {
+                assert_eq!(read(name, data).unwrap().exif, std::slice::from_ref(&tiff), "{name}");
+            }
+            for (name, data) in [("xmp", packet.as_bytes()), ("APP1", &app1_xmp)] {
+                assert_eq!(read(name, data).unwrap().xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), [&packet], "{name}");
+            }
+            assert_eq!(read("icc", b"colour"), Ok(MetadataInventory::default()));
+            // A profile that cannot be identified or decoded whole is refused.
+            assert!(read("APP7", b"unknown").is_err());
+            assert!(read("APP1", b"unknown").is_err());
+            let whole = String::from_utf8(profile(&city)).unwrap();
+            for damaged in [whole.replace("1c", "1"), whole.replace("1c", "zz"), whole.replace("       9", "       8"), "iptc".into(), String::new()]
+            {
+                assert!(inventory(&png(kind, "iptc", damaged.as_bytes())).is_err(), "{damaged:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_extension_references_are_refused_in_every_container() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let files = |packet: &str| {
+            let packet = packet.as_bytes();
+            let mut webp = [b"WEBPXMP ".to_vec(), (packet.len() as u32).to_le_bytes().to_vec(), packet.to_vec()].concat();
+            webp.resize(webp.len().next_multiple_of(2), 0);
+            let tiff = IfdBuilder::new().with(tags::XMP, Value::Byte(packet.to_vec()));
+            [
+                [b"\x89PNG\r\n\x1a\n".to_vec(), itxt(packet, false), png_chunk(b"IEND", &[])].concat(),
+                [b"RIFF".to_vec(), (webp.len() as u32).to_le_bytes().to_vec(), webp].concat(),
+                TiffWriter::new(ByteOrder::Little, false).write(&[tiff]).unwrap(),
+                [bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"uuid", &[&XMP_UUID[..], packet].concat())].concat(),
+                [b"\0\0\0\x0cJXL \r\n\x87\n".to_vec(), bx(b"xml ", packet)].concat(),
+            ]
+        };
+        let linked = xmp("xmlns:xmpNote='http://ns.adobe.com/xmp/note/' xmpNote:HasExtendedXMP='0123456789ABCDEF0123456789ABCDEF'");
+        let foreign = xmp("xmlns:n='http://ns.example.com/' n:HasExtendedXMP='0123456789ABCDEF0123456789ABCDEF'");
+        for (i, (linked, foreign)) in files(&linked).iter().zip(files(&foreign)).enumerate() {
+            assert!(matches!(inventory(linked), Err(InventoryError::Incomplete(_))), "container {i}");
+            assert_eq!(inventory(&foreign).unwrap().xmp.len(), 1, "container {i}");
+        }
+    }
+
+    #[test]
     fn webp_walks_to_the_riff_end_or_refuses() {
         let packet = xmp("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='Rome'");
         let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
@@ -1715,6 +1837,37 @@ mod tests {
             }
             // Pixel data that looks like a preview box is not one.
             assert!(inventory(&[ftyp.clone(), bx(b"mdat", &bx(kind, &preview(&jpeg)))].concat()).unwrap().xmp.is_empty());
+        }
+    }
+
+    #[test]
+    fn cr3_metadata_keeps_file_order_and_the_merged_projection() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat();
+        let city = |name: &str| xmp(&format!("xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='{name}'"));
+        let tiff =
+            |make: &str| TiffWriter::new(ByteOrder::Little, false).write(&[IfdBuilder::new().with(tags::MAKE, Value::Ascii(make.into()))]).unwrap();
+        let (first, second) = (city("first"), city("second"));
+        let app1 = seg(0xe1, &[b"Exif\0\0".to_vec(), tiff("preview")].concat());
+        let jpeg = simple_jpeg(&first);
+        let jpeg = [&jpeg[..2], &app1, &jpeg[2..]].concat();
+        let preview = bx(b"PRVW", &[&[0; 12][..], &(jpeg.len() as u32).to_be_bytes(), &jpeg].concat());
+        let main = bx(b"uuid", &[&XMP_UUID[..], second.as_bytes()].concat());
+        let moov = bx(b"moov", &bx(b"uuid", &[&CANON_UUID[..], &bx(b"CMT1", &tiff("camera"))].concat()));
+        for preview_first in [true, false] {
+            let mut parts = [preview.clone(), moov.clone(), main.clone()];
+            let (mut packets, mut blocks) = (vec![&first, &second], vec![tiff("preview"), tiff("camera")]);
+            if !preview_first {
+                parts.rotate_left(1);
+                packets.reverse();
+                blocks.reverse();
+            }
+            let inv = inventory(&[bx(b"ftyp", b"crx \0\0\0\0crx "), parts.concat()].concat()).unwrap();
+            assert_eq!(inv.xmp.iter().map(|x| &x.packet).collect::<Vec<_>>(), packets);
+            assert_eq!(inv.embedded.xmp.as_ref(), Some(packets[0]));
+            assert_eq!(inv.exif, blocks);
+            let merged = crate::read_exif(inv.embedded.exif.as_deref().unwrap());
+            assert_eq!(merged.make.as_deref(), Some("camera"), "the camera's merged Exif stays the projection");
         }
     }
 
