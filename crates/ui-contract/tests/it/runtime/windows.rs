@@ -3369,6 +3369,31 @@ fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() 
     }
 }
 
+/// On X11 each persistent child popup keeps its immediate owner while another app has focus.
+#[trial]
+fn x11_persistent_popups_stay_above_their_immediate_palette_or_popup_owner() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.windows.child_info(x11_info(300.0, false));
+    bed.windows.own_info(bed.popup, x11_info(300.0, true));
+    own_windows_on_x11(&bed.windows.ctx);
+    bed.frames(PAST_THE_WAIT);
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    let inner = bed.open_inner();
+    let placement = |out: &Out, id| out.builders.iter().find(|(window, _)| *window == id).map(|(_, builder)| (builder.owner, builder.window_level));
+    let active = bed.frames(PAST_THE_WAIT);
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!(placement(&active, bed.popup), Some((Some(bed.palette), top)));
+    assert_eq!(placement(&active, inner), Some((Some(bed.popup), top)));
+
+    bed.leave_the_app();
+    let away = bed.frames(PAST_THE_WAIT);
+    let normal = Some(egui::WindowLevel::Normal);
+    assert_eq!(placement(&away, bed.palette), Some((Some(ViewportId::ROOT), normal)));
+    assert_eq!(placement(&away, bed.popup), Some((Some(bed.palette), normal)));
+    assert_eq!(placement(&away, inner), Some((Some(bed.popup), normal)));
+    assert!(bed.closed.borrow().is_empty() && bed.inner_closed.borrow().is_empty());
+}
+
 /// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
 /// palette changes its level with the app's focus, and its popover follows a frame later.
 #[trial]
@@ -13643,6 +13668,9 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     };
     assert_eq!(asked(Cursor::System(CursorIcon::PointingHand)), Some(egui::CursorIcon::PointingHand), "the system cursor reaches the menu window");
     assert_eq!(asked(Cursor::Painted(PaintedCursor::IBeam)), Some(egui::CursorIcon::Text), "the painted I-beam uses the text cursor");
+    let ring = craft_behavior::CursorRing::new(vec![egui::pos2(9.0, 0.0), egui::pos2(0.0, 9.0), egui::pos2(-9.0, 0.0)]);
+    let ringed = Cursor::Painted(PaintedCursor::IBeam.ringed(vec![ring]));
+    assert_eq!(asked(ringed), Some(egui::CursorIcon::Text), "and so does one with a ring round it");
     assert_eq!(
         asked(Cursor::Painted(PaintedCursor::badged(CursorIcon::PointingHand, CursorBadge::Add))),
         Some(egui::CursorIcon::PointingHand),
@@ -17421,6 +17449,44 @@ fn a_press_that_a_modal_blocks_closes_the_menu_inside_the_modal() {
         let expected = (!picks).then_some(CloseReason::Outside);
         assert_eq!(closed.borrow().first(), expected.as_ref(), "{case}: what the blocked press closes the menu for");
         assert!(!received.get(), "{case}: the press reaches no window");
+    }
+}
+
+/// The press that a modal's window blocks still closes the menu inside the modal when only a discarded pass, the one that
+/// got the press, leaves that window out, also when a plugin that runs after the runtime asks for the discard.
+#[trial]
+fn a_press_blocked_in_a_discarded_pass_without_the_modal_closes_the_menu_inside_it() {
+    for late in [false, true] {
+        let windows = on_x11();
+        let discards = Discards::on(&windows, late);
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        let (open, leaves_out, closed) = (Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = |blocked: Vec<Event>| {
+            windows.frame(blocked, vec![], |ui| {
+                if leaves_out.take() {
+                    discards.ask(ui.ctx());
+                    return;
+                }
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let at = Pos2::new(250.0, 250.0);
+        after_frames(4, || frame(vec![]));
+        open.set(true);
+        after_frames(4, || frame(vec![]));
+        frame(vec![moved(at)]);
+        assert_eq!(*closed.borrow(), [], "late {late}: the menu stays open without a press");
+        leaves_out.set(true);
+        frame(vec![press(at), release(at)]);
+        assert!(!leaves_out.get(), "late {late}: the pass that left the dialog out ran");
+        frame(vec![]);
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "late {late}: the blocked press closes the menu");
     }
 }
 

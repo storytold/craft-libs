@@ -1343,8 +1343,7 @@ impl R<'_, '_> {
                 let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.sound);
                 let known_rate = summary.rate.or_else(|| descriptor_rate.and_then(audio_rate)).or_else(|| slot_rate.and_then(audio_rate));
                 let (file_channels, sample_rate, bits) = summary.format.unwrap_or((1, known_rate.unwrap_or(file_rate.0 as u32), 16));
-                let channel = (file_channels > 1 && sound_slots > 1)
-                    .then(|| self.physical_track(slot).unwrap_or(track).saturating_sub(1).min(file_channels - 1));
+                let channel = crate::channel_of_slot(file_channels, sound_slots, self.physical_track(slot), track);
                 // timecode of the physical source
                 let first = self.first_clip(seg).ok().flatten();
                 let tc = first.and_then(|clip| {

@@ -25,12 +25,13 @@ const SHEEN_BAND: f32 = 0.12;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LampStyle {
+    /// Padding around the lamp and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The lit colour: the tone's ink.
-    lit: Stateful<StyleColor>,
-    /// The lamp's side.
-    side: f32,
+    pub lit: Stateful<StyleColor>,
+    /// The lamp's side: `size.icon.sm`, or `size.handle.sm` for a pin.
+    pub side: f32,
 }
 
 /// A passive indicator: a small rounded face in a rim, lighter at the top, between the unlit tone and `tone` by

@@ -5,7 +5,7 @@ use craft_behavior::{Input, Metrics, Proposal};
 use craft_pages::ui::PlacedPage;
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Role, SetPosition, Show as _, clicked, measure_item, show_item,
+    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Props as _, Role, SetPosition, Show as _, clicked, measure_item, show_item,
 };
 use craft_ui::primitives::{PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
@@ -256,7 +256,8 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
                     _ => anchor.y,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, highlighted, read_only, reply_to_resolved);
+                let (row, thread) = card(item, &words, &*state, now, highlighted, read_only, reply_to_resolved);
+                let mut row = row.with_changes(ui);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()
@@ -388,10 +389,12 @@ struct Leader {
 /// The style of the leaders: fallback accent colour when an item carries no author colour.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct LeadersStyle {
+pub struct LeadersStyle {
     #[style(metrics)]
+    #[style(closed = "the leaders run from each anchor to its card, whatever the style says")]
     metrics: Metrics,
-    accent: StyleColor,
+    /// The leader of an item without an author's colour: `accent.indicator`.
+    pub accent: StyleColor,
 }
 
 /// The leaders of the balloons, painted over the room the balloons fill.

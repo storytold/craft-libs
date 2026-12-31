@@ -112,13 +112,14 @@ pub(super) fn named(pattern: &Label, row: &str) -> Label {
     Label::from(craft_i18n::fmt(pattern.as_str(), &[("row", row)]))
 }
 
-pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> ListRow<'r> {
+/// The row of `key`, with what its layer shows; `None` for a key that is no row of the tree.
+pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> (ListRow<'r>, Option<LayerInfo>) {
     match key {
         LayerRowKey::Layer(id) => layer_row(cx, id),
         LayerRowKey::Effects(id, index) => sub_row(cx, id, SubRowGroup::Effects, *index),
         LayerRowKey::Filters(id, index) => sub_row(cx, id, SubRowGroup::SmartFilters, *index),
         LayerRowKey::MaskEffects(id, index) => sub_row(cx, id, SubRowGroup::MaskEffects, *index),
-        LayerRowKey::Mask(id, _) => ListRow::new(cx.tree.info(id).name).layer(true),
+        LayerRowKey::Mask(id, _) => (ListRow::new(cx.tree.info(id).name).layer(true), None),
     }
 }
 
@@ -521,6 +522,13 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
     row
 }
 
+/// Whether the active row says which part of its layer is targeted: where the row marks no picture (`pictures`) and
+/// the layer has nothing else to target, there is no target to tell apart. A frame always has its shape and its content.
+fn names_target(info: &LayerInfo, target: LayerPart, pictures: bool) -> bool {
+    let one_part = info.kind != LayerKind::Frame && info.masks.is_empty() && !info.has_smart_filters;
+    pictures || !one_part || target != LayerPart::Pixels
+}
+
 /// `row` with the host's tooltip over its empty part ([`LayerTree::row_tip`]), when it has one.
 fn with_row_tip(row: ListRow<'_>, tip: Option<Label>) -> ListRow<'_> {
     match tip {
@@ -529,7 +537,7 @@ fn with_row_tip(row: ListRow<'_>, tip: Option<Label>) -> ListRow<'_> {
     }
 }
 
-fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
+fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> (ListRow<'r>, Option<LayerInfo>) {
     let info = cx.tree.info(id);
     let words = cx.words;
     let size = cx.options.thumbnail_size;
@@ -694,17 +702,18 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
     row = with_row_tip(row, cx.tree.row_tip(id));
-    let description = row_description(words, &info, active.then_some(cx.selection.target));
+    let target = active.then_some(cx.selection.target).filter(|target| names_target(&info, *target, tiled && !glyph_only && !bar));
+    let description = row_description(words, &info, target);
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
-    row.description(description)
+    (row.description(description), Some(info))
 }
 
-fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
+fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> (ListRow<'r>, Option<LayerInfo>) {
     let key = LayerRowKey::of_sub_row(id.clone(), group, index);
     // A header-less group has no header row; the display order lists none, so a stale key builds an empty row.
-    let Some(sub) = sub_row_of(cx.tree, &key) else { return ListRow::new("").layer(true) };
+    let Some(sub) = sub_row_of(cx.tree, &key) else { return (ListRow::new("").layer(true), None) };
     let words = cx.words;
     let info = cx.tree.info(id);
     let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &info.name));
@@ -750,5 +759,5 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &key, &info, cx.trailing_fit);
     }
-    row
+    (row, Some(info))
 }

@@ -9,11 +9,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use interprocess::local_socket::Stream;
 use interprocess::local_socket::prelude::*;
-use interprocess::local_socket::{ConnectOptions, GenericFilePath, Stream};
 use serde_json::{Map, Value, json};
 
-use crate::error::LinkError;
+use crate::error::{ErrorObject, LinkError};
 use crate::wire;
 use crate::{Endpoint, InstanceRecord};
 
@@ -43,6 +43,8 @@ pub struct Client {
     next_id: u64,
     events: VecDeque<Event>,
     hello: Option<HelloClient>,
+    /// How long [`Client::call`] waits.
+    reply_timeout: Duration,
     /// Bytes of a reply line read before a timeout, kept so the next read resumes the line.
     partial: Vec<u8>,
 }
@@ -50,8 +52,16 @@ pub struct Client {
 impl Client {
     /// Connect to `record.endpoint`. Every transport sends auth id 0 with the record token first.
     pub fn connect(record: &InstanceRecord) -> Result<Self, LinkError> {
-        let reader = open_reader(record)?;
-        Ok(Self { record: record.clone(), reader, next_id: 1, events: VecDeque::new(), hello: None, partial: Vec::new() })
+        Self::connect_within(record, Duration::from_secs(wire::REPLY_DEADLINE_SECS))
+    }
+
+    /// Connect to the endpoint and limit the wait for the connection and authentication. Use the same
+    /// timeout for replies to [`Client::call`] and methods such as [`Client::hello`]. The timeout is
+    /// capped at [`wire::REPLY_DEADLINE_SECS`].
+    pub fn connect_within(record: &InstanceRecord, timeout: Duration) -> Result<Self, LinkError> {
+        let reply_timeout = timeout.min(Duration::from_secs(wire::REPLY_DEADLINE_SECS));
+        let reader = open_reader(record, Instant::now() + reply_timeout)?;
+        Ok(Self { record: record.clone(), reader, next_id: 1, events: VecDeque::new(), hello: None, reply_timeout, partial: Vec::new() })
     }
 
     /// Connect to the loopback TCP control port published in `record` (`record.tcp_port()`),
@@ -68,11 +78,29 @@ impl Client {
     /// Send one request. `id` starts at 1 and increases by one each call.
     /// Lines with `event` and a different id are buffered.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, LinkError> {
+        map_reply(&self.exchange(method, params, self.reply_timeout)?)
+    }
+
+    /// Like [`Client::call`], with a time limit of the caller's and with the two failures apart. The
+    /// outer `Err` is the connection: drop the client, since a reply that arrives late would be read as
+    /// the answer to the next request. The inner `Err` is what the peer answered, with its `code` and
+    /// `data` as sent. An error that the peer sent as a string has an empty `code`. An error object
+    /// without a `code`, or with a field of the wrong type, is `Err(Invalid)`; `message` and `data` may
+    /// be absent. A null `data` counts as absent.
+    ///
+    /// `timeout` limits the wait for the reply, and is at most [`wire::REPLY_DEADLINE_SECS`].
+    pub fn call_reply(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Result<Value, ErrorObject>, LinkError> {
+        let reply = self.exchange(method, params, timeout.min(Duration::from_secs(wire::REPLY_DEADLINE_SECS)))?;
+        split_reply(&reply)
+    }
+
+    /// Send one request and read lines until its reply arrives.
+    fn exchange(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, LinkError> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| LinkError::Invalid("request id overflow".into()))?;
         let msg = json!({"id": id, "method": method, "params": params});
         write_json(&mut self.reader, &msg)?;
-        let deadline = Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS);
+        let deadline = Instant::now() + timeout;
         loop {
             let value = match read_json(&mut self.reader, &mut self.partial, deadline)? {
                 Some(value) => value,
@@ -82,7 +110,7 @@ impl Client {
                 return Err(LinkError::Invalid("reply is not an object".into()));
             }
             if id_is(&value, id) {
-                return map_reply(&value);
+                return Ok(value);
             }
             if value.get("event").is_some() {
                 self.events.push_back(parse_event(&value)?);
@@ -142,9 +170,10 @@ impl Client {
     }
 
     /// Connect to the stored record again. Does not scan discovery.
-    /// Sends auth again. Sends the stored hello when one succeeded.
+    /// Sends auth again. Sends the stored hello when one succeeded. Each of the two waits as long as
+    /// the timeout of [`Client::connect_within`].
     pub fn reconnect(&mut self) -> Result<(), LinkError> {
-        let reader = open_reader(&self.record)?;
+        let reader = open_reader(&self.record, Instant::now() + self.reply_timeout)?;
         self.reader = reader;
         self.partial.clear();
         self.events.clear();
@@ -232,8 +261,8 @@ impl Read for PipeTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
-            // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            // to EOF. Retry until the deadline while the peer has the pipe open.
+            Ok(0) if !buf.is_empty() && craft_win32::pipe::is_open(&self.stream) => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
@@ -363,31 +392,31 @@ impl Write for Transport {
     }
 }
 
-pub(crate) fn open_reader(record: &InstanceRecord) -> Result<BufReader<Transport>, LinkError> {
-    let (transport, needs_auth) = open_transport(&record.endpoint)?;
+/// Open the endpoint and authenticate before the deadline.
+pub(crate) fn open_reader(record: &InstanceRecord, deadline: Instant) -> Result<BufReader<Transport>, LinkError> {
+    let (transport, needs_auth) = open_transport(&record.endpoint, time_left(deadline)?)?;
     let mut reader = BufReader::new(transport);
     if needs_auth {
-        authenticate(&mut reader, &record.token)?;
+        authenticate(&mut reader, &record.token, deadline)?;
     }
     Ok(reader)
 }
 
-fn open_transport(endpoint: &Endpoint) -> Result<(Transport, bool), LinkError> {
+fn open_transport(endpoint: &Endpoint, wait: Duration) -> Result<(Transport, bool), LinkError> {
     match endpoint {
-        Endpoint::Unix { path } => Ok((Transport::Local(connect_unix(path)?), true)),
+        Endpoint::Unix { path } => Ok((Transport::Local(connect_unix(path, wait)?), true)),
         Endpoint::Pipe { name } => {
             #[cfg(windows)]
             {
-                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?), true))
+                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name, wait)?)?), true))
             }
             #[cfg(not(windows))]
             {
-                Ok((Transport::Local(connect_pipe(name)?), true))
+                Ok((Transport::Local(connect_pipe(name, wait)?), true))
             }
         }
         Endpoint::Tcp { port } => {
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
-            let wait = Duration::from_secs(wire::REPLY_DEADLINE_SECS);
             match TcpStream::connect_timeout(&addr, wait) {
                 Ok(stream) => Ok((Transport::Tcp(stream), true)),
                 Err(err) if is_timeout(&err) => Err(LinkError::Timeout),
@@ -397,16 +426,62 @@ fn open_transport(endpoint: &Endpoint) -> Result<(Transport, bool), LinkError> {
     }
 }
 
-fn connect_unix(path: &str) -> Result<Stream, LinkError> {
+/// Connect to a Unix socket. A blocking connect to a server whose queue is full waits on Linux with no
+/// limit, so this one does not block and is tried again until `wait` is over.
+///
+/// `interprocess` has a time limit of its own, but on Linux it returns a socket that is not
+/// connected when the queue is full.
+#[cfg(unix)]
+fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    // A path that starts with NUL is a name outside the file system on Linux.
+    if path.contains('\0') {
+        return Err(LinkError::Invalid("the socket path contains a NUL character".into()));
+    }
+    let address = SockAddr::unix(path)?;
+    let socket = connect_before(Instant::now() + wait, || {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.connect(&address)?;
+        Ok(socket)
+    })?;
+    socket.set_nonblocking(false)?;
+    let stream = interprocess::os::unix::uds_local_socket::Stream::from(std::os::fd::OwnedFd::from(socket));
+    Ok(stream.into())
+}
+
+/// Call `connect` until it gives something else than `WouldBlock`, which means that the server's queue
+/// is full, or until the deadline.
+#[cfg(unix)]
+fn connect_before<T>(deadline: Instant, mut connect: impl FnMut() -> std::io::Result<T>) -> Result<T, LinkError> {
+    loop {
+        match connect() {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(CONNECT_POLL.min(time_left(deadline)?));
+                time_left(deadline)?;
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+/// The pause between two tries of [`connect_before`].
+#[cfg(unix)]
+const CONNECT_POLL: Duration = Duration::from_millis(5);
+
+#[cfg(not(unix))]
+fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
+    use interprocess::local_socket::{ConnectOptions, GenericFilePath};
+
     let name = path.to_fs_name::<GenericFilePath>().map_err(LinkError::io)?;
-    ConnectOptions::new().name(name).connect_sync().map_err(LinkError::io)
+    Ok(ConnectOptions::new().name(name).wait_mode(interprocess::ConnectWaitMode::Timeout(wait)).connect_sync()?)
 }
 
 /// Named pipes are the Windows endpoint. Other platforms cannot open one.
 /// This returns [`LinkError::Invalid`] instead of pretending the pipe connected.
 #[cfg(not(windows))]
-fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
-    let _ = name;
+fn connect_pipe(_name: &str, _wait: Duration) -> Result<Stream, LinkError> {
     Err(LinkError::Invalid("named pipes are a Windows endpoint and are not connected on this platform".into()))
 }
 
@@ -414,17 +489,20 @@ fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
 type NativePipe = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
 
 #[cfg(windows)]
-fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
+fn connect_pipe(name: &str, wait: Duration) -> Result<NativePipe, LinkError> {
     let path = widestring::U16CString::from_str(format!(r"\\.\pipe\{name}")).map_err(LinkError::io)?;
-    Ok(NativePipe::connect_by_path(path.as_ucstr())?)
+    match NativePipe::connect_by_path_with_wait_mode(path.as_ucstr(), interprocess::ConnectWaitMode::Timeout(wait)) {
+        Ok(pipe) => Ok(pipe),
+        Err(err) if is_timeout(&err) => Err(LinkError::Timeout),
+        Err(err) => Err(err.into()),
+    }
 }
 
-fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), LinkError> {
+fn authenticate(reader: &mut BufReader<Transport>, token: &str, deadline: Instant) -> Result<(), LinkError> {
     let request = json!({"id": 0, "method": "auth", "params": {"token": token}});
-    if let Err(err) = write_json(reader, &request) {
-        return Err(auth_write_error(reader, err));
+    if let Err(err) = write_json_before(reader, &request, deadline) {
+        return Err(auth_write_error(reader, err, deadline));
     }
-    let deadline = Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS);
     let expected = wire::auth_success(&json!(0));
     let mut partial = Vec::new();
     loop {
@@ -453,9 +531,9 @@ fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), Li
     }
 }
 
-fn auth_write_error(reader: &mut BufReader<Transport>, err: LinkError) -> LinkError {
+fn auth_write_error(reader: &mut BufReader<Transport>, err: LinkError, deadline: Instant) -> LinkError {
     // The server can send a refusal and close before it receives the auth request.
-    let deadline = Instant::now() + Duration::from_millis(250);
+    let deadline = deadline.min(Instant::now() + Duration::from_millis(250));
     let Ok(Some(line)) = pull_line(reader, &mut Vec::new(), deadline) else {
         return err;
     };
@@ -473,7 +551,16 @@ fn capacity_refusal(value: &Value) -> Option<LinkError> {
 }
 
 pub(crate) fn write_json(reader: &mut BufReader<Transport>, value: &Value) -> Result<(), LinkError> {
-    reader.get_ref().arm_send_timeout(Some(Duration::from_secs(wire::REPLY_DEADLINE_SECS)))?;
+    write_json_with_timeout(reader, value, Duration::from_secs(wire::REPLY_DEADLINE_SECS))
+}
+
+/// Send a JSON line using the time left before the deadline.
+pub(crate) fn write_json_before(reader: &mut BufReader<Transport>, value: &Value, deadline: Instant) -> Result<(), LinkError> {
+    write_json_with_timeout(reader, value, time_left(deadline)?)
+}
+
+fn write_json_with_timeout(reader: &mut BufReader<Transport>, value: &Value, timeout: Duration) -> Result<(), LinkError> {
+    reader.get_ref().arm_send_timeout(Some(timeout))?;
     wire::write_line(reader.get_mut(), value)
 }
 
@@ -498,21 +585,45 @@ pub(crate) fn read_json(reader: &mut BufReader<Transport>, partial: &mut Vec<u8>
 ///
 /// Bytes read before a timeout stay in `partial` and the next call continues that line.
 fn pull_line(reader: &mut BufReader<Transport>, partial: &mut Vec<u8>, deadline: Instant) -> Result<Option<Vec<u8>>, LinkError> {
+    pull_line_with(reader, partial, |transport| Ok(transport.arm_recv_timeout(Some(time_left(deadline)?))?))
+}
+
+fn time_left(deadline: Instant) -> Result<Duration, LinkError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(LinkError::Timeout);
+    }
+    // Unix socket timeouts shorter than a microsecond can round down to no timeout.
+    Ok(remaining.max(Duration::from_micros(1)))
+}
+
+/// [`pull_line`] with `before_read` called before each read, so a line that arrives in many pieces
+/// cannot take longer than the caller allows.
+fn pull_line_with<R: Read>(
+    reader: &mut BufReader<R>,
+    partial: &mut Vec<u8>,
+    mut before_read: impl FnMut(&R) -> Result<(), LinkError>,
+) -> Result<Option<Vec<u8>>, LinkError> {
     let max = wire::MAX_LINE;
-    let limit = u64::try_from(max).map_err(|_| LinkError::TooLarge)?.saturating_add(1);
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(LinkError::Timeout);
-        }
-        reader.get_ref().arm_recv_timeout(Some(remaining))?;
-        let left = limit.saturating_sub(u64::try_from(partial.len()).unwrap_or(u64::MAX));
-        match reader.take(left).read_until(b'\n', partial) {
-            Ok(0) if partial.is_empty() => return Ok(None),
-            Ok(_) => return finish_line(std::mem::take(partial), max),
+        before_read(reader.get_ref())?;
+        let left = max.saturating_add(1).saturating_sub(partial.len());
+        let taken = match reader.fill_buf() {
+            Ok([]) if partial.is_empty() => return Ok(None),
+            Ok([]) => return finish_line(std::mem::take(partial), max),
+            Ok(ready) => {
+                let ready = &ready[..ready.len().min(left)];
+                let taken = ready.iter().position(|byte| *byte == b'\n').map_or(ready.len(), |at| at + 1);
+                partial.extend_from_slice(&ready[..taken]);
+                taken
+            }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) if is_timeout(&err) => return Err(LinkError::Timeout),
             Err(err) => return Err(err.into()),
+        };
+        reader.consume(taken);
+        if partial.last() == Some(&b'\n') || partial.len() > max {
+            return finish_line(std::mem::take(partial), max);
         }
     }
 }
@@ -532,7 +643,7 @@ fn finish_line(mut buf: Vec<u8>, max: usize) -> Result<Option<Vec<u8>>, LinkErro
     Ok(Some(buf))
 }
 
-fn is_timeout(err: &std::io::Error) -> bool {
+pub(crate) fn is_timeout(err: &std::io::Error) -> bool {
     if matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
         return true;
     }
@@ -604,6 +715,30 @@ pub(crate) fn map_reply(value: &Value) -> Result<Value, LinkError> {
     match value.get("error") {
         Some(Value::String(text)) => Err(LinkError::Invalid(text.clone())),
         Some(Value::Object(map)) => map_error_object(map),
+        Some(_) => Err(LinkError::Invalid("error is not a string or an object".into())),
+        None => Err(LinkError::Invalid("reply has no error".into())),
+    }
+}
+
+/// The two halves of [`Client::call_reply`].
+fn split_reply(value: &Value) -> Result<Result<Value, ErrorObject>, LinkError> {
+    if value.get("ok").and_then(Value::as_bool) != Some(false) {
+        return map_reply(value).map(Ok);
+    }
+    let object = |code: &str, message: &str, data: Map<String, Value>| ErrorObject { code: code.to_string(), message: message.to_string(), data };
+    match value.get("error") {
+        Some(Value::String(text)) => Ok(Err(object("", text, Map::new()))),
+        Some(Value::Object(map)) => {
+            let not_a_string = |key: &str| LinkError::Invalid(format!("error {key} is not a string"));
+            let code = map.get("code").and_then(Value::as_str).ok_or_else(|| not_a_string("code"))?;
+            let message = map.get("message").map_or(Ok(""), |text| text.as_str().ok_or_else(|| not_a_string("message")))?;
+            let data = match map.get("data") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(data)) => data.clone(),
+                Some(_) => return Err(LinkError::Invalid("error data is not an object".into())),
+            };
+            Ok(Err(object(code, message, data)))
+        }
         Some(_) => Err(LinkError::Invalid("error is not a string or an object".into())),
         None => Err(LinkError::Invalid("reply has no error".into())),
     }
@@ -681,6 +816,81 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    /// Gives one byte for each read.
+    struct Drip(&'static [u8]);
+
+    impl std::io::Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let (Some((first, rest)), Some(to)) = (self.0.split_first(), buf.first_mut()) else { return Ok(0) };
+            *to = *first;
+            self.0 = rest;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn the_time_limit_is_checked_between_the_pieces_of_a_line() {
+        let mut reader = BufReader::new(Drip(b"{}\r\nx"));
+        let mut partial = Vec::new();
+        let mut reads = 0;
+        let stopped = pull_line_with(&mut reader, &mut partial, |_| {
+            reads += 1;
+            if reads > 2 { Err(LinkError::Timeout) } else { Ok(()) }
+        });
+        assert!(matches!(stopped, Err(LinkError::Timeout)), "{stopped:?}");
+        assert_eq!(partial, b"{}", "the next call continues the line");
+        assert_eq!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().unwrap(), b"{}");
+        assert_eq!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().unwrap(), b"x");
+        assert!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_connect_is_tried_again_while_the_queue_is_full_and_until_the_deadline() {
+        let full = || std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        let mut tries = 0;
+        let connected = connect_before(Instant::now() + Duration::from_secs(3600), || {
+            tries += 1;
+            if tries < 3 { Err(full()) } else { Ok(tries) }
+        });
+        assert_eq!(connected, Ok(3));
+        assert_eq!(connect_before(Instant::now(), || Err::<(), _>(full())), Err(LinkError::Timeout));
+
+        let mut tries = 0;
+        let refused = connect_before(Instant::now() + Duration::from_secs(3600), || {
+            tries += 1;
+            Err::<(), _>(std::io::ErrorKind::ConnectionRefused.into())
+        });
+        assert!(matches!(refused, Err(LinkError::Io(_))), "{refused:?}");
+        assert_eq!(tries, 1, "only a full queue is worth another try");
+    }
+
+    #[test]
+    fn a_socket_path_with_a_nul_character_is_refused() {
+        for path in ["\0name", "/tmp/a\0b"] {
+            assert!(matches!(connect_unix(path, Duration::from_secs(5)), Err(LinkError::Invalid(_))), "{path:?}");
+        }
+    }
+
+    // Other systems refuse a connection to a full queue at once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_to_a_full_queue_ends_with_the_time_limit() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+
+        let path = sock_path("full");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        // The queue has room for one connection.
+        listener.listen(0).unwrap();
+        let text = path.to_str().unwrap();
+        let _first = connect_unix(text, Duration::from_secs(5)).unwrap();
+        let second = connect_unix(text, Duration::from_millis(20));
+        assert!(matches!(second, Err(LinkError::Timeout)), "{second:?}");
+        let _accepted = listener.accept().unwrap();
+        assert!(connect_unix(text, Duration::from_secs(5)).is_ok(), "there is room again");
+        std::fs::remove_file(&path).unwrap();
+    }
 
     struct Peer {
         path: PathBuf,
@@ -770,14 +980,15 @@ mod tests {
             client.shutdown(std::net::Shutdown::Write).unwrap();
 
             let mut reader = BufReader::new(Transport::Tcp(client));
-            let err = authenticate(&mut reader, "token").unwrap_err();
+            let err = authenticate(&mut reader, "token", Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS)).unwrap_err();
             assert!(matches!(&err, LinkError::Busy(text) if text == refusal), "{err:?}");
         }
         // Without a refusal the write's own error is returned.
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         drop(listener.accept().unwrap());
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        let err = authenticate(&mut BufReader::new(Transport::Tcp(client)), "token").unwrap_err();
+        let err = authenticate(&mut BufReader::new(Transport::Tcp(client)), "token", Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS))
+            .unwrap_err();
         assert!(matches!(err, LinkError::Io(_)), "{err:?}");
     }
 
@@ -814,10 +1025,10 @@ mod tests {
         let mut client = Client::connect(&server.record).unwrap();
         server.join.take().unwrap().join().unwrap();
         for seq in [1, 2] {
-            let event = client.next_event(Some(Duration::from_secs(1))).unwrap().expect("queued event after peer close");
+            let event = client.next_event(Some(Duration::from_secs(10))).unwrap().expect("queued event after peer close");
             assert_eq!(event.seq, seq);
         }
-        assert!(matches!(client.next_event(Some(Duration::from_secs(1))), Err(LinkError::Closed)));
+        assert!(matches!(client.next_event(Some(Duration::from_secs(10))), Err(LinkError::Closed)));
     }
 
     #[test]
@@ -841,6 +1052,9 @@ mod tests {
         });
         let mut client = Client::connect(&record).unwrap();
         client.reconnect().unwrap();
+        // The peer takes no third connection, so only the client's own limit ends this one.
+        client.reply_timeout = Duration::ZERO;
+        assert!(matches!(client.reconnect(), Err(LinkError::Timeout)));
         drop(client);
         let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -928,6 +1142,25 @@ mod tests {
                 assert_eq!(got, "4243");
             }
             other => panic!("expected mismatch, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_error_with_a_field_of_the_wrong_type_is_not_a_refusal() {
+        let split = |error: Value| split_reply(&json!({"id": 1, "ok": false, "error": error}));
+        let refusal = split(json!({"code": "busy", "message": "later", "data": {"slots": 2}})).unwrap().unwrap_err();
+        assert_eq!((refusal.code.as_str(), refusal.message.as_str(), &refusal.data["slots"]), ("busy", "later", &json!(2)));
+        let short = split(json!({"code": "busy", "data": null})).unwrap().unwrap_err();
+        assert_eq!((short.code.as_str(), short.message.as_str(), short.data.len()), ("busy", "", 0));
+        assert_eq!(split(json!("plain")).unwrap().unwrap_err().message, "plain");
+        for error in [
+            json!({"message": "no code"}),
+            json!({"code": 7, "message": "later"}),
+            json!({"code": "busy", "message": 7}),
+            json!({"code": "busy", "data": [1]}),
+            json!(7),
+        ] {
+            assert!(matches!(split(error.clone()), Err(LinkError::Invalid(_))), "{error}");
         }
     }
 

@@ -7,10 +7,10 @@ use crate::primitives::pointer_art::pointer_art;
 use crate::primitives::svg_set::{drawings_checked, icons_split, with_name_cache_borrowed_for_test};
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun, has_icon,
-    icon_names, paint_icon, register_app_icons,
+    icon_names, paint_icon, paint_own_mark, register_app_icons,
 };
 use crate::runtime::env::{Env, RootEnv, ThemeScope};
-use crate::style::{IconPacks, Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::style::{IconPacks, Ink, OwnIcons, OwnLists, StyleColor, TypeRole, UiTokens, ink_color, marks, rgba_color};
 use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, style, trial};
 use craft_behavior::{IconId, PaintedCursor};
@@ -102,9 +102,14 @@ fn theme_naming(pack: Option<&str>) -> ThemeDef {
 /// The mask of `name` under the first built-in theme with its icon pack set to `pack`, the library packs `packs` loaded,
 /// laid out in `direction`.
 fn mask_in(pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
+    mask_with(&OwnLists::default(), pack, packs, direction, name)
+}
+
+/// [`mask_in`] with the app's own icons of `lists`.
+fn mask_with(lists: &OwnLists, pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs, &Default::default());
+    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs, &Default::default()).with_own_icons(lists);
     SvgIcon::of(&tokens, direction, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
 }
 
@@ -121,12 +126,17 @@ const NOT_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 2
 
 /// The library pack `LIBRARY_PACK` with the drawings `icons`.
 fn pack_def(icons: &[(&str, &str)]) -> Option<Arc<IconPackDef>> {
+    pack_def_over(None, icons)
+}
+
+/// [`pack_def`] falling back to the built-in set `base`.
+fn pack_def_over(base: Option<&str>, icons: &[(&str, &str)]) -> Option<Arc<IconPackDef>> {
     IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| {
         Arc::new(IconPackDef {
             id,
             name: "Squares".to_owned(),
             version: 1,
-            base: None,
+            base: base.and_then(|base| IconPackId::parse(base).ok()),
             stroke_width: None,
             icons: icons.iter().map(|(name, svg)| ((*name).to_owned(), Arc::from(*svg))).collect::<BTreeMap<_, _>>(),
         })
@@ -259,6 +269,47 @@ fn a_library_pack_falls_back_to_its_base_set_and_an_unknown_base_to_the_default(
     assert_eq!(under(Some("craft.carbon")), carbon, "an icon the pack lacks draws from its base set");
     assert_eq!(under(None), mask_under_pack(None, CATALOG_NAME), "without a base, from the default set");
     assert_eq!(under(Some("craft.someday")), mask_under_pack(None, CATALOG_NAME), "a base this build lacks draws the default set");
+}
+
+/// The app's own icons of the whole app show where the theme's icons have no drawing of their own; those of a scope show
+/// whatever the theme draws.
+#[trial]
+fn a_list_for_the_app_gives_way_to_the_themes_own_drawings_and_a_scopes_does_not() {
+    static STARS: OwnIcons = OwnIcons::new("test.stars", &[("close", "star"), ("search", "star"), ("folder", "star"), ("wrench", "star")]);
+    let square = std::str::from_utf8(SQUARE).unwrap_or_default();
+    let packs = packs_of(&Arc::default(), &[("close", square), ("folder", NOT_SVG)]);
+    let app = OwnLists { app: Arc::from([&STARS]), ..OwnLists::default() };
+    let scope = OwnLists { scopes: vec![&STARS], ..OwnLists::default() };
+    let draw = |lists: &OwnLists, pack, name| mask_with(lists, pack, &packs, Direction::Ltr, name).unwrap_or_default();
+    // The theme's icon pack, an icon, and whether the theme's drawing shows over a list for the app.
+    let cases = [
+        (None, "close", false),
+        (Some("craft.lucide"), "close", false),
+        (Some("user.missing"), "close", false),
+        (Some("craft.carbon"), "close", true),
+        // Carbon has no wrench and shows the base set's.
+        (Some("craft.carbon"), "wrench", false),
+        (Some("craft.phosphor"), "wrench", true),
+        (Some(LIBRARY_PACK), "close", true),
+        (Some(LIBRARY_PACK), "search", false),
+        // The pack's drawing doesn't parse.
+        (Some(LIBRARY_PACK), "folder", false),
+    ];
+    for (pack, name, themes) in cases {
+        let (shared, star) = (draw(&OwnLists::default(), pack, name), draw(&OwnLists::default(), pack, "star"));
+        assert_ne!(shared, star, "{pack:?} draws {name} and star apart");
+        assert_eq!(draw(&app, pack, name), if themes { shared } else { star.clone() }, "the app's list, {name} under {pack:?}");
+        assert_eq!(draw(&scope, pack, name), star, "a scope's list, {name} under {pack:?}");
+    }
+    // A library pack over Carbon: what the pack lacks and Carbon draws is the theme's too.
+    let over_carbon = IconPacks::follow(&Arc::default(), pack_def_over(Some("craft.carbon"), &[]).iter());
+    let draw = |lists: &OwnLists, name| mask_with(lists, Some(LIBRARY_PACK), &over_carbon, Direction::Ltr, name);
+    assert_eq!(draw(&app, "close"), draw(&OwnLists::default(), "close"));
+    assert_eq!(draw(&app, "wrench"), draw(&OwnLists::default(), "star"));
+
+    // The two kinds of list tell two token sets apart, so no style or icon kept for one shows under the other.
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    assert_ne!(tokens.with_own_icons(&app).key(), tokens.with_own_icons(&scope).key());
 }
 
 #[trial]
@@ -908,6 +959,60 @@ fn an_icon_with_a_fill_keeps_its_colour_under_the_tint() {
     }
     let tint = Color32::from_rgb(10, 200, 30);
     assert_eq!(painted(CATALOG_NAME, tint), [tint], "an icon with no fill paints the icon only");
+}
+
+/// An app's icon in place of a mark paints in the mark's one colour, without the fill it has as an icon.
+#[trial]
+fn a_mark_paints_in_one_colour_without_the_fill_of_its_icon() {
+    static LIST: OwnIcons = OwnIcons::new("test.filled-mark", &[(marks::CHECK, FILLED_NAME)]);
+    register_app_icons(&FILLED_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard).with_own_icons(&OwnLists { scopes: vec![&LIST], ..OwnLists::default() });
+    let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
+    let tint = Color32::from_rgb(10, 200, 30);
+    let shapes = Frames::new().frame_shapes(|ui| {
+        assert!(paint_own_mark(ui.painter(), &tokens, square, marks::CHECK, tint, false), "the app's icon is there");
+    });
+    assert_eq!(textured(&shapes).into_iter().map(|(_, _, tint)| tint).collect::<Vec<_>>(), [tint]);
+}
+
+/// An app's icon that flips in place of a directional one flips with its fill: every image it uploads is the mirror of
+/// the one drawn left to right.
+#[trial]
+fn an_icon_that_flips_flips_its_fill_too() {
+    const HALF_NAME: &str = concat!("zz_k10_", "half");
+    const HALF: &[u8] = LEFT_BAR.as_bytes();
+    static HALF_SET: AppIcons = AppIcons::new("k10-half", None, &[(HALF_NAME, HALF)]).with_fills(&[(HALF_NAME, HALF, FILL_COLOR)]);
+    static LIST: OwnIcons = OwnIcons::new("test.half-arrow", &[("chevron_right", HALF_NAME)]);
+    register_app_icons(&HALF_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard).with_own_icons(&OwnLists { scopes: vec![&LIST], ..OwnLists::default() });
+    // The columns that hold ink, of the fill and then of the icon.
+    let columns = |direction| {
+        let mut frames = Frames::new();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
+            paint_icon(ui.painter(), &tokens, direction, square, &IconSpec::svg(IconId::new("chevron_right")));
+        });
+        let Some(output) = frames.take_paint() else { return Vec::new() };
+        let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
+        let mut inked = Vec::new();
+        for (texture, _, _) in textured(&shapes) {
+            for delta in output.textures_delta.set.get(&texture).into_iter().flatten() {
+                let egui::ImageData::Color(image) = &delta.image;
+                if image.size == [24, 24] {
+                    inked.push((0..24).filter(|&x| texel(image, x, 12).a() > 0).collect::<Vec<_>>());
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        inked
+    };
+    let (ltr, rtl) = (columns(Direction::Ltr), columns(Direction::Rtl));
+    assert!(
+        ltr.len() >= 2 && ltr.iter().all(|inked| !inked.is_empty() && inked.iter().all(|&x| x < 12)),
+        "the bar and its fill are on the left: {ltr:?}"
+    );
+    assert!(rtl.len() >= 2 && rtl.iter().all(|inked| !inked.is_empty() && inked.iter().all(|&x| x >= 12)), "both flip to the right: {rtl:?}");
 }
 
 /// An icon painted in a control with fractional bounds lands on whole pixels inside the control.

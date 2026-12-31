@@ -81,7 +81,7 @@ pub fn decode_to<S: Read + Seek + Send>(
         if !in_process_allowed() {
             return Err(StreamError::Failed(NO_WORKER.to_string()));
         }
-        return decode_here(source, size, limits.max_dxf_bytes, out, watch);
+        return decode_here(source, size, limits, out, watch);
     };
     let header = request(limits);
     let Started { child, mut to_child, from_child, errors } = start(command).map_err(StreamError::Failed)?;
@@ -321,7 +321,7 @@ impl<O: Write, W: FnMut(StreamProgress) -> ControlFlow<()>> Write for Watched<'_
 fn decode_here(
     source: impl Read,
     size: u64,
-    max_dxf_bytes: u64,
+    limits: StreamLimits,
     out: &mut impl Write,
     watch: impl FnMut(StreamProgress) -> ControlFlow<()>,
 ) -> Result<Vec<String>, StreamError> {
@@ -331,7 +331,7 @@ fn decode_here(
         return Err(cut_short().into());
     }
     let mut out = Watched { out, watch, written: 0, canceled: false };
-    let written = dwg_to_dxf_streamed(dwg, 0, max_dxf_bytes, &mut out, None);
+    let written = dwg_to_dxf_streamed(dwg, 0, limits, &mut out, None);
     written.map_err(|stopped| match stopped {
         Stopped::Writer(_) if out.canceled => StreamError::Canceled,
         Stopped::Writer(e) => StreamError::Io(e),
@@ -362,16 +362,17 @@ fn convert<O: Write + Send + 'static>(request: Vec<u8>, output: &Arc<Mutex<O>>) 
     let (Some(max_dwg_bytes), Some(max_dxf_bytes)) = (take_u64(&mut b), take_u64(&mut b)) else {
         return Err(Stopped::Failed(BAD_REQUEST.to_string()));
     };
+    let limits = StreamLimits { max_dwg_bytes, max_dxf_bytes };
     let size = b.len() as u64;
-    if size > max_dwg_bytes {
-        return Err(Stopped::Failed(crate::dwg_too_large(size, max_dwg_bytes)));
+    if size > limits.max_dwg_bytes {
+        return Err(Stopped::Failed(crate::dwg_too_large(size, limits.max_dwg_bytes)));
     }
     let progress: ReadProgress = {
         let output = Arc::clone(output);
         // Progress that can't be sent is dropped: the DXF then can't be sent either.
         Arc::new(move |thousandths: u16| drop(send(&output, &[PROGRESS], &thousandths.to_le_bytes())))
     };
-    dwg_to_dxf_streamed(request, HEADER, max_dxf_bytes, &mut DataFrames(output), Some(progress))
+    dwg_to_dxf_streamed(request, HEADER, limits, &mut DataFrames(output), Some(progress))
 }
 
 /// The last frame of a read that worked.
@@ -503,6 +504,67 @@ mod tests {
         }
         let long = reply(whole, &dwg);
         assert!(matches!(relayed(&long, 10, &mut Vec::new(), go_on), Err(StreamError::Failed(why)) if why.contains("(the limit)")));
+    }
+
+    /// [`dwg`] with a section map that has one section, its classes, declared to unpack to `size`
+    /// bytes and to have no pages. The reader checks the size against its limit first, and then
+    /// refuses a section larger than its pages, before it allocates anything.
+    fn dwg_with_section(size: u64) -> Vec<u8> {
+        let mut map = Vec::new();
+        for n in [1i32, 2, 0x7400, 0, 1] {
+            map.extend(n.to_le_bytes());
+        }
+        map.extend(size.to_le_bytes());
+        for n in [0i32, 0x7400, 1, 2, 1, 0] {
+            map.extend(n.to_le_bytes());
+        }
+        let mut name = [0; 64];
+        name[..12].copy_from_slice(b"AcDb:Classes");
+        map.extend(name);
+        // The page's header: its kind, its two sizes and 0 for data that is not compressed.
+        let kind = 0x4163_003bi32.to_le_bytes();
+        let len = i32::try_from(map.len()).unwrap().to_le_bytes();
+        let mut page = [kind, len, len, [0; 4], [0; 4]].concat();
+        page.extend(&map);
+        let (low, high) = page.iter().fold((0u32, 0u32), |(low, high), byte| {
+            let low = (low + u32::from(*byte)) % 0xfff1;
+            (low, (high + low) % 0xfff1)
+        });
+        page[16..20].copy_from_slice(&(high << 16 | low).to_le_bytes());
+        let mut dwg = dwg();
+        let at = dwg.windows(4).position(|bytes| bytes == kind).unwrap();
+        dwg[at..at + page.len()].copy_from_slice(&page);
+        dwg
+    }
+
+    #[test]
+    fn a_section_may_unpack_to_more_when_the_dwg_may_be_larger() {
+        let _only = OnlyWorker::new();
+        allow_in_process();
+        const MIB: u64 = 1 << 20;
+        let largest = isize::MAX.unsigned_abs() as u64;
+        // The DWG limit, and the most a section may unpack to.
+        let limits = [(MIB, 1024 * MIB), (512 * MIB, 1024 * MIB), (1024 * MIB, 2048 * MIB), (usize::MAX as u64, u64::MAX)];
+        for (max_dwg_bytes, most, size) in limits.into_iter().flat_map(|(max_dwg_bytes, most)| {
+            let most = most.min(largest);
+            [(max_dwg_bytes, most, most), (max_dwg_bytes, most, most + 1)]
+        }) {
+            let dwg = dwg_with_section(size);
+            let limits = StreamLimits { max_dwg_bytes, ..StreamLimits::default() };
+            let whole = Limits { max_dwg_bytes: usize::try_from(max_dwg_bytes).unwrap(), ..Limits::DEFAULT };
+            let expected = if size > most {
+                format!("size {size} is outside the accepted range 0..={most} ")
+            } else {
+                format!("size {size} exceeds its 0 page(s)")
+            };
+            for error in [
+                decode(&dwg, whole).unwrap_err(),
+                decode_to(Cursor::new(&dwg), limits, &mut Vec::new(), go_on).unwrap_err().to_string(),
+                relayed(&reply(limits, &dwg), u64::MAX, &mut Vec::new(), go_on).unwrap_err().to_string(),
+            ] {
+                assert!(error.contains(&expected), "a DWG limit of {max_dwg_bytes}: {error}");
+            }
+        }
     }
 
     #[test]

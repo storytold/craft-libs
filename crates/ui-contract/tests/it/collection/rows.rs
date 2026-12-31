@@ -744,6 +744,66 @@ fn focus_on_a_list_out_of_view_scrolls_the_body_around_to_it() {
     }
 }
 
+/// Rows aligned to the end of a taller list start far below its top: the focus on the list shows the first of them, not
+/// the empty room above them.
+#[trial]
+fn focus_on_a_list_aligned_to_its_end_shows_its_first_row() {
+    use craft_ui::contract::ContentAlign;
+    let (log, source) = (Log::new(), Count(2));
+    let room = Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 100.0));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, room, |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).show(ui, |ui, _| {
+                let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                list.items = list.items.keyboard_lead(None::<usize>).min_rows(10).max_rows(10).content_align(ContentAlign::End);
+                log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let before = log.rect(0);
+    assert!(before.min.y > room.max.y, "the rows stand at the end of the list, below the room: {before:?}");
+    request(&frames.ctx, FocusTarget::Id(log.id()));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, log.id()), "the list has the focus");
+    let row = log.rect(0);
+    assert!(row.min.y >= room.min.y - SAME && row.max.y <= room.max.y + SAME, "the body shows the first row: {row:?}");
+}
+
+/// A frozen first row stays at the top of rows aligned to the end of a taller sheet: the focus on the sheet does not
+/// scroll the body around it away from that row.
+#[trial]
+fn focus_on_a_sheet_aligned_to_its_end_keeps_its_frozen_row_in_view() {
+    use craft_ui::contract::ContentAlign;
+    let (log, words) = (Log::new(), Words::flat(&["Row"; 2]));
+    let (owner, sheet_id) = (Id::unique("body around an end-aligned sheet"), Id::unique("end-aligned sheet"));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        // Wider than the sheet, so the body's scroll bar covers none of it.
+        in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x + 60.0, 2.0 * ROW_H)), |ui| {
+            let props = ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill).scroll(Scroll::vertical());
+            Slab::new(props).id(owner).show(ui, |ui, _| {
+                let mut held = ScrollPos::default();
+                let at = Rect::from_min_size(ui.cursor().min, VIEW);
+                in_region(ui, at, |ui| {
+                    let mut sheet = Sheet::new().frozen_rows(1, Bind::bound(&mut held)).id(sheet_id);
+                    sheet.items = sheet.items.keyboard_lead(None::<usize>).min_rows(10).max_rows(10).content_align(ContentAlign::End);
+                    log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+                });
+                Block::new(Vec2::new(100.0, VIEW.y)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let (frozen, last) = (log.rect(0), log.rect(1));
+    assert!(last.min.y > frozen.max.y + ROW_H, "the other row stands at the end, away from the frozen one: {frozen:?}, {last:?}");
+    request(&frames.ctx, FocusTarget::Id(sheet_id));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, sheet_id), "the sheet has the focus");
+    assert_eq!(scroll_position(&frames.ctx, owner).y, 0.0, "the frozen row is in view already");
+}
+
 /// A row that key moves reach from below shows wholly under the frozen rows, not behind them.
 #[trial]
 fn a_key_move_shows_the_row_below_the_frozen_rows() {
@@ -1782,6 +1842,78 @@ fn a_rename_request_runs_the_settled_view_of_its_collection() {
     frames.idle(3, &mut show);
     let begun = log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. })));
     assert!(begun, "the settled view ran and its collection opened the requested rename");
+}
+
+/// A memoized view that shows a list of auto rows.
+#[derive(craft_ui::contract::MemoProps)]
+struct AutoRowsPanel {
+    rows: usize,
+}
+
+thread_local! {
+    /// The log of the auto rows panel's list, and how many times the panel ran.
+    static AUTO_ROWS_PANEL: Cell<(Option<&'static Log>, usize)> = const { Cell::new((None, 0)) };
+}
+
+fn auto_rows_panel(props: &mut AutoRowsPanel, ui: &mut Ui) {
+    let (Some(log), runs) = AUTO_ROWS_PANEL.with(Cell::get) else { return };
+    AUTO_ROWS_PANEL.with(|panel| panel.set((Some(log), runs + 1)));
+    let list = Probe::new(SelectMode::Single).auto().id_salt("list");
+    log.take(list.show_items(ui, &Count(props.rows), &mut |key, _| ProbeRow::new(*key, log)));
+}
+
+/// A list in a settled memoized view does not run while the view replays. It shows, so it keeps the heights of its rows
+/// however many scroll areas leave the screen beside it.
+#[trial]
+fn a_list_in_a_settled_view_keeps_its_measured_rows_while_tabs_change() {
+    use craft_ui::contract::{ContainerProps, Lazy, MemoView, Scroll, ShowContainer as _};
+    use craft_ui::testing::memory::kept_by_id;
+    AUTO_ROWS_PANEL.with(|panel| panel.set((Some(Log::new()), 0)));
+    let tab = Cell::new(0_usize);
+    let mut frames = Frames::new();
+    // The audit would run the panel again in place of each replay.
+    craft_ui::testing::audit_replays(&frames.ctx, false);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            MemoView::new("panel", AutoRowsPanel { rows: 6 }, auto_rows_panel).show(ui);
+        });
+        let below = Rect::from_min_size(ORIGIN + Vec2::new(0.0, VIEW.y), VIEW);
+        in_region(ui, below, |ui| {
+            let body = craft_ui_test_kit::body::Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt(("tab", tab.get()));
+            body.show(ui, |ui, _| Lazy::new("row", 10.0).show(ui, |_| ()));
+        });
+    };
+    frames.idle(30, &mut show);
+    let (before, runs) = (kept_by_id(&frames.ctx), AUTO_ROWS_PANEL.with(Cell::get).1);
+    for next in 1..80 {
+        tab.set(next);
+        frames.idle(2, &mut show);
+    }
+    let after = kept_by_id(&frames.ctx);
+    assert_eq!(AUTO_ROWS_PANEL.with(Cell::get).1, runs, "the panel replays while the tabs change");
+    assert!((20..60).contains(&after.scroll_areas), "the first tabs left are gone: {after:?}");
+    // Each tab has one scroll area and one child, so the rest are the panel, its list and the list's rows.
+    let beside_tabs = |kept: craft_ui::testing::memory::KeptById| kept.children - kept.scroll_areas;
+    assert_eq!(beside_tabs(after), beside_tabs(before), "the list keeps its rows: {after:?} after {before:?}");
+}
+
+#[trial]
+fn an_empty_list_in_a_replayed_view_leaves_no_scroll_area_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::memory::kept_by_id;
+    AUTO_ROWS_PANEL.set((Some(Log::new()), 0));
+    let mut frames = Frames::new();
+    craft_ui::testing::audit_replays(&frames.ctx, false);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            MemoView::new("panel", AutoRowsPanel { rows: 0 }, auto_rows_panel).show(ui);
+        });
+    };
+    frames.idle(30, &mut show);
+    let runs = AUTO_ROWS_PANEL.get().1;
+    frames.idle(2, &mut show);
+    assert!(runs > 0 && AUTO_ROWS_PANEL.get().1 == runs, "the panel replays");
+    assert_eq!(kept_by_id(&frames.ctx).scroll_areas, 0, "the empty list has no scroll area record");
 }
 
 /// A rename whose item leaves the source (here, the source shrinks past it) ends once with a removed cancel and writes

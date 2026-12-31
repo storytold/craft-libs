@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use crate::queue::{BEFORE_LOCK, Cancel, Finished, JobQueue, Priority, QueueOptions, QueueOrder};
-use crate::{ManualJobs, Wake};
+use crate::queue::{BEFORE_LOCK, Cancel, Finished, JobQueue, Priority, QueueCounts, QueueOptions, QueueOrder};
+use crate::{Jobs, ManualJobs, Wake};
 
 fn queue(lanes: usize) -> (JobQueue<&'static str, &'static str>, Arc<ManualJobs>, Arc<AtomicUsize>) {
     let jobs = Arc::new(ManualJobs::new());
@@ -161,20 +161,22 @@ fn a_job_waiting_on_its_cancel_ends_when_its_key_is_dropped() {
 
 // With `lanes == 0` nothing runs on submit; `run_inline(1)` runs the best job and returns 1.
 
-// A `Jobs` that drops the lane unrun (a thread that could not start) does not leave the lane counted.
-#[test]
-fn queue_gives_back_a_lane_the_host_dropped() {
-    use crate::Jobs;
-    struct Refusing(AtomicUsize, ManualJobs);
-    impl Jobs for Refusing {
-        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
-            if self.0.load(Ordering::Relaxed) == 0 {
-                drop(job);
-            } else {
-                self.1.spawn(name, job);
-            }
+/// A host whose thread could not start: it drops a lane unrun while its number is 0.
+struct Refusing(AtomicUsize, ManualJobs);
+
+impl Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+        if self.0.load(Ordering::Relaxed) == 0 {
+            drop(job);
+        } else {
+            self.1.spawn(name, job);
         }
     }
+}
+
+// A `Jobs` that drops the lane unrun does not leave the lane counted.
+#[test]
+fn queue_gives_back_a_lane_the_host_dropped() {
     let jobs = Arc::new(Refusing(AtomicUsize::new(0), ManualJobs::new()));
     let queue = JobQueue::<&'static str, &'static str>::new(
         jobs.clone(),
@@ -204,6 +206,163 @@ fn queue_finish_runs_the_waiting_jobs_inline() {
     let mut done = drain(&queue);
     done.sort_unstable();
     assert_eq!(done, ["a", "b"], "each job ran once");
+}
+
+/// Sends what `look` returns when it is dropped.
+struct OnDrop<T, F: Fn() -> T> {
+    look: F,
+    seen: mpsc::Sender<T>,
+}
+
+impl<T, F: Fn() -> T> Drop for OnDrop<T, F> {
+    fn drop(&mut self) {
+        let _ = self.seen.send((self.look)());
+    }
+}
+
+// A waiting job that a call drops unrun is dropped after the queue's lock is released: its destructor may call the
+// queue, which would wait for its own lock otherwise.
+#[test]
+fn a_job_dropped_unrun_is_dropped_outside_the_lock() {
+    type Call = fn(JobQueue<&'static str, &'static str>);
+    let calls: [(&str, Call); 4] = [
+        ("submit", |queue| {
+            queue.submit("a", Priority::VISIBLE, |_| "next");
+            assert_eq!(queue.counts().queued, 1);
+        }),
+        ("reprioritize", |queue| assert_eq!(queue.reprioritize(|_, _| None), ["a"])),
+        ("shutdown", |queue| assert!(queue.shutdown(Duration::ZERO))),
+        ("drop", drop),
+    ];
+    for (name, call) in calls {
+        let queue = inline_queue(QueueOrder::default());
+        let (seen, unlocked) = mpsc::channel();
+        let held = OnDrop { look: queue.unlocked(), seen };
+        queue.submit("a", Priority::VISIBLE, move |_| {
+            drop(held);
+            "a"
+        });
+        call(queue);
+        assert_eq!(unlocked.try_iter().collect::<Vec<_>>(), [true], "{name}");
+    }
+}
+
+// The result of a cancelled job is dropped outside the lock, and the job counts as running until that is done, so
+// `shutdown` does not return while the destructor runs.
+#[test]
+fn a_cancelled_result_is_dropped_outside_the_lock_while_its_job_still_runs() {
+    let queue =
+        Arc::new(JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, name: "test", ..QueueOptions::default() }));
+    let (seen, looks) = mpsc::channel();
+    let inner = Arc::clone(&queue);
+    queue.submit("a", Priority::VISIBLE, move |_| {
+        inner.reprioritize(|_, _| None);
+        let unlocked = inner.unlocked();
+        let look = move || {
+            let stopping = Arc::clone(&inner);
+            // Another thread's call: `shutdown` never waits for a job of its own thread.
+            let shut_down = || thread::spawn(move || stopping.shutdown(Duration::ZERO)).join().expect("shutdown returns");
+            unlocked() && !shut_down()
+        };
+        OnDrop { look: Box::new(look) as Box<dyn Fn() -> bool + Send>, seen }
+    });
+    assert_eq!(queue.run_inline(1), 1);
+    assert_eq!(looks.try_iter().collect::<Vec<_>>(), [true], "unlocked, and `shutdown` finds the job running");
+    assert!(queue.shutdown(Duration::ZERO));
+    assert_eq!(queue.counts(), QueueCounts::default(), "the job has ended and delivered nothing");
+}
+
+/// A result whose destructor panics.
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("the destructor of a cancelled result panics");
+    }
+}
+
+// A cancelled result whose destructor panics still ends its job, and the lane goes on to the key's next job.
+#[test]
+fn a_cancelled_result_that_panics_when_dropped_ends_its_job() {
+    let jobs = Arc::new(ManualJobs::new());
+    let queue = Arc::new(JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() }));
+    let inner = Arc::clone(&queue);
+    queue.submit("a", Priority::VISIBLE, move |_| {
+        inner.reprioritize(|_, _| None);
+        inner.submit("a", Priority::VISIBLE, |_| None);
+        Some(PanicsOnDrop)
+    });
+    jobs.run_all();
+    assert!(queue.try_recv().is_some_and(|done| done.result.is_none()), "the next job delivers");
+    assert_eq!(queue.counts(), QueueCounts::default());
+}
+
+// The caller of `submit` gets the panic of the replaced job's destructor, and the new job still starts.
+#[test]
+fn a_replaced_job_that_panics_when_dropped_does_not_strand_the_new_one() {
+    let jobs = Arc::new(Refusing(AtomicUsize::new(0), ManualJobs::new()));
+    let options = QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() };
+    let queue = JobQueue::<&'static str, &'static str>::new(jobs.clone(), Wake::none(), options);
+    let held = PanicsOnDrop;
+    queue.submit("a", Priority::VISIBLE, move |_| {
+        std::mem::forget(held);
+        "replaced"
+    });
+    // No lane is alive when the next job comes.
+    jobs.0.store(1, Ordering::Relaxed);
+    let replaced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| queue.submit("a", Priority::VISIBLE, |_| "new")));
+    assert!(replaced.is_err(), "the panic reaches the caller");
+    jobs.1.run_all();
+    assert_eq!(drain(&queue), ["new"]);
+}
+
+// A panic in the caller's ranking loses no job it did not reject, and drops the rejected one outside the lock.
+#[test]
+fn a_panic_while_reprioritizing_keeps_the_other_waiting_jobs() {
+    let queue = inline_queue(QueueOrder::default());
+    let (seen, unlocked) = mpsc::channel();
+    let held = OnDrop { look: queue.unlocked(), seen };
+    queue.submit("raised", Priority::BACKGROUND, |_| "raised");
+    queue.submit("rejected", Priority::VISIBLE, move |_| {
+        drop(held);
+        "rejected"
+    });
+    queue.submit("panics", Priority::NEAR, |_| "panics");
+    queue.submit("not asked", Priority::BACKGROUND, |_| "not asked");
+    let ranked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        queue.reprioritize(|key, _| match *key {
+            "raised" => Some(Priority::VISIBLE),
+            "rejected" => None,
+            _ => panic!("the ranking panics"),
+        })
+    }));
+    assert!(ranked.is_err());
+    assert_eq!(unlocked.try_iter().collect::<Vec<_>>(), [true], "the rejected job is dropped");
+    assert_eq!(run_one_by_one(&queue), ["raised", "panics", "not asked"]);
+}
+
+#[test]
+fn a_panic_while_reprioritizing_a_running_job_drops_the_rejected_job_outside_the_lock() {
+    let queue = Arc::new(inline_queue(QueueOrder::default()));
+    let (seen, unlocked) = mpsc::channel();
+    let held = OnDrop { look: queue.unlocked(), seen };
+    queue.submit("rejected", Priority::BACKGROUND, move |_| {
+        drop(held);
+        "rejected"
+    });
+    let inner = Arc::clone(&queue);
+    queue.submit("running", Priority::VISIBLE, move |_| {
+        let ranked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inner.reprioritize(|key, _| match *key {
+                "running" => panic!("the ranking panics on the running job"),
+                _ => None,
+            })
+        }));
+        assert!(ranked.is_err());
+        "running"
+    });
+    assert_eq!(run_one_by_one(&queue), ["running"]);
+    assert_eq!(unlocked.try_iter().collect::<Vec<_>>(), [true], "the rejected job is dropped with the lock free");
 }
 
 /// A key equal to every other one, which says on its channel that it was compared.
@@ -278,5 +437,49 @@ fn a_higher_priority_runs_before_a_lower_one_in_either_order() {
         queue.submit("visible", Priority::VISIBLE, |_| "visible");
         queue.submit("near", Priority::NEAR, |_| "near");
         assert_eq!(run_one_by_one(&queue), ["visible", "near", "background"], "{order:?}");
+    }
+}
+
+type ProbedQueue = JobQueue<&'static str, Option<ProbesTheLock>>;
+
+/// A value a job owns. Its destructor reports whether the queue's lock is held: one that called the queue would then
+/// lock up.
+struct ProbesTheLock {
+    queue: Arc<ProbedQueue>,
+    locked: mpsc::Sender<bool>,
+}
+
+impl Drop for ProbesTheLock {
+    fn drop(&mut self) {
+        let _ = self.locked.send(self.queue.is_locked());
+    }
+}
+
+fn probed_queue() -> (Arc<ProbedQueue>, Arc<ManualJobs>) {
+    let jobs = Arc::new(ManualJobs::new());
+    let options = QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() };
+    (Arc::new(JobQueue::new(jobs.clone(), Wake::none(), options)), jobs)
+}
+
+// The result of a job whose key was dropped while it ran, or whose queue was stopped, is freed outside the lock too.
+#[test]
+fn a_discarded_result_is_dropped_outside_the_lock() {
+    type Discards = fn(&ProbedQueue);
+    let ways: [(&str, Discards); 2] = [
+        ("reprioritize", |queue| assert_eq!(queue.reprioritize(|_, _| None), ["a"])),
+        ("shutdown", |queue| assert!(queue.shutdown(Duration::ZERO), "only the calling job runs")),
+    ];
+    for (way, discards) in ways {
+        let (queue, jobs) = probed_queue();
+        let (locked, drops) = mpsc::channel();
+        let probe = ProbesTheLock { queue: Arc::clone(&queue), locked };
+        queue.submit("a", Priority::VISIBLE, move |_| {
+            discards(&probe.queue);
+            Some(probe)
+        });
+        assert!(jobs.run_next(), "the job runs");
+        assert_eq!(drops.try_iter().collect::<Vec<_>>(), [false], "{way} drops the result's value once, unlocked");
+        let counts = queue.counts();
+        assert_eq!((counts.queued, counts.running, counts.finished), (0, 0, 0), "{way} leaves nothing of the job");
     }
 }

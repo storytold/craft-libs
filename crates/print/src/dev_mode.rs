@@ -236,6 +236,73 @@ pub(crate) fn with_orientation(dev_mode: &rgb::DevMode, landscape: bool) -> rgb:
     with_field(dev_mode, DM_ORIENTATION, ORIENTATION_AT, &value.to_le_bytes())
 }
 
+/// What the settings say of their paper: its number, and its width and length in tenths of a
+/// millimeter. `None` for a field they do not set, and for a side that is not positive.
+#[cfg(any(test, windows))]
+type PaperFields = (Option<i16>, Option<i16>, Option<i16>);
+
+#[cfg(any(test, windows))]
+fn paper_fields(dev_mode: &rgb::DevMode) -> PaperFields {
+    let bytes = public_part(dev_mode.as_bytes());
+    let field = |flag: u32, at: usize| if fields(bytes) & flag != 0 { word(bytes, at) } else { None };
+    let side = |flag: u32, at: usize| field(flag, at).filter(|side| *side > 0);
+    (field(DM_PAPERSIZE, PAPER_AT), side(DM_PAPERWIDTH, WIDTH_AT), side(DM_PAPERLENGTH, LENGTH_AT))
+}
+
+/// Whether the settings turn the paper (`Some(true)`) or leave it upright; `None` when they don't say.
+#[cfg(any(test, windows))]
+fn landscape(dev_mode: &rgb::DevMode) -> Option<bool> {
+    let bytes = public_part(dev_mode.as_bytes());
+    if fields(bytes) & DM_ORIENTATION == 0 {
+        return None;
+    }
+    match word(bytes, ORIENTATION_AT)? {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// The paper and orientation that differ between the settings a driver's dialog opened on
+/// (`before`) and the ones it returned (`after`). `papers`: the driver's papers, asked for only when
+/// the paper fields differ. A width or length the settings set wins over the size of the paper they
+/// name by number, as DEVMODEW documents, except that a driver that changes the number and leaves
+/// both sides as they were has chosen the numbered paper.
+#[cfg(any(test, windows))]
+pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers: impl FnOnce() -> Vec<rgb::Paper>) -> crate::DriverSheet {
+    let (old, new) = (paper_fields(before), paper_fields(after));
+    let size = if old == new {
+        None
+    } else {
+        let papers = papers();
+        let listed = |number: Option<i16>| papers.iter().find(|p| Some(p.number) == number && p.size.0 > 0 && p.size.1 > 0).map(|p| p.size);
+        let sized = |(number, width, length): PaperFields| {
+            let paper = listed(number);
+            Some((width.map(i32::from).or(paper.map(|p| p.0))?, length.map(i32::from).or(paper.map(|p| p.1))?))
+        };
+        let sides_left = (old.1, old.2) == (new.1, new.2);
+        let chosen = if sides_left { listed(new.0).or_else(|| sized(new)) } else { sized(new) };
+        let same_number = old.0 == new.0;
+        // A paper given by its sides alone, before or after the dialog: any other size is another
+        // paper. Two numbered papers are the same to within half a millimeter, since a driver can
+        // round the sides it returns.
+        let by_sides = |number: Option<i16>| number.is_none_or(|number| number <= 0 || number == DMPAPER_USER);
+        let custom = by_sides(old.0) || by_sides(new.0);
+        let differ = |a: i32, b: i32| (a - b).abs() > if custom { 0 } else { 5 };
+        let edited = |a: Option<i16>, b: Option<i16>| a.zip(b).is_some_and(|(a, b)| differ(a.into(), b.into()));
+        chosen.filter(|chosen| match sized(old) {
+            Some(opened) => differ(opened.0, chosen.0) || differ(opened.1, chosen.1),
+            // The paper it opened on has no known size, as when the driver's papers can't be listed.
+            None => !same_number || custom || edited(old.1, new.1) || edited(old.2, new.2),
+        })
+    };
+    let micrometers = |tenths: i32| tenths.unsigned_abs().saturating_mul(100);
+    crate::DriverSheet {
+        size: size.map(|(width, length)| (micrometers(width), micrometers(length))),
+        landscape: landscape(after).filter(|turned| *turned != landscape(before).unwrap_or(false)),
+    }
+}
+
 /// Tenths of a millimeter for `points`.
 #[cfg(any(test, windows))]
 fn tenths(points: f64) -> f64 {
