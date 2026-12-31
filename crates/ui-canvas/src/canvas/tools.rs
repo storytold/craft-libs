@@ -737,34 +737,46 @@ impl HandTool {
 
     /// Maps the drag from the canvas's view and the last pointer when something else moved the view since the drag last
     /// set it, so the pan keeps that move. The canvas's own clamp of the view the drag set is not such a move, and
-    /// neither is a zoom that was already easing at the press. A scroll of an upright view leaves the axis it did not
-    /// move as it was, so a drag past an edge on that axis still comes back from where the pointer went.
+    /// neither is a zoom that was already easing at the press. A scroll keeps the drag origin on each screen axis
+    /// the scroll did not move.
     fn rebase_on_moved_view(&mut self, cx: &ToolContext<'_>) {
         let (Some(space), Some(mut seen), Some((base, from))) = (cx.space(), self.seen, self.base.as_mut()) else { return };
         let target = space.target();
         seen.rect = target.rect;
         let rezoomed = |zoom: f64| (target.zoom - zoom).abs() > 1e-6 * zoom;
         let turned = (target.rotation - seen.rotation).abs() > 1e-6 || target.flip_x != seen.flip_x;
-        // Scrolls move by whole device pixels, so half of one tells them from rounding.
+        // This tolerance absorbs single-precision rounding when measuring the scroll in device pixels.
         let scrolled_from = |view: CanvasView| {
             let moved = target.map_vec(target.center - view.center).abs() * space.pixels_per_point;
-            (moved.x > 0.5, moved.y > 0.5)
+            (moved.x > 0.05, moved.y > 0.05)
         };
         let (set, settled) = (scrolled_from(seen), scrolled_from(cx.pan_clamped(seen)));
         let (x, y) = (set.0 && settled.0, set.1 && settled.1);
-        if rezoomed(seen.zoom) || turned || ((x || y) && (rezoomed(base.zoom) || target.rotation.abs() > 1e-8)) {
+        if rezoomed(seen.zoom) || turned || ((x || y) && rezoomed(base.zoom)) {
             (*base, *from) = (target, self.last);
+            return;
+        }
+        if !x && !y {
             return;
         }
         let offset = self.last - *from;
         let remainder = offset - Self::drag_offset(offset, cx);
         let origin = self.last - remainder;
+        // Panning the anchored view by the rounded remainder returns it to the target.
+        let mut anchored = target;
+        pan(&mut anchored, -Self::drag_offset(remainder, cx));
+        let mut masked = target.map_vec(anchored.center - base.center);
         if x {
-            (base.center.x, from.x) = (target.center.x, origin.x);
+            from.x = origin.x;
+        } else {
+            masked.x = 0.0;
         }
         if y {
-            (base.center.y, from.y) = (target.center.y, origin.y);
+            from.y = origin.y;
+        } else {
+            masked.y = 0.0;
         }
+        base.center += target.unmap_vec(masked);
     }
 }
 

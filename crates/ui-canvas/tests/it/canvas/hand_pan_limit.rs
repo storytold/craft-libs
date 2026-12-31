@@ -672,6 +672,24 @@ fn a_wheel_scroll_during_a_hand_drag_stays_when_the_drag_goes_on() {
     assert!((released.center.x - scrolled.center.x - 100.0).abs() < SHOWN, "and the drag pans on from it: {scrolled:?} -> {released:?}");
 }
 
+/// A wheel scroll while the drag stands half a device pixel off stays when the button is released at the same place.
+#[trial]
+fn a_wheel_scroll_at_a_half_pixel_drag_offset_stays_after_release() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (true, false, false));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let from = Pos2::new(900.0, 400.0);
+    let to = from + Vec2::new(0.0, 10.5);
+    rig.press(from);
+    rig.drag_to(from, to, 1, FRAME);
+    let dragged = rig.view();
+    rig.tick(FRAME, vec![pointer::wheel_lines(-1.0)]);
+    let scrolled = rig.view();
+    assert!(scrolled.center.y > dragged.center.y, "The wheel scrolls down during the drag.");
+    rig.release(to, FRAME);
+    let released = rig.view();
+    assert!((released.center - scrolled.center).hypot() < 0.1, "the release keeps the scrolled view: {scrolled:?} -> {released:?}");
+}
+
 /// Subpixel Hand moves add up while wheel scrolls move the view along the same axis.
 #[trial]
 fn a_hand_drag_keeps_subpixel_motion_during_consecutive_wheel_scrolls() {
@@ -695,29 +713,62 @@ fn a_hand_drag_keeps_subpixel_motion_during_consecutive_wheel_scrolls() {
     assert!((scrolled - dragged - 2.0).abs() < 0.25, "five moves of 0.4 points pan two pixels: {scrolled} -> {dragged}");
 }
 
-/// With Overscroll off the canvas's clamp of a drag past the document's edge is not a move of the view: a drag that comes
-/// back part of the way leaves the view at the edge until the pointer is back at the place where it reached it, also
-/// after a wheel scroll along the other axis.
+/// With Overscroll off, the view stays at the edge while the pointer is still past where it reached the edge.
+/// A wheel scroll along the other screen axis keeps that behavior in upright and turned views.
 #[trial]
 fn a_hand_drag_that_comes_back_from_past_the_edge_stays_at_the_edge() {
     let off = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (false, false, false));
-    for scroll in [false, true] {
-        let mut rig = Rig::new(HandTool::new(off), off, None, DOCUMENT, 1.0);
-        let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
-        rig.press(from);
-        rig.drag_to(from, to, 7, FRAME);
-        let at_edge = rig.view();
-        if scroll {
-            rig.tick(FRAME, vec![pointer::wheel_lines(-2.0)]);
+    for rotation in [0.0, 30.0] {
+        for scroll in [false, true] {
+            let mut rig = Rig::new(HandTool::new(off), off, None, DOCUMENT, 1.0);
+            let mut start = rig.view();
+            start.rotation = rotation;
+            rig.view.set(start);
+            let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
+            rig.press(from);
+            rig.drag_to(from, to, 7, FRAME);
+            let at_edge = rig.view();
+            if scroll {
+                rig.tick(FRAME, vec![pointer::wheel_lines(-2.0)]);
+            }
+            let scrolled = rig.view();
+            let wheel = at_edge.map_vec(scrolled.center - at_edge.center);
+            assert_eq!(f64::from(wheel.y) > SHOWN, scroll, "The wheel scrolls down when used.");
+            let back = to - Vec2::new(200.0, 0.0);
+            rig.drag_to(to, back, 4, FRAME);
+            let returned = rig.view();
+            let horizontal = at_edge.map_vec(returned.center - at_edge.center).x;
+            let vertical = scrolled.map_vec(returned.center - scrolled.center).y;
+            assert!(f64::from(horizontal.abs()) < SHOWN, "The view stays at the edge at {rotation} degrees.");
+            assert!(f64::from(vertical.abs()) < SHOWN, "The view keeps the vertical scroll at {rotation} degrees.");
+            rig.release(back, FRAME);
         }
-        let scrolled = rig.view();
-        assert_eq!(scrolled.center.y > at_edge.center.y + SHOWN, scroll, "the wheel scrolls down: {at_edge:?} -> {scrolled:?}");
-        let back = to - Vec2::new(200.0, 0.0);
-        rig.drag_to(to, back, 4, FRAME);
-        let returned = rig.view();
-        assert!((returned.center.x - at_edge.center.x).abs() < SHOWN, "the view waits at the edge: {at_edge:?} -> {returned:?}");
-        assert!((returned.center.y - scrolled.center.y).abs() < SHOWN, "and keeps the scroll: {scrolled:?} -> {returned:?}");
-        rig.release(back, FRAME);
+    }
+}
+
+/// A turn or a flip the app makes during a Hand drag stays, and the drag pans on in the changed view.
+#[trial]
+fn a_hand_drag_continues_from_an_app_turn_or_flip() {
+    for (rotation, flip_x) in [(30.0, false), (0.0, true)] {
+        let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
+        let from = Pos2::new(900.0, 400.0);
+        let held = from + Vec2::new(-40.0, 20.0);
+        rig.press(from);
+        rig.drag_to(from, held, 2, FRAME);
+        let mut changed = rig.view();
+        changed.rotation = rotation;
+        changed.flip_x = flip_x;
+        rig.view.set(changed);
+        let to = held + Vec2::new(-60.0, 30.0);
+        rig.drag_to(held, to, 3, FRAME);
+        let dragged = rig.view();
+        rig.release(to, FRAME);
+        for view in [dragged, rig.view()] {
+            assert!((view.rotation - rotation).abs() < 1e-6, "The view keeps the app's rotation.");
+            assert_eq!(view.flip_x, flip_x, "The view keeps the app's flip state.");
+            let panned = changed.map_vec(changed.center - view.center);
+            assert!(f64::from((panned - (to - held)).length()) < SHOWN, "The view pans by the pointer's movement after the app changes it.");
+        }
     }
 }
 
@@ -728,35 +779,26 @@ fn a_hand_drag_that_comes_back_from_past_the_edge_stays_at_the_edge() {
 fn alt_wheel_zoom_persists_during_a_hand_drag_at_the_overscroll_limit() {
     let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
     let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
-    // A first drag leaves the centre at 100, so the held drag that follows reaches the limit.
+    // The first drag leaves the centre at 100.
     rig.drag(from, to, 7);
-    assert!((rig.view().center.x - 100.0).abs() < SHOWN, "the first drag leaves the centre at 100: {:?}", rig.view().center);
+    assert!((rig.view().center.x - 100.0).abs() < SHOWN, "The first drag leaves the centre at 100.");
     rig.press(from);
     rig.drag_to(from, to, 7, FRAME);
     let at_limit = rig.view().center.x;
-    assert!((at_limit - past_start(Axis::X, 1.0)).abs() < SHOWN, "the held drag stands at the limit: {at_limit}");
-    // The wheel zooms about the held pointer, through the canvas's own settle.
+    assert!((at_limit - past_start(Axis::X, 1.0)).abs() < SHOWN, "The held drag reaches the limit.");
     rig.tick(FRAME, vec![alt_wheel()]);
     let zoomed = rig.view();
-    assert!(zoomed.zoom > 1.0, "the Alt-wheel zooms while the drag is held: {zoomed:?}");
-    // Dragging further the same way must keep the zoom and stop at the limit at that zoom.
-    let further = to + Vec2::new(30.0, 0.0);
+    assert!(zoomed.zoom > 1.0, "The Alt-wheel zooms while the drag is held.");
+    let limit = past_start(Axis::X, zoomed.zoom);
+    let further = to + Vec2::new(50.0, 0.0);
     rig.drag_to(to, further, 3, FRAME);
     let dragged = rig.view();
-    assert!((dragged.zoom - zoomed.zoom).abs() < 1e-9, "the drag keeps the wheel's zoom: {zoomed:?} -> {dragged:?}");
-    assert!(
-        dragged.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
-        "the drag stays at the limit at the new zoom: {dragged:?}, limit {}",
-        past_start(Axis::X, zoomed.zoom)
-    );
+    assert!((dragged.zoom - zoomed.zoom).abs() < 1e-9, "The drag keeps the wheel's zoom.");
+    assert!((dragged.center.x - limit).abs() < SHOWN, "The drag reaches the limit {limit} at the new zoom: {dragged:?}");
     rig.release(further, FRAME);
     let released = rig.view();
-    assert!((released.zoom - zoomed.zoom).abs() < 1e-9, "the release keeps the wheel's zoom: {zoomed:?} -> {released:?}");
-    assert!(
-        released.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
-        "the release stays at the limit at the new zoom: {released:?}, limit {}",
-        past_start(Axis::X, zoomed.zoom)
-    );
+    assert!((released.zoom - zoomed.zoom).abs() < 1e-9, "The release keeps the wheel's zoom.");
+    assert!((released.center.x - limit).abs() < SHOWN, "The release stays at the limit {limit}: {released:?}");
 }
 
 /// A press that interrupts a zoom ease takes over from the displayed zoom, and the drags that follow keep the
