@@ -31,6 +31,6 @@ pub(crate) use popups::dwell;
 pub use popups::{HOLD, Overlays, PopupHandle};
 pub(crate) use popups::{apply_closes, begin_owner, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open};
 pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, PlacementKind};
-pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes};
+pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes, shows_untoggled_popup};
 pub(crate) use ui::OverlayOwner;
 pub use ui::OverlayUi;

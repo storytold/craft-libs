@@ -287,10 +287,11 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         pressed,
         // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
         // however it was opened. A popup a part toggles hides only that part's tooltip: the other parts (the other icons
-        // of a dock column beside an open flyout) keep theirs.
+        // of a dock column beside an open flyout) keep theirs, unless another popup of the component shows too.
         opened: match subject {
             Some(part) if core.toggles.iter().any(|toggle| toggle.open) => {
                 core.results.get(&(part.key, part.index)).is_some_and(|result| result.flags.contains(Flags::OPEN))
+                    || overlay::shows_untoggled_popup(core)
             }
             _ => core.state.flags.contains(Flags::OPEN),
         },
