@@ -3783,11 +3783,21 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
             let groups = split.group_frames::<P>();
             let canvas = groups.iter().find(|(anchor, _)| at.over && stripless(anchor)).map(|(_, rect)| *rect);
+            // A minimized row shows at its strip's height, but what is noted for it is the height it opens at: the
+            // layout keeps that height, and closing or opening another row must not write the strip's height over it.
+            let open_root = scene.layout.root.as_ref().and_then(opened);
+            let open = open_root.as_ref().map(|root| crate::docking::tree::frames(root, split.rect, &scene.sizes, &rules, scene.rtl));
+            let open_height =
+                |path: &[bool]| open.as_ref().and_then(|open| open.groups.iter().find(|group| group.path == path)).map(|group| group.rect.height());
             for (anchor, rect) in groups {
                 let Some(place) = scene.layout.place(&anchor) else { continue };
                 let Some(node) = scene.layout.node_of(&place) else { continue };
                 let limits = scene.height_limits(node);
-                heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), rect.height(), limits)));
+                let noted = match (&place, node) {
+                    (PanelPlace::Node(path), Node::Tabs { minimized: true, .. }) => open_height(path).unwrap_or(rect.height()),
+                    _ => rect.height(),
+                };
+                heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), noted, limits)));
                 if let PanelPlace::Node(path) = &place {
                     leaves.push((path.clone(), rect));
                     // A group over the canvas shows after it, as a dock over the canvas does.
@@ -5886,6 +5896,22 @@ fn rail_grip<P: Clone + Hash + Send + Sync + 'static>(props: &mut RailGrip<'_, P
     // The grip takes no room in flow; the run covers the strip, so the pointer over it runs it again.
     ui.expand_to_include_rect(strip);
     held.response.id
+}
+
+/// `root` with every minimized row open, as the layout keeps it; `None` when no row of it is minimized.
+fn opened<P: Clone>(root: &Node<P>) -> Option<Node<P>> {
+    fn open_all<P>(node: &mut Node<P>) -> bool {
+        match node {
+            Node::Split { first, second, .. } => {
+                let (first, second) = (open_all(first), open_all(second));
+                first || second
+            }
+            Node::Tabs { minimized, .. } => std::mem::take(minimized),
+            _ => false,
+        }
+    }
+    let mut open = root.clone();
+    open_all(&mut open).then_some(open)
 }
 
 /// `rect`, a dock's frame, cut to the rows of `room`: what the bars covering the body leave of it. `None` when that

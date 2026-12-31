@@ -673,3 +673,42 @@ fn minimize_in_a_maximized_frame_inverts_the_state_the_workspace_has() {
         }
     }
 }
+
+/// A minimized row keeps the height it opens at when another row under the canvas closes: the area notes the row's
+/// open height, not its strip's, so the rows that stay keep their heights and the row opens again as high as it was
+/// (storytold/photocraft#28302).
+#[trial]
+fn a_minimized_row_opens_at_its_old_height_after_a_lower_row_closes() {
+    use craft_behavior::dock::Action;
+
+    let lower = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![2], 0), Node::tabs(vec![3], 0));
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![1], 0), lower);
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), Node::tabs(vec![CANVAS], 0), rows);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let held = Rc::clone(&workspace);
+    let specs = Tracked::new(CanvasSpecs);
+    let config = DockConfig::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config.clone()).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let top = |fixture: &Fixture, name: &str| fixture.by_label(name).expect("the row's tab shows").rect.top();
+    let height = |fixture: &Fixture| top(fixture, "Panel 2") - top(fixture, "Panel 1");
+    let open = height(&fixture);
+    let rights = |panel: &usize| if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL };
+    let apply = |action: Action<usize>| {
+        let mut held = workspace.borrow_mut();
+        Arc::make_mut(&mut held).apply(action, false, rights).expect("the action applies");
+    };
+
+    apply(Action::set_minimized(1, true));
+    fixture.idle(3);
+    assert!(height(&fixture) < open, "the minimized row is lower than it opens");
+    apply(Action::close(3));
+    fixture.idle(3);
+    apply(Action::set_minimized(1, false));
+    fixture.idle(3);
+    assert!((height(&fixture) - open).abs() < 1.0, "the row opens at {open}, not at {}", height(&fixture));
+}
