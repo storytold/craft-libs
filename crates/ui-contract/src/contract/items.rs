@@ -26,6 +26,7 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         flags: crate::style::Flags::empty(),
         position: at,
         columns: Vec::new(),
+        column_row: None,
         toggles: Vec::new(),
         toggle_keys: Vec::new(),
         closed_toggles: Vec::new(),

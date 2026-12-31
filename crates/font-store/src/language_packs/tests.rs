@@ -753,8 +753,6 @@ fn network_off_pins_and_checksums_are_enforced() {
 
 #[test]
 fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
-    const HANG: Duration = Duration::from_secs(10);
-
     let (mut store, _server, pin, _) = setup("cancel-lock");
     let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
     let dir = store.dir().to_path_buf();
@@ -763,20 +761,12 @@ fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
     let cancel = Cancel::new();
     let flag = cancel.clone();
     let (contended, waiting) = std::sync::mpsc::channel();
-    let (done, finished) = std::sync::mpsc::channel();
     store.lock_contended = Some(contended);
-    let installer = std::thread::spawn(move || {
-        let result = store.install_pack_from(false, &index, index.pack("nl").unwrap(), &flag, &mut |_| {});
-        done.send(result).unwrap();
-    });
+    let installer = std::thread::spawn(move || store.install_pack_from(false, &index, index.pack("nl").unwrap(), &flag, &mut |_| {}));
 
-    let reached_lock = waiting.recv_timeout(HANG);
-    cancel.cancel();
-    let result = finished.recv_timeout(HANG);
+    crate::tests::cancel_the_wait(&cancel, &waiting);
+    let result = installer.join().unwrap();
     drop(lock);
-    let result = result.expect("the installer stopped while the lock was held");
-    installer.join().unwrap();
-    reached_lock.expect("the installer reached the held lock");
     assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     assert!(!dir.join(LANGUAGE_PACKS).join("nl").exists());
     std::fs::remove_dir_all(dir).unwrap();

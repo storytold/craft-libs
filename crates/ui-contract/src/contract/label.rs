@@ -4,7 +4,7 @@
 
 pub use crate::runtime::access::scope::FieldLabelRole;
 
-mod column;
+pub(crate) mod column;
 pub(crate) mod leaf;
 mod place;
 mod props;

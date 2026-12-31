@@ -429,6 +429,12 @@ pub struct ListRow<'a> {
     /// label band spans the empty toggle columns next to it, as Layer Style's Styles row starts at the row's start.
     #[prop(flag)]
     pub(super) in_label_column: bool,
+    /// In a list too narrow for the whole row, the row keeps the indent it has without its trailing items while the items
+    /// fit beside it, and they take their room from the label. Set it on every row of a tree in which only some rows have a required
+    /// trailing item, so that the names of one level start at the same place. A row with more than a name in its label
+    /// band (a rename editor, a component, a progress bar, wrapped lines) still narrows its indent first.
+    #[prop(flag)]
+    pub(super) level_indent: bool,
     /// Whether the row is its own AccessKit node; a face inside another component's part turns it off.
     #[prop]
     pub(super) node: bool,
@@ -808,6 +814,7 @@ impl<'a> ListRow<'a> {
             heading: false,
             space_above: false,
             in_label_column: false,
+            level_indent: false,
             node: true,
             ink: RowInk::Normal,
             tone: Tone::Neutral,

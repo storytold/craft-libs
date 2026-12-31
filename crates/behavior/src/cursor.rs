@@ -224,7 +224,7 @@ pub enum PaintedCursor {
         /// The strokes.
         strokes: Vec<Vec<Pos2>>,
     },
-    /// An open hand, also while the primary button drags the view; closed into a fist while the middle button is down.
+    /// An open hand, also while the primary button is down; closed into a fist while the middle button is down.
     Hand,
     /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
     RotateView,

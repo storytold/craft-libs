@@ -314,6 +314,7 @@ craft-ui-shell = { path = "crates/ui-shell" }
 craft-ui-test-kit = { path = "crates/ui-test-kit" }
 craft-ui-widgets = { path = "crates/ui-widgets" }
 craft-ui-macros = { path = "crates/ui-macros" }
+craft-unix-connect = { path = "crates/unix-connect" }
 craft-update = { path = "crates/update" }
 craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }

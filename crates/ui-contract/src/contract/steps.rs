@@ -25,7 +25,7 @@ mod update;
 mod value;
 
 pub(crate) use apply::{ValueEdit, apply_values, rerun_after_edit};
-pub(crate) use env::{EnvStep, env, resolved, variants};
+pub(crate) use env::{EnvStep, child_enabled, env, resolved, variants};
 pub(crate) use erased::ScrubSources;
 pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, record_window_size, value_changed, window_size_key};
 pub(super) use id::measuring;
@@ -38,7 +38,7 @@ pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx,
 #[cfg(feature = "suite")]
 pub(crate) use paint::next_shape;
 pub(crate) use paint::{
-    Fade, UnderVeil, fade, own_shape, paint_disabled_outline, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade,
+    Fade, UnderVeil, fade, own_shape, paint_disabled_outline, paint_focus, paint_part_layers, paint_surface, ringed_part, surface_ink, unfade,
 };
 #[cfg(feature = "testing")]
 pub(crate) use parts::declares_none;
