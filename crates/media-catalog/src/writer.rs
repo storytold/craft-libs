@@ -43,36 +43,32 @@ fn lock_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Result<Vec<F
     Ok(locks)
 }
 
-/// Give the finished file `temp` the name `path` without replacing another file. The caller holds the folder's lock. On
-/// failure the error hands `temp` back.
+/// Give the finished file `temp` the name `path` without replacing a file with contents. The caller holds the folder's
+/// lock. On failure the error hands `temp` back.
 fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), PathPersistError> {
     persist_new_with(temp, path, |temp, path| temp.persist_noclobber(path))
 }
 
 /// [`persist_new`], with `noclobber` as the file system's own step that names a file only while the name is free. Where
-/// there is none (macOS on ExFAT has neither a rename that refuses to replace nor hard links), an empty file created
-/// exclusively takes the name first, and the finished file is renamed over that. The lock alone would not do: a program
-/// that is no publisher does not take it, and a file such a program put at the name is found by the exclusive create.
+/// there is none (macOS on ExFAT), `craft_atomic::rename_new` holds the name with an empty file until the finished one is
+/// renamed over it.
 fn persist_new_with(
     temp: TempPath,
     path: &Path,
     noclobber: impl FnOnce(TempPath, &Path) -> std::result::Result<(), PathPersistError>,
 ) -> std::result::Result<(), PathPersistError> {
-    let temp = match noclobber(temp, path) {
-        Err(err) if unsupported(&err.error) => err.path,
-        done => return done,
-    };
-    match File::options().write(true).create_new(true).open(path) {
-        Ok(_) => {}
-        // A publisher cut off before its rename (a drive unplugged) left its empty file. The lock keeps live ones out.
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_empty_file(path) => {}
-        Err(error) => return Err(PathPersistError { error, path: temp }),
+    // A publisher cut off between those two steps (a drive unplugged) left its empty file, which would refuse every retry,
+    // also on another computer. The lock keeps live publishers out. Even ExFAT reports a taken name as taken and not as
+    // unsupported, so this can't wait for the answer of `noclobber`.
+    if is_empty_file(path) {
+        let _ = std::fs::remove_file(path);
     }
-    temp.persist(path).inspect_err(|_| {
-        if is_empty_file(path) {
-            let _ = std::fs::remove_file(path);
+    match noclobber(temp, path) {
+        Err(PathPersistError { error, path: temp }) if unsupported(&error) => {
+            craft_atomic::rename_new(&temp, path).map_err(|error| PathPersistError { error, path: temp })
         }
-    })
+        done => done,
+    }
 }
 
 /// Whether the file system does not have the operation, as opposed to refusing it for this file.
@@ -333,9 +329,9 @@ mod tests {
         assert_eq!(root.read_dir().unwrap().count(), 3);
     }
 
-    /// On a file system with neither a rename that refuses to replace nor hard links, a finished file still gets its name,
-    /// also over the empty file of a publisher that was cut off there. A file with contents keeps the name, and the
-    /// finished file keeps its own.
+    /// Where the file system has no step that refuses to replace, a finished file still gets its name, also when a
+    /// publisher that was cut off left its empty file there. A file with contents keeps the name, and the finished file
+    /// keeps its own. The errors are those of macOS on ExFAT.
     #[test]
     fn a_file_system_without_exclusive_renames_still_publishes_and_replaces_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -343,7 +339,10 @@ mod tests {
         let publish = || {
             let mut temp = TempPath::try_from_path(&capture).unwrap();
             temp.disable_cleanup(true);
-            persist_new_with(temp, &path, |path, _| Err(PathPersistError { error: io::ErrorKind::Unsupported.into(), path }))
+            persist_new_with(temp, &path, |temp, path| {
+                let kind = if path.exists() { io::ErrorKind::AlreadyExists } else { io::ErrorKind::Unsupported };
+                Err(PathPersistError { error: kind.into(), path: temp })
+            })
         };
         std::fs::write(&capture, b"first").unwrap();
         publish().unwrap();

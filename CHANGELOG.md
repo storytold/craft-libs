@@ -8,8 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `ManagedWave::publish_capture`, `PendingWave::publish` and `PendingWave::publish_batch` give a finished file its name
   also where the file system has neither a rename that refuses to replace nor hard links, as macOS on ExFAT. They used
-  to fail there with "Operation not supported (os error 45)". A file already at the name is still never replaced, unless
-  it is empty, as an interrupted publication leaves it. Other file systems work as before.
+  to fail there with "Operation not supported (os error 45)". They use `craft_atomic::rename_new` for it.
+- An empty file at that name, as a publication cut off there leaves it, no longer stops the retry. It is removed first,
+  on every file system. A file with contents is still never replaced.
 
 ### craft-ui-contract: the rows of a narrow form are as high as what they show
 
