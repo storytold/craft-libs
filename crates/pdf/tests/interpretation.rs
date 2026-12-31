@@ -8,6 +8,11 @@
 #[path = "interpretation/vertical_forms.rs"]
 mod vertical_forms;
 
+// An unembedded Arial Unicode MS of a CJK collection asks for a font of that collection.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/arial_unicode.rs"]
+mod arial_unicode;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {
