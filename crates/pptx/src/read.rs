@@ -447,7 +447,7 @@ fn import_report_with_chart_points(
     let pres_part = Part::new(&pkg, &pres_path, &pres_doc);
 
     let (master_paths, slide_entries) = master_and_slide_paths(pres_el, &pres_part);
-    let ambiguous_slide_ids = duplicate_slide_ids(pres_el);
+    let comment_slide_ids = comment_slide_ids(pres_el, &pres_part);
     let (docs, max_id) = load_part_docs(&pkg, &master_paths, &slide_entries);
 
     let mut imp = Imp::new(&pkg, defaults, max_id.max(1), chart_points_cap);
@@ -459,7 +459,7 @@ fn import_report_with_chart_points(
 
     read_presentation_settings(&mut imp, &mut p, &pres_part, pres_el);
     let layout_by_part = read_masters(&mut imp, &mut p, &master_paths, &docs);
-    let file_slide_ids = read_slides(&mut imp, &mut p, &pres_part, &docs, &slide_ids, &layout_by_part, &ambiguous_slide_ids);
+    let file_slide_ids = read_slides(&mut imp, &mut p, &pres_part, &docs, &slide_ids, &layout_by_part, &comment_slide_ids);
     read_sections(&mut p, &pres_part, pres_el, &file_slide_ids);
     p.tags = tags(&mut imp, &pres_part, pres_el);
     read_custom_shows(&mut p, &imp, &pres_part, pres_el);
@@ -512,15 +512,28 @@ fn master_and_slide_paths(pres_el: &El, pres_part: &Part) -> (Vec<String>, Vec<(
     (master_paths, slide_entries)
 }
 
-/// The file slide ids that more than one `p:sldId` names. A comment anchor names its slide by that
-/// id, so an id held by two entries has no single owner.
-fn duplicate_slide_ids(pres_el: &El) -> HashSet<u32> {
-    let ids: Vec<u32> = pres_el
-        .child(Local("sldIdLst"))
-        .map(|l| l.children(Local("sldId")).take(10_000).map(|s| s.attr_local("id").and_then(value::to_u32_lossy).unwrap_or(0)).collect())
-        .unwrap_or_default();
+/// Strict file slide ids for comment anchors, by normalized slide part path. Keep the ordinary
+/// slide reader's lossy ids for other features, but never repair a malformed owner into an anchor.
+/// As in the slide reader, the first relationship to a given part wins. A repeated valid id
+/// names no single owner, including when its other occurrence has no readable slide part.
+fn comment_slide_ids(pres_el: &El, pres_part: &Part) -> HashMap<String, u32> {
+    let mut owners = HashMap::new();
     let mut seen = HashSet::new();
-    ids.into_iter().filter(|id| !seen.insert(*id)).collect()
+    let mut duplicated = HashSet::new();
+    if let Some(list) = pres_el.child(Local("sldIdLst")) {
+        for entry in list.children(Local("sldId")).take(10_000) {
+            let id = entry.attr("id").and_then(|s| s.parse::<u32>().ok()).filter(|id| *id != 0);
+            if let Some(id) = id
+                && !seen.insert(id)
+            {
+                duplicated.insert(id);
+            }
+            if let Some(path) = pres_part.rels.target(entry.attr_local("r:id").unwrap_or("")) {
+                owners.entry(craft_opc::normalize(path)).or_insert(id);
+            }
+        }
+    }
+    owners.into_iter().filter_map(|(path, id)| id.filter(|id| !duplicated.contains(id)).map(|id| (path, id))).collect()
 }
 
 /// Loads every master, layout and slide part once. Returns them by normalized path and the
@@ -638,7 +651,7 @@ fn read_slides(
     docs: &HashMap<String, Doc>,
     slide_ids: &[(u32, String, SlideId)],
     layout_by_part: &HashMap<String, LayoutId>,
-    ambiguous_slide_ids: &HashSet<u32>,
+    comment_slide_ids: &HashMap<String, u32>,
 ) -> HashMap<u32, SlideId> {
     let pkg = imp.pkg;
     let fallback_layout = p.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
@@ -656,10 +669,8 @@ fn read_slides(
             slide.notes = notes;
             slide.has_notes_slide = true;
         }
-        // A file id that two sldIds share names no single slide, so no comment anchor on it attaches.
-        // Id 0 is what a missing or unparsable `p:sldId/@id` reads as (see `duplicate_slide_ids`):
-        // that slide has no file id, so no anchor can name it.
-        let owner = (*file_id != 0 && !ambiguous_slide_ids.contains(file_id)).then_some(*file_id);
+        // Only a strict, unique file id for this slide part can own a comment anchor.
+        let owner = comment_slide_ids.get(&craft_opc::normalize(path)).copied();
         read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, owner, &shape_ids);
         file_slide_ids.insert(*file_id, *id);
         p.slides.push(Arc::new(slide));

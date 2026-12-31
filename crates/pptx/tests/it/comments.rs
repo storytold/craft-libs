@@ -525,6 +525,66 @@ fn a_slide_without_a_file_id_owns_no_anchor() {
     assert_eq!(q.slides[0].comments[0].shape, None);
 }
 
+/// A malformed slide owner may still render, but a comment cannot point to its truncated or
+/// clamped numeric id. The unchanged package is the positive control.
+#[test]
+fn a_malformed_slide_owner_id_does_not_attach() {
+    let bytes = export(&titled_and_boxed());
+    assert!(import(&bytes).slides[0].comments[0].shape.is_some());
+    let boxed = file_id(&bytes, "Box");
+    for (raw, target) in [("256.5", 256), ("4294967296", u32::MAX)] {
+        let malformed = rewrite(
+            &bytes,
+            |name, data| {
+                let text = String::from_utf8_lossy(data);
+                Some(if name == "ppt/presentation.xml" {
+                    assert!(text.contains(r#"<p:sldId id="256""#));
+                    text.replace(r#"<p:sldId id="256""#, &format!(r#"<p:sldId id="{raw}""#)).into_bytes()
+                } else {
+                    data.to_vec()
+                })
+            },
+            &[],
+        );
+        let anchor = format!(r#"<pc:docMk/><pc:sldMk sldId="{target}"/><ac:spMk id="{boxed}"/>"#);
+        let q = import(&with_hand_anchor(&malformed, &anchor));
+        assert_eq!(q.slides.len(), 1, "{raw}");
+        assert!(q.slides[0].shapes.iter().any(|s| s.name == "Box"), "{raw}");
+        assert_eq!(q.slides[0].comments.len(), 1, "{raw}");
+        assert_eq!(q.slides[0].comments[0].shape, None, "{raw}");
+    }
+}
+
+/// A malformed shape owner remains visible, but its truncated or clamped id cannot name it
+/// in a comment anchor. The unchanged package is the positive control.
+#[test]
+fn a_malformed_shape_owner_id_does_not_attach() {
+    let bytes = export(&titled_and_boxed());
+    assert!(import(&bytes).slides[0].comments[0].shape.is_some());
+    let boxed = file_id(&bytes, "Box");
+    let old = format!(r#"<p:cNvPr id="{boxed}" name="Box""#);
+    for (raw, target) in [(format!("{boxed}.5"), boxed), ("4294967296".to_string(), u32::MAX)] {
+        let malformed = rewrite(
+            &bytes,
+            |name, data| {
+                let text = String::from_utf8_lossy(data);
+                Some(if name == "ppt/slides/slide1.xml" {
+                    assert!(text.contains(&old));
+                    text.replace(&old, &format!(r#"<p:cNvPr id="{raw}" name="Box""#)).into_bytes()
+                } else {
+                    data.to_vec()
+                })
+            },
+            &[],
+        );
+        let anchor = format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="{target}"/>"#);
+        let q = import(&with_hand_anchor(&malformed, &anchor));
+        assert!(q.slides[0].shapes.iter().any(|s| s.name == "Box"), "{raw}");
+        assert_eq!(q.slides[0].comments.len(), 1, "{raw}");
+        assert_eq!(q.slides[0].comments[0].shape, None, "{raw}");
+    }
+}
+
 /// A drawing-element moniker needs its slide moniker right before it. Without one, or with the
 /// slide moniker further back, the anchor names no shape of this slide.
 #[test]

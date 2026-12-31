@@ -172,7 +172,12 @@ fn cnvpr_file_id(nv: Option<&El>) -> Option<u32> {
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
 fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>, moniker: Option<&'static str>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
-    let mut s = Shape { id: ctx.assign(imp, cnvpr_file_id(nv), moniker), ..Default::default() };
+    let file_id = cnvpr_file_id(nv);
+    // Keep the rendering id and its existing duplicate handling, but a malformed or qualified
+    // owner id must never acquire a comment-anchor moniker via lossy numeric conversion.
+    let anchor_id = c.and_then(|c| c.attr("id")).and_then(|id| id.parse::<u32>().ok());
+    let moniker = moniker.filter(|_| anchor_id.is_some() && anchor_id == file_id);
+    let mut s = Shape { id: ctx.assign(imp, file_id, moniker), ..Default::default() };
     if let Some(c) = c {
         s.name = c.attr_local("name").unwrap_or("").to_string();
         s.descr = c.attr_local("descr").unwrap_or("").to_string();
