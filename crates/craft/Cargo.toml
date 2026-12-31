@@ -993,6 +993,7 @@ press-print = ["dep:craft-press-print"]
 preview-policy = ["dep:craft-preview-policy"]
 
 print = ["dep:craft-print"]
+print-portal = ["print", "craft-print/portal"]
 
 problem-report = ["dep:craft-problem-report"]
 problem-report-diagnostics = ["problem-report", "craft-problem-report/diagnostics"]
