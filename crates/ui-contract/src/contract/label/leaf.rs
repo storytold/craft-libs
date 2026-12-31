@@ -1,16 +1,17 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
+use super::place::with_tolerance;
 use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
 use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
-use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
-use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
+use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Styled as _};
+use crate::primitives::{DataWidth, IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
 use crate::style::{ComponentStyle, Hue, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
-use craft_behavior::{Flow, IconId, Metrics, PartKey, PressState, Sense};
+use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, PressState, Sense};
 use craft_theme::States;
 use egui::{Rect, Response, Vec2};
 use std::cell::Cell;
@@ -21,27 +22,45 @@ const DOT: PartKey = PartKey::new("reset");
 /// The part key of the info mark.
 const INFO: PartKey = PartKey::new("info");
 
-/// The style of the label leaf: no padding, and the look of the reset dot.
+/// The style of a control's side label ([`SideLabel`]): no padding, and the look of the reset dot.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct LabelStyle {
+#[non_exhaustive]
+pub struct LabelStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
-    reset: ResetMarkLook,
+    pub metrics: Metrics,
+    /// The dot at the label's end that resets the value: filled while the value differs from its default, else a ring. Its
+    /// place is `size.handle.sm` wide, which a larger `diameter` leaves.
+    pub reset: ResetMarkLook,
     /// The side of the icon before the text.
-    icon: f32,
+    pub icon: f32,
     /// The gap between the icon, the text and the detail.
+    #[style(closed = "the label step keeps the reset dot's room from the same token; a `TokenAdjust` changes both")]
     gap: f32,
     /// The detail: `text.muted`, `text.disabled` with a disabled control.
-    detail: Stateful<StyleColor>,
+    pub detail: Stateful<StyleColor>,
     /// The name: `TypeRole::Label` in the [`CaptionInk`]; after a check box, a radio or a switch, `TypeRole::Body` in
     /// `text.normal` (`text.muted` under [`AfterInk::Muted`] where it passes text contrast). `text.disabled` with a disabled control.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// The glyph and icon: their own ink (`None`), `text.disabled` with a disabled control.
-    glyph: Stateful<Option<StyleColor>>,
+    pub glyph: Stateful<Option<StyleColor>>,
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
-    underline: Option<f32>,
+    pub underline: Option<f32>,
+    /// The width (`stroke.thin`) of the line under an access key's letter.
+    #[style(closed = "a label with room under its text shows the text's own underline, which the same token gives; a `TokenAdjust` changes both")]
+    key_line: f32,
+    /// Whether a disabled link label shows no underline: at high contrast.
+    pub drops_underline: bool,
+}
+
+impl LabelStyle {
+    /// The style of the caption before or above a control, as the app adjusts it: for a component whose measure keeps room for
+    /// its caption. Not the style of a link's label, nor of the text after a check box.
+    pub fn caption(cx: &StyleCx<'_>) -> LabelStyle {
+        cx.adjusted_style(LabelLeaf::style(cx, LabelLeaf::new(Label::default(), 0.0).style_key()))
+    }
 }
 
 /// What the label leaf reports.
@@ -90,9 +109,11 @@ pub(super) struct LabelLeaf {
     /// the one text a narrow room elides.
     pub(super) colon: Option<String>,
     pub(super) baseline: Cell<f32>,
-    /// The height of the label's first line: the name's line, the icon and the trailing content. A control placed
-    /// after the label is centred on it.
+    /// The height of the label's first line: the name's line, the icon and the trailing content, with the padding over it
+    /// on both sides, so half of it is where the line's middle lies. A control placed after the label is centred on it.
     pub(super) first_line: Cell<f32>,
+    /// The padding of the style the label measured with.
+    padding: Cell<Insets>,
     /// The label sits after its control, as a check box's or a radio's text: the name reads in body type at full ink
     /// and wraps in its room instead of eliding.
     #[style_key]
@@ -135,6 +156,12 @@ impl LabelLeaf {
         at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
     }
 
+    /// Whether a name `name` wide wraps in `room`. A name with a detail wraps as soon as the room is narrower, so the
+    /// detail starts under it rather than in no room beside it.
+    fn name_wraps(&self, ctx: &egui::Context, name: f32, room: f32) -> bool {
+        name > if self.detail.is_some() { room } else { with_tolerance(ctx, room) }
+    }
+
     /// The width the trailing content and its gap take at the end of the label.
     fn trailing_width(&self, gap: f32) -> f32 {
         if self.trailing.x > 0.0 { gap + self.trailing.x } else { 0.0 }
@@ -154,7 +181,26 @@ impl LabelLeaf {
         self.info.is_some() || self.icon.is_some()
     }
 
-    /// The cell of the dot in `flow`, the label's rect: the slot without the `gap` that sets it off the text.
+    /// The rect `label` the measured label is placed at, less its padding: its text, trailing content and reset dot.
+    pub(super) fn content(&self, label: Rect, rtl: bool) -> Flow {
+        Flow::new(Flow::new(label, rtl).inset(self.padding.get()), rtl)
+    }
+
+    /// The width at the end of the label that is the reset dot's own to press, from its `cell` ([`reset_cell`]).
+    pub(super) fn dot_width(&self, cell: f32) -> f32 {
+        if cell > 0.0 { cell + self.padding.get().end } else { cell }
+    }
+
+    /// Notes the first line of a label whose content has it `first` high with its text's baseline at `baseline`. `least`
+    /// is the least height of a label that stands its one line in the middle of it.
+    fn note_line(&self, baseline: f32, first: f32, least: f32) {
+        let pad = self.padding.get();
+        let spare = (least - first - pad.top - pad.bottom).max(0.0);
+        self.baseline.set(baseline + pad.top + spare / 2.0);
+        self.first_line.set(first + 2.0 * pad.top + spare);
+    }
+
+    /// The cell of the dot in `flow`, the label's content: the slot without the `gap` that sets it off the text.
     fn mark_cell(&self, flow: Flow, gap: f32) -> Rect {
         flow.take_end((self.slot - gap).max(0.0)).0
     }
@@ -179,6 +225,7 @@ impl LabelLeaf {
             colon: None,
             baseline: Cell::new(0.0),
             first_line: Cell::new(0.0),
+            padding: Cell::new(Insets::uniform(0.0)),
             after: false,
             wrap_name: false,
             link: false,
@@ -231,13 +278,7 @@ impl Component for LabelLeaf {
                 };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
-                let min = craft_theme::text_contrast_min(cx.contrast());
-                let legible = |ink| {
-                    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-                        .iter()
-                        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
-                };
-                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible(text.muted);
+                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible_on_surfaces(cx, text.muted);
                 let after = if muted { text.muted } else { text.normal };
                 let (role, ink) = if key.after { (TypeRole::Body, after) } else { (TypeRole::Label, caption) };
                 let neutral = cx.env::<LinkLabelInk>() == LinkLabelInk::Neutral;
@@ -256,11 +297,15 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
+            key_line: cx.tokens.stroke.thin,
+            drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let line = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.name.role));
+        let (padding, least) = (cx.style.metrics.padding, cx.style.metrics.min_size.y);
+        self.padding.set(padding);
+        let line = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.name));
         let name = line.size();
         if let Some(glyph) = &self.glyph {
             let (shown, baseline) = match glyph {
@@ -274,21 +319,19 @@ impl Component for LabelLeaf {
                     (run.size() + Vec2::new(colon, 0.0), run.first_baseline)
                 }
             };
-            self.baseline.set(baseline);
-            self.first_line.set(shown.y);
+            self.note_line(baseline, shown.y, least);
             return Vec2::new(shown.x + self.slot, shown.y);
         }
         if !self.named {
             let height = self.trailing.y.max(name.y);
-            self.baseline.set(line.first_baseline + (height - name.y) / 2.0);
-            self.first_line.set(height);
+            self.note_line(line.first_baseline + (height - name.y) / 2.0, height, least);
             return Vec2::new(self.trailing.x + self.slot, height);
         }
         let room = match cx.proposal {
-            craft_behavior::Proposal::Width(width) => Some(width),
+            craft_behavior::Proposal::Width(width) => Some(width - padding.start - padding.end),
             _ => cx.room,
         };
-        let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).role(cx.style.name.role)).size().x);
+        let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).look(&cx.style.name)).size().x);
         let icon = self.lead_width(cx.style.icon, cx.style.gap);
         let trailing = self.trailing_width(cx.style.gap);
         // A name wider than the room the icon, colon, content and slot leave wraps there.
@@ -297,8 +340,8 @@ impl Component for LabelLeaf {
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
-            if name.x > left {
-                name = cx.layout_at(&TextRun::new(cx.resolved.label).role(cx.style.name.role).wrap(Wrap::Wrap), left).size();
+            if self.name_wraps(cx.ui.ctx(), name.x, left) {
+                name = cx.layout_at(&TextRun::new(cx.resolved.label).look(&cx.style.name).wrap(Wrap::Wrap), left).size();
             }
         }
         let wrapped = name.y > line.size().y;
@@ -327,12 +370,10 @@ impl Component for LabelLeaf {
         height = height.max(self.trailing.y);
         if wrapped {
             // A wrapped name starts on the first line, which the icon and the content share.
-            self.baseline.set(line.first_baseline + (first - line.size().y) / 2.0);
-            self.first_line.set(first);
+            self.note_line(line.first_baseline + (first - line.size().y) / 2.0, first, 0.0);
         } else {
             // The text sits at the row's vertical centre, so an icon taller than the text moves the baseline down.
-            self.baseline.set(line.first_baseline + (height - name.y) / 2.0);
-            self.first_line.set(height);
+            self.note_line(line.first_baseline + (height - name.y) / 2.0, height, least);
         }
         Vec2::new(width + self.slot, height)
     }
@@ -359,8 +400,9 @@ impl Component for LabelLeaf {
     }
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let content = Flow::new(cx.content_rect, cx.flow.is_rtl());
         if self.slot > 0.0 && self.differs {
-            let mark = self.mark_cell(cx.flow, cx.style.gap);
+            let mark = self.mark_cell(content, cx.style.gap);
             let words = cx.env.words::<CommonWords>();
             let tip = match &self.default {
                 Some(value) => words.reset_to_value.fill(&[("value", value.as_str())]),
@@ -371,7 +413,7 @@ impl Component for LabelLeaf {
         if let Some(info) = self.info.clone() {
             // A hover-only part: it shows its tooltip and senses no press, so it needs no stop of its own; the
             // control's description carries its text to the keyboard.
-            let (mark, _) = cx.flow.take_start(cx.style.icon);
+            let (mark, _) = content.take_start(cx.style.icon);
             cx.part(INFO, mark).tooltip(info);
         }
     }
@@ -384,7 +426,7 @@ impl Component for LabelLeaf {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
+        let flow = Flow::new(cx.content_rect, cx.core.env.direction().is_rtl());
         let mark = self.mark_cell(flow, cx.style.gap);
         let mut rest = flow.take_end(self.slot).1;
         // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
@@ -398,15 +440,15 @@ impl Component for LabelLeaf {
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };
         // A wrapped name starts on the first line, which the icon and the content share; a one-line label sits at the
         // row's vertical centre.
-        let line = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role), f32::INFINITY).size();
+        let line = draw.layout(&TextRun::new(cx.core.resolved.label).look(&cx.style.name), f32::INFINITY).size();
         let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
-            let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
+            let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).look(&cx.style.name), f32::INFINITY).size().x);
             let icon = self.lead_width(cx.style.icon, cx.style.gap);
-            line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
+            self.name_wraps(ui.ui.ctx(), line.x, rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon)
         };
         let line = line.y;
         let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
-        let middle = if wrapped { cx.rect.top() + first / 2.0 } else { cx.rect.center().y };
+        let middle = if wrapped { cx.content_rect.top() + first / 2.0 } else { cx.content_rect.center().y };
         if self.trailing.x > 0.0 {
             rest = rest.take_end(self.trailing_width(cx.style.gap)).1;
         }
@@ -449,25 +491,57 @@ impl Component for LabelLeaf {
             }
             // A name wider than its room elides, or wraps after its control; the full text stays the accessible name.
             let name_ink = hue.unwrap_or_else(|| cx.resolve(&cx.style.name.color));
-            let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).role(cx.style.name.role).color(name_ink));
+            let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).look(&cx.style.name).color(name_ink));
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
-            let underline = cx.style.underline.filter(|_| self.link && !wrapped);
-            let named = if self.link && underline.is_none() {
+            // A disabled link is not underlined at high contrast, where its color stands only a small step from an
+            // enabled one's.
+            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
+            let underline = cx.style.underline.filter(|_| underlined && !wrapped);
+            let key = self.shown_access_key(cx);
+            let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
+                TextRun::mnemonic(cx.core.resolved.label, key)
             };
-            let run = named.role(cx.style.name.role).color(name_ink);
-            let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
-            let name = draw.layout(&run, (rest.rect().width() - colon_width).max(0.0)).size();
+            let run = named.look(&cx.style.name).color(name_ink);
+            let mut run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
+            let room = (rest.rect().width() - colon_width).max(0.0);
+            let mut name = draw.layout(&run, room).size();
+            if key.is_some() && !wrapped {
+                // The underlined letter is laid out on its own, without the kerning to its neighbours, so the name can
+                // be a hair wider than the plain name its cell was measured for. Only the plain name's width decides
+                // whether it elides and where the colon sits, so holding Alt moves and cuts nothing of a name that fits.
+                let plain = draw.layout(&TextRun::new(cx.core.resolved.label).look(&cx.style.name).elide(), room);
+                if !plain.elided {
+                    run = run.wrap(Wrap::Line);
+                    name.x = plain.size().x;
+                }
+            }
             let (name_rect, after) = rest.take_start(name.x);
             let name_at =
                 if wrapped { Rect::from_min_size(egui::pos2(name_rect.min.x, middle - line / 2.0), name) } else { centred(name_rect, name.y) };
-            draw.text(name_at, &run);
+            let painted = draw.text(name_at, &run);
+            // As a link's below: where the label's rect cuts the text box's bottom edge, the label underlines the letter
+            // itself, inside the rect.
+            let thin = cx.style.key_line;
+            if let Some(at) = key.filter(|_| !wrapped && !underlined)
+                && name_at.bottom() + thin / 2.0 > cx.rect.bottom()
+                && let Some((text, row, runs)) = painted.painted_lines(ui.ui.ctx(), ui.ui.layer_id()).into_iter().next()
+                && cx.core.resolved.label.chars().nth(at).is_some_and(|letter| text.chars().nth(at) == Some(letter))
+                && let Some((x, width)) = runs.iter().flat_map(|run| run.positions.iter().zip(&run.widths)).nth(at)
+            {
+                let left = draw.text_x(name_at, &run, &painted) + row.min.x + x;
+                let y = cx.rect.bottom() - thin / 2.0;
+                draw.stroke(&PaintShape::Path(vec![egui::pos2(left, y), egui::pos2(left + width, y)]), StrokeWidth::Thin, name_ink);
+            }
             if let Some(width) = underline {
                 // egui's underline lies on the text box's bottom edge, which a rect shorter than the box would clip.
                 let y = name_at.bottom().min(cx.rect.bottom()) - width / 2.0;
-                draw.stroke(&PaintShape::Path(vec![egui::pos2(name_at.left(), y), egui::pos2(name_at.right(), y)]), StrokeWidth::Thin, name_ink);
+                draw.stroke(
+                    &PaintShape::Path(vec![egui::pos2(name_at.left(), y), egui::pos2(name_at.right(), y)]),
+                    DataWidth::points(width),
+                    name_ink,
+                );
             }
             let after = match colon {
                 Some(run) => {
@@ -543,15 +617,17 @@ pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String>
     Some(colon_of(&env.words::<CommonWords>()))
 }
 
-/// `text` in `ink`, or in the run's own ink without one.
 /// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+/// Translucent ink is measured as it shows over each.
 fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
     let min = craft_theme::text_contrast_min(cx.contrast());
-    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-        .iter()
-        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup].iter().all(|&kind| {
+        let fill = craft_theme::Rgba::from(cx.surface(kind).fill);
+        craft_theme::contrast_ratio(craft_theme::over(ink, fill), fill) >= min
+    })
 }
 
+/// `text` in `ink`, or in the run's own ink without one.
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }

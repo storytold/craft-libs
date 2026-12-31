@@ -11,6 +11,7 @@ pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("feature-root", "a build tool: the dependency set tools/cl resolves every local build's features with; never built"),
     ("fonts-build", "a build-script helper; apps call it from build.rs"),
     ("media-testkit", "test support: ffmpeg discovery and fixture locations for the media crates"),
+    ("owner-only", "part of craft-platform, which the facade exposes as `platform::owner_only`"),
     ("plate-test", "a test harness: reference PDFs and PDF structure checks"),
     ("render-parity", "test support: compares two renders of a photo against a stated tolerance"),
     ("story-render", "a tool: renders a component's stories to PNG files offscreen"),
@@ -47,8 +48,9 @@ impl Member {
     }
 }
 
-pub fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// The workspace's `crates` folder.
+pub fn crates_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates")
 }
 
 pub fn read_toml(path: &Path) -> toml::Table {
@@ -58,7 +60,7 @@ pub fn read_toml(path: &Path) -> toml::Table {
 
 /// Every facade member except the facade itself, sorted by directory name.
 pub fn members() -> Vec<Member> {
-    let crates = workspace_root().join("crates");
+    let crates = crates_dir();
     let mut dirs: Vec<String> = std::fs::read_dir(&crates)
         .unwrap()
         .map(|e| e.unwrap())

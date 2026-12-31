@@ -1,6 +1,6 @@
 //! Expose the settled egui accessibility tree beside its web canvas. Stable DOM elements keep
 //! assistive-technology focus across incremental updates. The canvas remains the visual surface.
-use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
+use accesskit::{Action, ActionData, ActionRequest, AriaCurrent, HasPopup, Invalid, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
 use egui::{Context, RawInput};
 use std::{
     cell::RefCell,
@@ -29,7 +29,8 @@ impl Bridge {
             }
         });
     }
-    pub(super) fn output(&self, update: &TreeUpdate) {
+    /// Writes `update` to the page. `own_sizes` has the size of its own set for each item whose holder does not have it.
+    pub(super) fn output(&self, update: &TreeUpdate, own_sizes: &HashMap<NodeId, usize>) {
         if update.tree_id != TreeId::ROOT {
             return;
         }
@@ -38,7 +39,7 @@ impl Bridge {
                 hosts.remove(&self.0);
             }
             if let Some(host) = hosts.get_mut(&self.0) {
-                host.update(update);
+                host.update(update, own_sizes);
             }
         });
     }
@@ -61,8 +62,15 @@ impl Drop for Bridge {
     }
 }
 
+mod aria;
 mod selection;
 use selection::EditorRuns;
+
+/// Marks a range input whose node has no value.
+const UNSET: &str = "data-craft-unset";
+
+/// What a range input with no value reads as when its node gives no text: the dash a control with no value shows.
+const NO_VALUE: &str = "\u{2014}";
 
 type Listener = Closure<dyn FnMut(Event)>;
 struct DomLifetime {
@@ -82,6 +90,8 @@ struct Mirror {
     doc: Document,
     nodes: HashMap<NodeId, (Node, Element)>,
     parents: HashMap<NodeId, NodeId>,
+    /// The size of its own set for each item whose holder does not have it.
+    own_sizes: HashMap<NodeId, usize>,
     tree_root: Option<NodeId>,
     focus: Option<NodeId>,
     inbox: Rc<RefCell<Vec<egui::Event>>>,
@@ -125,6 +135,7 @@ impl Mirror {
             doc,
             nodes: HashMap::new(),
             parents: HashMap::new(),
+            own_sizes: HashMap::new(),
             tree_root: None,
             focus: None,
             inbox: Default::default(),
@@ -148,6 +159,10 @@ impl Mirror {
                 }
                 if element.closest("[inert]").ok().flatten().is_some() || element.get_attribute("aria-disabled").as_deref() == Some("true") {
                     return;
+                }
+                if let Some(release) = event.dyn_ref::<KeyboardEvent>().and_then(|key_event| missed_release(key_event, &mut forwarded.borrow_mut())) {
+                    queue.borrow_mut().push(release);
+                    ctx.request_repaint();
                 }
                 if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
                     && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut(), craft_keymap::egui::platform(&ctx))
@@ -223,7 +238,7 @@ impl Mirror {
         }
         Some(host)
     }
-    fn update(&mut self, update: &TreeUpdate) {
+    fn update(&mut self, update: &TreeUpdate, own_sizes: &HashMap<NodeId, usize>) {
         let mut dirty = HashSet::new();
         let mut changed = Vec::new();
         let mut replaced = Vec::new();
@@ -241,7 +256,7 @@ impl Mirror {
                 continue;
             }
             changed.push(*id);
-            let (tag, input) = tag(node.role());
+            let (tag, input) = tag(node);
             let element = self.nodes.get(id).filter(|(_, e)| e.tag_name().eq_ignore_ascii_case(tag)).map(|(_, e)| e.clone());
             let el = match element {
                 Some(el) => el,
@@ -320,6 +335,10 @@ impl Mirror {
                 }
             }
         }
+        let differs = |id: &&NodeId| self.own_sizes.get(*id) != own_sizes.get(*id);
+        let resized: Vec<NodeId> = changed.iter().chain(self.own_sizes.keys().chain(own_sizes.keys()).filter(differs)).copied().collect();
+        self.own_sizes.clone_from(own_sizes);
+        self.say_set_sizes(&resized);
         let mut ancestors = HashSet::new();
         for id in changed {
             let mut at = Some(id);
@@ -354,28 +373,87 @@ impl Mirror {
             let _ = html.focus();
         }
     }
+    /// Writes the size of its set on each item of `changed` and on each item a node of `changed` holds, itself or
+    /// through generic containers: the holder has the size, so an item that did not change can have another one to say.
+    fn say_set_sizes(&self, changed: &[NodeId]) {
+        let mut items: HashSet<NodeId> = changed.iter().copied().collect();
+        let mut holders = changed.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = holders.pop() {
+            let Some((holder, _)) = self.nodes.get(&id).filter(|_| seen.insert(id)) else { continue };
+            for child in holder.children() {
+                let Some((node, _)) = self.nodes.get(child) else { continue };
+                if node.position_in_set().is_some() {
+                    items.insert(*child);
+                }
+                if node.role() == Role::GenericContainer {
+                    holders.push(*child);
+                }
+            }
+        }
+        for id in items {
+            let Some((node, el)) = self.nodes.get(&id) else { continue };
+            let ancestors = std::iter::successors(self.parents.get(&id), |at| self.parents.get(at)).filter_map(|at| self.nodes.get(at));
+            let own = self.own_sizes.get(&id).copied();
+            attr(el, "aria-setsize", aria::set_size(node, role(node.role()), own, ancestors.map(|(node, _)| node)).as_deref());
+        }
+    }
     fn dom_id(&self, id: NodeId) -> String {
         format!("craft-access-{}-{}", self.id, id.0)
     }
     fn semantics(&self, e: &Element, n: &Node, input: Option<&str>) {
-        attr(e, "role", role(n.role()));
-        attr(e, "aria-label", n.label());
-        attr(e, "aria-description", n.description());
+        let mut kind = role(n.role());
+        let (mut now, mut min, mut max) = (n.numeric_value(), n.min_numeric_value(), n.max_numeric_value());
+        if n.role() == Role::Meter {
+            // Audio peaks can be below the floor of their lane. Expose the displayed range.
+            // A meter waiting for its first reading has no current value to announce.
+            match (now, min, max) {
+                (Some(value), Some(lo), Some(hi)) if value.is_finite() && lo.is_finite() && hi.is_finite() && lo <= hi => {
+                    now = Some(value.clamp(lo, hi));
+                }
+                _ => {
+                    kind = Some("group");
+                    (now, min, max) = (None, None, None);
+                }
+            }
+        }
+        let unset = n.role() == Role::Slider && now.is_none();
+        // A range input always holds a number: with no value, the browser puts it in the middle of the range.
+        attr(e, UNSET, (input == Some("range") && unset).then_some(""));
+        attr(e, "role", kind);
+        // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
+        // A valid `aria-describedby` reference overrides `aria-description` (an open tooltip adds one), so then the
+        // value follows the name instead. A button without a label is named by its text, which is its value, so it
+        // has nothing to add.
+        let value = n.value().filter(|_| kind == Some("button") && now.is_none() && n.label().is_some());
+        let referenced = !n.described_by().is_empty();
+        match (n.label(), value.filter(|_| referenced)) {
+            (Some(label), Some(value)) => attr(e, "aria-label", Some(&format!("{label}. {value}"))),
+            (label, _) => attr(e, "aria-label", label),
+        }
+        let value = value.filter(|_| !referenced);
+        match (value, n.description()) {
+            (Some(value), Some(description)) => attr(e, "aria-description", Some(&format!("{value}. {description}"))),
+            (value, description) => attr(e, "aria-description", value.or(description)),
+        }
         attr(e, "inert", n.is_hidden().then_some(""));
         attr(e, "aria-hidden", n.is_hidden().then_some("true"));
         attr(e, "aria-disabled", n.is_disabled().then_some("true"));
-        attr(e, "aria-readonly", n.is_read_only().then_some("true"));
+        attr(e, "aria-readonly", (n.is_read_only() || shown_only(n)).then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
-        attr(
-            e,
-            "aria-checked",
-            n.toggled().map(|s| match s {
-                Toggled::False => "false",
-                Toggled::True => "true",
-                Toggled::Mixed => "mixed",
-            }),
-        );
+        states(e, n);
+        for (name, value) in aria::placed(n, kind) {
+            attr(e, name, value.as_deref());
+        }
+        // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
+        let toggled = n.toggled().map(|s| match s {
+            Toggled::False => "false",
+            Toggled::True => "true",
+            Toggled::Mixed => "mixed",
+        });
+        attr(e, "aria-pressed", toggled.filter(|_| kind == Some("button")));
+        attr(e, "aria-checked", toggled.filter(|_| kind != Some("button")));
         attr(
             e,
             "aria-live",
@@ -390,11 +468,12 @@ impl Mirror {
             attr(e, name, (!ids.is_empty()).then_some(&ids));
         }
         attr(e, "aria-placeholder", n.placeholder());
-        for (name, num) in [("aria-valuenow", n.numeric_value()), ("aria-valuemin", n.min_numeric_value()), ("aria-valuemax", n.max_numeric_value())]
-        {
+        for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
+        // Announce an empty slider's text or its empty value marker.
+        let unset_text = unset.then(|| n.value().filter(|text| !text.is_empty()).unwrap_or(NO_VALUE));
+        attr(e, "aria-valuetext", unset_text.or_else(|| n.value().filter(|_| now.is_some())));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
         for action in [
             Action::Focus,
@@ -454,6 +533,14 @@ fn clear_password(element: &Element) {
     }
 }
 
+/// The release the app is still owed for a forwarded key that goes down anew: its `keyup` went to an element outside the
+/// mirror. The key is no longer the app's then, so its new press and repeats go where a first press does.
+fn missed_release(event: &KeyboardEvent, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+    let key = egui::Key::from_name(&event.key())?;
+    let owed = event.type_() == "keydown" && !event.repeat() && forwarded.remove(&key);
+    owed.then_some(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE })
+}
+
 fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>, platform: craft_keymap::Platform) -> Option<egui::Event> {
     use egui::Key;
     let key = Key::from_name(&event.key())?;
@@ -462,7 +549,8 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
         craft_keymap::Mods { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), cmd: platform.is_mac() && event.meta_key() }
             .to_egui(platform);
     if pressed {
-        let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
+        let input = element.dyn_ref::<HtmlInputElement>();
+        let editing = input.is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
         let editing_key = matches!(
             key,
             Key::A
@@ -483,11 +571,15 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
                 | Key::PageUp
                 | Key::PageDown
         );
+        // The app handles arrows on an unset range input and keeps handling repeats after the input gains a value.
+        let range_arrow =
+            matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) && input.is_some_and(|input| input.type_() == "range");
+        let range_step = range_arrow && (element.has_attribute(UNSET) || event.repeat() && forwarded.contains(&key));
         let function_key = event.key().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=35).contains(&n)));
         if event.is_composing()
             || event.get_modifier_state("AltGraph")
             || key == Key::Tab
-            || !(key == Key::Escape || function_key || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
+            || !(key == Key::Escape || function_key || range_step || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
         {
             return None;
         }
@@ -532,14 +624,58 @@ fn attr(e: &Element, k: &str, v: Option<&str>) {
         let _ = e.remove_attribute(k);
     }
 }
+/// The kind of popup a node opens, and whether it is required, busy, invalid or the current one of its set.
+fn states(e: &Element, n: &Node) {
+    attr(
+        e,
+        "aria-haspopup",
+        n.has_popup().map(|kind| match kind {
+            HasPopup::Menu => "menu",
+            HasPopup::Listbox => "listbox",
+            HasPopup::Tree => "tree",
+            HasPopup::Grid => "grid",
+            HasPopup::Dialog => "dialog",
+        }),
+    );
+    attr(e, "aria-required", n.is_required().then_some("true"));
+    attr(e, "aria-busy", n.is_busy().then_some("true"));
+    attr(
+        e,
+        "aria-invalid",
+        n.invalid().map(|kind| match kind {
+            Invalid::True => "true",
+            Invalid::Grammar => "grammar",
+            Invalid::Spelling => "spelling",
+        }),
+    );
+    attr(
+        e,
+        "aria-current",
+        n.aria_current().map(|kind| match kind {
+            AriaCurrent::False => "false",
+            AriaCurrent::True => "true",
+            AriaCurrent::Page => "page",
+            AriaCurrent::Step => "step",
+            AriaCurrent::Location => "location",
+            AriaCurrent::Date => "date",
+            AriaCurrent::Time => "time",
+        }),
+    );
+}
 fn boolean(v: bool) -> &'static str {
     if v { "true" } else { "false" }
 }
 fn flag(a: Action) -> String {
     format!("data-action-{}", a as u8)
 }
-fn tag(r: Role) -> (&'static str, Option<&'static str>) {
-    match r {
+/// A slider that takes neither a value nor a step: its number is only shown.
+fn shown_only(n: &Node) -> bool {
+    n.role() == Role::Slider && !n.is_disabled() && ![Action::SetValue, Action::Increment, Action::Decrement].iter().any(|a| n.supports_action(*a))
+}
+fn tag(n: &Node) -> (&'static str, Option<&'static str>) {
+    match n.role() {
+        // The browser moves a range input itself, `readonly` or not, so a slider that takes no value is not one.
+        Role::Slider if !n.is_disabled() && !n.supports_action(Action::SetValue) => ("div", None),
         Role::MultilineTextInput => ("textarea", None),
         Role::TextInput | Role::SearchInput | Role::EditableComboBox => ("input", Some("text")),
         Role::PasswordInput => ("input", Some("password")),
@@ -589,6 +725,7 @@ fn role(r: Role) -> Option<&'static str> {
         Role::AlertDialog => "alertdialog",
         Role::Alert => "alert",
         Role::Status => "status",
+        Role::Meter => "meter",
         Role::ProgressIndicator => "progressbar",
         Role::Splitter => "separator",
         Role::Tooltip => "tooltip",

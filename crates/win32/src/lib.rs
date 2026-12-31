@@ -1,11 +1,14 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
-//! (the `display` module), and the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`). Windows
-//! only; the crate is empty elsewhere.
+//! (the `display` module), opening a window for a picture above the others, the pointer message hooks and pen flags for
+//! pen tablet input (`pointer_hooks`), the owner and access list of files (`security`), ending the reads and writes that
+//! wait on a socket (`socket`), a printer's driver and raw print jobs (`spooler`), and the text caret's blink time.
+//! Windows only; the crate is empty elsewhere.
 //!
-//! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
-//! `contract/unsafe-allow` names it. Every block says why it is sound.
+//! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
+//! block says why it is sound.
 #![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
@@ -18,6 +21,9 @@ use winsafe::{self as w, co, msg};
 pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
+pub mod security;
+pub mod socket;
+pub mod spooler;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -51,6 +57,44 @@ pub fn handle(raw: isize) -> w::HWND {
 /// The raw value of `window`.
 pub fn raw(window: &w::HWND) -> isize {
     window.ptr() as isize
+}
+
+/// Opens a hidden window of the calling thread for a picture above the other windows, which `UpdateLayeredWindow` gives it:
+/// the window has no frame, is topmost and on no taskbar, lets the pointer through and is not activated. It belongs to no
+/// other window, and its thread closes it with `DestroyWindow`.
+pub fn picture_window() -> w::SysResult<w::HWND> {
+    let look = co::WS_EX::LAYERED | co::WS_EX::TRANSPARENT | co::WS_EX::NOACTIVATE | co::WS_EX::TOOLWINDOW | co::WS_EX::TOPMOST;
+    let (class, module) = (w::AtomStr::from_str("Static"), w::HINSTANCE::GetModuleHandle(None)?);
+    // SAFETY: `Static` is a class of the system, whose own procedure answers every message of the window and takes no creation
+    // parameter. The strings live until the call returns.
+    unsafe {
+        w::HWND::CreateWindowEx(look, class, None, co::WS::POPUP, w::POINT::default(), w::SIZE::default(), None, w::IdMenu::None, &module, None)
+    }
+}
+
+/// The red, green and blue the screen shows at the physical point `at`, for a test of what a window looks like. `None` off the
+/// screen.
+#[cfg(feature = "testing")]
+pub fn screen_color(at: w::POINT) -> Option<[u8; 3]> {
+    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
+    // SAFETY: a null window asks for the screen's device context, which is released right after the read and used nowhere
+    // else. `GetPixel` takes it by value and fails for a null one.
+    let color = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let color = GetPixel(screen, at.x, at.y);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        color
+    };
+    let [red, green, blue, _] = color.to_le_bytes();
+    (color != CLR_INVALID).then_some([red, green, blue])
+}
+
+/// The user's caret blink time (`GetCaretBlinkTime`): the milliseconds between two inversions of the caret, `u32::MAX`
+/// (`INFINITE`) when it doesn't blink, and 0 when the call failed. winsafe's wrapper reports `INFINITE` as the
+/// failure.
+pub fn caret_blink_time() -> u32 {
+    // SAFETY: the call takes no arguments and reads a setting of the user.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }
 }
 
 /// Puts a subclass on the window `raw` that offers every message to `handler` first. Returns whether the window is

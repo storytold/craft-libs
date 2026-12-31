@@ -606,6 +606,23 @@ fn ascii85_inline_image_does_not_terminate_at_gt_ei_inside_payload() {
     }
 }
 
+/// Where the renderer reads no image (the malformed key `/C#2` stops it), this parser finds the end itself:
+/// `EI` right after an ASCII85 end mark, also one split over two lines, ends the data.
+#[test]
+fn ascii85_inline_image_ends_at_an_end_mark_split_over_two_lines() {
+    for data in ["5s,^g~>", "5s,^g~\n>", "5s,^g~ \r\n>"] {
+        let p = parse(format!("BI /W 4 /H 1 /BPC 8 /CS /G /C#2 1 /F /A85 ID {data}EI Q BT /F1 18 Tf (After) Tj ET").as_bytes());
+        assert_eq!(p.ambiguous_images, 1, "the end is this parser's own: {data:?}");
+        let names: Vec<&[u8]> = p.ops.iter().map(|o| o.op.as_slice()).collect();
+        assert_eq!(names, [&b"BI"[..], b"Q", b"BT", b"Tf", b"Tj", b"ET"], "{data:?}");
+        assert_eq!(p.ops[0].inline.as_ref().unwrap().1, data.as_bytes(), "{data:?}");
+    }
+    // A `>` that no `~` precedes is a digit of the data, here with whitespace before it.
+    let p = parse(b"BI /W 4 /H 1 /BPC 8 /CS /G /C#2 1 /F /A85 ID !!\n>EI !!~\n>EI Q");
+    assert_eq!(p.ambiguous_images, 1);
+    assert_eq!(p.ops[0].inline.as_ref().unwrap().1, b"!!\n>EI !!~\n>");
+}
+
 /// The operators the renderer's tokenizer reads from `data`.
 fn renderer_operators(data: &[u8]) -> Vec<Vec<u8>> {
     let mut iter = hayro_syntax::content::UntypedIter::new(data);

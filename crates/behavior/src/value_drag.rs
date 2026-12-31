@@ -57,7 +57,7 @@ enum Mapping {
     /// The pointer position on a track from `track.start` to `track.end` along the axis, in layer points.
     Absolute { track: Range<f32> },
     /// Value units per point of travel from where the press began.
-    Relative { rate: f64 },
+    Relative { rate: f64, both_axes: bool },
 }
 
 /// Turns a press into a value. Components set it as data and call [`ValueDrag::value`] in `update`.
@@ -94,7 +94,7 @@ impl ValueDrag {
     /// The value changes by `rate` units per point of travel from the press. Vertical travel upwards increases it.
     pub fn relative(rate: f64, range: RangeInclusive<f64>) -> Self {
         ValueDrag {
-            mapping: Mapping::Relative { rate },
+            mapping: Mapping::Relative { rate, both_axes: false },
             axis: Axis::X,
             range,
             hold_pointer: false,
@@ -108,6 +108,20 @@ impl ValueDrag {
     pub const fn axis(mut self, axis: Axis) -> Self {
         self.axis = axis;
         self
+    }
+
+    /// Add horizontal and upward travel in a relative drag. Right-to-left layout mirrors
+    /// only the horizontal part. Absolute tracks still use their configured axis.
+    pub const fn both_axes(mut self, on: bool) -> Self {
+        if let Mapping::Relative { both_axes, .. } = &mut self.mapping {
+            *both_axes = on;
+        }
+        self
+    }
+
+    /// The primary axis, also used for the cursor when both axes contribute.
+    pub const fn travel_axis(&self) -> Axis {
+        self.axis
     }
 
     /// The factor Alt (Option) applies to travel.
@@ -211,7 +225,11 @@ impl ValueDrag {
         };
         let travel = match &self.mapping {
             Mapping::Absolute { track } => self.on_track(pos, track, rtl),
-            Mapping::Relative { rate } => {
+            Mapping::Relative { rate, both_axes: true } => {
+                let horizontal = if rtl { origin.x - pos.x } else { pos.x - origin.x };
+                f64::from(horizontal + (origin.y - pos.y)) * rate
+            }
+            Mapping::Relative { rate, .. } => {
                 let (from, to) = (self.along(origin), self.along(pos));
                 let travel = match self.axis {
                     Axis::X if rtl => from - to,
@@ -301,6 +319,17 @@ pub struct DragSegments {
     last: f64,
 }
 
+impl DragSegments {
+    /// Continues the drag from `value` at the travel it has reached, for a value another input moved during the drag
+    /// (a wheel notch): the drag's later travel adds to `value`, and none of its travel so far does. Segments with no
+    /// travel yet stay as they are.
+    pub fn rebase(&mut self, value: f64) {
+        if let Some(segment) = &mut self.segment {
+            *segment = Segment { travel: self.last, value, ..*segment };
+        }
+    }
+}
+
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
 /// not finite and positive leaves the value as it is.
 pub fn wrap_value(value: f64, low: f64, period: f64) -> f64 {
@@ -352,6 +381,21 @@ mod tests {
     fn drag(from: Pos2, to: Pos2, mods: Mods) -> PressState {
         let start = PressStart::new(from, PointerButton::Primary, 0.0, 1);
         PressState::new(PressPhase::Drag { start, pos: to, delta: Vec2::ZERO }).mods(mods)
+    }
+
+    #[test]
+    fn both_axes_add_only_for_relative_drags_and_only_horizontal_travel_mirrors() {
+        let press = drag(pos2(5.0, 12.0), pos2(15.0, 6.0), Mods::NONE);
+        let field = ValueDrag::relative(2.0, 0.0..=100.0);
+        assert_eq!(field.value(50.0, &press, false), Some(70.0));
+        let both = field.both_axes(true);
+        assert_eq!(both.value(50.0, &press, false), Some(82.0));
+        assert_eq!(both.value(50.0, &press, true), Some(42.0));
+        assert_eq!(both.value(90.0, &press, false), Some(100.0));
+        let cancel = drag(pos2(0.0, 0.0), pos2(10.0, 10.0), Mods::NONE);
+        assert_eq!(both.value(50.0, &cancel, false), Some(50.0));
+        let track = ValueDrag::absolute(0.0..20.0, 0.0..=100.0);
+        assert_eq!(track.clone().both_axes(true).value(50.0, &press, false), track.value(50.0, &press, false));
     }
 
     #[test]

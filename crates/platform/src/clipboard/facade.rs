@@ -233,6 +233,17 @@ impl Clipboard {
         Ok(Some(flavor))
     }
 
+    /// Read an encoded flavor when the same system offer also advertises `marker`.
+    /// Returns `None` when the association cannot be established, so the caller can use its normal paste path.
+    pub fn read_marked(&mut self, mime: &str, marker: &str) -> Result<Option<Flavor>, ClipboardError> {
+        let limit = limit_for(&self.limits, mime);
+        let flavor = self.backend.read_marked(mime, marker, limit)?;
+        if flavor.as_ref().is_some_and(|flavor| flavor.data.len() as u64 > limit) {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        Ok(flavor)
+    }
+
     /// As [`read`](Self::read), with its limits and gates, but the slow part of the read is the returned closure,
     /// which runs off the UI thread. A flavour over its limit, found only once the closure has made it, is `None`.
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
@@ -244,7 +255,9 @@ impl Clipboard {
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
     /// error), and a flavour over its limit, found only once the closure has made it, is
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
-    /// decoded in the closure.
+    /// decoded in the closure, and so are text and HTML read everywhere but Windows, where this call reads them. The
+    /// closure reads what the clipboard holds when it runs, and gives `Ok(None)` when that is none of `mimes`. On
+    /// X11 a text or HTML read whose owner never answers is [`ClipboardError::TimedOut`].
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
         let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;

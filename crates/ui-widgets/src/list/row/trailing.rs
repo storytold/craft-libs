@@ -93,6 +93,11 @@ pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
     ("lead", at)
 }
 
+/// The key of the hosted component at the end of the progress bar's line (`ListRow::progress_field`).
+pub(in crate::list) const fn progress_key() -> (&'static str, usize) {
+    ("progress", 0)
+}
+
 /// The key of the hosted label field.
 pub(in crate::list) const fn label_key() -> (&'static str, usize) {
     ("label", 0)
@@ -133,20 +138,8 @@ pub(in crate::list) struct Trailing<'a> {
     pub optional: bool,
 }
 
-/// The run of a trailing text.
+/// The face of a trailing text. Its ink follows the row's muted cells, including on a selection.
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
-    let span = Span::new(text.as_str()).muted();
-    TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
-}
-
-/// The run of an accent trailing text: `trailing_run`'s face without the muted shade, so the accent ink shows.
-pub(super) fn accent_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str());
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
-}
-
-/// The run of a disabled strong trailing part: `trailing_run`'s face without the muted shade, so the caller's disabled
-/// ink shows.
-pub(super) fn disabled_run(text: &Label) -> TextRun<'_> {
-    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption)
 }

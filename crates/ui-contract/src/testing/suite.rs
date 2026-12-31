@@ -9,6 +9,7 @@
 //! a module and puts it in a group.
 
 mod activation;
+pub(crate) mod adjusted;
 mod body;
 mod collection;
 mod drive;
@@ -24,6 +25,7 @@ mod style;
 mod text;
 mod variants;
 
+pub use adjusted::adjusted_case;
 pub use body::title_case;
 pub use drive::values_case;
 pub use purity::measure_pure_case;
@@ -166,6 +168,7 @@ const GROUPS: &[Group] = &[
     Group { name: "variants", modules: &[variants::CASES] },
     Group { name: "containers", modules: &[SHAPES] },
     Group { name: "style", modules: &[style::CASES] },
+    Group { name: "adjusted", modules: &[adjusted::CASES] },
 ];
 
 /// Every case of every group.
@@ -185,7 +188,7 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
 fn run_group(probe: Probe, group: &'static Group, check_exemptions: bool, home: bool, stories: Vec<Story>) -> Result<(), Failed> {
     // The cases that read the type as a whole look at one story of each kind at the gate; the others keep every story.
     let stories = match group.name {
-        "reads" | "containers" => nodes::sampled_stories(stories, false),
+        "reads" | "containers" | "adjusted" => nodes::sampled_stories(stories, false),
         "activation" | "variants" => nodes::sampled_stories(stories, true),
         _ => stories,
     };
@@ -211,6 +214,13 @@ fn run_group(probe: Probe, group: &'static Group, check_exemptions: bool, home: 
     if failures.is_empty() { Ok(()) } else { Err(Failed::from(failures.join("\n"))) }
 }
 
+/// The groups of the types of `repository`. The styles that list their open fields are this repository's, so the check of
+/// them runs for its types alone.
+fn groups(repository: &str) -> impl Iterator<Item = &'static Group> + use<> {
+    let shared = repository == env!("CARGO_PKG_REPOSITORY");
+    GROUPS.iter().filter(move |group| shared || group.name != "adjusted")
+}
+
 /// The trials of one package: a trial per registered type and group of cases, `suite::<type>::<group>`; the same for
 /// each type another linked package registers and this package has stories of, over those stories and without the
 /// cases about the type as a whole (`Subject::home`); and one per story naming a type that is not linked.
@@ -225,7 +235,7 @@ pub fn trials(package: &'static str, registry: &Registry) -> Vec<Trial> {
         if stories.is_empty() {
             stories.extend(probe.sample_story.map(|story| story()));
         }
-        for (index, group) in GROUPS.iter().enumerate() {
+        for (index, group) in groups(probe.repository).enumerate() {
             let stories = stories.clone();
             let story_sets = registry.story_selection();
             let name = format!("suite::{}::{}", probe.type_name(), group.name);
@@ -257,7 +267,7 @@ pub fn trials(package: &'static str, registry: &Registry) -> Vec<Trial> {
         let registration = (entry.registration)();
         if let Some(probe) = registration.probe().copied() {
             visited.push(name);
-            for group in GROUPS {
+            for group in groups(probes.first().map_or("", |probe| probe.repository)) {
                 let stories = stories.clone();
                 let story_sets = registry.story_selection();
                 trials.push(Trial::test(format!("suite::{name}::{}", group.name), move || {

@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::{MenuTarget, RowTransfer};
+use super::panel::{LayerMove, MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -102,17 +102,44 @@ pub trait LayerTree: PlainData {
     /// Paint.NET modes).
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>>;
 
+    /// The Mode filter's blend modes, `current` being the one it filters by: by default
+    /// [`blend_modes`](Self::blend_modes) without Pass Through. An app that disables the modes its document cannot give a
+    /// layer returns them enabled here, as a layer may hold one already.
+    fn filter_blend_modes(&self, current: &str) -> Vec<Entry<String>> {
+        self.blend_modes(false, current)
+    }
+
     /// What the footer shows: the mask and delete wording, what is enabled, the two menus.
     fn footer(&self) -> LayersFooterState {
         LayersFooterState::new("")
     }
 
     /// Whether a drag of rows may drop here. A drop the app refuses shows no marker and takes
-    /// nothing (PhotoCraft: nothing goes below the Background; a multi-selection is not copied
-    /// onto one of its own rows; DesignCraft: a locked or hidden layer takes drops only with
-    /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
+    /// nothing (PhotoCraft: a multi-selection is not copied onto one of its own rows;
+    /// DesignCraft: a locked or hidden layer takes drops only with Cmd/Ctrl, read from `mods`).
+    /// `mv` counts positions among the displayed rows, which include the layers of open groups
+    /// and effects rows: a rule about which layer a drop lands beside belongs in
+    /// [`accepts_layer_move`](Self::accepts_layer_move). A stacking key asks here too, and its own
+    /// Cmd/Ctrl is normally in `mods`: a rule that reads Cmd/Ctrl as "drop anyway" takes every such
+    /// key. Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
+        true
+    }
+
+    /// Whether a resolved layer move may land at its target and position.
+    /// Unlike [`accepts_drop`](Self::accepts_drop), this receives the layer destination after
+    /// expanded effect and filter rows have been resolved. The panel applies it consistently to
+    /// the hover marker, preview, reported drop and stacking commands. Accepts every layer move by
+    /// default.
+    ///
+    /// PhotoCraft keeps nothing below the Background by refusing a move `After` it. The gap
+    /// below a layer whose effects or Smart Filter rows show is reported as `After` that layer;
+    /// otherwise the same gap is `Before` the layer under it (see [`LayerMove`] for the
+    /// encoding). A rule that refuses only `Before` one layer therefore stops working when the
+    /// layer above it shows its effects.
+    fn accepts_layer_move(&self, movement: &LayerMove<Self::Id>) -> bool {
+        let _ = movement;
         true
     }
 
@@ -124,12 +151,38 @@ pub trait LayerTree: PlainData {
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
     ///
-    /// A stacking key that would take such rows before a top-level row takes them first inside it, and one that would
-    /// take them to the end of the list takes them into the last top-level row: last when it is open, first when it is
-    /// closed. The move is refused when that end is below the last row's effects or Smart Filter rows. No drop or
-    /// stacking key takes them past those rows to a place beside their top-level layer.
+    /// A stacking key keeps such rows in the layer or group that holds them: one place is past the row before or after
+    /// them there, with everything in it, and all the way is the top or bottom of that layer or group. At its edge the
+    /// key does nothing, and rows of several layers or groups do not move. Only a drop takes them to another layer. While
+    /// a filter lists rows without the layers that hold them, the key moves them only before a row of the same layer or
+    /// group, or after the last row when that is one. Rows that may lie at the top level move through open groups and out
+    /// of them.
     fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
         let _ = rows;
+        true
+    }
+
+    /// Whether the dragged `rows`, all of them layers, lie only at the top level, never inside a layer, for a document whose layers hold
+    /// objects and no other layers. A drop anywhere over the rows then takes the nearest gap between two top-level layers, each with
+    /// everything in it, and a stacking key moves the rows past whole top-level layers. The answer covers all the rows
+    /// together: for a drag that mixes such rows with others, answer false and refuse it in
+    /// [`accepts_drop`](Self::accepts_drop). Rows that [`top_level_takes`](Self::top_level_takes) refuses as well have
+    /// no place to go. While a filter lists rows without the groups that hold them, a drop beside a row of a group is
+    /// refused. By default no row is bound to the top level.
+    fn top_level_only(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
+        false
+    }
+
+    /// Whether the selected layer `row` moves along when `grabbed`, another selected layer, is dragged or moved by a
+    /// stacking key in the list. An app whose list highlights a closed group for something selected inside it answers false
+    /// for that group's row, so that the group stays where it is, and false for the others when the group is `grabbed`, so
+    /// that it moves alone. A layer that stays counts for the landing place and not for the drag's count; it still moves
+    /// inside a group that does. The grabbed layer, or for a key the row with the key focus, always moves. The panel's Move
+    /// commands don't ask. By default all the layers move that
+    /// [`LayersPanel::drag_scope`](super::panel::LayersPanel::drag_scope) gives a drag, or a stacking key.
+    fn drags_with(&self, grabbed: &Self::Id, row: &Self::Id) -> bool {
+        let _ = (grabbed, row);
         true
     }
 
@@ -173,6 +226,13 @@ pub trait LayerTree: PlainData {
         None
     }
 
+    /// The tooltip over the empty part of the row of layer `id`, right of its name (PhotoCraft: the layer's blend mode,
+    /// Opacity and Fill, a line each). `None`, the default, shows none.
+    fn row_tip(&self, id: &Self::Id) -> Option<Label> {
+        let _ = id;
+        None
+    }
+
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
         None
@@ -208,9 +268,10 @@ pub struct LayerInfo {
     pub dimmed: bool,
     /// The label colour that fills the eye cell; `None` for none.
     pub label: Option<LabelColor>,
-    /// The layer's locks: any of them shows the lock indicator.
+    /// The layer's locks: any of them shows the lock indicator, or the lock in the panel's lock column
+    /// ([`LayersPanel::lock_column`](super::panel::LayersPanel::lock_column)).
     pub locks: LayerLocks,
-    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator.
+    /// A parent locks this layer. With no own lock, the row shows a dimmed lock in the same place.
     /// `locks` continues to describe only the layer itself. The host supplies the group's explanation in `description`.
     pub inherited_lock: bool,
     /// The Background: it can't move below another layer, isn't renamed in place (a double click
@@ -219,11 +280,18 @@ pub struct LayerInfo {
     pub background: bool,
     /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
     /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
-    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
-    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}", and the lock column's cell after
+    /// "Lock {row}". Read only while `locks` has a lock; `None` (the default) or an empty text leaves the plain name.
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
+    /// What the rename field opens with, where that is not the shown name: an unnamed layer shows `<rectangle>` and
+    /// opens "rectangle". Left as it is, the layer isn't renamed. `None`, the default, opens the shown name.
+    pub rename_draft: Option<String>,
+    /// Whether the layer may go without a name: clearing the rename field then reports a
+    /// [`Rename`](super::panel::LayersEvent::Rename) with an empty text. Off by default, where an empty field renames
+    /// nothing.
+    pub name_optional: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
     pub clipped: bool,
     /// Linked to other layers: the link indicator.
@@ -246,7 +314,8 @@ pub struct LayerInfo {
     pub smart: Option<SmartSource>,
     /// The layer's masks, pixel mask first, then the vector mask; at most one of each.
     pub masks: Vec<MaskInfo>,
-    /// The layer has effects: the `fx` indicator and the effects triangle.
+    /// The layer has effects: the `fx` indicator and the effects triangle, unless the panel leaves them out
+    /// ([`LayersPanel::effects_parts`](crate::ui::panel::LayersPanel::effects_parts)), and the Effects filter.
     pub has_effects: bool,
     /// The layer is a smart object with Smart Filters: their badge.
     pub has_smart_filters: bool,
@@ -320,6 +389,8 @@ impl LayerInfo {
             background: false,
             lock_hint: None,
             renamable: true,
+            rename_draft: None,
+            name_optional: false,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),
@@ -540,7 +611,7 @@ impl MaskInfo {
 }
 
 impl LayerLocks {
-    /// Whether any lock is on: the row shows its lock indicator.
+    /// Whether any lock is on: the row shows a lock.
     pub fn any(&self) -> bool {
         self.transparency || self.pixels || self.position || self.artboard || self.all
     }
@@ -773,14 +844,18 @@ pub struct LayerProperties {
     pub fill: f64,
     /// The layer's locks.
     pub locks: LayerLocks,
-    /// False for the Background: blend, Opacity and Fill grey out.
+    /// False for the Background and a layer with Lock all on: blend, Opacity and Fill grey out.
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,
+    /// The locks that do not apply to this kind of layer, such as the pixel locks of a type layer: their buttons grey
+    /// out. `locks` still says which are on.
+    pub locks_not_applicable: LayerLocks,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled
+    /// and all applicable.
     pub fn new(blend_key: impl Into<String>) -> Self {
         Self {
             blend_key: blend_key.into(),
@@ -790,6 +865,7 @@ impl LayerProperties {
             locks: LayerLocks::default(),
             editable: true,
             locks_enabled: true,
+            locks_not_applicable: LayerLocks::default(),
         }
     }
 }
@@ -814,6 +890,8 @@ pub struct LayersFooterState {
     /// Gradient…; a pick comes back as
     /// [`LayersFooterAction::Adjustment`](super::panel::LayersFooterAction::Adjustment).
     pub adjustment_menu: Vec<Entry<String>>,
+    /// The layer style (`fx`) button is enabled; `false` greys it, and a press opens no menu.
+    pub style_enabled: bool,
     /// The layer style (`fx`) menu: Blending Options…, a separator, one item per style kind; a
     /// pick comes back as [`LayersFooterAction::Style`](super::panel::LayersFooterAction::Style).
     pub style_menu: Vec<Entry<String>>,
@@ -821,7 +899,7 @@ pub struct LayersFooterState {
 
 impl LayersFooterState {
     /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
-    /// greyed, Delete disabled, both menus empty.
+    /// greyed, Delete disabled, the layer style button enabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
             new_layer_enabled: true,
@@ -830,6 +908,7 @@ impl LayersFooterState {
             delete_label: delete_label.into(),
             delete_enabled: false,
             adjustment_menu: Vec::new(),
+            style_enabled: true,
             style_menu: Vec::new(),
         }
     }

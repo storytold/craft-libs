@@ -103,7 +103,9 @@ pub(crate) fn collect(file: &syn::File, include_tests: bool) -> Vec<Site> {
     gather.visit_file(file);
     let egui_globs = gather.globs.into_iter().filter(|g| is_egui(g)).collect();
     let mut c = Collector { imports: Imports { named: gather.named, egui_globs }, out: Vec::new(), include_tests };
-    c.visit_file(file);
+    if !c.skipped(&file.attrs) {
+        c.visit_file(file);
+    }
     c.out.sort_by_key(|s| (s.line, s.column));
     c.out
 }
@@ -210,6 +212,26 @@ impl<'ast> Visit<'ast> for Collector {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         if !self.skipped(&i.attrs) {
             visit::visit_item_impl(self, i);
+        }
+    }
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        if !self.skipped(&i.attrs) {
+            visit::visit_item_trait(self, i);
+        }
+    }
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        if !self.skipped(&i.attrs) {
+            visit::visit_trait_item_fn(self, i);
+        }
+    }
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        if !self.skipped(&i.attrs) {
+            visit::visit_item_const(self, i);
+        }
+    }
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        if !self.skipped(&i.attrs) {
+            visit::visit_item_static(self, i);
         }
     }
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {

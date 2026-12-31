@@ -104,10 +104,12 @@ const LARGER_ICON: &str = "grid";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ThumbnailSliderStyle {
+    /// Padding, the least size and the gap between the buttons and the track.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// Where the thumbnail slider's controls lie: the smaller and larger buttons, when it has them, and the track.
@@ -130,6 +132,8 @@ enum Ends {
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
 /// step, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
+///
+/// A mixed value shows the track without a thumb until an edit gives it a value.
 #[derive(crate::contract::Component)]
 pub struct ThumbnailSlider<'a> {
     #[common]
@@ -137,13 +141,22 @@ pub struct ThumbnailSlider<'a> {
     value: Bind<'a, f64>,
     zoom: TileZoom,
     ends: Ends,
+    tips: Option<Tips>,
     placed: Option<Placed>,
+}
+
+/// The tooltips of a thumbnail slider's controls.
+#[derive(Clone, Debug)]
+struct Tips {
+    smaller: Label,
+    track: Label,
+    larger: Label,
 }
 
 impl<'a> ThumbnailSlider<'a> {
     /// A slider of the tile size `value` stepping by `zoom`, named `label`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
-        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, placed: None }.label(label)
+        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, tips: None, placed: None }.label(label)
     }
 
     /// The slider's track alone, with no step buttons at its ends: a media bin's footer, whose tile size also steps
@@ -152,9 +165,21 @@ impl<'a> ThumbnailSlider<'a> {
         ThumbnailSlider { ends: Ends::Bare, ..Self::new(label, value, zoom) }
     }
 
+    /// The tooltips of the smaller-tiles button, the track and the larger-tiles button; without them the controls
+    /// have none.
+    #[must_use]
+    pub fn tooltips(mut self, smaller: impl Into<Label>, track: impl Into<Label>, larger: impl Into<Label>) -> Self {
+        self.tips = Some(Tips { smaller: smaller.into(), track: track.into(), larger: larger.into() });
+        self
+    }
+
     fn track(&self, shown: Mixed<f64>, name: Label) -> crate::value_drag::Slider<'static> {
         let reset = self.value.reset_value().copied().unwrap_or_else(|| self.zoom.default_value());
         let slider = crate::value_drag::Slider::new(Bind::given(shown).reset(reset), self.zoom.range()).label(name);
+        let slider = match &self.tips {
+            Some(tips) => slider.tooltip(tips.track.clone()),
+            None => slider,
+        };
         match self.zoom {
             TileZoom::Ladder => slider.marks(&TileZoom::LADDER),
             TileZoom::Range { step, .. } => slider.step(step).wheel_step(step),
@@ -178,7 +203,7 @@ impl Component for ThumbnailSlider<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = cx.value().copied().map_or(Mixed::Mixed, Mixed::Same);
-        let track = cx.child("slider", &mut self.track(shown, cx.label()), cx.proposal);
+        let track = cx.built_child("slider", self.track(shown, cx.label()), cx.proposal);
         let (width, height) = match self.ends {
             Ends::Buttons => {
                 let button = cx.face(IconButton::new(IconId::new(SMALLER_ICON)));
@@ -189,7 +214,8 @@ impl Component for ThumbnailSlider<'_> {
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), height)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         if self.ends == Ends::Bare {
             self.placed = Some(Placed { buttons: None, track: rect });
             return;
@@ -204,9 +230,16 @@ impl Component for ThumbnailSlider<'_> {
         let track = rest.take_end(gap).1.rect();
         let centred = |cell: Rect| Rect::from_center_size(cell.center(), button);
         let (smaller, larger) = (centred(smaller), centred(larger));
-        let steps = [(OUT, smaller, value.is_none_or(|v| v > *range.start())), (IN, larger, value.is_none_or(|v| v < *range.end()))];
-        for (key, at, usable) in steps {
-            let part = cx.part(key, at);
+        let tips = self.tips.as_ref();
+        let steps = [
+            (OUT, smaller, value.is_none_or(|v| v > *range.start()), tips.map(|tips| &tips.smaller)),
+            (IN, larger, value.is_none_or(|v| v < *range.end()), tips.map(|tips| &tips.larger)),
+        ];
+        for (key, at, usable, tip) in steps {
+            let mut part = cx.part(key, at);
+            if let Some(tip) = tip {
+                part = part.tooltip(tip.clone());
+            }
             if usable {
                 part.sense(Sense::CLICK | Sense::FOCUS).focusable();
             }

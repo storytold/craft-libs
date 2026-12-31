@@ -7,9 +7,9 @@ use crate::runtime::egui::{output, pass, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use craft_behavior::cursor::pick_index;
-use craft_behavior::{Cursor, CursorIcon, CursorPriority, PaintedCursor};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, IconId, PaintedCursor};
 use craft_host::target::{Caps, Os, Runtime};
-use egui::{Context, Rect, ViewportId};
+use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -41,11 +41,29 @@ pub enum ToolCursorSize {
     Standard,
     /// Five sixths of the art's size or less at every display scale, about as tall as the system's own arrow, with
     /// hairlines, halos and straight edges on whole pixels of the cursor image (points on macOS, which sizes the image in
-    /// points). The size steps by whole pixels and rounds down, so no
-    /// scale draws a cursor larger than `Standard` with [`WindowsToolCursorScale::Continuous`] does at that scale;
-    /// [`WindowsToolCursorScale`] does not apply. The crosshair keeps its size and takes the whole pixels only. Brush tips,
-    /// the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
+    /// points). The size steps by whole pixels and rounds down, so no scale draws a cursor larger than `Standard` with
+    /// [`WindowsToolCursorScale::Continuous`] does at that scale; [`WindowsToolCursorScale`] does not apply. The crosshair
+    /// keeps its size and takes the whole pixels only. Brush tips, the rings round a tool's pointer, the badge beside the
+    /// system's arrow, the precise painting pointers and strokes the app draws do not change.
     Compact,
+}
+
+/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms, a tool's own pointer inside
+/// [`PaintedCursor::Ringed`]'s rings) when the window cannot take the whole tip as its cursor image: the tip is too large
+/// for one, leaves its canvas, or lies under a panel. Set this in `RootEnv::values`. A tip the window takes whole is one
+/// image either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BrushTipMarks {
+    /// The window takes the marks as its cursor image, so they move with the hardware pointer; the ring is painted and
+    /// can trail them.
+    #[default]
+    WithPointer,
+    /// The marks are painted with the ring, on its layer, so the two never part. Only the marks the tip asks for show:
+    /// one without a centre mark is its ring alone, so a tip that can reach past its window needs the mark
+    /// ([`PaintedCursor::marked`]). A pointer that has itself left the canvas, as in a drag onto a panel, shows the marks
+    /// as [`WithPointer`](Self::WithPointer) does.
+    WithRing,
 }
 
 /// What a text field asks for under the pointer in a native Windows window. Set this in `RootEnv::values`. Windows'
@@ -59,6 +77,74 @@ pub enum WindowsTextCursor {
     System,
     /// The painted I-beam ([`PaintedCursor::IBeam`]).
     Painted,
+}
+
+/// The icons an app draws the hand with, open and closed, in place of the library's hand: every
+/// [`PaintedCursor::Hand`] and [`PaintedCursor::Grabbing`], a view tool's included, shows them as
+/// [`PaintedCursor::Drawn`] does. The default is the library's hand, which also shows
+/// for a missing icon, an invalid side or a hotspot outside the box. Set this in `RootEnv::values`.
+#[derive(Clone, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub struct HandPointers {
+    /// The open and the closed hand.
+    icons: Option<(IconId, IconId)>,
+    /// The side of the icons' box, in points.
+    side: f32,
+    /// The point of the box that sits on the pointer.
+    hotspot: Vec2,
+}
+
+impl HandPointers {
+    /// The hand `open` draws, and `closed` while it grabs, each in a box of `side` points whose point `hotspot`, in points
+    /// from its top left, is on the pointer.
+    pub fn new(open: IconId, closed: IconId, side: f32, hotspot: Vec2) -> Self {
+        HandPointers { icons: Some((open, closed)), side, hotspot }
+    }
+
+    /// The app's hand as a drawn pointer, the closed one when `closed`; `None` where the library draws it.
+    pub(crate) fn drawn(self, closed: bool) -> Option<PaintedCursor> {
+        let (open, fist) = self.icons?;
+        Some(PaintedCursor::drawn(if closed { fist } else { open }, self.side, self.hotspot))
+    }
+}
+
+/// How far the mouse pointer's picture reaches from its hot spot, so a tooltip opened by a hover stands clear of it. The
+/// default is the standard arrow or hand of a desktop at its standard size. A host that knows a larger pointer (an
+/// accessibility pointer size) sets its extent in `RootEnv::values`.
+#[derive(Clone, Copy, Debug, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub struct PointerExtent(Rect);
+
+/// What a desktop's standard arrow or hand covers around its hot spot, in logical pixels: the hand points with a finger,
+/// and its palm reaches left of the hot spot too.
+const STANDARD_POINTER: Rect = Rect { min: Pos2::new(-6.0, 0.0), max: Pos2::new(16.0, 24.0) };
+
+impl Default for PointerExtent {
+    fn default() -> Self {
+        PointerExtent(STANDARD_POINTER)
+    }
+}
+
+impl PointerExtent {
+    /// The extent of a pointer whose picture is `size` with its hot spot at `hotspot` from the picture's top left, both
+    /// in logical pixels of the display (its device pixels over the display's scale), whatever the interface zoom.
+    /// `None` for a size that is not finite and positive or a hot spot outside the picture.
+    pub fn new(size: Vec2, hotspot: Vec2) -> Option<Self> {
+        let picture = Rect::from_min_size(Pos2::ZERO, size);
+        let valid = size.is_finite() && picture.is_positive() && hotspot.is_finite() && picture.contains(hotspot.to_pos2());
+        valid.then(|| PointerExtent(picture.translate(-hotspot)))
+    }
+
+    /// The rect the pointer covers with its hot spot at `at`, in the points of `ctx`: the interface zoom grows the
+    /// points and leaves the system's pointer as it is.
+    pub(crate) fn rect_at(self, ctx: &Context, at: Pos2) -> Rect {
+        let scale = unzoomed(ctx);
+        Rect::from_min_max(at + self.0.min.to_vec2() * scale, at + self.0.max.to_vec2() * scale)
+    }
+}
+
+/// One over the interface zoom: the points a logical pixel of the display takes. 1 for a zoom that is not positive.
+fn unzoomed(ctx: &Context) -> f32 {
+    let zoom = ctx.zoom_factor();
+    if zoom.is_finite() && zoom > 0.0 { 1.0 / zoom } else { 1.0 }
 }
 
 /// The cursor a text field asks for under the pointer: the painted I-beam where `env` chooses it
@@ -238,9 +324,11 @@ pub(crate) fn for_lift(ctx: &Context) -> CursorIcon {
 }
 
 fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
+    let i_beam = |pointer: &PaintedCursor| matches!(pointer, PaintedCursor::IBeam);
     match won {
         Some(Cursor::System(icon)) => *icon,
-        Some(Cursor::Painted(PaintedCursor::IBeam)) => CursorIcon::Text,
+        Some(Cursor::Painted(PaintedCursor::Ringed { pointer, .. })) if i_beam(pointer) => CursorIcon::Text,
+        Some(Cursor::Painted(pointer)) if i_beam(pointer) => CursorIcon::Text,
         Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
         Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
         _ => CursorIcon::Default,
@@ -252,14 +340,11 @@ pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.region)
 }
 
-/// How the running viewport's window takes a cursor image, or `None` where it takes none: only the root viewport (the
-/// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
-/// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
+/// How the running viewport's window takes a cursor image, or `None` where the shell cannot show
+/// images at the window's scale. Native immediate viewports deliver images through the same event-loop-aware
+/// output path as the root window. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
 pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
-    if pass::current_viewport(ctx) != ViewportId::ROOT {
-        return None;
-    }
     let shell = windows::base_shell(ctx);
     let zoom = ctx.zoom_factor();
     let pixels_per_point = ctx.pixels_per_point();
@@ -285,8 +370,7 @@ pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) ->
 /// zoom (`RootEnv::cursor_follows_zoom`), else one over the zoom, so the pointer keeps the size it has at zoom 1 on
 /// the display.
 pub(crate) fn art_scale(ctx: &Context) -> f32 {
-    let zoom = ctx.zoom_factor();
-    if crate::runtime::env::Env::of_root(ctx).cursor_follows_zoom || !zoom.is_finite() || zoom <= 0.0 { 1.0 } else { 1.0 / zoom }
+    if crate::runtime::env::Env::of_root(ctx).cursor_follows_zoom { 1.0 } else { unzoomed(ctx) }
 }
 
 /// A painted pointer the window can take as its cursor image: drawn at a scale, compared with the last one handed over.

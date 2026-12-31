@@ -161,6 +161,22 @@ fn extend_straight_lengthens_and_shortens_either_end() {
     assert!(extend_open(&sp, false, f64::NAN, ExtendMode::Arc).is_none());
 }
 
+#[test]
+fn shortening_a_level_line_keeps_its_height() {
+    let sp = line(&[(0.0, 0.3), (100.0, 0.3)], false);
+    let c = sp.segment(0);
+    let len = c.arclen(ACCURACY);
+    let mut rounded = false;
+    for i in 1..50 {
+        let cut = 2.0 * f64::from(i);
+        let plain = c.eval(inv_arclen(&c, len - cut, len));
+        rounded |= plain.y != 0.3;
+        let short = extend_open(&sp, false, -cut, ExtendMode::Straight).unwrap();
+        assert_eq!(short.anchors[1], Anchor::corner(pt(plain.x, 0.3)));
+    }
+    assert!(rounded, "the cubic formula alone kept every height");
+}
+
 /// A quarter of the circle of radius 100 about the origin, from (100, 0) to (0, 100).
 fn quarter() -> SubPath {
     let k = 4.0 / 3.0 * (std::f64::consts::FRAC_PI_8).tan() * 100.0;
@@ -256,6 +272,23 @@ fn crossings_are_found_on_both_paths() {
 }
 
 #[test]
+fn a_curve_that_doubles_back_crosses_at_each_visit() {
+    let folded = PathData::single(SubPath::new(
+        vec![Anchor { h_out: pt(12.0, 0.0), ..Anchor::corner(pt(0.0, 0.0)) }, Anchor { h_in: pt(12.0, 0.0), ..Anchor::corner(pt(4.0, 0.0)) }],
+        false,
+    ));
+    let across = PathData::single(line(&[(8.0, -4.0), (8.0, 4.0)], false));
+    let hits = crossings(&[&folded, &across], false).unwrap();
+    assert_eq!((hits[0].len(), hits[1].len()), (2, 1), "{hits:?}");
+    let c = folded.subpaths[0].segment(0);
+    for (_, _, t) in &hits[0] {
+        assert!(c.eval(*t).distance(pt(8.0, 0.0)) < 1e-6);
+    }
+    assert!(hits[0][0].2 < hits[0][1].2);
+    assert_eq!(crossings_on(&folded, &[&across]).unwrap(), hits[0]);
+}
+
+#[test]
 fn a_shallow_crossing_is_placed_where_the_curves_meet() {
     // Lines square to the middle of a quarter circle of radius 100, just inside it: each crosses the
     // arc twice, at under a degree for the nearest one.
@@ -333,6 +366,9 @@ fn inspect_reads_lengths_area_angles_and_curvature() {
     assert_eq!((i.closed, i.anchors, i.segment), (true, 4, 0));
     assert!(near(i.length, 300.0, 1e-6) && near(i.area, 5000.0, 1e-6) && near(i.segment_length, 100.0, 1e-6));
     assert_eq!((i.radius, i.anchor.is_none()), (None, true));
+    let far = PathData::single(line(&[(1e9, 1e9), (1e9 + 5.0, 1e9), (1e9 + 5.0, 1e9 + 5.0), (1e9, 1e9 + 5.0)], true));
+    let area = inspect(&far, pt(1e9 + 2.0, 1e9), 3.0).unwrap().area;
+    assert!(near(area, 25.0, 1e-6), "{area}");
     let corner = inspect(&rect, pt(99.0, 1.0), 3.0).unwrap().anchor.unwrap();
     assert_eq!(corner.index, 1);
     assert!(near(corner.angle.unwrap(), 90.0, 1e-9));
