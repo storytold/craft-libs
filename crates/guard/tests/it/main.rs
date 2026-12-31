@@ -138,3 +138,11 @@ fn a_child_ends_after_its_time() {
         assert_eq!(end, End::TimeUp, "{mode}");
     }
 }
+
+/// A worker ends by itself when its input closes. The time ends between two looks at the child here, so an input that
+/// closed at that moment would give an exit code.
+#[test]
+fn the_input_of_a_child_stays_open_until_its_time_is_up() {
+    let (end, _) = probe("wait", &limits(|limits| limits.time = Duration::from_millis(150)));
+    assert_eq!(end, End::TimeUp);
+}

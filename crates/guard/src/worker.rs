@@ -35,6 +35,9 @@ impl Worker {
 
     /// Like [`Worker::enter`], for a process that was started with an input. `read` takes that input, and
     /// no more than it. `None` also when `read` fails, and in a process that has entered already.
+    ///
+    /// The input stays open while the parent runs, so `read` must know from the input itself where it ends, as
+    /// [`read_head`](crate::read_head) does. Reading to the end would wait until the parent ends this process.
     pub fn enter_with<T>(read: impl FnOnce(&mut dyn Read) -> io::Result<T>) -> Option<(Self, T)> {
         let mut input = None;
         let worker = *ENTERED.get_or_init(|| {
@@ -79,8 +82,7 @@ fn end_with_parent() {
 
 /// Watches for as long as the process lives, and ends it when it is above its limit.
 fn end_above(limit: u64) {
-    let id = std::process::id();
-    while size(id).is_none_or(|bytes| bytes <= limit) {
+    while size(std::process::id()).is_none_or(|bytes| bytes <= limit) {
         std::thread::sleep(LOOK);
     }
     end_now(TOO_BIG)

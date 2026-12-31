@@ -1,8 +1,18 @@
 //! Private folders on Linux and the other Unix systems without the access lists of macOS: the mode is the whole answer.
 
 use std::io;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::fd::AsRawFd as _;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use rustix::fs::AtFlags;
+use rustix::fs::Mode;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use rustix::fs::OFlags;
 
 /// Create the folder `dir` with mode `0700`. A volume that keeps no modes (exFAT, FAT32) gives an ordinary folder.
 pub fn create_private_dir_where_kept(dir: &Path) -> io::Result<()> {
@@ -18,7 +28,21 @@ pub fn create_private_dir_all_where_kept(dir: &Path) -> io::Result<()> {
 /// Make the existing file or folder `path`, which the current user must own, private to that user: mode `0700` for a
 /// folder and for a file that its owner can run, and `0600` for another file. On a volume that keeps no modes (exFAT,
 /// FAT32) it stays as it is. A link is an error of kind [`io::ErrorKind::InvalidInput`].
+///
+/// On Linux the file or folder that was looked at is the one that changes, also when another program puts something else
+/// at `path` meanwhile. The other systems follow no link that is put there.
 pub fn restrict_to_owner_where_kept(path: &Path) -> io::Result<()> {
+    restrict_with(path, || ())
+}
+
+/// [`restrict_to_owner_where_kept`] with `between` called after the look at `path` and before the change.
+fn restrict_with(path: &Path, between: impl FnOnce()) -> io::Result<()> {
+    // Holds what `path` names, and a link itself. It needs no permission to read, and does not wait for a pipe.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let held = std::fs::File::from(rustix::fs::open(path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let meta = held.metadata()?;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let meta = std::fs::symlink_metadata(path)?;
     if meta.is_symlink() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is a link"));
@@ -28,12 +52,34 @@ pub fn restrict_to_owner_where_kept(path: &Path) -> io::Result<()> {
     if now & 0o777 == mode {
         return Ok(());
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).or_else(|refused| {
+    between();
+    // `fchmod` refuses a file that is held in this way, and this path leads to it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let changed = match std::fs::set_permissions(format!("/proc/self/fd/{}", held.as_raw_fd()), std::fs::Permissions::from_mode(mode)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => change_opened(path, &meta, mode),
+        changed => changed,
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let changed = rustix::fs::chmodat(rustix::fs::CWD, path, Mode::from_raw_mode(mode as _), AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from);
+    changed.or_else(|refused| {
         // A volume with FAT32 refuses this, and every volume does for a file of another user.
         let folder = if meta.is_dir() { Some(path) } else { path.parent() };
         let kept = refused.kind() != io::ErrorKind::PermissionDenied || folder.is_none_or(|folder| keeps_modes(folder).unwrap_or(true));
         if kept { Err(refused) } else { Ok(()) }
     })
+}
+
+/// Sets the mode of the file or folder that `meta` describes and `path` names, on a system without `/proc`. It has to be
+/// readable. An error when `path` names another one now.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn change_opened(path: &Path, meta: &std::fs::Metadata, mode: u32) -> io::Result<()> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    let now = file.metadata()?;
+    if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
+        return Err(io::Error::other("another file took its place"));
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 /// Whether a new folder in `folder` gets the mode that it was created with.
@@ -86,6 +132,55 @@ mod tests {
         for (path, private) in [(&folder, 0o700), (&file, 0o600), (&program, 0o700)] {
             restrict_to_owner_where_kept(path).unwrap();
             assert_eq!(mode(path), private, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_link_that_takes_the_place_of_the_file_changes_nothing_else() {
+        let root = craft_testkit::temp::TempDir::new("private-swap").unwrap();
+        let [file, moved, other] = ["file", "moved", "other"].map(|name| root.path().join(name));
+        for path in [&file, &other] {
+            std::fs::write(path, "a").unwrap();
+            open_to_others(path, 0o644);
+        }
+        let swap = || {
+            std::fs::rename(&file, &moved).unwrap();
+            std::os::unix::fs::symlink(&other, &file).unwrap();
+        };
+        let changed = restrict_with(&file, swap);
+        assert_eq!(mode(&other), 0o644);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            changed.unwrap();
+            assert_eq!(mode(&moved), 0o600);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn without_proc_only_the_file_that_was_looked_at_changes() {
+        let root = craft_testkit::temp::TempDir::new("private-opened").unwrap();
+        let [file, other] = ["file", "other"].map(|name| root.path().join(name));
+        for path in [&file, &other] {
+            std::fs::write(path, "a").unwrap();
+            open_to_others(path, 0o644);
+        }
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        assert!(change_opened(&other, &meta, 0o600).is_err());
+        change_opened(&file, &meta, 0o600).unwrap();
+        assert_eq!([mode(&file), mode(&other)], [0o600, 0o644]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_file_that_nobody_can_read_and_a_pipe_become_private() {
+        let root = craft_testkit::temp::TempDir::new("private-closed").unwrap();
+        let [closed, pipe] = ["closed", "pipe"].map(|name| root.path().join(name));
+        std::fs::write(&closed, "a").unwrap();
+        rustix::fs::mknodat(rustix::fs::CWD, &pipe, rustix::fs::FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        for path in [&closed, &pipe] {
+            open_to_others(path, 0o044);
+            restrict_to_owner_where_kept(path).unwrap();
+            assert_eq!(mode(path), 0o600, "{}", path.display());
         }
     }
 }

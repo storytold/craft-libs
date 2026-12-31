@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use craft_atomic::{RenameRetry, atomic_write, retry_rename};
+use craft_atomic::{RenameRetry, atomic_write, retry_rename, written_but_not_flushed};
 use craft_guard::read_text;
 use craft_owner_only::{create_private_dir_all_where_kept, restrict_to_owner_where_kept};
 
@@ -305,7 +305,8 @@ fn write_marker(folder: &Path, files: &[ModelFile]) -> io::Result<()> {
     if length(&marker).is_none() {
         remove(&marker)?;
     }
-    atomic_write(&marker, &serde_json::to_vec(files)?)
+    // the marker is in place also when only its folder could not be flushed
+    atomic_write(&marker, &serde_json::to_vec(files)?).or_else(|e| if written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
 }
 
 /// The length of a file that is not a link.

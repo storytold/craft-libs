@@ -13,13 +13,19 @@ use crate::worker::{TOO_BIG, VARIABLE};
 
 /// The time between two looks at the child.
 const LOOK: Duration = Duration::from_millis(100);
-/// The time that the child's last lines have to arrive after it has ended.
+/// The time to wait in all for the child's last lines after it has ended. The time that the caller takes for
+/// them does not count.
 const LAST_LINES: Duration = Duration::from_secs(2);
 /// Lines or records that wait to be read. A child that writes faster has to wait. Records take at most
 /// 4 MiB here.
 const WAITING: usize = 64;
-/// The longest line that is kept, in bytes.
-const LONGEST: u64 = 4096;
+/// The most lines or records that are taken after the child has ended. A pipe of the usual 64 KiB holds fewer, so
+/// more than this come from another process, which can write without an end.
+const LEFT: usize = 128 << 10;
+/// The most bytes of output in one piece. A longer line comes in pieces.
+const LONGEST: usize = 4096;
+/// The most bytes of a helper's output that [`capture`] gives.
+const MOST: usize = 64 << 10;
 
 /// What a child may use.
 #[derive(Clone, Copy, Debug)]
@@ -88,22 +94,26 @@ impl End {
 pub type Input = Box<dyn FnOnce(&mut dyn Write) -> io::Result<()> + Send>;
 
 /// Runs a worker that calls [`Worker::enter`](crate::Worker::enter) and gives each line it prints to `line`.
-/// Use [`capture`] for an ordinary program that reads its input to the end. The limits are those of [`work`].
-/// An error means that the child could not be started or watched, or that reading its output failed and it
-/// exited successfully. The child is no longer running when this returns an error.
+/// A line of more than 4096 bytes comes in pieces, which are cut between characters.
+/// The worker's input stays open and empty while it runs, so use [`capture`] for an ordinary program that reads
+/// its input to the end. The limits are those of [`work`].
+/// An error means that the child could not be started or watched, or that it exited successfully and its output
+/// could not be read to the end. The child is no longer running when this returns an error.
 pub fn run(command: &mut Command, limits: &Limits, mut line: impl FnMut(&str)) -> io::Result<End> {
     supervise(command, limits, &|| false, Some(Box::new(|_| Ok(()))), read_lines, |text: String| line(&text))
 }
 
 /// Runs `command`, a program that calls [`Worker::enter_with`](crate::Worker::enter_with). It gets
-/// `input`, and each record that it gives goes to `record`.
+/// `input`, and each record that it gives goes to `record`. Its input does not end after `input`: it stays open
+/// while the worker runs, so the worker must know from the input itself where that ends.
 ///
 /// The child is measured ten times a second, and ended when it goes over a limit or when `stop` gives `true`.
 /// On Windows a job object holds the process to its memory limit too. Errors are reported as in [`run`].
 /// An input error is reported if the child is still running or exited successfully.
 ///
-/// The worker must not leave behind a process that keeps its standard output open. The thread that reads
-/// that output ends only when the last process holding it open closes it or exits.
+/// The worker must not leave behind a process that keeps its standard output open. After a successful exit that
+/// is an error of kind [`io::ErrorKind::TimedOut`], since records can be missing. The thread that reads that
+/// output ends only when the last process holding it open closes it or exits.
 pub fn work(command: &mut Command, limits: &Limits, stop: &dyn Fn() -> bool, input: Input, record: impl FnMut(Record)) -> io::Result<End> {
     supervise(command, limits, stop, Some(input), read_records, record)
 }
@@ -127,14 +137,15 @@ fn supervise<T: Send + 'static>(
     let mut running = Running(command.stdin(stdin).stdout(Stdio::piped()).spawn()?);
     let child = &mut running.0;
     #[cfg(windows)]
-    let _job = craft_win32::job::MemoryJob::around(child, limits.process)?;
+    let _job = unless_ended(craft_win32::job::MemoryJob::around(child, limits.process), child)?;
     let (sender, given) = sync_channel(WAITING);
     let (failed, input_errors) = sync_channel(1);
     let (bad_output, output_errors) = sync_channel(1);
     // The child's input stays open until this function returns, and a worker ends when it closes. The
-    // thread waits for `_open` to go away.
-    let (_open, ended) = sync_channel::<()>(1);
-    let (to, from, time) = (child.stdin.take(), child.stdout.take(), limits.time);
+    // thread waits for `_open` to go away. It has no time limit of its own: the child would end by itself
+    // before `watch` sees that its time is up.
+    let (_open, returned) = sync_channel::<()>(1);
+    let (to, from) = (child.stdin.take(), child.stdout.take());
     // A worker waits for the first byte, so it does nothing before the job object holds it. Other
     // programs can end without reading it. A child that is ended breaks the pipe, which ends the write.
     if let (Some(mut to), Some(input)) = (to, input) {
@@ -145,7 +156,7 @@ fn supervise<T: Send + 'static>(
             {
                 let _ = failed.send(e);
             }
-            let _ = ended.recv_timeout(time);
+            let _ = returned.recv();
         })?;
     }
     std::thread::Builder::new().spawn(move || {
@@ -177,10 +188,30 @@ impl Drop for Running {
     /// A child that the system cannot end is left behind after a second. One that has ended stays as it is.
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(1) && matches!(self.0.try_wait(), Ok(None)) {
-            std::thread::sleep(LOOK);
+        ends_within(&mut self.0, Duration::from_secs(1));
+    }
+}
+
+/// Waits for `time` at most. Whether the child has ended.
+fn ends_within(child: &mut Child, time: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if start.elapsed() < time => std::thread::sleep(LOOK),
+            status => return matches!(status, Ok(Some(_))),
         }
+    }
+}
+
+/// What holds the child to its limit. `None` when that failed because the child has already ended: it has an exit
+/// status then, and nothing is left to hold.
+#[cfg(any(windows, test))]
+fn unless_ended<T>(held: io::Result<T>, child: &mut Child) -> io::Result<Option<T>> {
+    match held {
+        Ok(held) => Ok(Some(held)),
+        // a child that is just ending has no status yet, and gets one within the time between two looks
+        Err(_) if ends_within(child, LOOK) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -208,18 +239,23 @@ fn watch<T>(
         if (look || time_up || quiet || input_error.is_some())
             && let Some(status) = child.try_wait()?
         {
-            last(&pipes.given, take);
+            let rest = last(&pipes.given, take, stop, LAST_LINES, Instant::now);
+            if rest == Rest::Stopped {
+                return Ok(End::Stopped);
+            }
             let end = match (status.code(), signal(status)) {
                 (Some(TOO_BIG), _) => End::TooBig(limits.process),
                 (None, Some(signal)) => End::Signal(signal),
                 (code, _) => End::Exit(code),
             };
-            if end == End::Exit(Some(0))
-                && let Some(e) = input_error.or_else(|| pipes.input_errors.try_recv().ok())
-            {
-                return Err(e);
+            if end != End::Exit(Some(0)) {
+                return Ok(end);
             }
-            return Ok(end);
+            return match input_error.or_else(|| pipes.input_errors.try_recv().ok()) {
+                Some(e) => Err(e),
+                None if rest == Rest::All => Ok(end),
+                None => Err(io::Error::new(io::ErrorKind::TimedOut, "The output did not end with the process.")),
+            };
         }
         if let Some(e) = input_error {
             return Err(e);
@@ -275,30 +311,77 @@ fn over(id: u32, limits: &Limits, before: Option<Machine>) -> Option<End> {
     (taken > limits.computer).then_some(End::Dropped(taken))
 }
 
-/// Takes what the child gave before it ended.
-fn last<T>(given: &Receiver<T>, take: &mut impl FnMut(T)) {
-    let start = Instant::now();
-    while start.elapsed() < LAST_LINES {
-        match given.recv_timeout(LOOK) {
+/// How the output of a child that has ended was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    /// To its end.
+    All,
+    /// Not to its end, because it stays open.
+    Open,
+    /// Not to its end, because the caller asked to stop.
+    Stopped,
+}
+
+/// Takes what the child gave before it ended. It gives up when it has waited for `patience`, not counting the time in
+/// `take`, when `stop` gives `true`, and after [`LEFT`] items. `now` gives the time.
+fn last<T>(given: &Receiver<T>, take: &mut impl FnMut(T), stop: &dyn Fn() -> bool, patience: Duration, now: impl Fn() -> Instant) -> Rest {
+    let mut waited = Duration::ZERO;
+    for _ in 0..LEFT {
+        if waited >= patience {
+            break;
+        }
+        if stop() {
+            return Rest::Stopped;
+        }
+        let asked = now();
+        let item = given.recv_timeout(LOOK);
+        waited = waited.saturating_add(now().saturating_duration_since(asked));
+        match item {
             Ok(item) => take(item),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => return Rest::All,
         }
     }
+    Rest::Open
 }
 
 fn read_lines(output: impl Read, lines: &SyncSender<String>) -> io::Result<()> {
     let mut output = BufReader::new(output);
     let mut bytes = Vec::new();
     // ends with the child, whose output it reads
-    while let 1.. = output.by_ref().take(LONGEST).read_until(b'\n', &mut bytes)? {
-        let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-        bytes.clear();
+    loop {
+        let room = LONGEST.saturating_sub(bytes.len());
+        output.by_ref().take(room as u64).read_until(b'\n', &mut bytes)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let text = if bytes.len() == LONGEST && !bytes.ends_with(b"\n") {
+            // the line goes on, and its next piece starts with the character or line end that is cut off here
+            let cut_off = if bytes.ends_with(b"\r") { 1 } else { bytes.utf8_chunks().last().map_or(0, |chunk| chunk.invalid().len()) };
+            let next = bytes.split_off(LONGEST.saturating_sub(cut_off));
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            bytes = next;
+            text
+        } else {
+            let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+            bytes.clear();
+            text
+        };
         if lines.send(text).is_err() {
-            break;
+            return Ok(());
         }
     }
-    Ok(())
+}
+
+/// Reads the output as it is, in pieces that need not end with a line or a character.
+fn read_pieces(mut output: impl Read, pieces: &SyncSender<Vec<u8>>) -> io::Result<()> {
+    // ends with the child, whose output it reads
+    loop {
+        let mut piece = Vec::new();
+        if output.by_ref().take(LONGEST as u64).read_to_end(&mut piece)? == 0 || pieces.send(piece).is_err() {
+            return Ok(());
+        }
+    }
 }
 
 fn read_records(output: impl Read, records: &SyncSender<Record>) -> io::Result<()> {
@@ -312,30 +395,30 @@ fn read_records(output: impl Read, records: &SyncSender<Record>) -> io::Result<(
     Ok(())
 }
 
-/// Returns up to 64 KiB of a short helper program's output. Returns `None` if the helper fails, reading its
-/// output fails, or it takes longer than five seconds.
+/// Returns up to 64 KiB of a short helper program's output, without the spaces at the end of each line. Returns
+/// `None` if the helper fails, its output cannot be read to the end, or it takes longer than five seconds. Its
+/// output ends when no process holds it open, so a helper that leaves such a process behind gives `None` too.
 pub fn capture(command: &mut Command) -> Option<String> {
     let limits = Limits::new(Duration::from_secs(5), 500_000_000);
-    let mut text = String::new();
-    let mut more = true;
-    let end = supervise(command.stderr(Stdio::null()), &limits, &|| false, None, read_lines, |line| {
-        more = more && append_line(&mut text, &line);
+    let mut bytes = Vec::new();
+    let end = supervise(command.stderr(Stdio::null()), &limits, &|| false, None, read_pieces, |piece: Vec<u8>| {
+        // with the rest of a character that starts before the limit
+        let left = (MOST + 3).saturating_sub(bytes.len());
+        bytes.extend(piece.into_iter().take(left));
     });
-    (matches!(end, Ok(End::Exit(Some(0)))) && !text.trim().is_empty()).then(|| text.trim().to_owned())
+    if !matches!(end, Ok(End::Exit(Some(0)))) {
+        return None;
+    }
+    let text = captured(&bytes);
+    (!text.is_empty()).then_some(text)
 }
 
-/// Appends up to the capture limit. Returns whether the next line can be appended.
-fn append_line(text: &mut String, line: &str) -> bool {
-    const MOST: usize = 64 << 10;
-    let left = MOST.saturating_sub(text.len());
-    if let Some(part) = line.get(..line.floor_char_boundary(left)) {
-        text.push_str(part);
-    }
-    if line.len() >= left {
-        return false;
-    }
-    text.push('\n');
-    text.len() < MOST
+/// The text of at most [`MOST`] bytes that a helper's output starts with.
+fn captured(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.get(..text.floor_char_boundary(MOST)).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    lines.join("\n").trim().to_owned()
 }
 
 #[cfg(test)]
@@ -343,7 +426,12 @@ fn append_line(text: &mut String, line: &str) -> bool {
 mod tests {
     use std::io::{self, Read as _};
 
-    use super::{Command, Duration, End, Instant, Limits, Machine, Pipes, append_line, capture, over, read_lines, run, size, sync_channel, watch};
+    use std::cell::Cell;
+
+    use super::{
+        Command, Duration, End, Instant, LAST_LINES, LONGEST, Limits, MOST, Machine, Pipes, Rest, capture, captured, last, over, read_lines, run,
+        size, sync_channel, unless_ended, watch,
+    };
 
     fn limits() -> Limits {
         Limits { machine: || None, ..Limits::new(Duration::from_secs(30), u64::MAX) }
@@ -380,12 +468,97 @@ mod tests {
 
     #[test]
     fn capture_cuts_a_line_at_a_character_boundary_within_its_limit() {
-        let most = 64 << 10;
-        let mut text = "a".repeat(most - 4);
-        assert!(append_line(&mut text, "b"));
-        assert!(!append_line(&mut text, "cé"));
-        assert_eq!(text.len(), most - 1);
-        assert!(text.ends_with("b\nc"));
+        let start = "a".repeat(MOST - 4);
+        let output = format!("{start}b\ncé and more");
+        assert_eq!(captured(output.as_bytes()), format!("{start}b\nc"));
+        // the output that is kept can end inside a character past the limit
+        let output = format!("{}😀", "a".repeat(MOST));
+        assert_eq!(captured(&output.as_bytes()[..MOST + 3]), "a".repeat(MOST));
+    }
+
+    #[test]
+    fn capture_keeps_a_long_line_whole() {
+        let line = format!("{}éz", "a".repeat(LONGEST - 1));
+        let text = capture(Command::new("sh").args(["-c", "printf '%s \\r\\n%s' \"$0\" \"$0\"", &line]));
+        assert_eq!(text, Some(format!("{line}\n{line}")));
+    }
+
+    #[test]
+    fn a_long_line_comes_in_pieces_of_whole_characters() {
+        let start = "a".repeat(LONGEST - 2);
+        let pieces = |output: String| {
+            let (lines, given) = sync_channel(4);
+            read_lines(output.as_bytes(), &lines).unwrap();
+            drop(lines);
+            given.iter().collect::<Vec<_>>()
+        };
+        assert_eq!(pieces(format!("{start} éz \nlast ")), [format!("{start} "), "éz".to_owned(), "last".to_owned()]);
+        // the two bytes of a line end can be in two pieces
+        assert_eq!(pieces(format!("{start}a\r\n")), [format!("{start}a"), String::new()]);
+    }
+
+    #[test]
+    fn what_a_child_gave_is_taken_at_the_speed_of_the_caller() {
+        // the clock moves only while the caller has an item
+        let (start, spent) = (Instant::now(), Cell::new(Duration::ZERO));
+        let (sender, given) = sync_channel(4);
+        for n in 0..4 {
+            sender.send(n).unwrap();
+        }
+        drop(sender);
+        let mut taken = Vec::new();
+        let mut slow = |n| {
+            taken.push(n);
+            spent.set(spent.get() + LAST_LINES);
+        };
+        assert_eq!(last(&given, &mut slow, &|| false, LAST_LINES, || start + spent.get()), Rest::All);
+        assert_eq!(taken, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn an_output_that_another_process_writes_to_without_an_end_is_given_up() {
+        let (sender, given) = sync_channel(1);
+        sender.send(()).unwrap();
+        // each item that is taken makes place for the next one
+        let mut again = |()| sender.send(()).unwrap();
+        let start = Instant::now();
+        assert_eq!(last(&given, &mut again, &|| false, LAST_LINES, || start), Rest::Open);
+    }
+
+    #[test]
+    fn a_successful_child_whose_output_stays_open_is_an_error() {
+        for (script, code) in [("exit 0", 0), ("exit 3", 3)] {
+            let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+            child.wait().unwrap();
+            let (_sender, given) = sync_channel::<()>(1);
+            let (_failed, input_errors) = sync_channel(1);
+            let pipes = Pipes { given, input_errors };
+            let end = watch(&mut child, &pipes, &limits(), &|| false, None, Instant::now(), &mut |()| {});
+            if code == 0 {
+                assert_eq!(end.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            } else {
+                assert_eq!(end.unwrap(), End::Exit(Some(code)));
+            }
+            // the caller can stop the wait for the output, also with a request that is there only once
+            let asked = Cell::new(0);
+            let stop = || asked.replace(asked.get() + 1) == 1;
+            let end = watch(&mut child, &pipes, &limits(), &stop, None, Instant::now(), &mut |()| {});
+            assert_eq!(end.unwrap(), End::Stopped);
+        }
+    }
+
+    #[test]
+    fn a_limit_that_cannot_be_set_is_an_error_only_for_a_running_child() {
+        let refused = || Err::<(), _>(io::ErrorKind::PermissionDenied.into());
+        let mut ended = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        assert_eq!(unless_ended(refused(), &mut ended).unwrap(), None);
+        assert_eq!(ended.try_wait().unwrap().and_then(|status| status.code()), Some(0));
+        let mut waits = Command::new("sleep").arg("60").spawn().unwrap();
+        let error = unless_ended(refused(), &mut waits).unwrap_err();
+        assert_eq!(unless_ended(Ok(7), &mut waits).unwrap(), Some(7));
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -42,6 +42,13 @@ output of a short helper program.
 The program that `work` starts calls `Worker::enter_with`, which reads the input, for example with `read_head`. From
 then on the process also watches its own memory, and ends when its parent is gone. It gives results with `Worker::give`.
 
+The input of a program that `work` or `run` starts stays open while the program runs. Read only what belongs to the
+input, as `read_head` does with the length in front of it. A read to the end, such as `read_to_end`, waits until the
+program is ended at its time limit.
+
+When the process exits successfully and its output cannot be read to the end, `work` and `run` give an error and
+`capture` gives `None`. A process that it leaves behind with the same output open has this effect too.
+
 ## Systems
 
 | | Memory of a process | How a process is held to its limit |
