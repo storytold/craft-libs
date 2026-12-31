@@ -330,7 +330,7 @@ impl Container for Section<'_> {
             None => row,
         };
         let row = match self.detail.clone() {
-            Some(detail) => row.note(detail).plain_note(),
+            Some(detail) => row.note(cx.env.resolve(&detail)).plain_note(),
             None => row,
         };
         // The row edits the shown copies of the open state and the gate, which step 15 applies.

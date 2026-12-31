@@ -83,3 +83,25 @@ fn a_sections_detail_is_shown_and_read_after_its_title() {
     let described = fixture.tree().keys().into_iter().any(|node| fixture.tree().description_of(node) == Some("RAW"));
     assert!(described, "the detail is read with the header");
 }
+
+/// A detail that is a word shows in the scope's language, as the title does.
+#[trial]
+fn a_sections_detail_word_is_shown_translated() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride};
+    const RAW: Word = Word::keyed("sectionTrial.raw", "Raw");
+    let mut open = true;
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(WordRows::new().row(RAW, "Roh"))),
+            |ui| {
+                Section::new("Source").detail(Label::Word(RAW)).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+                    craft_ui::display::Text::new("Body").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Roh"), "{:?}", fixture.texts());
+}
