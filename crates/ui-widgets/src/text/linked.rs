@@ -8,7 +8,7 @@ use super::{NumberField, NumberOutput};
 use crate::buttons::ToggleButton;
 use crate::contract::{
     Bind, BindMut, ColumnLead, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, LabelStyle, MeasureCx, Outcome,
-    PaintUi, Props as _, Remember as _, Role, SideLabel, WordSetCx as _,
+    PaintUi, Props as _, Remember as _, Role, Show, SideLabel, WordSetCx as _,
 };
 use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
@@ -509,12 +509,12 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             fields.push(match self.shown_captions() {
                 Some(captions) => {
                     let side = self.caption_side(Some(i), &captions[i]);
-                    let size = if sliders {
-                        cx.built_labelled(("field", i), &side, self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal)
+                    let key = ("field", i);
+                    if sliders {
+                        measure_captioned(cx, key, &captions[i], side, self.slider(i, &group, &words, cx.format(), *value))
                     } else {
-                        cx.built_labelled(("field", i), &side, self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal)
-                    };
-                    (size, (side.layout != FieldLayout::Inside).then_some((&captions[i], side, ("field", i))))
+                        measure_captioned(cx, key, &captions[i], side, self.field(i, &group, &words, cx.format(), *value).scrub_by_label())
+                    }
                 }
                 None if sliders => (cx.built_child(("field", i), self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
                 None => (cx.built_child(("field", i), self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
@@ -523,12 +523,12 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         if let Some((base, captions)) = &self.scales {
             for (i, caption) in captions.iter().enumerate().take(lines) {
                 let side = self.caption_side(None, caption);
-                let size = if sliders {
-                    cx.built_labelled(("scale", i), &side, self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
+                let key = ("scale", i);
+                fields.push(if sliders {
+                    measure_captioned(cx, key, caption, side, self.scale_slider(i, base[i], caption, shown[i]))
                 } else {
-                    cx.built_labelled(("scale", i), &side, self.scale_field(i, base[i], caption, shown[i]), Proposal::Ideal)
-                };
-                fields.push((size, (side.layout != FieldLayout::Inside).then_some((caption, side, ("scale", i)))));
+                    measure_captioned(cx, key, caption, side, self.scale_field(i, base[i], caption, shown[i]).scrub_by_label())
+                });
             }
         }
         let link = if self.linkable { cx.built_child("link", link_toggle("", Bind::given(false)), Proposal::Ideal) } else { Vec2::ZERO };
@@ -541,7 +541,9 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         // A caption beside its field adds its label column and the gap; a field without one in the gutter, the lead.
         let cell = fields.iter().fold(Vec2::new(0.0, side), |cell, (size, caption)| {
             let (beside, caption) = match caption {
-                Some((caption, label, key)) => (cx.label_column(*key, caption, label, lead) + gap, cx.style.caption_height),
+                Some((caption, label, key, least)) => {
+                    (cx.label_column_with_control_min(*key, caption, label, lead, *least) + gap, cx.style.caption_height)
+                }
                 None => (lead, 0.0),
             };
             cell.max(Vec2::new(size.x + beside, size.y.max(caption)))
@@ -616,7 +618,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             .iter()
             .map(|cell| {
                 let stacked = cells.iter().zip(&widths).filter(|(other, _)| other.min.x == cell.min.x);
-                ColumnLead::new(lead).column(lead + stacked.fold(0.0, |widest: f32, (_, width)| widest.max(*width)))
+                ColumnLead::new(lead).column(lead + stacked.fold(0.0, |widest: f32, (_, width)| widest.max(*width))).report_control_min()
             })
             .collect();
 
@@ -692,8 +694,21 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     }
 }
 
-/// A caption beside its field, as the measure sizes it: its text, its side label and its key.
-type Beside<'a> = (&'a Label, SideLabel, (&'static str, usize));
+/// A caption beside its field, as the measure sizes it: its text, side label, key and the field's least width.
+type Beside<'a> = (&'a Label, SideLabel, (&'static str, usize), f32);
+
+fn measure_captioned<'a>(
+    cx: &MeasureCx<'_, impl Component>,
+    key: (&'static str, usize),
+    caption: &'a Label,
+    side: SideLabel,
+    child: impl Show,
+) -> (Vec2, Option<Beside<'a>>) {
+    let mut child = cx.with_changes(child);
+    let least = (side.layout == FieldLayout::Beside).then(|| cx.labelled(key, &side, &mut child, Proposal::Min).x);
+    let size = cx.labelled(key, &side, &mut child, Proposal::Ideal);
+    (size, least.map(|least| (caption, side, key, least)))
+}
 
 /// The rects of the `n` fields and of the link in a room of `size`, in logical coordinates from its start edge and top.
 /// Without `link_room` the fields take the link's room, and the link's rect is empty.

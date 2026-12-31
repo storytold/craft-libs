@@ -30,6 +30,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A row with `in_label_column` and empty toggle columns before its label now measures its wrapped lines at the width they
   paint in. It could be too short for them.
 
+### craft-ui-contract, craft-ui-widgets: a narrow form with a shared label column comes to rest
+
+- A field whose label takes the shared column of its `FieldGroup` reports the least width of its control in every run.
+  Before, a field above a wider control that did not fit beside its label reported it only in some runs. The group then
+  measured again and again, and the window drew without a pause while the form was open.
+- The captions of `LinkedFields` report the least widths of their fields to the group in the measure as in the paint. A
+  composite of your own does the same with `MeasureCx::label_column_with_control_min` and
+  `ColumnLead::report_control_min`.
+- The column of a group whose rows have different gaps (`LabelGap`) is no longer narrowed by the gap of one row and the
+  control of another.
+
 ### craft-print: a custom paper chosen in a driver's dialog is reported as custom
 
 - `DriverSheet::custom` tells whether the size from `driver_settings_dialog_sheet` is a custom paper's: the settings give
