@@ -20,6 +20,9 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
       pdf-test-fonts: true
+      python-coverage-source: scripts
+      python-coverage-script: scripts/test-collect-changelog.py
+      python-coverage-subprocesses: true
       # Enable CRAFT_SONAR_BUILD_CACHE after reserving room for the instrumented dependency cache
       # (1.4 GB in the benchmark) alongside the Workspace gate. Only main saves the cache.
       build-cache: ${{ vars.CRAFT_SONAR_BUILD_CACHE == 'true' }}
