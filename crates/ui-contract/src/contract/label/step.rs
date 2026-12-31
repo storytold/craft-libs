@@ -49,6 +49,8 @@ pub(crate) struct LabelIn<'a> {
     /// The narrowest the control can be; a row too narrow for the label column, the gap and this stacks the label above.
     /// In an egui grid's cell (`egui_cell`), the width the control takes there: a leaf's ideal width.
     pub control_min: f32,
+    /// The row reports the control's least width to the group in this step.
+    pub reports_control_min: bool,
     /// The control is a leaf child shown in the flow with its label after it, not a field's body.
     pub leaf: bool,
     /// The row is a row of a vertical flow, not a member of a row's line (`in_column`): under a form's label column, a
@@ -104,6 +106,8 @@ pub(crate) struct LeafLabel<'a> {
     pub side: &'a SideLabel,
     /// What the child inherits (`leaf_under`).
     pub under: &'a Under,
+    /// Whether the leaf label step reports the control's least width to the group.
+    pub reports_control_min: bool,
 }
 
 /// What the label step hands its leaf child in every measure and run: the enabled state `under` gives with the
@@ -187,6 +191,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         enabled: at.under.enabled,
         size: at.under.size,
         control_min: facts.control_min,
+        reports_control_min: at.reports_control_min,
         leaf: true,
         in_column: facts.in_column,
         claims: facts.claims,
@@ -468,7 +473,7 @@ fn flow_leaf_row<C: Show>(
     // An `egui::Grid` offers a column with no width from the last frame its least cell width, where the label would
     // wrap and keep the column that narrow: in its cell the label is decided at its own width.
     let egui_cell = env.egui_cell;
-    let at = LeafLabel { id, owner, parent: None, row, egui_cell, text: &label, side: &side, under: &under };
+    let at = LeafLabel { id, owner, parent: None, row, egui_cell, text: &label, side: &side, under: &under, reports_control_min: true };
     let decided = decide_leaf(ui, &env, &at, &mut child, trailing.as_ref().map_or(Vec2::ZERO, |trailing| trailing.size));
     // In a column that sizes from its content the row is the label plus the control, never the room around them.
     // A row of a horizontal flow is as wide as its label and control: the room it has there is unbounded.

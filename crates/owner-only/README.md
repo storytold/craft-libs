@@ -34,6 +34,10 @@ removes the new file or folder. Use the strict creation functions for credential
 `restrict_to_owner_where_kept` sets the mode of an existing file or folder to `0600` or `0700`. FAT32 and exFAT keep no
 modes, and the three functions succeed there. The same three names exist on Windows and macOS.
 
+The three functions edit no access list themselves. On a volume with NFSv4 access lists, an entry for a
+named user can still let that user in after the call succeeds, for example on ZFS on FreeBSD with the property
+`aclmode=passthrough`.
+
 ## macOS
 
 A folder's access control list can give every file and folder created in it entries for other accounts, and those count

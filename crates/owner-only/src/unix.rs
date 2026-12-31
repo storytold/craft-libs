@@ -1,4 +1,8 @@
-//! Private folders on Linux and the other Unix systems without the access lists of macOS: the mode is the whole answer.
+//! Private folders on Linux and the other Unix systems, by the mode alone. No function here reads or edits an access
+//! list itself. A mode without bits for the group also ends what a POSIX access list allows to other users, but an NFSv4
+//! access list, such as ZFS on FreeBSD keeps, can go on allowing it: the volume's `aclmode` property says what a change
+//! of the mode does to the list, and `passthrough` keeps the entries of named users
+//! (<https://man.freebsd.org/cgi/man.cgi?query=zfsprops&sektion=7>).
 
 use std::io;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -14,7 +18,9 @@ use rustix::fs::Mode;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::fs::OFlags;
 
-/// Create the folder `dir` with mode `0700`. A volume that keeps no modes (exFAT, FAT32) gives an ordinary folder.
+/// Create the folder `dir` with mode `0700`. A volume that keeps no modes (exFAT, FAT32) gives an ordinary folder. Entries
+/// that an NFSv4 access list of the folder above gives to new folders (ZFS on FreeBSD) are not looked at and can still let
+/// other users in.
 pub fn create_private_dir_where_kept(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(dir)
 }
@@ -25,9 +31,13 @@ pub fn create_private_dir_all_where_kept(dir: &Path) -> io::Result<()> {
     super::create_dir_all_with(dir, create_private_dir_where_kept)
 }
 
-/// Make the existing file or folder `path`, which the current user must own, private to that user: mode `0700` for a
-/// folder and for a file that its owner can run, and `0600` for another file. On a volume that keeps no modes (exFAT,
+/// Make the existing file or folder `path`, which the current user must own, private to that user by its mode: `0700` for
+/// a folder and for a file that its owner can run, and `0600` for another file. On a volume that keeps no modes (exFAT,
 /// FAT32) it stays as it is. A link is an error of kind [`io::ErrorKind::InvalidInput`].
+///
+/// Only the mode is set, and the volume decides what that does to an access list. On a volume with NFSv4 access lists an
+/// entry that lets a named user in can stay, and the call still succeeds, as on ZFS on FreeBSD with the property
+/// `aclmode=passthrough`.
 ///
 /// On Linux the file or folder that was looked at is the one that changes, also when another program puts something else
 /// at `path` meanwhile. The other systems follow no link that is put there.

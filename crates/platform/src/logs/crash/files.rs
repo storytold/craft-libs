@@ -72,8 +72,14 @@ pub(super) fn tidy(dir: &Path, today: u64, max: u64) {
     }
 }
 
-/// Leaves the entries of the file at `path` that start in its last `max` bytes, or those bytes when no entry does.
+/// Leaves the entries of the file at `path` that start in its last `max` bytes, or those bytes when no entry does. What
+/// another process writes to the file meanwhile stays too, also when it takes the file over `max` again.
 fn shorten(path: &Path, max: u64) -> Result<()> {
+    shorten_with(path, max, || ())
+}
+
+/// [`shorten`] with `between` called after the read of the file and before the shorter one takes its place.
+fn shorten_with(path: &Path, max: u64, between: impl FnOnce()) -> Result<()> {
     let mut file = File::open(path)?;
     let start = file.metadata()?.len().saturating_sub(max);
     if start == 0 {
@@ -82,17 +88,26 @@ fn shorten(path: &Path, max: u64) -> Result<()> {
     // The byte before the cutoff can mark an entry that starts at the cutoff.
     file.seek(SeekFrom::Start(start - 1))?;
     let mut end = Vec::new();
-    file.take(max.saturating_add(1)).read_to_end(&mut end)?;
+    Read::by_ref(&mut file).take(max.saturating_add(1)).read_to_end(&mut end)?;
     let entry = b"\n=== ";
     let Some((_, tail)) = end.split_first() else { return Ok(()) };
     let first = end.windows(entry.len()).position(|bytes| bytes == entry);
     // Without one, from the first whole character: a continuation byte of UTF-8 starts with the bits 10.
     let first = first.or_else(|| tail.iter().position(|byte| byte & 0xc0 != 0x80));
+    between();
     match craft_atomic::atomic_write(path, first.and_then(|at| tail.get(at..)).unwrap_or(tail)) {
         // The shorter file is in place.
-        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
-        written => written,
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {}
+        written => written?,
     }
+    // An entry written before the replacement counts as kept (see `write_kept`), so what the longer file got after the
+    // read goes to the shorter one. One written later finds that no name leads to its file and is written again.
+    let mut late = Vec::new();
+    file.read_to_end(&mut late)?;
+    if late.is_empty() {
+        return Ok(());
+    }
+    OpenOptions::new().append(true).open(path)?.write_all(&late)
 }
 
 /// Removes the files of days more than [`KEEP_DAYS`] from `today`. The nearest day to it with an entry stays at any

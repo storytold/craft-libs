@@ -18,9 +18,7 @@ pub use column_group::ColumnGroup;
 pub use column_group::ambient_width;
 #[doc(hidden)]
 pub use column_group::report_beyond;
-pub(crate) use column_group::{
-    Columns, GLYPHS, LABEL_CONTROL, LABEL_STACK, LABELS, LEAD, Reached, ambient_existing_width, ambient_label_room, ambient_room, note_beside,
-};
+pub(crate) use column_group::{Columns, GLYPHS, LABEL_CONTROL, LABEL_STACK, LABELS, LEAD, Reached, ambient_label_room, ambient_room, note_beside};
 pub use inset::ContentInset;
 pub use label::{control_baseline, place_label, record_control_baseline};
 pub use section_group::SectionGroup;
