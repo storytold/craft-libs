@@ -57,7 +57,7 @@ fn an_encode_of_an_earlier_format_is_not_captioned_with_the_new_one() {
     assert!(after.contains("JPG"), "the new format once its encode is shown: {after:?}");
 
     // Lossless WebP changes the formats of the alternatives only, so the first pane keeps its name.
-    set(&mut fixture, "format", "webp".into());
+    set(&mut fixture, "format", "webP".into());
     fixture.settle();
     answer(&mut fixture, 800);
     set(&mut fixture, "lossless", true.into());
