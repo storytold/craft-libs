@@ -464,7 +464,7 @@ wait"""
         checks = [f"python3 scripts/test-{name}.py" for name in names]
         checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check",
                    f"git diff --name-only {'b' * 40} HEAD -- crates/*/Cargo.toml"]
-        features = "cargo test --locked -q -p craft --tests -- integration::features"
+        features = "cargo test --locked -q -p craft --tests -- integration::features integration::lints"
         clippy = [f"python3 scripts/ci-deny-warnings.py cargo clippy -p craft-a --all-targets {features}--locked -- -D warnings"
                   for features in ("", "--all-features ")]
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="no such command", **given)

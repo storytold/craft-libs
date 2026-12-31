@@ -229,6 +229,31 @@ fn denials_split_over_attributes_add_up() {
     assert!(!denies_panics(&format!("#![deny({first})]\n#![deny({first})]\n")), "the same lints twice");
 }
 
+/// Cargo turns a feature on for every crate of a build. With these two, `serde_json::Value` reads an object with a
+/// certain key as another value, so a file of an app that has nothing to do with the crate can change.
+#[test]
+fn no_crate_changes_how_the_others_read_json() {
+    let changing = ["raw_value", "arbitrary_precision"];
+    let mut found = Vec::new();
+    let mut look = |name: &str, table: &toml::Table| {
+        let targets = table.get("target").and_then(toml::Value::as_table).into_iter().flatten().filter_map(|(_, target)| target.as_table());
+        for table in std::iter::once(table).chain(targets) {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                let features = table.get(kind).and_then(|dependencies| dependencies.get("serde_json")?.get("features")?.as_array());
+                found.extend(
+                    features.into_iter().flatten().filter_map(toml::Value::as_str).filter(|f| changing.contains(f)).map(|f| format!("{name}: {f}")),
+                );
+            }
+        }
+    };
+    for (name, dir) in crates() {
+        look(&name, &common::read_toml(&dir.join("Cargo.toml")));
+    }
+    let root = common::read_toml(&common::crates_dir().join("../Cargo.toml"));
+    look("the workspace", root["workspace"].as_table().unwrap());
+    assert!(found.is_empty(), "read the text of a value without `serde_json`'s feature, as craft-model-list does:\n{}", found.join("\n"));
+}
+
 /// Cargo can't override one workspace lint, so a crate that needs `unsafe` copies the table. A lint added to the
 /// workspace has to reach the copies too.
 #[test]

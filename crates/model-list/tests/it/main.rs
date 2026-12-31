@@ -147,6 +147,26 @@ fn repeated_keys_leave_out_only_their_entry() {
 }
 
 #[test]
+fn entries_are_told_apart_by_the_commas_outside_their_texts() {
+    let texts = [r#"]},{"files":["#, r#"a "quoted" \ part\"#, "\\", "\u{e4}, \u{1f600}"];
+    let entries: Vec<_> = texts.iter().enumerate().map(|(n, text)| with(&[("/id", format!("m{n}").into()), ("/name", (*text).into())])).collect();
+    let list = read(&entries);
+    assert_eq!(list.left_out, []);
+    assert_eq!(list.entries.iter().map(|entry| &*entry.name).collect::<Vec<_>>(), texts);
+
+    // Space between the parts, a name with an escape, a field after the entries, and entries that are not objects.
+    let good = serde_json::to_string_pretty(&entry()).unwrap();
+    let json =
+        format!(" {{ \"m\\u006fdels\" : [ 1e999 , [ ] , {good}\n, \"a,b\" , {{ }} ] , \"version\" : 1 , \"more\" : [ {{ \"models\" : [ ] }} ] }} ");
+    let list = ModelList::read(json.as_bytes()).unwrap();
+    assert_eq!(list.entries.iter().map(|entry| &*entry.id).collect::<Vec<_>>(), ["model"]);
+    assert_eq!(list.left_out.iter().map(|left| left.index).collect::<Vec<_>>(), [0, 1, 3, 4]);
+
+    let none = ModelList::read(br#"{"version":1,"models":[ ]}"#).unwrap();
+    assert_eq!(none, ModelList::default());
+}
+
+#[test]
 fn a_file_cannot_leave_the_folder_of_its_model() {
     let paths =
         ["../a.onnx", "/a.onnx", "a/../../b", "a\\b.onnx", "C:a", "a//b", "a/", "", ".hidden", "a.", "nul.onnx", "a/COM1", "a b", "\u{e4}.onnx"];
