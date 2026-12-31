@@ -1,4 +1,4 @@
-use super::builder::{Builder, ImageLoader, block_kind, note_mark, parse_sheet};
+use super::builder::{Builder, ImageLoader, block_kind, note_mark, parse_sheet, stays_open};
 use super::lexer::{Lexer, Tok};
 use super::math_ruby::{read_math, read_ruby};
 use super::{Document, Flow, Inline, model};
@@ -87,7 +87,8 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                                 break;
                             }
                             Some(Tok::Start { name, .. }) if name == "a" || name == "hr" || block_kind(&name).is_some() => break,
-                            Some(Tok::Start { name, self_close: false, .. }) => open.push(name),
+                            // What the builder would leave open: `<span/>` is, `<br>` and `<b/>` are not.
+                            Some(Tok::Start { name, self_close, .. }) if stays_open(&name, self_close) => open.push(name),
                             // An end tag ends an element of the mark, or else one from before it.
                             Some(Tok::End(n)) => match open.iter().rposition(|o| *o == n) {
                                 Some(k) => open.truncate(k),

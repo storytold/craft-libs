@@ -235,6 +235,12 @@ fn is_void(n: &str) -> bool {
     )
 }
 
+/// Whether a start tag leaves an element open until its end tag: a void element never does,
+/// and a tag written self-closing does only for a block, an `a` or a `span`.
+pub(super) fn stays_open(name: &str, self_close: bool) -> bool {
+    !is_void(name) && (!self_close || block_kind(name).is_some() || matches!(name, "a" | "span"))
+}
+
 pub(super) fn block_kind(n: &str) -> Option<ElKind> {
     Some(match n {
         "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "figure" | "figcaption" | "address" | "dl" | "dt"
@@ -1396,7 +1402,7 @@ impl<'r> Builder<'r> {
         if self.start_special(name, attrs) {
             return;
         }
-        if is_void(name) || self_close && block_kind(name).is_none() && !matches!(name, "a" | "span") {
+        if !stays_open(name, self_close) {
             return;
         }
         if self.stack.len() >= MAX_STACK {

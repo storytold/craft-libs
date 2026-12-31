@@ -443,6 +443,31 @@ fn a_word_note_mark_ends_where_an_element_around_it_does() {
 }
 
 #[test]
+fn a_word_note_mark_holds_a_self_closing_span_as_it_holds_a_span() {
+    // `<span/>` starts a span, as everywhere in the document, so the `</span>` after it ends
+    // that span and not the mark: the mark is the note's reference in both spellings.
+    let read = |span: &str| {
+        let f = parse(&format!(
+            "<p>Alpha<a style='mso-footnote-id:ftn1' href=\"#_ftn1\">{span}[1]</span></a> Bravo</p>\
+             <div style='mso-element:footnote-list'><div style='mso-element:footnote' id=ftn1><p>The note</p></div></div>"
+        ));
+        (texts(&f), notes_of(paras(&f)[0]))
+    };
+    assert_eq!(read("<span/>"), read("<span>"));
+    assert_eq!(read("<span/>").1, [(false, String::new(), "The note".to_string())]);
+    // An element around the mark still ends it: once inside a self-closing span, and past a
+    // self-closing tag that starts nothing.
+    for html in [
+        "<p>Alpha<span><a style='mso-footnote-id:ftn1' href=\"#_ftn1\"><span/>[1]</span></span> KEEP</a> Bravo</p>",
+        "<p>Alpha<b><a style='mso-footnote-id:ftn1' href=\"#_ftn1\"><b/>[1]</b> KEEP</a> Bravo</p>",
+    ] {
+        let f = parse(html);
+        assert_eq!(texts(&f), ["NormalNone:Alpha[1] KEEP Bravo"], "{html}");
+        assert!(notes_of(paras(&f)[0]).is_empty(), "{html}");
+    }
+}
+
+#[test]
 fn font_size_relative_and_absolute() {
     let f = parse("<font size=\"+1\">larger</font><font size=\"-1\">smaller</font><font size=\"5\">huge</font>");
     let inls = match &f.blocks[0] {
