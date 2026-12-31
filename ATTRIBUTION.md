@@ -23,6 +23,13 @@ FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
 `edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
 like this repository. The reader and the matching to installed fonts are new.
 
+## VBA Windows wrappers
+
+`crates/win32/src/vba.rs` contains original community wrappers for public Win32 and Automation APIs.
+The wrappers are licensed under MIT OR Apache-2.0. They use the unmodified
+[WinSafe 0.0.29](https://crates.io/crates/winsafe/0.0.29) by Rodrigo Cesar de Freitas Dias (MIT).
+The upstream copyright and permission notice are in NOTICE.
+
 ## Barcode symbols
 
 `crates/barcode` (`craft-barcode`) uses the unmodified

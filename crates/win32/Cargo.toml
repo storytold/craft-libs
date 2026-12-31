@@ -17,7 +17,7 @@ name = "it"
 path = "tests/it/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user", "comctl"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "comctl", "oleaut"] }
 # `GetClipboardData` and `GetEnhMetaFileBits`, which winsafe does not wrap, and the thread message hooks and
 # `GetPointerPenInfo` of `pointer_hooks`, `PeekNamedPipe` of `pipe`, the security descriptors of `security`,
 # `CancelIoEx` of `socket`, the raw jobs of `spooler`, the process handle of `system`, and

@@ -19,6 +19,9 @@ use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
+/// Regional, file-locking and automation helpers shared by native VBA hosts.
+pub mod vba;
+
 pub mod display;
 pub mod keyboard;
 pub mod pipe;
