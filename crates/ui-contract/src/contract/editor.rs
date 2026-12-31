@@ -138,14 +138,14 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
             }
         }
         let (can_undo, can_redo) = ime::editor_history(&ctx, widget);
-        while let Some((input, place, from_hold)) = core.intents.take_editor_input(keys.keep) {
+        while let Some((input, place, origin)) = core.intents.take_editor_input(keys.keep) {
             let declined = match input {
                 EditorInput::Edit(EditCommand::Undo) if !read_only && !can_undo => Some(EditCommand::Undo),
                 EditorInput::Edit(EditCommand::Redo) if !read_only && !can_redo => Some(EditCommand::Redo),
                 _ => None,
             };
             match declined {
-                Some(command) => commands::fall_through(&ctx, command, place, from_hold),
+                Some(command) => commands::fall_through(&ctx, command, place, origin),
                 None => placed.push(((place.unwrap_or(usize::MAX), 2), input)),
             }
         }

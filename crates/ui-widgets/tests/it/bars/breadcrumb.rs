@@ -118,3 +118,13 @@ fn a_crumb_with_room_to_spare_paints_whole() {
         assert!(runs.iter().all(|(_, cut)| !cut), "a crumb with room to spare is cut: {runs:?}");
     }
 }
+
+/// A cut crumb is its own part's text: it does not become the bar's description or tooltip.
+#[trial]
+fn a_cut_crumb_does_not_describe_the_bar() {
+    let id = Id::unique("breadcrumb cut");
+    let fixture = level_bar(&["photos", "a folder whose name is longer than the room any bar gives one crumb", "trip"], 800.0, id, &Rc::default());
+    assert!(fixture.texts().iter().any(|text| text.elided), "a crumb is cut: {:?}", fixture.texts());
+    let bar = fixture.node_of(id).expect("the bar's node");
+    assert_eq!(fixture.tree().description_of(bar.node), None);
+}

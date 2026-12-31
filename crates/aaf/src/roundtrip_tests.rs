@@ -138,6 +138,20 @@ fn omf_round_trips_sound_linked_to_wave_and_aiff_files() {
     }
 }
 
+/// The second channel of a stereo file, linked or embedded, is the only one that the edit uses.
+#[test]
+fn the_only_channel_used_of_a_file_comes_back() {
+    for embedded in [None, Some(pcm_ramp(480, 2, 1))] {
+        let mut doc = sound_only(embedded);
+        (doc.sources[0].channel, doc.sources[0].channels) = (Some(1), 1);
+        for (bytes, is_aaf) in [(aaf_bytes(&doc, false), true), (omf_bytes(&doc), false)] {
+            let sources = read_clean(&bytes, is_aaf).sources;
+            let got: Vec<_> = sources.iter().map(|s| (s.channel, s.channels, s.file_channels)).collect();
+            assert_eq!(got, [(Some(1), 1, 2)], "AAF: {is_aaf}, embedded: {}", doc.sources[0].embedded.is_some());
+        }
+    }
+}
+
 #[test]
 fn omf_leaves_picture_out() {
     let doc = picture_and_sound(FrameRate::FPS_25);

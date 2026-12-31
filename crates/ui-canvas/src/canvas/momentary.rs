@@ -13,6 +13,7 @@
 
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
+use super::rotate::RotateViewOverlay;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
 use crate::runtime::commands::{CommandChain, FirePhase, HeldDown};
 use craft_keymap::Mods;
@@ -181,6 +182,20 @@ impl Momentary {
     pub fn shift(mut self, shift: MomentaryShift) -> Self {
         self.shift = shift;
         self
+    }
+
+    /// What the momentary Rotate View tool paints over the canvas during a drag. Defaults to
+    /// [`RotateViewOverlay::Compass`].
+    #[must_use]
+    pub fn rotate_overlay(mut self, overlay: RotateViewOverlay) -> Self {
+        self.rotate.set_overlay(overlay);
+        self
+    }
+
+    /// Follows a change of what the momentary Rotate View tool paints over the canvas during a drag. An active drag
+    /// keeps the overlay it started with; the new overlay takes effect on the next drag.
+    pub fn set_rotate_overlay(&mut self, overlay: RotateViewOverlay) {
+        self.rotate.set_overlay(overlay);
     }
 
     /// Tells the set whether the selected tool is the Hand: with the Hand selected and no Space held, Cmd and Alt at a

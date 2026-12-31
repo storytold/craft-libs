@@ -1,11 +1,11 @@
 //! The Win32 side of [`crate::native`]: a window procedure that answers `WM_NCHITTEST` from the app's frame parts and
 //! reports the maximize button's pointer events, finding an app window among the thread's windows, layered-window
-//! opacity, the borderless guard of an undecorated window, the Z order of the app's windows, and the window of [`RectsWindow`].
+//! opacity, rounded corners, the borderless guard of an undecorated window, the Z order of the app's windows, and the window of [`RectsWindow`].
 //!
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, ORIGIN_SLOP, hit_code, near_origin};
+use crate::native::{CaptionEvent, Corners, Hits, ORIGIN_SLOP, hit_code, near_origin};
 use crate::system::{FilledRect, RectsWindow, ShownRects};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -57,6 +57,13 @@ fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
     f(&mut ROUTED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The title of `window`, `None` when it cannot be read. An empty title is told from a failure by the thread's last
+/// error, which an earlier call can have set, so this clears it first.
+fn title_of(window: &w::HWND) -> Option<String> {
+    w::SetLastError(co::ERROR::SUCCESS);
+    window.GetWindowText().ok()
+}
+
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`
 /// when that is not exactly one window, so two windows with one title are never told apart by guessing.
@@ -64,7 +71,7 @@ pub(crate) fn find(title: &str, client_origin: Option<[i32; 2]>) -> Option<Hwnd>
     let mut candidates = Vec::new();
     let listed = w::EnumThreadWindows(w::GetCurrentThreadId(), |window: w::HWND| {
         let here = Hwnd::of(&window);
-        if window.GetWindowText().is_ok_and(|text| text == title) && !routed(|routed| routed.contains_key(&here.0)) {
+        if title_of(&window).is_some_and(|text| text == title) && !routed(|routed| routed.contains_key(&here.0)) {
             let near = client_origin.is_none_or(|reported| {
                 window.ClientToScreen(w::POINT::with(0, 0)).is_ok_and(|origin| near_origin([origin.x, origin.y], reported, ORIGIN_SLOP))
             });
@@ -107,7 +114,7 @@ pub(crate) fn is_foreground(title: &str) -> Option<bool> {
     if front.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
         return Some(false);
     }
-    front.GetWindowText().ok().map(|text| text == title)
+    title_of(&front).map(|text| text == title)
 }
 
 /// The windows whose layered style this module added, so that making one opaque again removes only that.
@@ -135,6 +142,16 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     }
     let alpha = (opacity.max(0.0) * 255.0).round() as u8;
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
+}
+
+/// Asks the window manager to round the window's corners as `corners` says. Windows 10 and older know no such attribute.
+pub(crate) fn round_corners(hwnd: Hwnd, corners: Corners) -> bool {
+    let preference = match corners {
+        Corners::Square => co::DWMWCP::DONOTROUND,
+        Corners::Small => co::DWMWCP::ROUNDSMALL,
+        Corners::Round => co::DWMWCP::ROUND,
+    };
+    hwnd.handle().DwmSetWindowAttribute(w::DwmAttr::WindowCornerPreference(preference)).is_ok()
 }
 
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin

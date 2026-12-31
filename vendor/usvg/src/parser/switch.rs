@@ -46,9 +46,17 @@ pub(crate) fn convert(
     cache: &mut converter::Cache,
     parent: &mut Group,
 ) -> Option<()> {
-    let child = node
-        .children()
-        .find(|n| is_condition_passed(*n, state.opt))?;
+    // Craft patch (limit of a drawing): the children in front of the one that is drawn count too.
+    let mut skipped = 0;
+    let child = node.children().find(|n| {
+        let passed = is_condition_passed(*n, state.opt);
+        skipped += usize::from(!passed);
+        passed
+    });
+    if !cache.count_elements(skipped) {
+        return None;
+    }
+    let child = child?;
     if let Some(g) = converter::convert_group(node, state, false, cache, parent, &|cache, g| {
         converter::convert_element(child, state, cache, g);
     }) {

@@ -1,14 +1,16 @@
-//! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, and the keys
-//! of the Select tool.
+//! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, the modifiers
+//! of a move, and the keys of the Select tool.
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog, SliceOrigin,
-    SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog,
+    SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
-use craft_ui::contract::{CommandSet, Role, Show as _};
+use craft_ui::bars::{Bar, BarKind};
+use craft_ui::canvas::Snap;
+use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::frame::take_output;
@@ -16,6 +18,7 @@ use craft_ui::testing::{Fixture, ToolFixture, access, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A canvas at 100 % whose document origin is the room's top left corner, so a document point is the room's corner
 /// plus the point.
@@ -72,6 +75,126 @@ fn a_slice_is_drawn_by_its_style() {
     }
 }
 
+/// The values the frame painted that end in the pixel unit: the readout's rows, as the canvas paints no other text.
+fn sizes(fixture: &mut ToolFixture<SliceTool>) -> Vec<String> {
+    fixture.fixture().texts().iter().map(|run| run.text.clone()).filter(|text| text.ends_with(" px")).collect()
+}
+
+/// A readout case: its name, mode, style, the modifiers held, Show Transformation Values, and the drag's delta.
+type ReadoutCase = (&'static str, SliceMode, Constraint, Modifiers, bool, (f32, f32));
+
+/// While a slice is drawn the readout beside the pointer shows the width and height the release commits, under each
+/// style and with Shift; it follows Show Transformation Values, and ends with the drag. A drag inside the click slop,
+/// which draws no slice, and the Select tool show none.
+#[trial]
+fn a_drawn_slice_shows_the_size_it_commits() {
+    let cases: [ReadoutCase; 7] = [
+        ("Normal", SliceMode::Slice, Constraint::Free, Modifiers::NONE, true, (79.0, 39.0)),
+        ("Normal with Shift", SliceMode::Slice, Constraint::Free, Modifiers::SHIFT, true, (79.0, 39.0)),
+        ("Fixed Ratio", SliceMode::Slice, Constraint::Ratio(2.0, 1.0), Modifiers::NONE, true, (20.8, 0.0)),
+        ("Fixed Size", SliceMode::Slice, Constraint::Size(20.0, 10.0), Modifiers::NONE, true, (0.0, 0.0)),
+        ("values hidden", SliceMode::Slice, Constraint::Free, Modifiers::NONE, false, (79.0, 39.0)),
+        ("inside the click slop", SliceMode::Slice, Constraint::Free, Modifiers::NONE, true, (1.0, 1.0)),
+        ("Select tool", SliceMode::Select, Constraint::Free, Modifiers::NONE, true, (79.0, 39.0)),
+    ];
+    for (name, mode, style, mods, shown, (dx, dy)) in cases {
+        let mut tool = SliceTool::new();
+        tool.mode(mode).settings(SliceToolSettings::new(style));
+        let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+        fixture.fixture().root_value(craft_ui::canvas::ShowReadouts(shown));
+        fixture.fixture().settle();
+        let from = at(&mut fixture, 50.5, 50.5);
+        let to = from + Vec2::new(dx, dy);
+        fixture.fixture().hold(mods);
+        fixture.press_at(from);
+        if to != from {
+            fixture.move_to(to);
+        }
+        let during = sizes(&mut fixture);
+        fixture.release_at(to);
+        let after = sizes(&mut fixture);
+        let events = fixture.tool_mut().take_events();
+        match drawn(&events) {
+            Some(rect) if shown => {
+                let size = [format!("{} px", rect.width()), format!("{} px", rect.height())];
+                assert_eq!(during, size, "{name}: the readout is the committed slice's size: {events:?}");
+            }
+            Some(_) => assert!(during.is_empty(), "{name}: hidden values show no readout: {during:?}"),
+            None => assert!(during.is_empty(), "{name}: no slice, no readout: {during:?}"),
+        }
+        assert_eq!(drawn(&events).is_some(), mode == SliceMode::Slice && name != "inside the click slop", "{name}: {events:?}");
+        assert!(after.is_empty(), "{name}: the readout ends with the drag: {after:?}");
+    }
+    // A cancelled drag ends its readout too.
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice);
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let from = at(&mut fixture, 50.5, 50.5);
+    fixture.press_at(from).move_to(from + Vec2::new(79.0, 39.0));
+    assert!(!sizes(&mut fixture).is_empty(), "the drag shows its readout before Escape");
+    fixture.escape();
+    assert!(sizes(&mut fixture).is_empty(), "a cancelled drag shows no readout");
+    // With Lock Slices the press is refused: the drag draws nothing and shows no readout, Fixed Size's press included.
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Size(20.0, 10.0))).locked(true);
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let from = at(&mut fixture, 50.5, 50.5);
+    let to = from + Vec2::new(79.0, 39.0);
+    fixture.press_at(from).move_to(to);
+    let during = sizes(&mut fixture);
+    fixture.release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert!(during.is_empty(), "a locked press shows no readout: {during:?}");
+    assert!(events.iter().all(|event| !matches!(event, SliceEvent::Draw(_))), "a locked press draws nothing: {events:?}");
+    assert!(events.contains(&SliceEvent::Refused(SliceRefusal::Locked)), "a locked press is refused: {events:?}");
+}
+
+/// The readout is written in the canvas's ruler units, each axis in its own: on inch rulers a drawn slice shows its
+/// width and height in inches, not in pixels.
+#[trial]
+fn a_drawn_slice_shows_its_size_in_the_ruler_units() {
+    use craft_behavior::{RulerUnits, Ticks};
+    use craft_ui::canvas::{Canvas, RulerText, ToolHost, tool_pass};
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::UnitKind;
+    use craft_ui::testing::pointer;
+
+    // Inches per document pixel, different across and down so a row in the other axis' ruler shows.
+    let per_pixel = (0.01, 0.05);
+    let mut slice = SliceTool::new();
+    slice.mode(SliceMode::Slice);
+    let tool = Rc::new(RefCell::new(slice));
+    let hosted = Rc::clone(&tool);
+    let mut fixture = Fixture::new(move |ui| {
+        let inches = |per_doc: f64| RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)), UnitKind::Inches);
+        let canvas = Canvas::new("Slices").view(view(ui.available_rect_before_wrap())).rulers(inches(per_pixel.0), inches(per_pixel.1));
+        let _ = canvas.show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut());
+            }
+        });
+    });
+    fixture.settle();
+    let from = fixture.by_role(Role::CANVAS)[0].rect.min + Vec2::new(50.5, 50.5);
+    let to = from + Vec2::new(79.0, 39.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    fixture.frame(vec![pointer::release(to)]).frame(Vec::new());
+    let events = tool.borrow_mut().take_events();
+    let rect = drawn(&events).unwrap_or_else(|| panic!("the drag draws a slice: {events:?}"));
+    // The readout paints each row as the label's run and then the value's run.
+    let inches_after = |label: &str| -> f64 {
+        let value = texts.iter().position(|text| text == label).and_then(|at| texts.get(at + 1));
+        let number = value.and_then(|value| value.strip_suffix(" in")).and_then(|number| number.parse::<f64>().ok());
+        number.unwrap_or_else(|| panic!("the {label} row is a number of inches: {value:?} in {texts:?}"))
+    };
+    let (width, height) = (inches_after("W:"), inches_after("H:"));
+    assert!((width - rect.width() * per_pixel.0).abs() < 0.01, "the width in the x ruler's inches: {width} of {rect:?}");
+    assert!((height - rect.height() * per_pixel.1).abs() < 0.01, "the height in the y ruler's inches: {height} of {rect:?}");
+    assert!(!texts.iter().any(|text| text.ends_with(" px")), "no pixels on inch rulers: {texts:?}");
+}
+
 /// The overlay in a canvas under a Select tool, with the events the overlay reported.
 struct Board {
     fixture: ToolFixture<SliceTool>,
@@ -88,11 +211,16 @@ fn items() -> Vec<SliceItem> {
 }
 
 fn board(selected: Option<usize>) -> Board {
+    snapping_board(selected, Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default()))
+}
+
+/// [`board`] on a canvas that snaps with `snap`.
+fn snapping_board(selected: Option<usize>, snap: Snap) -> Board {
     let events = Rc::new(RefCell::new(Vec::new()));
     let (slices, seen) = (items(), Rc::clone(&events));
     let mut tool = SliceTool::new();
     tool.mode(SliceMode::Select).items(&slices).selected(selected);
-    let fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+    let fixture = ToolFixture::with_snap("Slices", tool, view, snap, move |ui, body| {
         let overlay = SliceOverlay::new("Slices", &slices).pick(true);
         let overlay = match selected {
             Some(number) => overlay.selected_slice(number),
@@ -165,6 +293,203 @@ fn user_slices_move_and_resize_and_other_slices_only_select() {
     }
 }
 
+/// Shift on a corner handle keeps the slice's proportions with the opposite corner fixed (PhotoCraft #26574); Shift on
+/// an edge handle resizes as without it.
+#[trial]
+fn shift_on_a_corner_handle_keeps_the_ratio() {
+    /// A case name, the handle's document point, the drag in screen points and the committed slice.
+    type Case = (&'static str, (f64, f64), (f32, f32), Rect);
+    // The user slice is (40, 40)-(140, 120), 5 : 4.
+    let cases: [Case; 2] = [
+        ("corner handle with Shift", (140.0, 120.0), (30.0, 40.0), Rect::new(40.0, 40.0, 170.0, 144.0)),
+        ("edge handle with Shift", (140.0, 80.0), (-30.0, 25.0), Rect::new(40.0, 40.0, 110.0, 120.0)),
+    ];
+    for (name, (x, y), (dx, dy), expected) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, x, y);
+        board.fixture.fixture().hold(Modifiers::SHIFT);
+        board.fixture.drag_from(from, Vec2::new(dx, dy));
+        let events = board.events.borrow().clone();
+        let resized: Vec<Rect> = events
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resized, [expected], "{name}: {events:?}");
+    }
+}
+
+/// Shift pressed in the middle of a corner drag changes nothing (not measured in the reference application, so the
+/// drag keeps the plain resize); Shift released in the middle ends with the plain resize too, even when pressed again.
+#[trial]
+fn shift_changed_in_the_middle_of_a_corner_drag_keeps_the_plain_resize() {
+    // The plain drag of the bottom-right handle by (30, 40) gives (40, 40)-(170, 160); Shift from the press gives
+    // (40, 40)-(170, 144).
+    let plain = Rect::new(40.0, 40.0, 170.0, 160.0);
+    let cases = [
+        ("Shift pressed mid-drag", Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT),
+        ("Shift released mid-drag", Modifiers::SHIFT, Modifiers::SHIFT, Modifiers::NONE),
+        ("Shift released and pressed again mid-drag", Modifiers::SHIFT, Modifiers::NONE, Modifiers::SHIFT),
+    ];
+    for (name, at_press, middle, later) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 140.0, 120.0);
+        board.fixture.fixture().hold(at_press);
+        board.fixture.press_at(from);
+        board.fixture.move_to(from + Vec2::new(10.0, 10.0));
+        board.fixture.fixture().hold(middle);
+        board.fixture.move_to(from + Vec2::new(20.0, 25.0));
+        board.fixture.fixture().hold(later);
+        board.fixture.move_to(from + Vec2::new(30.0, 40.0));
+        board.fixture.release_at(from + Vec2::new(30.0, 40.0));
+        let events = board.events.borrow().clone();
+        let resized: Vec<Rect> = events
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resized, [plain], "{name}: {events:?}");
+    }
+}
+
+/// Shift released and pressed again while the corner handle is held, before the pointer starts the drag, has not
+/// stayed held since the press: the drag ends with the plain resize.
+#[trial]
+fn shift_released_and_pressed_again_before_a_corner_drag_starts_keeps_the_plain_resize() {
+    let mut board = board(Some(1));
+    board.fixture.fixture().settle();
+    let from = at(&mut board.fixture, 140.0, 120.0);
+    board.fixture.fixture().hold(Modifiers::SHIFT);
+    board.fixture.press_at(from);
+    board.fixture.fixture().hold(Modifiers::NONE).settle();
+    board.fixture.fixture().hold(Modifiers::SHIFT).settle();
+    board.fixture.move_to(from + Vec2::new(30.0, 40.0));
+    board.fixture.release_at(from + Vec2::new(30.0, 40.0));
+    let events = board.events.borrow().clone();
+    let resized: Vec<Rect> = events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+            _ => None,
+        })
+        .collect();
+    // Shift from the press to the release would give (40, 40)-(170, 144).
+    assert_eq!(resized, [Rect::new(40.0, 40.0, 170.0, 160.0)], "{events:?}");
+}
+
+/// The rectangle and the copy flag a move of slice 1 commits, and whether every `Move` event of the gesture carried
+/// that same copy flag.
+fn committed_move(events: &[SliceEvent]) -> Option<(Rect, bool, bool)> {
+    let copies: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Move { number: 1, copy, .. } => Some(*copy),
+            _ => None,
+        })
+        .collect();
+    events.iter().find_map(|event| match event {
+        SliceEvent::Move { number: 1, event: EditEvent::Commit { after, .. }, copy, .. } => {
+            Some((*after, *copy, copies.iter().all(|seen| seen == copy)))
+        }
+        _ => None,
+    })
+}
+
+/// When the modifiers go down during a move of the user slice from (90, 80).
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// None held.
+    Nothing,
+    /// Held from before the press to the release.
+    FromThePress(Modifiers),
+    /// Pressed halfway through the drag and held to the release.
+    Midway(Modifiers),
+}
+
+/// A move with Shift stays on the axis the pointer travelled further along, whether Shift was down at the press or
+/// went down during the drag; Alt held at the press makes the move a copy (every `Move` of the gesture says so), Alt
+/// pressed only during the drag does not; with no modifiers the slice moves by the drag.
+#[trial]
+fn shift_keeps_a_move_on_one_axis_and_alt_at_the_press_copies() {
+    let start = Rect::new(40.0, 40.0, 140.0, 120.0);
+    let cases: [(&str, Held, (f32, f32)); 6] = [
+        ("no modifiers", Held::Nothing, (30.0, 6.0)),
+        ("Shift from the press, mostly right", Held::FromThePress(Modifiers::SHIFT), (30.0, 6.0)),
+        ("Shift from the press, mostly up", Held::FromThePress(Modifiers::SHIFT), (5.0, -25.0)),
+        ("Shift added during the move", Held::Midway(Modifiers::SHIFT), (30.0, 6.0)),
+        ("Alt from the press", Held::FromThePress(Modifiers::ALT), (20.0, 50.0)),
+        ("Alt added during the move", Held::Midway(Modifiers::ALT), (20.0, 50.0)),
+    ];
+    for (name, held, (dx, dy)) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 90.0, 80.0);
+        let by = Vec2::new(dx, dy);
+        match held {
+            Held::Nothing => {
+                board.fixture.drag_from(from, by);
+            }
+            Held::FromThePress(mods) => {
+                board.fixture.fixture().hold(mods);
+                board.fixture.drag_from(from, by);
+                board.fixture.fixture().hold(Modifiers::NONE);
+            }
+            Held::Midway(mods) => {
+                board.fixture.press_at(from).move_to(from + by * 0.25).move_to(from + by * 0.5);
+                board.fixture.fixture().hold(mods);
+                board.fixture.move_to(from + by * 0.75).move_to(from + by).release_at(from + by);
+                board.fixture.fixture().hold(Modifiers::NONE);
+            }
+        }
+        let events = board.events.borrow().clone();
+        let Some((after, copy, same_flag)) = committed_move(&events) else { panic!("{name}: the move commits: {events:?}") };
+        assert!(same_flag, "{name}: every Move of one gesture carries the same copy flag: {events:?}");
+        let (moved_x, moved_y) = (after.x0 - start.x0, after.y0 - start.y0);
+        assert_eq!(after.size(), start.size(), "{name}: a move keeps the size");
+        let shift = matches!(held, Held::FromThePress(mods) | Held::Midway(mods) if mods.shift);
+        if shift && dx.abs() >= dy.abs() {
+            assert_eq!(moved_y, 0.0, "{name}: the top stays where it was: {after:?}");
+            assert_eq!(moved_x, f64::from(dx), "{name}: it moves along with the pointer: {after:?}");
+        } else if shift {
+            assert_eq!(moved_x, 0.0, "{name}: the left edge stays where it was: {after:?}");
+            assert_eq!(moved_y, f64::from(dy), "{name}: it moves along with the pointer: {after:?}");
+        } else {
+            assert_eq!((moved_x, moved_y), (f64::from(dx), f64::from(dy)), "{name}: it moves by the drag: {after:?}");
+        }
+        let alt_at_press = matches!(held, Held::FromThePress(mods) if mods.alt);
+        assert_eq!(copy, alt_at_press, "{name}: only Alt held at the press makes a copy: {events:?}");
+    }
+}
+
+/// A click on a user slice whose left and right edges lie within snapping reach of guides moves the slice onto them
+/// without a drag. With Alt held that click is still a plain move: only a drag makes a copy.
+#[trial]
+fn an_alt_click_that_only_snaps_the_slice_is_not_a_copy() {
+    let start = Rect::new(40.0, 40.0, 140.0, 120.0);
+    for (name, mods) in [("plain click", Modifiers::NONE), ("Alt-click", Modifiers::ALT)] {
+        let mut targets = SnapTargets::new();
+        for edge in [start.x0, start.x1] {
+            targets.add(SnapTarget::new(Axis::Y, edge - 3.0, SnapKind::Guide));
+        }
+        let mut board = snapping_board(Some(1), Snap::new(Arc::new(targets), SnapOptions::default()));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 90.0, 80.0);
+        board.fixture.fixture().hold(mods);
+        board.fixture.press_at(from).release_at(from);
+        board.fixture.fixture().hold(Modifiers::NONE);
+        let events = board.events.borrow().clone();
+        let Some((after, copy, same_flag)) = committed_move(&events) else { panic!("{name}: the click snaps the slice: {events:?}") };
+        assert!(after.x0 < start.x0, "{name}: the slice went to the guides: {after:?}");
+        assert!(!copy && same_flag, "{name}: a click makes no copy: {events:?}");
+    }
+}
+
 /// The app's own commands on the deleting keys: Delete Layer on Delete, Clear on Backspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "sliceTrial")]
@@ -206,6 +531,57 @@ fn delete_takes_the_key_for_the_selected_slice() {
             assert_eq!(ran, reaches_the_app, "{name}, {key:?}: the app's {app:?} runs only when the tool leaves the key");
         }
     }
+}
+
+const STACKING: [SliceCommand; 4] = [SliceCommand::BringToFront, SliceCommand::BringForward, SliceCommand::SendBackward, SliceCommand::SendToBack];
+
+/// The stacking commands follow where the selected user slices sit: Bring to front and Bring forward need a selected
+/// slice below an unselected one, Send backward and Send to back one above an unselected one. The stacks are the
+/// measured documents, bottom first: A, B, C and P, Q, R.
+#[trial]
+fn the_stacking_commands_follow_the_selection_in_the_stack() {
+    // A case: its name, the stack bottom first (`true` selected), and whether [front, forward, backward, back] are on.
+    let cases: [(&str, &[bool], [bool; 4]); 6] = [
+        ("C alone, the topmost", &[false, false, true], [false, false, true, true]),
+        ("A and B, A the bottommost", &[true, true, false], [true, true, false, false]),
+        ("A, B and C", &[true, true, true], [false, false, false, false]),
+        ("Q alone, in the middle", &[false, true, false], [true, true, true, true]),
+        ("no user slice (an auto slice)", &[false, false, false], [false, false, false, false]),
+        ("the only user slice", &[true], [false, false, false, false]),
+    ];
+    for (name, stack, expected) in cases {
+        let on = STACKING.map(|command| command.enabled_in_stack(stack, false));
+        assert_eq!(on, expected, "{name}: front, forward, backward, back");
+        let locked = STACKING.map(|command| command.enabled_in_stack(stack, true));
+        assert_eq!(locked, [false; 4], "{name}: Lock Slices turns every one off");
+    }
+    for command in STACKING {
+        assert!(command.stacking(), "{command:?} is a stacking command");
+        assert!(!command.enabled(Some(SliceOrigin::Auto), false, true), "{command:?} is off on an auto slice");
+        assert!(!command.enabled(Some(SliceOrigin::Layer), false, true), "{command:?} is off on a layer slice");
+    }
+    assert!(!SliceCommand::Promote.enabled_in_stack(&[false, true, false], false), "the stack gates only the stacking commands");
+}
+
+/// Slice Select's bar starts with the four stacking buttons, each read by its tooltip, before Promote.
+#[trial]
+fn the_select_bar_starts_with_the_stacking_buttons() {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(Constraint::Free)));
+    let shown = Rc::clone(&settings);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut settings = shown.borrow_mut();
+        let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            SliceBar::new(SliceMode::Select, &mut settings).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(1400.0, 120.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let names: Vec<String> =
+        fixture.by_role(Role::BUTTON).iter().map(|target| access::name(tree, target.node).unwrap_or_default().to_owned()).collect();
+    let expected = ["Bring to front", "Bring forward", "Send backward", "Send to back", "Promote"];
+    assert!(names.len() >= expected.len(), "{names:?}");
+    assert_eq!(names[..expected.len()], expected, "the stacking buttons come first, named by their tooltips: {names:?}");
 }
 
 /// The names a screen reader reads for the nodes of `role` in the shown Divide Slice dialog, in tree order.

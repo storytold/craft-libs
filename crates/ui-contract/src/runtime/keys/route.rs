@@ -5,7 +5,7 @@ use super::{
     Batch, EscapePress, HeldAcross, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcut, Shortcuts, Source, Taken, current,
     scalar, with,
 };
-use crate::runtime::commands::{self, ClipContent, FirePhase};
+use crate::runtime::commands::{self, ClipContent, EditOrigin, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
 use crate::runtime::focus::{self, StopRec};
 use crate::runtime::frame::request_chrome_toggle;
@@ -288,8 +288,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
     // Undo and Redo have no clipboard event: each of theirs is a press of its own and takes its own step.
     let mut clips = batch.clips.clone();
-    clips.dedup_by(|(command, _), (before, _)| command == before && !matches!(command, EditCommand::Undo | EditCommand::Redo));
-    for (command, place) in clips {
+    clips.dedup_by(|(command, _, _), (before, _, _)| command == before && !matches!(command, EditCommand::Undo | EditCommand::Redo));
+    for (command, place, shortcut_chord) in clips {
         let source = Some(Source { place, shift: false, mods: Mods::NONE, keypad_enter: false });
         routed.entry(focused).or_default().items.push(Item {
             intent: Intent::Edit(command),
@@ -297,12 +297,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             horizontal: false,
             source,
             reported: None,
-            from_hold: false,
+            edit_origin: EditOrigin { shortcut_chord, ..EditOrigin::default() },
         });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for (command, from_hold) in queued {
-        push_edit(&mut routed, focused, command, from_hold);
+    for (command, edit_origin) in queued {
+        push_edit(&mut routed, focused, command, edit_origin);
     }
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let command_enter = batch.presses.iter().any(command_repeat)
@@ -330,7 +330,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             continue;
         }
         let source = Some(Source { place: escape.place, shift: false, mods: escape.mods, keypad_enter: false });
-        let cancel = Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+        let cancel = Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None, edit_origin: EditOrigin::default() };
         routed.entry(focused).or_default().items.push(cancel);
         cancel_mods = Some(escape.mods);
     }
@@ -359,7 +359,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             // The intent keeps the chord's place, which tells a held key's auto-repeats from its press.
             Some(intent) => {
                 let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
-                let item = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                let item = Item { intent, discarded: false, horizontal: false, source, reported: None, edit_origin: EditOrigin::default() };
                 routed.entry(driven.map(|driven| driven.list)).or_default().items.push(item);
             }
             None => {
@@ -384,7 +384,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && let Some((id, intent)) = claimed_hover_delete(chord, hover)
                 {
                     let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
-                    let delete = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                    let delete = Item { intent, discarded: false, horizontal: false, source, reported: None, edit_origin: EditOrigin::default() };
                     routed.entry(Some(id)).or_default().items.push(delete);
                     continue;
                 }
@@ -541,12 +541,19 @@ fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None, from_hold: false });
+    routed.entry(target).or_default().items.push(Item {
+        intent,
+        discarded: false,
+        horizontal,
+        source: None,
+        reported: None,
+        edit_origin: EditOrigin::default(),
+    });
 }
 
-/// Routes the edit `command` a command fired to `target`, with whether a hold binding fired it (`from_hold`).
-fn push_edit(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, command: EditCommand, from_hold: bool) {
-    let edit = Item { intent: Intent::Edit(command), discarded: false, horizontal: false, source: None, reported: None, from_hold };
+/// Routes the edit `command` a command fired to `target`, with its shortcut origin.
+fn push_edit(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, command: EditCommand, edit_origin: EditOrigin) {
+    let edit = Item { intent: Intent::Edit(command), discarded: false, horizontal: false, source: None, reported: None, edit_origin };
     routed.entry(target).or_default().items.push(edit);
 }
 
@@ -559,7 +566,7 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     for release in releases.iter().take(count) {
         let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE, keypad_enter: false });
         let intent = Intent::release(release.key, release.pointer);
-        items.push(Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false });
+        items.push(Item { intent, discarded: false, horizontal: false, source, reported: None, edit_origin: EditOrigin::default() });
     }
     count
 }
@@ -1128,9 +1135,8 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// pass (a pick in the window's own menus or bars, which run in the UI).
 /// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's. A paste asks the platform for the clipboard text, which arrives as
 /// the paste event that becomes the intent. Focus is read as it is now: a menu pick returns focus in its pass
-/// before its command fires, and the command goes where focus returned. `from_hold` says whether a hold binding fired it,
-/// which an Undo or Redo the component has no step for carries on (`commands::fall_through`).
-pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, from_hold: bool) -> bool {
+/// before its command fires, and the command goes where focus returned. Undo or Redo the component has no step for carries the shortcut origin on (`commands::fall_through`).
+pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, edit_origin: EditOrigin) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
         return false;
@@ -1139,9 +1145,9 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, from_hold: bool) -
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
         if !stage.intents_read {
-            push_edit(&mut stage.routed, Some(id), command, from_hold);
+            push_edit(&mut stage.routed, Some(id), command, edit_origin);
         } else {
-            stage.queued_edits.push((command, from_hold));
+            stage.queued_edits.push((command, edit_origin));
         }
         stage.intents_read
     }) {
@@ -1505,8 +1511,9 @@ fn route_access(
         }
     });
     let Some(node) = node.copied() else { return };
-    // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner.
-    if node.inert || (!node.enabled && request.acts()) {
+    // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner. Nor does one on a node of
+    // a layer that fades out.
+    if node.inert || node.exiting || (!node.enabled && request.acts()) {
         return;
     }
     if matches!(request.kind(), ActionKind::SetValue(value) if !value.is_finite()) {
@@ -1629,12 +1636,16 @@ pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
     routed
 }
 
-/// The member whose `Activate` the group `root` reads this pass.
+/// The member whose `Activate` the group `root` reads this pass. A layer that fades out takes no input, so while its
+/// body is drawn no member is activated: a delayed request for a member of a dismissed menu changes no selection.
 pub(crate) fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
+    if overlay::drawing_exiting(ctx) {
+        return None;
+    }
     current(ctx, |stage| stage.activated.get(&root).map(|&(member, _)| member))
 }
 
 /// Whether only the auto-repeats of a held key activated the member that `activated_member` names for `root`.
 pub(crate) fn member_repeats(ctx: &Context, root: Id) -> bool {
-    current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
+    !overlay::drawing_exiting(ctx) && current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
 }
