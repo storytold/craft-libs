@@ -2,7 +2,11 @@
 
 pub(crate) mod events;
 pub(crate) mod findings;
+pub(crate) mod plan_row;
 mod predicate;
+pub(crate) mod rich_list;
+#[cfg(feature = "suite")]
+pub(crate) mod rich_list_stories;
 #[doc(hidden)]
 pub mod row;
 #[cfg(feature = "suite")]
@@ -18,7 +22,9 @@ mod words;
 
 pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent, LogListLook};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
+pub use plan_row::{CardKind, CardPaint, PlanRow, PlanRowEvent, PlanRowOutput, PlanRowStyle, PlanSlot};
 pub use predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTab, RowTest, RowText};
+pub use rich_list::{RichList, RichListState, RichListStyle, RichRows};
 pub use row::{
     CellStatus, ChosenOption, CommandHighlight, HoverTint, HueTarget, LabelLeast, LabelUnderline, LeadAlign, LeadColumn, ListRow, ListRowStyle,
     ProgressLayout, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, SelectedTint, StripeLook, ThumbAspect,
