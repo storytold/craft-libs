@@ -34,16 +34,16 @@ use crate::canvas::{MAX_CLIP_PATHS, Raw, RawClip, RawClipPath};
 use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, is_rect, ops_bbox, pts_bbox, rect_poly};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use crate::limits;
 use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
 use crate::text::{ETO_CLIPPED, Font};
-use crate::{ClipPath, Item, LineStyle, Picture, Seg, Tile};
+use crate::{ClipPath, Item, LineStyle, MAX_STACK, Picture, Seg, Tile};
 
 /// "EMF+" as the comment identifier of an EMR_COMMENT holding EMF+ records.
 pub(crate) const EMF_PLUS: u32 = 0x2B46_4D45;
 const IDENTITY: Xform = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// GDI+ allows 64 objects; ids are a byte.
 pub(crate) const MAX_OBJECTS: usize = 64;
-pub(crate) const MAX_STACK: usize = 64;
 /// Points per path or point list read, as the plain EMF reader caps paths.
 pub(crate) const MAX_POINTS: usize = 100_000;
 /// Gradient stops read from a brush.
@@ -242,6 +242,8 @@ struct Saved {
     world: Xform,
     page: f64,
     clip: Area,
+    /// Bytes of the polygons of this clip and of the ones saved before it.
+    held: usize,
 }
 
 pub(crate) struct Plus {
@@ -363,7 +365,7 @@ impl Plus {
     /// Bytes of the polygons of the current clip and of every saved one. The clip paths are shared
     /// with the items drawn under them, so the canvas is charged for those.
     fn clip_bytes(&self) -> usize {
-        self.stack.iter().map(|s| s.clip.poly_bytes()).fold(self.clip.poly_bytes(), usize::saturating_add)
+        self.stack.last().map_or(0, |s| s.held).saturating_add(self.clip.poly_bytes())
     }
 
     /// Rectangle, polygon, ellipse and path records.
@@ -627,8 +629,8 @@ impl Plus {
     fn record_state(&mut self, cv: &mut Canvas, typ: u16, flags: u16, r: Bytes) -> Option<()> {
         let id = usize::from(flags & 0xFF);
         match typ {
-            0x4025 | 0x4028 => r.u32(0).map(|i| self.push(i)),
-            0x4027 => r.u32(24).map(|i| self.push(i)),
+            0x4025 | 0x4028 => r.u32(0).map(|i| self.push(cv, i)),
+            0x4027 => r.u32(24).map(|i| self.push(cv, i)),
             0x4026 | 0x4029 => r.u32(0).map(|i| self.pop(i)),
             0x402A => matrix(r, 0).map(|m| self.world = m),
             0x402B => {
@@ -696,10 +698,14 @@ impl Plus {
         Some(())
     }
 
-    /// Saves the state. The saved clip shares the current one's polygon and paths.
-    fn push(&mut self, id: u32) {
+    /// Saves the state. The saved clip shares the current one's polygon and paths. Past [`MAX_STACK`]
+    /// levels the parse stops, since later restores could no longer match the file.
+    fn push(&mut self, cv: &mut Canvas, id: u32) {
         if self.stack.len() < MAX_STACK {
-            self.stack.push(Saved { id, world: self.world, page: self.page, clip: self.clip.clone() });
+            let held = self.clip_bytes();
+            self.stack.push(Saved { id, world: self.world, page: self.page, clip: self.clip.clone(), held });
+        } else {
+            cv.stop();
         }
     }
 
@@ -781,7 +787,7 @@ impl Plus {
             let cost = Self::obj_cost(&new_obj);
             if matches!(new_obj, Obj::LostBrush) {
                 self.lost_brushes = self.lost_brushes.saturating_add(1);
-            } else if self.object_bytes.saturating_add(cost).saturating_add(canvas_used) <= crate::MAX_BYTES {
+            } else if self.object_bytes.saturating_add(cost).saturating_add(canvas_used) <= limits::count(crate::MAX_BYTES) {
                 self.object_bytes += cost;
                 *slot = Some(new_obj);
             } else if let Obj::Image(img) = &new_obj {
@@ -1048,9 +1054,8 @@ impl Painter {
             }
             Fill::Hatch { style, fg, bg } => match emfplus_hatch_tile(*style, *fg, Some(*bg)) {
                 Some(px) => cv.tile_shape(ops, RawTile::new(8, 8, px, cv.pattern_px)),
-                // Percentage styles are tiled above. The remaining GDI+ hatch styles have no tile
-                // mapping yet, so keep the existing blended-colour fallback instead of inventing
-                // a pattern that could disagree with the file.
+                // The documentation gives the remaining hatch styles no spacing or shape that a tile
+                // could be made from: they fill with the blend of their two colours.
                 None => {
                     cv.set_brush(Brush::new(BS_SOLID, lerp(*fg, *bg, 0.5)));
                     cv.shape(ops.to_vec(), true, false);
@@ -1146,7 +1151,7 @@ impl Painter {
                         if !cv.work(c.segs.len().saturating_mul(STEPS_PER_POINT)) {
                             break;
                         }
-                        let shape = RawClipPath { ops: ops(&c.segs), even_odd: c.even_odd, inverse: false };
+                        let shape = RawClipPath::new(ops(&c.segs), c.even_odd);
                         let Some(p) = cv.keep_clip(Arc::new(shape)) else { break };
                         held.insert(Arc::as_ptr(c), p.clone());
                         p
@@ -1193,18 +1198,22 @@ impl Painter {
                     };
                     Raw::Pattern { ops: ops(segs), even_odd: *even_odd, tile, region }
                 }
-                Item::Bitmap { rect, transform, width, height, rgba, .. } => {
-                    let (a, b) = (pt(rect[0], rect[1]), pt(rect[0] + rect[2], rect[1] + rect[3]));
+                Item::Bitmap { transform, width, height, rgba, .. } => {
+                    // Composing first can round away a small outer shift at the child's origin
+                    // and move a corner across the clip edge.
+                    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|p| apply(m, apply(*transform, p)));
+                    let [first, _, _, last] = corners;
+                    let Some(bounds @ [left, top, right, bottom]) = pts_bbox(&corners) else { continue };
+                    let rect = [left, top, right - left, bottom - top];
                     let mut img = Rgba { w: *width as usize, h: *height as usize, px: rgba.clone() };
-                    let rect = [a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs()];
                     let turned = mul(*transform, m);
                     let xf = if turned[1] == 0.0 && turned[2] == 0.0 {
-                        crate::dib::flip(&mut img, a.0 > b.0, a.1 > b.1);
+                        crate::dib::flip(&mut img, first.0 > last.0, first.1 > last.1);
                         [rect[2], 0.0, 0.0, rect[3], rect[0], rect[1]]
                     } else {
                         turned
                     };
-                    Raw::Bitmap { rect, xf, img, region }
+                    Raw::Bitmap { rect, xf, mapped_bounds: Some(bounds), img, region }
                 }
                 Item::Text(t) => {
                     let mut t = t.clone();
@@ -1670,8 +1679,15 @@ fn bitmap(r: Bytes) -> Option<Rgba> {
     } else {
         (Vec::new(), data)
     };
+    if !(matches!(bpp, 16 | 24 | 32) || matches!(bpp, 1 | 4 | 8) && !pal.is_empty()) {
+        return None;
+    }
     let row = (w.checked_mul(bpp)?).div_ceil(8);
     let stride_abs = (stride.unsigned_abs() as usize).max(row);
+    pixels.slice((h - 1).checked_mul(stride_abs)?, row)?;
+    if !limits::may_add(w * h * 4) {
+        return None;
+    }
     let mut px = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let line = pixels.slice(y.checked_mul(stride_abs)?, row)?;
@@ -1908,6 +1924,52 @@ mod cost_tests {
     use crate::{ClipPath, Tile};
 
     #[test]
+    fn a_nested_skewed_bitmap_touching_the_clip_keeps_its_rounded_edge() {
+        let edge = -f64::EPSILON / 4.0;
+        let bitmap = Item::Bitmap {
+            rect: [-2.0, 0.0, 2.0, 1.125],
+            transform: [2.0, 0.125, 0.0, 1.0, -2.0, 0.0],
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+            region: None,
+            clips: Vec::new(),
+        };
+        let pic = Picture { width: 2.0, height: 2.0, items: vec![bitmap], ..Default::default() };
+        let painter = Painter { xf: [1.0, 0.0, 0.0, 1.0, edge, 0.0], clip: Area::polygon(rect_poly([-2.0, -1.0, edge, 2.0])) };
+        let mut cv = Canvas::new();
+        painter.picture(&mut cv, [0.0, 0.0, 2.0, 2.0], &pic);
+        assert!(matches!(cv.items.as_slice(), [Raw::Bitmap { .. }]));
+    }
+
+    #[test]
+    fn only_a_readable_raw_bitmap_asks_for_room() {
+        thread_local! {
+            static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+
+        let data = |format, bytes| {
+            let mut data = [0u32, 0, 1, 2, 8, format, 0].map(u32::to_le_bytes).concat();
+            data.resize(data.len() + bytes, 0);
+            data
+        };
+        crate::Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap())
+            .with_room(|bytes| {
+                ASKED.set(ASKED.get() + bytes);
+                true
+            })
+            .run(|| {
+                assert!(limits::may_hold(crate::MAX_BYTES - 7));
+                assert!(bitmap(Bytes(&data(0x3000, 16))).is_none());
+                assert!(bitmap(Bytes(&data(0x2000, 11))).is_none());
+                assert_eq!(ASKED.get(), 0);
+                assert!(bitmap(Bytes(&data(0x2000, 12))).is_some());
+                assert_eq!(ASKED.get(), 2 * crate::MAX_BYTES as u64);
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn a_shared_pattern_tile_and_clip_path_are_charged_once() {
         let tile = Arc::new(Tile { width: 512, height: 512, rgba: vec![0; 1 << 20], cell: [1.0, 1.0], origin: [0.0, 0.0], sampled: false });
         let clip = Arc::new(ClipPath { segs: vec![Seg::Close; 1 << 16], even_odd: false });
@@ -2096,6 +2158,13 @@ mod cost_tests {
         assert!(plus.objects[0].is_none() && plus.object_bytes == 0);
         plus.store(0, path(), 0);
         assert!(plus.objects[0].is_some());
+        // A file of two chunks may hold twice as much.
+        let stored = crate::Limits::for_chunks(std::num::NonZeroUsize::new(2).unwrap()).run(|| {
+            let mut plus = Plus::new(0);
+            plus.store(0, path(), crate::MAX_BYTES - 100);
+            plus.objects[0].is_some()
+        });
+        assert!(stored.unwrap());
     }
 
     #[test]
@@ -2136,10 +2205,13 @@ mod cost_tests {
     fn current_and_saved_clips_count_against_the_shared_budget() {
         let (mut plus, mut cv) = (Plus::new(0), Canvas::new());
         let pts = vec![(0.0, 0.0); 1000];
-        plus.clip = Area::polygon(pts.clone());
-        plus.stack.push(Saved { id: 1, world: IDENTITY, page: 1.0, clip: Area::polygon(pts) });
-        // Any record refreshes the held count (an unknown record draws nothing).
-        plus.record(&mut cv, 0x40FF, 0, Bytes(&[]));
+        plus.clip = Area::polygon(pts);
+        // Two saves; restoring the second one leaves the first.
+        for id in [1u32, 2] {
+            plus.record(&mut cv, 0x4025, 0, Bytes(&id.to_le_bytes()));
+        }
+        assert_eq!(cv.held(), 3 * 1000 * std::mem::size_of::<P>());
+        plus.record(&mut cv, 0x4026, 0, Bytes(&2u32.to_le_bytes()));
         assert_eq!(cv.held(), 2 * 1000 * std::mem::size_of::<P>());
         // Restoring the saved state releases the charge of what it dropped.
         plus.stack.clear();

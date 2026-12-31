@@ -62,9 +62,13 @@ pub use crate::primitives::pointer_art::raster_builds;
 pub use crate::primitives::sensing::{known_member_lookups, known_part_lookups};
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
 #[cfg(feature = "testing")]
-pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
+pub use crate::runtime::egui::fonts::before_providers_given;
+#[cfg(feature = "testing")]
+pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes, wake_after_cleanup};
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::env_walks;
+#[cfg(feature = "testing")]
+pub use crate::runtime::env::fallback_root_builds;
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::reader_builds as unit_reader_builds;
 #[cfg(feature = "testing")]
@@ -79,7 +83,7 @@ pub use crate::runtime::measure::{
     run as measuring_run, take_effects, widest_runs,
 };
 #[cfg(feature = "testing")]
-pub use crate::runtime::pass_state::unbound_reads as unbound_pass_state_reads;
+pub use crate::runtime::pass_state::{acquisitions as pass_state_acquisitions, unbound_reads as unbound_pass_state_reads};
 pub use craft_ui_macros::{story, trial};
 pub use fixture::{Fixture, Impure, Room, Target};
 pub use frames::Frames;

@@ -35,16 +35,17 @@ pub struct Opening {
     /// The height of the work area of the monitor an OS window opens on, in desktop points, when the window opens at
     /// a size its content sets ([`opening`]'s `shown`) and the platform lists that monitor. `None` otherwise.
     pub room: Option<f32>,
-    /// The scale of the placement an OS window with [`room`](Self::room) opens from: its pixels per desktop point.
-    /// `None` otherwise.
+    /// The scale of the points an OS window's [`rect`](Self::rect) is in: its placement's where it has a place on the
+    /// desktop, else the main window's. `None` in the app window, and while that scale is not known.
     pub scale: Option<f32>,
 }
 
 /// Whether the groups of panels with `specs` open OS windows: the dock's `config` turns them on, the platform opens
 /// them over the dock's window this pass (the rule the group's mount falls back to a layer by) and reports where they
 /// are, and every panel allows it.
-pub(crate) fn allowed(ctx: &Context, config: &DockConfig, specs: &[PanelSpec]) -> bool {
-    opens_os_windows(ctx, config) && specs.iter().all(|spec| spec.allow_native)
+#[doc(hidden)]
+pub fn allowed<'s>(ctx: &Context, config: &DockConfig, specs: impl IntoIterator<Item = &'s PanelSpec>) -> bool {
+    opens_os_windows(ctx, config) && specs.into_iter().all(|spec| spec.allow_native)
 }
 
 /// Whether the dock opens its floating windows in OS windows: `config` asks for them, and the window host opens OS
@@ -77,6 +78,46 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
     Some(desktop.translate(-main.inner.min.to_vec2()))
 }
 
+/// The point `at` of the running OS window where the floating layout keeps it: the same place on the desktop, from the
+/// main window's corner. For a new window that is in the main window's points; the rect of an open native window is
+/// kept in the points of its own scale ([`in_app`]), so a point to move it to is given with that scale, `placed`. A
+/// window that shows in the app window ([`allowed`]) is in the main window's points, also while it has a placement.
+/// The point a drop is delivered at lies on the desktop where the button went up, also when the window moved since
+/// ([`drag::since_release`]). With the point, how many points there one of the running window's is. `None` while one of the
+/// two windows has not reported its place.
+#[doc(hidden)]
+pub fn to_main(ctx: &Context, at: Pos2, placed: Option<f32>) -> Option<(Pos2, f32)> {
+    let host = WindowHost::of(ctx);
+    let (own, main) = (host.facts(ctx.viewport_id())?, host.facts(ViewportId::ROOT)?);
+    let at = drag::since_release(ctx, at);
+    let ratio = points_in(&host, own.scale, placed.or(main.scale));
+    Some(((own.inner.min + at.to_vec2()) * ratio - main.inner.min.to_vec2(), ratio))
+}
+
+/// `bounds`, in the main window's points, for a rect the floating layout keeps in points of the scale `scale` ([`in_app`]),
+/// as it does an OS window's: in those points, from the main window's corner. The edge of `bounds` nearer such a rect is
+/// told there. `bounds` itself for a rect in the main window's points and while the main window has not reported its place.
+#[doc(hidden)]
+pub fn bounds_for(ctx: &Context, bounds: Rect, scale: Option<f32>) -> Rect {
+    let host = WindowHost::of(ctx);
+    let Some(main) = host.facts(ViewportId::ROOT) else { return bounds };
+    let (ratio, corner) = (points_in(&host, main.scale, scale), main.inner.min.to_vec2());
+    if ratio == 1.0 {
+        return bounds;
+    }
+    let there = |at: Pos2| (at + corner) * ratio - corner;
+    Rect::from_min_max(there(bounds.min), there(bounds.max))
+}
+
+/// How many points of a window at the scale `to` one at the scale `from` is. On macOS every window's points are the
+/// desktop's; elsewhere each window's are at its own monitor's scale.
+fn points_in(host: &WindowHost, from: Option<f32>, to: Option<f32>) -> f32 {
+    match (from, to) {
+        (Some(from), Some(to)) if host.shell().os != Os::Mac && from > 0.0 && to > 0.0 => from / to,
+        _ => 1.0,
+    }
+}
+
 /// Where `window` opens on the desktop, in desktop points: its saved placement [`place`]d against the connected
 /// monitors, with the main window's monitor as the home of a window whose position is unknown. A window with no
 /// position, and one never shown in an OS window, opens where its group sits in the main window.
@@ -87,9 +128,8 @@ pub fn restore<P>(ctx: &Context, window: &Floating<P>) -> Rect {
 /// [`restore`], for a window that shows at `shown` when its content sets its size (a column with steps), else at
 /// its placement's size: placed for that size, and moved the least that puts it fully in the work area of the monitor
 /// it lands on. With the rect, that work area's height. A window taller than the work area keeps its top there.
-/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. With the
-/// height, the placement's scale, where the window opens at a saved place. `group` is the id of the group that shows
-/// the window, under which a window with no saved place keeps the monitor it wrapped to fit.
+/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. The last value is
+/// the scale of the rect's points ([`Opening::scale`]). `group` is the id of the group that shows the window, under which a window with no saved place keeps the monitor it wrapped to fit.
 fn restored<P>(
     ctx: &Context,
     window: &Floating<P>,
@@ -121,7 +161,8 @@ fn restored<P>(
     }
     let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
-    let Some(size) = shown else { return (rect, None, None) };
+    let rect_scale = placed.position().map(|_| placed.scale).or_else(|| main.and_then(|facts| facts.scale));
+    let Some(size) = shown else { return (rect, None, rect_scale) };
     // The scale that takes the rect to a monitor's desktop pixels: a saved place's is the placement's scale. A place in
     // the main window's points is at the interface zoom and, on macOS, where points are shared desktop points, at that
     // monitor's own scale; elsewhere at the main window's scale. A placement with no place can name another monitor,
@@ -181,7 +222,7 @@ fn restored<P>(
     };
     let rewrap = chosen_at.is_some();
     let Some(on) = by_key.or_else(under_corner).or_else(kept).or_else(most) else {
-        return (rect, None, None);
+        return (rect, None, rect_scale);
     };
     if let Some(id) = kept_id.filter(|_| rewrap) {
         memory::with_session(ctx, id, |kept: &mut Option<MonitorKey>| *kept = Some(on.key.clone()));
@@ -195,7 +236,7 @@ fn restored<P>(
     let work = on.work_points_at(1.0);
     let spans = size * own;
     let min = corner.min(work.max - spans).max(work.min) / scale;
-    (Rect::from_min_size(min, size), Some(room), saved_place.then_some(placed.scale))
+    (Rect::from_min_size(min, size), Some(room), rect_scale)
 }
 
 /// How `window` shows: in an OS window where `config`, the platform and its panels allow one, else in the app window
@@ -247,7 +288,7 @@ pub fn rewrapped<P>(
         }
     }
     let recorded = viewport.and_then(|viewport| {
-        let rect_of = |native: &Placement| Some(Rect::from_min_size(Pos2::from(native.position()?), native.normal.size.into()));
+        let rect_of = |native: &Placement| Some((Rect::from_min_size(Pos2::from(native.position()?), native.normal.size.into()), Some(native.scale)));
         // The child's pass can start a move. Keep the mount at the runtime place until `recorded` can apply app edits.
         if let Some(drawn) = last_draw(ctx, viewport) {
             let read_differs = drawn.read.as_ref().is_some_and(|read| Some(read) != window.native.as_ref());
@@ -260,19 +301,20 @@ pub fn rewrapped<P>(
                 let state = shell_of(ctx, viewport).window.state;
                 let latest = drawn.latest().filter(|_| read_differs || state != WindowState::Normal);
                 let previous = latest.or(drawn.after.as_ref()).cloned();
-                return Some(drawn.placement(ctx, viewport, previous).as_ref().and_then(rect_of).unwrap_or(drawn.rect));
+                let placed = drawn.placement(ctx, viewport, previous).as_ref().and_then(rect_of);
+                return Some(placed.unwrap_or_else(|| (drawn.rect, host.facts(viewport).and_then(|facts| facts.scale))));
             }
         }
         window.native.as_ref().and_then(rect_of)
     });
     let (rect, room, scale) = match recorded {
-        Some(rect) => {
+        Some((rect, scale)) => {
             memory::with_session(ctx, wrapped_on_id(group), |kept: &mut Option<MonitorKey>| *kept = None);
-            (rect, None, None)
+            (rect, None, scale)
         }
         None => restored(ctx, window, shown, chosen_at, Some(group)),
     };
-    Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale: room.and(scale) }
+    Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale }
 }
 
 /// The session slot of the monitor that a window with no saved place, shown by the group `group`, wrapped to fit.
@@ -422,28 +464,58 @@ impl Drawn {
     }
 }
 
+/// The space in which the displays of the desktop lie side by side: points on macOS, pixels elsewhere. A place in it
+/// stays the same place when its window comes to a display of another scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DesktopSpace {
+    Points,
+    Pixels,
+}
+
+impl DesktopSpace {
+    fn of(ctx: &Context) -> Self {
+        if WindowHost::of(ctx).shell().os == Os::Mac { Self::Points } else { Self::Pixels }
+    }
+
+    /// Units of the space per point of `place`.
+    fn per_point(self, place: &Placement) -> f32 {
+        match self {
+            Self::Points => 1.0,
+            Self::Pixels => place.scale.max(f32::EPSILON),
+        }
+    }
+
+    /// The outer top-left corner of `place`, where it is known.
+    fn position(self, place: &Placement) -> Option<[f32; 2]> {
+        place.position().map(|pos| pos.map(|v| v * self.per_point(place)))
+    }
+}
+
 /// App edits on individual axes, retained until the host can apply them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Edits {
+    /// In [`DesktopSpace`] units: the window can come to a display of another scale before the edit is applied.
     pos: [Option<f32>; 2],
     clear_pos: bool,
+    /// In points: a window keeps its size in them on every display.
     size: [Option<f32>; 2],
 }
 
 impl Edits {
-    fn update(&mut self, app: &Placement, base: Option<&Placement>) {
+    fn update(&mut self, app: &Placement, base: Option<&Placement>, space: DesktopSpace) {
         let Some(base) = base else {
             // Before the first geometry report, every axis supplied by the app is pending.
-            *self = Self { pos: app.position().map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
+            *self = Self { pos: space.position(app).map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
             return;
         };
         // A change of more than half a physical pixel, as the window host sends one.
         let scale = app.scale.max(1.0);
         let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
-        match (app.position(), base.position()) {
+        let moved = |a: f32, b: f32| (a - b).abs() * scale / space.per_point(app) > SETTLED;
+        match (space.position(app), space.position(base)) {
             (Some(app), Some(base)) => {
                 for i in 0..2 {
-                    if changed(app[i], base[i]) {
+                    if moved(app[i], base[i]) {
                         self.pos[i] = Some(app[i]);
                         self.clear_pos = false;
                     }
@@ -466,13 +538,14 @@ impl Edits {
         }
     }
 
-    fn apply(self, next: &mut Placement, app: &Placement) {
+    fn apply(self, next: &mut Placement, app: &Placement, space: DesktopSpace) {
         if self.clear_pos {
             next.position_px = None;
         } else if self.pos != [None; 2]
-            && let Some(at) = next.position().or_else(|| app.position())
+            && let Some(at) = space.position(next).or_else(|| space.position(app))
         {
-            let at = std::array::from_fn(|i| self.pos[i].unwrap_or(at[i]));
+            let per_point = space.per_point(next);
+            let at: [f32; 2] = std::array::from_fn(|i| self.pos[i].unwrap_or(at[i]) / per_point);
             next.normal.pos = at;
             next.position_px = Some(at.map(|v| (v * next.scale).round() as i32));
         }
@@ -508,6 +581,7 @@ pub fn recorded<P: Clone>(
     moving: bool,
 ) -> Option<Action<P>> {
     let last = last_draw(ctx, viewport);
+    let space = DesktopSpace::of(ctx);
     let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
     let state = shell_of(ctx, viewport).window.state;
     let mut drawn = Drawn {
@@ -527,7 +601,7 @@ pub fn recorded<P: Clone>(
     if can_place && let (Some(last), Some(app)) = (&last, &window.native) {
         drawn.pending = last.pending;
         if edited {
-            drawn.pending.update(app, last.latest().or(last.after.as_ref()));
+            drawn.pending.update(app, last.latest().or(last.after.as_ref()), space);
         }
         if column.held.is_none()
             && column.fitted.is_none()
@@ -539,7 +613,7 @@ pub fn recorded<P: Clone>(
             let expanded = last.previous(window, can_place, state).unwrap_or(app);
             if last.column.collapsed.is_some() {
                 if strip.left() != rect.left()
-                    && let Some([x, _]) = expanded.position()
+                    && let Some([x, _]) = space.position(expanded)
                 {
                     drawn.pending.pos[0].get_or_insert(x);
                 }
@@ -572,7 +646,7 @@ pub fn recorded<P: Clone>(
     }
     drawn.seen = drawn.placement(ctx, viewport, previous);
     if let (Some(seen), Some(app)) = (&mut drawn.seen, &window.native) {
-        drawn.pending.apply(seen, app);
+        drawn.pending.apply(seen, app, space);
     }
     PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0 = Some(drawn));
     action
@@ -599,7 +673,7 @@ fn merged<P: Clone>(
     {
         next.normal.size = placed.normal.size;
     }
-    drawn.pending.apply(&mut next, app);
+    drawn.pending.apply(&mut next, app, DesktopSpace::of(ctx));
     let at = next.position().map(Pos2::from);
     let rect = Rect::from_min_size(at.unwrap_or(Pos2::ZERO), next.normal.size.into());
     let shown = column.shown(rect, drawn.chrome, drawn.rtl);
@@ -637,25 +711,26 @@ fn merged<P: Clone>(
 /// for the window in `viewport` and after the runtime drops it.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
     let drawn = last_draw(ctx, viewport)?;
+    let space = DesktopSpace::of(ctx);
     let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
     if drawn.edited(window) && can_place {
         // As the next draw merges them: the axes the app changed, over the latest runtime geometry and window state.
         let app = window.native.as_ref()?;
         let base = drawn.latest().or(drawn.after.as_ref());
         let mut pending = drawn.pending;
-        pending.update(app, base);
+        pending.update(app, base, space);
         if drawn.column.fitted.is_some() {
             // A fitted column sets its own size.
             pending.size = [None; 2];
         }
         let mut next = drawn.placement(ctx, viewport, base.cloned()).unwrap_or_else(|| app.clone());
-        pending.apply(&mut next, app);
+        pending.apply(&mut next, app, space);
         return Some(next);
     }
     let previous = drawn.previous(window, can_place, shell_of(ctx, viewport).window.state);
     let mut next = drawn.placement(ctx, viewport, previous.cloned()).or_else(|| previous.cloned());
     if can_place && let (Some(next), Some(app)) = (&mut next, &window.native) {
-        drawn.pending.apply(next, app);
+        drawn.pending.apply(next, app, space);
     }
     let _ = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| {
         if let Some(drawn) = &mut kept.0 {
@@ -669,11 +744,10 @@ fn last_draw(ctx: &Context, viewport: ViewportId) -> Option<Drawn> {
     PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()
 }
 
-/// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the
-/// window's rect in the main window's points the drop marked, at its place on the desktop, the window keeping its own
-/// size. An open window stays at its recorded placement ([`opening`]), so a move of its rect alone would leave it where
-/// it was. `None` for a window with no recorded placement, which opens at its rect ([`restore`]), and while the main
-/// window has not reported its place.
+/// The action that records the place a drop moves the native window `window` to: `rect`, the rect the layout keeps for
+/// it ([`in_app`]), at its place on the desktop, the window keeping its own size. An open window stays at its recorded
+/// placement ([`opening`]), so a move of its rect alone would leave it where it was. `None` for a window with no
+/// recorded placement, which opens at its rect ([`restore`]), and while the main window has not reported its place.
 #[doc(hidden)]
 pub fn dropped<P: Clone>(ctx: &Context, window: &Floating<P>, rect: Rect) -> Option<Action<P>> {
     let panel = window.panels().next()?;

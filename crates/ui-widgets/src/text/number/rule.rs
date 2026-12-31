@@ -347,6 +347,17 @@ fn is_plain(text: &str) -> bool {
     !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
 }
 
+/// Whether `text` has a product sign that [`is_plain`] lets through: `×`, `÷`, or an `x` or `X` with a number after
+/// it. Any other `x` is part of a unit (`4px`, `4px²`).
+fn has_product_sign(text: &str) -> bool {
+    text.contains(['×', '÷'])
+        || text.split(['x', 'X']).skip(1).any(|after| {
+            let after = after.trim_start();
+            let after = after.strip_prefix(['.', ',', '\u{66b}']).unwrap_or(after);
+            after.starts_with(|c| craft_i18n::decimal_digit(c).is_some())
+        })
+}
+
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
 /// the inline look defers them, which apply on commit only, and unless the field applies on commit
@@ -358,6 +369,7 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) commit_typed: bool,
+    pub(super) live_expressions: bool,
     pub(super) defer_plain: bool,
     /// Typed text applies on commit only (`NumberField::applies_on_commit`).
     pub(super) on_commit: bool,
@@ -409,6 +421,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             commit_typed: self.commit_typed,
+            live_expressions: self.live_expressions,
             defer_plain: self.defer_plain,
             on_commit: self.on_commit,
             stepped: self.stepped.clone(),
@@ -558,6 +571,25 @@ impl<V: NumberValue> Ruled<V> {
         let text = text.trim();
         self.names.iter().find(|(_, name)| name.eq_ignore_ascii_case(text)).and_then(|(id, _)| V::from_name(*id))
     }
+
+    /// Whether `text` is the number that the field shows for `start`, in any spelling (`4.0` for `4`), in a field that
+    /// reads a number without a unit in another unit than the one it shows. Read as typed, it would change the value
+    /// though the number stays. With the unit in the text itself, a number without it is an edit. A parser of the host's
+    /// own reads every text its way.
+    fn restates_shown(&self, text: &str, start: &V) -> bool {
+        if self.affixes.is_some() || self.mixed || self.inner.has_primary_reader() || !is_plain(text) || has_product_sign(text) {
+            return false;
+        }
+        // A strict field reports a wrong decimal mark.
+        if !matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal) {
+            return false;
+        }
+        let own = self.inner.reader();
+        let in_shown = own.clone().bare(1.0);
+        let read = |text: &str| in_shown.read(text, None).ok();
+        // Only a number without a unit reads otherwise with the field's own reader. A 0 is 0 in both, and is stored.
+        read(text).is_some_and(|number| own.read(text, None) != Ok(number) && read(&self.format(start)) == Some(number))
+    }
 }
 
 impl<V: NumberValue> Codec for Ruled<V> {
@@ -595,6 +627,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
+        }
+        if let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
+            && self.restates_shown(text, start)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.
@@ -662,9 +701,19 @@ impl<V: NumberValue> Codec for Ruled<V> {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
-        let plain = match text.trim_start().strip_prefix('+') {
+        let trimmed = text.trim_start();
+        let plain = match trimmed.strip_prefix('+') {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
+        };
+        let live = if !self.live_expressions {
+            is_plain(plain)
+        } else if trimmed.starts_with('+') {
+            // The custom reader sees the original sign and may add the expression to the starting value.
+            // Keep plain signed values like +4px, but also recognize the reader's other product operators.
+            is_plain(plain) && !has_product_sign(plain)
+        } else {
+            !trimmed.starts_with(['*', '/', '×', '÷']) && !trimmed.contains(':')
         };
         // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`). A
         // strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.
@@ -673,7 +722,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             && !self.on_commit
             && !self.mixed
             && !text.trim().is_empty()
-            && is_plain(plain)
+            && live
             && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
             // Text that is no number commits as the field's fallback, but a draft shown invalid proposes nothing.
             && !self.inner.misreads(text, &None)

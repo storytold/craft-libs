@@ -107,8 +107,9 @@ pub struct Written {
     /// mode or graded transparency (written opaque and normal), clipping (written unclipped), locked
     /// layers, groups or shapes (written unlocked), tile or fountain fills (written unfilled),
     /// arrowheads (written without them), art on a desktop layer (written on a drawing layer),
-    /// shapes whose paths have no segments (left out) or an empty layer (written and left out by
-    /// the reader).
+    /// shapes whose paths have no segments (left out), a filled open curve whose fill
+    /// [`Drawing::open_curves_filled`] says not to show (written with its fill; the file never
+    /// holds that setting) or an empty layer (written and left out by the reader).
     pub left_out: bool,
 }
 
@@ -123,6 +124,7 @@ pub fn write(drawing: &Drawing, limits: crate::Limits) -> Result<Written, Error>
         looks: spot_looks(drawing),
         crossing_budget: CROSSING_BUDGET,
         left_out: !drawing.master.is_empty() || !drawing.guides.is_empty(),
+        open_curves_unfilled: drawing.open_curves_filled == Some(false),
         ..Writer::default()
     };
     // The RIFF chunk's size, counted as each child is made: the form type, then the children, each a
@@ -647,6 +649,8 @@ struct Writer {
     unknown_looks: bool,
     merged_looks: bool,
     left_out: bool,
+    /// The drawing says not to show the fills of open curves.
+    open_curves_unfilled: bool,
 }
 
 /// Whether a spot color's `name`, as written, reads back as no name: the reader drops trailing NULs.
@@ -962,6 +966,7 @@ impl Writer {
         // A path's nodes are at least as many as its segments and starts; a path past what the
         // limits leave is refused before its points are made.
         if let Geometry::Path(p) = &s.geometry {
+            self.left_out |= self.open_curves_unfilled && s.fill.is_some() && p.subpaths.iter().any(|sp| !sp.closed && !sp.segments.is_empty());
             let nodes = p.subpaths.iter().filter(|sp| !sp.segments.is_empty()).fold(0usize, |n, sp| {
                 sp.segments.iter().fold(n.saturating_add(1), |n, seg| n.saturating_add(if matches!(seg, Segment::Line(_)) { 1 } else { 3 }))
             });

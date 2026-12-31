@@ -13,12 +13,14 @@ use crate::cos::CosError;
 use crate::cos::object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream};
 use crate::cos::parser::{EndstreamIndex, Lexer, is_whitespace, parse_indirect, parse_indirect_shared};
 
+mod limits;
 mod objects;
 mod open;
 mod reader;
 mod state;
 mod xref;
 
+pub use limits::OpenLimits;
 pub use objects::DECODE_PARMS_KEYS;
 pub(crate) use objects::Held;
 #[cfg(test)]
@@ -51,6 +53,8 @@ pub struct Document {
     repair_log: Arc<Vec<String>>,
     /// See [`Self::rebuilt_unlinked_update`].
     unlinked_update: bool,
+    /// See [`Self::rebuilt_at_limit`].
+    rebuilt_at_limit: bool,
     /// See [`Self::rebuilt_with_unsettled_generations`].
     unsettled_generations: bool,
     /// What loading each file object gave, a failure as well: a damaged object is otherwise
@@ -64,7 +68,7 @@ pub struct Document {
     /// What `/JBIG2Globals` streams of the file decode to, by object number: the images of a scan
     /// share them, and each would otherwise decode them again (see `Document::jbig2_globals`).
     jbig2_globals: Arc<Mutex<HashMap<u32, Arc<Vec<u8>>>>>,
-    stream_limit: usize,
+    limits: OpenLimits,
     overlay: BTreeMap<u32, Slot>,
     next_num: u32,
     /// Position of the `%PDF-` header (some files have junk before it).

@@ -10,6 +10,7 @@ use crate::canvas::{
 use crate::combine::MAX_REGION_RECTS;
 use crate::dib::{self, Blend, Rgba};
 use crate::geom::{self, ArcKind, P};
+use crate::parts::Input;
 use crate::place::MAX_BITMAP_SIDE;
 use crate::text::{ETO_GLYPH_INDEX, ETO_PDY, Font, MAX_CHARS, decode_bytes, decode_utf16};
 use crate::{Error, Frame, MAX_PATH_OPS, rop};
@@ -43,19 +44,21 @@ pub(crate) fn is_emf(b: Bytes) -> bool {
 
 /// The picture frame: `rclFrame` (0.01 mm) mapped to device units through `szlDevice` and
 /// `szlMillimeters`, sized in points. Without a usable frame, the device bounds stand in (1 unit = 1 point).
-pub(crate) fn parse(input: Bytes, depth: u8) -> Result<(Canvas, Option<Frame>), Error> {
-    if !is_emf(input) {
+pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame>), Error> {
+    let head = Bytes(input.head);
+    let mut input = input.body;
+    if !is_emf(head) {
         return Err(Error::BadHeader);
     }
-    let hsize = input.u32(4).ok_or(Error::BadHeader)? as usize;
-    let bounds = rect32(input, 8).ok_or(Error::BadHeader)?;
+    let hsize = head.u32(4).ok_or(Error::BadHeader)? as usize;
+    let bounds = rect32(head, 8).ok_or(Error::BadHeader)?;
     let [l, t, r, b] = bounds;
-    let frame = frame_from_header(input).or_else(|| (r > l && b > t).then_some(Frame { rect: [l, t, r - l, b - t], size: None }));
+    let frame = frame_from_header(head).or_else(|| (r > l && b > t).then_some(Frame { rect: [l, t, r - l, b - t], size: None }));
     let mut cv = Canvas::new();
     if r > l && b > t {
         cv.set_clip_surface([l, t, r, b]);
     }
-    if let Some(px_mm) = device_px_per_mm(input) {
+    if let Some(px_mm) = device_px_per_mm(head) {
         cv.set_device_mm(px_mm);
     }
     let mut plus = crate::emfplus::Plus::new(depth);
@@ -68,19 +71,21 @@ pub(crate) fn parse(input: Bytes, depth: u8) -> Result<(Canvas, Option<Frame>), 
         if size < 8 || !size.is_multiple_of(4) {
             break;
         }
-        let Some(rec) = input.slice(pos, size) else { break };
+        let Some(next) = pos.checked_add(size).filter(|next| *next <= input.len()) else { break };
         if typ == 14 {
             break;
         }
-        if typ == 70 && Bytes(rec).u32(12) == Some(crate::emfplus::EMF_PLUS) {
-            if let Some(data) = Bytes(rec).tail(16) {
+        let comment = typ == 70 && size >= 16 && input.u32(pos + 12) == Some(crate::emfplus::EMF_PLUS);
+        // A record that draws nothing is passed over without reading it.
+        if comment || (plus.plays_gdi() && !IGNORED.contains(&typ)) {
+            let Some(rec) = input.slice(pos, size) else { break };
+            if !comment {
+                record(&mut cv, typ, Bytes(rec));
+            } else if let Some(data) = Bytes(rec).tail(16) {
                 plus.comment(&mut cv, data);
             }
-        } else if plus.plays_gdi() {
-            record(&mut cv, typ, Bytes(rec));
         }
         parsed += 1;
-        let Some(next) = pos.checked_add(size) else { break };
         pos = next;
     }
     if parsed == 0 {
@@ -239,7 +244,6 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
             }
             read
         }
-        t if IGNORED.contains(&t) => Some(()),
         _ => {
             cv.skip();
             Some(())
@@ -248,8 +252,7 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
 }
 
 /// Records that change nothing the picture keeps: the header, the brush origin, mapper flags,
-/// stretch mode, colour adjustment, palettes, FLATTENPATH, comments (EMF+ ones are read before
-/// they get here), colour management and colour spaces, pixel formats, font linking and text
+/// stretch mode, colour adjustment, palettes, FLATTENPATH, comments (but for the EMF+ ones), colour management and colour spaces, pixel formats, font linking and text
 /// justification. Every other record the reader does not play is counted as skipped.
 const IGNORED: &[u32] = &[1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 65, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 119, 120, 121, 122];
 

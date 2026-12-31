@@ -16,10 +16,23 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
   `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
   needs (see [QuickDraw pictures](#quickdraw-pictures)).
+- `PartReader::new(source)` reads a metafile from a source that can seek (`Read + Seek`), such as a
+  file on disk. Its `parse`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
+  `ends_early` and `sniff` give what the functions of those names give for the same bytes. It holds
+  the first 64 KiB of the file and one part of it, which is 64 KiB or the largest record. An EMF
+  inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
+  The source must not change while the reader is in use. An error of the source is returned as it
+  is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
+  A source that ends before its length is an error of the kind `UnexpectedEof`, also when only
+  bytes that are passed over are missing.
+- `Limits::for_chunks(chunks)` has the same `parse` methods for a file whose caller takes it as
+  several chunks, each with the limits of a whole file (see [Files of several
+  chunks](#files-of-several-chunks)). `PartReader::with_limits` takes it too.
 
-The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
+The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text), `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
-bitmaps carry). It knows no fonts, no file system
+bitmaps carry), and `craft-tiff`, `craft-stream-codecs` and `craft-jpeg` for TIFF images with fax
+(compression 2, 3 and 4) or JPEG (7) compression. It knows no fonts, no file system
 and no application.
 
 The feature `clip-ops` adds `craft-geom` and `craft-pathops`, which merge the outlines of clip shapes
@@ -120,7 +133,8 @@ not read (the table's last row) is therefore lost in a dual file even where its 
 | Images | `DrawImage`, `DrawImagePoints`: raw pixel formats, PNG, JPEG, GIF, TIFF and BMP payloads, and nested metafiles (three levels). |
 | Text | `DrawString` (alignment, wrapping to the layout width), `DrawDriverString` with character codes, and with glyph indices in the Windows core fonts. |
 | State | World and page transforms, `Save`, `Restore`, containers. |
-| Clipping | `SetClipRect`, `SetClipPath`, `SetClipRegion`, `ResetClip`, `OffsetClip`, in all six combine modes, as are region nodes: rectangles and convex shapes cut the drawing itself; other shapes are clip paths. |
+| Clipping | `SetClipRect`, `SetClipPath`, `SetClipRegion`, `ResetClip`, `OffsetClip`, in all six combine modes, as are region nodes: rectangles and convex shapes cut the drawing itself, except a turned or skewed image that crosses one, which gets it as a clip path; other shapes are clip paths. |
+| Hatch styles | The six basic and twelve percentage styles, and those that [the documentation](https://learn.microsoft.com/en-us/windows/win32/api/gdiplusenums/ne-gdiplusenums-hatchstyle) gives by spacing, width or square size: light, dark, wide and narrow lines, the small grid, both checkerboards and the outlined diamond. The others fill with the blend of their two colors. |
 | Not read | Pen caps, joins and dashes (EMF+ strokes have the default line style), image attributes and effects, glyph indices of other fonts, rendering hints, `SetRenderingOrigin`, the terminal-server records. |
 
 ### Bitmaps (DIB)
@@ -197,11 +211,24 @@ drawn as it is in every pen mode. Lines and frames take a pattern's average colo
 leaves the invert verbs out (`skipped_records`) and draws the other modes that need a blend opaque
 (`unplayed_raster_ops`).
 
-`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read,
-with their transfer mode and mask region; other formats are counted in `dropped_images`. An image
-of 2 or 4 bits a pixel needs its color table in the picture, and `rle ` of 1 bit is not read.
-`UncompressedQuickTime` draws the pixel map inside it, placed by its matrix. A matte is not applied
-and is counted in `ignored_clips`.
+`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza`, `smc `, `8BPS`
+(Planar RGB) and `cvid` (Cinepak) are read, with their transfer mode and mask region; other formats
+are counted in `dropped_images`. `rle ` of 1 bit is not read. The alpha channel of a `raw `, `rle `
+or `8BPS` image of 32 bits a pixel is not used: QuickTime's
+[alpha modes](https://developer.apple.com/documentation/quicktime-file-format/graphics_modes) are
+drawn as a copy and counted in `unplayed_raster_ops`. A `cvid` image without color parts holds
+palette indexes at 8 bits a pixel and gray levels at other depths, and one whose vectors do not code
+every block once is not read. So each of its strips ends on a whole block of four rows, except the
+last, which can end with the image. `UncompressedQuickTime` draws the pixel map inside it, placed by
+its matrix.
+
+A matte weighs the image against what is below it: black shows the image, white hides it, and the
+levels between are the item's alpha
+([CopyDeepMask](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-168.html)). A colored pixel
+weighs by the mean of its channels, and the drawing is counted in `unplayed_raster_ops`. So is an
+`addPin` or `subPin` drawing that the matte hides in part, which is not held to `OpColor`. A matte that
+cannot be read, does not cover the image's source rectangle, has clear pixels over it, or names a
+part of another size than that rectangle is not applied and is counted in `ignored_clips`.
 
 ## CGM
 
@@ -218,8 +245,12 @@ VERSION.
   1/100,000 of the picture's longer side is drawn solid).
 - Polygons, polygon sets (without their hidden edges), rectangles, circles, ellipses, closed arcs
   and figures are filled by the interior style with the odd-even rule and outlined with the edge
-  attributes while edges are visible. A polygon set inside a figure adds its boundary to the
-  figure, which is outlined as one shape: its hidden edges are outlined with the rest.
+  attributes while edges are visible.
+- A figure's lines and closed shapes are outlined with the edge attributes at END FIGURE, and the
+  visible edges of a polygon set in it with those at the polygon set. A gap between two lines of a
+  region, or from the last one back to the first, is joined by a straight line that bounds the fill.
+  It is outlined only after CONNECTING EDGE, with the edge attributes at that element. With a hollow
+  interior the whole boundary shows in the fill color, below the edges, unless all of it is outlined.
 - Markers are small paths, text, restricted text and appended text are `Text` items (the
   character height is the cap height, 0.7 of the type size, and the characters widen by the ratio
   of the base vector's length to the up vector's), and cell arrays are bitmaps, clear where a cell
@@ -240,11 +271,12 @@ baseline (`text_alignment`), markers of a type the reader does not know drawn as
 of the text's attributes and was set in the attributes its text began with (`append_attributes`),
 font names past the first 256 of the font list (`fonts_cut`), text in a character set other than
 ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an escape sequence, read as Latin-1
-(`unsupported_char_set`), and the drawing elements left out because their parameters are cut
+(`unsupported_char_set`), elements of the bundled attributes model, which WebCGM prohibits and the
+reader does not apply (`bundled_attributes`), and the drawing elements left out because their parameters are cut
 short, describe no shape, or overflow a stroke width or dash length, and the descriptor, control
 and attribute elements cut short or out of range (`damaged_elements`).
-`Picture::skipped_records` counts the primitives not played (connecting edges, B-splines,
-hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut
+`Picture::skipped_records` counts the primitives not played (connecting edges that follow no line
+of a figure, B-splines, hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut
 short or past a limit, and `dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
 the parse with `truncated` and `TruncationReason::OpcodeLimitExceeded`. Clear text and character
 encoded files are refused with `CgmError::NotBinary`.
@@ -254,8 +286,8 @@ The specifications the reader follows are listed in [PROVENANCE.md](PROVENANCE.m
 |---|---|---|
 | Elements in a file | 2^24 | The parse stops. |
 | Bytes in one element, partitions joined | 256 MiB | The parse stops. |
-| Items in a picture; path segments, a figure's included | 2^20; 2^23 | The parse stops. |
-| Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them) | 256 MiB | The parse stops; a cell array that would pass it is left out. |
+| Items in a picture; path segments, a figure's boundary and its outline included | 2^20; 2^23 | The parse stops. |
+| Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them), and of a figure being read | 256 MiB | The parse stops; a cell array that would pass it is left out. |
 | Cells in one cell array; cells along one side | 2^24; 30,000 | The cell array is left out, and counted in `dropped_images`. |
 | Bytes that run-length cell arrays decode to in one file | 16 MiB, and 4096 for each byte of the file | The cell array is left out before it is decoded, and counted in `dropped_images`. |
 | Colors in the color table; defined line types; dashes in one | 65,536; 256; 64 | Further ones are dropped. |
@@ -275,7 +307,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Operations in one path bracket | 2,000,000 | The bracket stops growing and sets `truncated` when an operation is discarded. |
 | Points in one record | 2,000,000 | An oversized record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
-| `SAVEDC` depth | 1,024 | The parse stops. |
+| `SAVEDC` depth, and EMF+ `Save` and container depth | 1,024 each | The parse stops. |
 | Clip paths nested in one clip (the device context's clip, its metaregion and the EMF+ clip each have their own) | 32 | They are merged into one. When they cannot be, the clip stays as it was and the change is counted in `ignored_clips`. |
 | Rectangles in one region record | 4,096 | The region is not read. It is counted in `ignored_clips` when a clip uses it and in `skipped_records` when a record paints it. |
 | Strokes of one region frame, in each direction | 32,768 | The frame is counted in `skipped_records`. |
@@ -288,20 +320,22 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Pixels of a `MASKBLT` that only fills with the brush | 4,000,000 | The mask is drawn coarser. |
 | Bitmap side drawn | 30,000 | The bitmap is left out before it is decoded. |
 | JPEG or PNG side | 32,768 | The image is left out before it is decoded. |
-| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
-| Bytes a TIFF's decoder reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
-| TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
+| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, what a TIFF with fax or JPEG compression costs (see the next row), and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
+| Pixels a TIFF with fax or JPEG compression costs: those of the image, 4096 for each strip or tile, and for each its own pixels. Fax adds 4 for each byte of code. JPEG takes the size in the JPEG's own header, counts it again for every 8 scans after the first, and adds 1 for each byte and 64 for each byte of a Huffman table | 2^28 | The image is left out before it is decoded. |
+| Memory the decoder of one JPEG strip or tile of a TIFF may take, about 27 bytes a pixel with full color and 15 with halved color | 512 MiB | The image is left out before it is decoded. |
+| Bytes the decoder of a TIFF with another compression reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
+| TIFF with the uncompressed mode of fax compression, old-style JPEG compression (6), shared JPEG tables of more than 65,536 bytes, JPEG samples that are not 8 bits, are in separate planes or are inks other than CMYK, a JPEG that does not cover its strip or tile, fax or JPEG data that is damaged or cut short (left out once it is decoded), 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
 | Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. A QuickTime image that fails to decode takes nothing from this limit. |
 | Pattern tile side | 256 | The brush is not made. |
 | Cells of a `GRADIENTFILL` shape, across and down | 128 | The colors between cells come from smoothing the tile. A diagonal triangle thinner than a cell does not keep the colors across it apart. |
 | Characters in one string | 16,384 (EMF+: 32,768) | The string is cut. |
-| EMF+ objects, save stack | 64, 64 | Ignored. |
+| EMF+ objects | 64 | Ignored. |
 | EMF+ points in one record; region nodes | 100,000 | The list is cut; the region is not made. |
 | EMF+ region depth | 32 | The region is not made. |
 | EMF+ gradient stops | 256 | The count is cut. |
 | EMF+ continued object | 64 MiB | The size is cut; nothing is reserved ahead. |
 | Nested metafiles | 3 levels | The inner picture is not read. |
-| Clipping work per item, and per clip area | 1,000,000 and 4,000,000 steps | The item is left out; the clip takes the second area as a clip path. |
+| Clipping work per item, and per clip area | 1,000,000 and 4,000,000 steps | The item is left out, except a turned image that has its clip path by then: its bounds are the overlap of its box and the clip's. The clip takes the second area as a clip path. |
 | Masking a bitmap to a clip that is not a rectangle | 5,000,000 point tests | The bitmap is left out. |
 | Placed path elements, clip regions included (`Picture::place`) | 500,000 | Placing stops. |
 | Placed coordinates (`Picture::place`) | ±1,000,000 | The item is left out. |
@@ -316,6 +350,29 @@ short, items left out by the clipping and masking limits, and an EMF+ continued 
 never complete.
 
 The tests parse every prefix of sample files, files with each byte replaced, and random bytes.
+
+### Files of several chunks
+
+`parse` and the other functions apply these limits to the whole file. `Limits::for_chunks(chunks)`
+multiplies the limits on a whole file by a number of chunks, which the caller works out from the
+length of the file:
+
+- items, and the bytes of path points and pixels kept;
+- the operations that the records of a file add to one path bracket;
+- the work, and the pixels of compressed images;
+- in a QuickDraw picture, the opcodes (2^22), the steps its regions take to read (2^28), the
+  unpacked rows of its images (2^30 bytes) and the pixels of its images and patterns;
+- in a CGM, the elements, the items, the path segments and the bytes of items kept.
+
+Every other limit stays as it is, such as those on one record, bitmap, cell array, string or clip,
+on the object, font and color tables, on nesting, and on `Picture::place`.
+
+`Limits::with_room(room)` checks the memory. The reader calls `room(bytes)` each time the picture
+grows past another 256 MiB, an image about to be decoded included, and `bytes` is 512 MiB for each of
+them. A list of items or path points counts with the room it has allocated. When `room` returns false, the
+parse gives an `io::Error` of the kind `OutOfMemory` and no picture. Without `with_room`, no memory is
+checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
+result of the function of the same name.
 
 ## What stays in the apps
 

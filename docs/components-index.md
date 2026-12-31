@@ -154,7 +154,7 @@ Grouped by gallery level, then shape, then name.
 | `TearOffBar` | Leaf | `craft_ui_panels::rails::flyout` | The bar down a flyout's end edge that tears the group off, as tall as the rows it runs beside: a press on it dragged past the press slop reports where the drag began, a click where it ended, so a press reports once |
 | `Bar` | Body | `craft_ui_widgets::bars::bar` | A bar over a chrome surface whose body holds the members in reading order: a tool or options bar's at the standard control size, a status bar's at the small one |
 | `BlockingOverlay` | Body | `craft_ui_panels::dialog::blocking` | A modal layer that takes the window's input while it is shown, with the wait cursor |
-| `Dialog` | Body | `craft_ui_panels::dialog::modal` | A dialog on its own layer |
+| `Dialog` | Body | `craft_ui_panels::dialog::modal` | A dialog on a layer or in its own window ([`DialogPlacement`]) |
 | `DialogFrame` | Body | `craft_ui_panels::dialog::frame` | The look of a dialog in the flow of its parent: the dialog surface, a title row, the body and a footer |
 | `DockColumn` | Body | `craft_ui_panels::docking::dock_column` | One column of a side dock: the column bar over the stacked groups of `column` |
 | `DockGroup` | Body | `craft_ui_panels::docking::group` | A group of panels: a header of tab strip and panel menu button, dragged by its empty part, over the active panel's body |
@@ -234,11 +234,11 @@ Grouped by gallery level, then shape, then name.
 | `PresetManager` | Pattern | `craft_ui_patterns::patterns::presets::manager` | The preset manager: a select of preset `kinds` over the list of the picked kind's `rows`, with Rename and Delete on each row and buttons for the host's own `actions` (Load, Save, Reset) |
 | `PresetPicker` | Pattern | `craft_ui_patterns::patterns::presets::picker` | A field that shows the current preset and opens its presets |
 | `PreviewZoom` | Pattern | `craft_ui_patterns::patterns::form_dialogs::preview` | The zoom row of a preview: a zoom-out button, the zoom as a percentage field and a zoom-in button |
-| `Prompt` | Pattern | `craft_ui_panels::dialog::prompt` | A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras and one footer button per answer |
-| `PropertiesDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::properties` | A properties dialog: a builder over a tabbed [`ParamDialog`] ([`into_param_dialog`](PropertiesDialog::into_param_dialog)), a `TabStrip` over the tabs (none with one tab) and the rows of the shown tab over the values of all of them |
+| `Prompt` | Pattern | `craft_ui_panels::dialog::prompt` | A modal question with a message, optional extras and one footer button per answer |
+| `PropertiesDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::properties` | A properties dialog: a builder over a tabbed [`ParamDialog`] ([`into_param_dialog`](PropertiesDialog::into_param_dialog)), with a tab strip above the rows by default |
 | `ReorderableSections` | Pattern | `craft_ui_panels::sections::reorderable` | Sidebar sections the user folds, hides, pins and reorders, over the host's [`SectionLayout`] |
 | `ReportDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::report` | A report: the title, one summary line, the count of notes, the notes with their tone icons and, in the footer, Copy and OK |
-| `SaveForWebDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::save_for_web` | The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the animation row, and the settings column |
+| `SaveForWebDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::save_for_web` | The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the animation row, and the settings |
 | `SectionList` | Pattern | `craft_ui_patterns::patterns::form_dialogs::section_list` | A single-select, click-activated list beside the body of the shown section |
 | `SettingsNotices` | Pattern | `craft_ui_widgets::notices::settings` | The notices a `SettingsNoticeState` calls for, newest problem first: an error notice when saving keeps failing and a warning when stored settings were reset |
 | `StandardPrompt` | Pattern | `craft_ui_panels::dialog::prompts` | A standard confirmation on the dialog host: a prompt with the platform's button order, a letter on every answer and, with `dont_show_again`, a check box under the message |

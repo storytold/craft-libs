@@ -18,6 +18,128 @@ fn record(rig: &mut Rig, key: Key) {
     rig.press(Modifiers::COMMAND, key);
 }
 
+/// The line under the New Shortcut field names every command that Assign takes the shortcut from.
+#[trial]
+fn the_line_under_the_field_names_every_holder() {
+    let command = |id: &str, label: &str, folder: &str| {
+        CommandDef::new(id, label, Scope::app())
+            .with_path(["File", folder, label].map(str::to_owned).to_vec())
+            .with_default(Binding::parse("Cmd+J").unwrap())
+    };
+    let catalog = vec![
+        command("script.print", "Run", "Print"),
+        command("script.web", "Run", "Web"),
+        command("file.place", "Place", "Import"),
+        CommandDef::new("file.save", "Save", Scope::app()),
+    ];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    rig.click("Save");
+    record(&mut rig, Key::J);
+    let line = "Now used by File › Print › Run, File › Web › Run, Place";
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    assert!(texts.iter().any(|text| text == line), "{texts:?}");
+
+    rig.click("Assign");
+    for id in ["script.print", "script.web", "file.place"] {
+        assert!(rig.bindings(id).is_empty(), "the shortcut is taken from {id}");
+    }
+}
+
+/// The text the dialog shows that starts with `start`.
+fn line(rig: &Rig, start: &str) -> String {
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    texts.iter().find(|text| text.starts_with(start)).cloned().unwrap_or_else(|| panic!("{start} in {texts:?}"))
+}
+
+/// The line names the selected command when it is the only one with the shortcut.
+#[trial]
+fn the_line_under_the_field_names_the_selected_command_when_it_already_holds_the_shortcut() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Save");
+    record(&mut rig, Key::S);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Save");
+}
+
+/// On Windows a recorded Ctrl shortcut is the one a default writes as `Ctrl+J`, so Assign does not add it again.
+#[trial]
+fn a_recorded_windows_ctrl_shortcut_matches_the_selected_commands_ctrl_default() {
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Ctrl+J").expect("a chord"));
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(vec![save], Scopes::new(), Platform::Windows), options, None);
+    rig.click("Save");
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::CTRL | Modifiers::COMMAND, Key::J);
+
+    assert_eq!(line(&rig, "Now used by"), "Now used by Save");
+    let assign = rig.named("Assign", Role::BUTTON);
+    assert!(rig.fixture.tree().is_disabled_key(assign.node));
+}
+
+/// Two commands that share a default in one scope do not both answer it: the line names the other one without saying
+/// that both work.
+#[trial]
+fn the_line_under_the_field_names_a_command_that_shares_the_default() {
+    let command = |id: &str, label: &str| CommandDef::new(id, label, Scope::app()).with_default(Binding::parse("Cmd+J").unwrap());
+    let catalog = vec![command("file.place", "Place"), command("file.link", "Link")];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    rig.click("Link");
+    record(&mut rig, Key::J);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Place");
+}
+
+/// The line under the New Shortcut field names a command that has the shortcut in another scope, where both work, and
+/// Assign leaves the shortcut to it.
+#[trial]
+fn the_line_under_the_field_names_a_holder_of_another_scope() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Bring to Front");
+    record(&mut rig, Key::B);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Bold (Text, both work)");
+    rig.click("Assign");
+    assert_eq!(rig.bindings("type.bold"), ["Text: Cmd+B"], "Bold keeps the shortcut");
+
+    record(&mut rig, Key::J);
+    assert_eq!(line(&rig, "Not used"), "Not used by any command");
+}
+
+/// In the Commands list, rows of one label show the menus of their commands and have them as their description. A label
+/// that one row has stands alone.
+#[trial]
+fn rows_of_one_label_show_their_menus_in_the_commands_list() {
+    let command = |id: &str, path: &[&str]| {
+        CommandDef::new(id, path[path.len() - 1], Scope::app()).with_path(path.iter().map(|part| (*part).to_owned()).collect())
+    };
+    let catalog = vec![
+        command("script.print", &["File", "Print", "Run"]),
+        command("script.web", &["File", "Web", "Run"]),
+        command("file.place", &["File", "Import", "Place"]),
+        CommandDef::new("page.reload", "Reload", Scope::app()),
+        CommandDef::new("window.reload", "Reload", Scope::app()),
+    ];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    for menus in ["File › Print", "File › Web"] {
+        assert!(texts.iter().any(|text| text == menus), "{menus} in {texts:?}");
+    }
+    assert!(!texts.iter().any(|text| text == "File › Import"), "{texts:?}");
+    let described = |label: &str| rig.descriptions(Role::LIST_ITEM, label);
+    assert_eq!(described("Run"), ["File › Print", "File › Web"]);
+    assert_eq!(described("Place"), [""]);
+    assert_eq!(described("Reload"), ["", ""]);
+    let place_height = rig.named("Place", Role::LIST_ITEM).rect.height();
+    let tree = rig.fixture.tree();
+    for row in rig.fixture.by_role(Role::LIST_ITEM).into_iter().filter(|row| tree.name_of(row.node) == Some("Reload")) {
+        assert_eq!(row.rect.height(), place_height, "a row without menus takes one line");
+    }
+}
+
 /// The bindings of Bring to Front, compared as bindings rather than as their text.
 fn keys(rig: &Rig) -> Vec<Binding> {
     rig.shared.borrow().km.bindings(&CommandRef::from("object.front")).to_vec()

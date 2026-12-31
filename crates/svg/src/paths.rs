@@ -12,6 +12,8 @@
 
 use kurbo::{BezPath, PathEl, Point, Shape as _};
 
+use crate::selector_index::{Key, SelectorIndex};
+
 /// Why an SVG could not be read; the message starts with the name given to [`import`].
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -468,7 +470,7 @@ const MAX_SVG_CLIP_PIECES: usize = 100_000;
 /// Path segments kept across the whole document: `<use>` can repeat one large path many times.
 const MAX_SVG_SEGMENTS: usize = 4_000_000;
 /// Selector tests across the whole document: rules × elements styled, plus each parent, ancestor or
-/// sibling a combinator walks.
+/// sibling a combinator walks. `tree` counts those walks alone against it.
 pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 
 /// Reads the drawable geometry of an SVG document, in document order.
@@ -520,14 +522,18 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         }
     }
     let mut warnings = Vec::new();
-    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings)?;
+    // CSS by its `type`, as HTML reads that attribute for a `<style>` element
+    // (https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block).
+    let css = |node: &roxmltree::Node<'_, '_>| node.attribute("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"));
+    let sheets = root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style").filter(css);
+    let css_rules = parse_stylesheets(sheets.filter(is_for_screen).filter_map(|node| node.text()), K::PROPERTIES, path_name, &mut warnings)?;
     let mut context = ImportContext {
         visited: 0,
         path_name,
         user_units_mm,
         id_index,
         selectors: css_rules.iter().map(|rule| rule.selectors.len()).sum(),
-        css_rules,
+        css_rules: IndexedRules::new(&css_rules),
         reference_stack: Vec::new(),
         instance_count: 0,
         shapes: Vec::new(),
@@ -592,7 +598,7 @@ struct ImportContext<'a, 'input, K> {
     path_name: &'a str,
     user_units_mm: bool,
     id_index: std::collections::HashMap<String, roxmltree::Node<'a, 'input>>,
-    css_rules: Vec<CssRule>,
+    css_rules: IndexedRules<'a>,
     reference_stack: Vec<String>,
     instance_count: usize,
     shapes: Vec<Shape<K>>,
@@ -806,10 +812,7 @@ fn import_element<'a, 'input, K: Kind>(
     }
     if tag == "use" {
         if !state.display_none {
-            let href = node
-                .attribute("href")
-                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
-                .ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
+            let href = crate::href::href(node).ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
             let id = href
                 .strip_prefix('#')
                 .filter(|id| !id.is_empty())
@@ -1330,7 +1333,42 @@ pub(crate) struct CssRule {
     order: usize,
 }
 
-#[derive(Clone)]
+/// Style rules, with an index of what their selectors ask of the element they style.
+pub(crate) struct IndexedRules<'a> {
+    /// Each selector that can change a style or take a step, with its rule, in the order of the rules.
+    selectors: Vec<(&'a CssRule, &'a SimpleSelector)>,
+    index: SelectorIndex,
+}
+
+impl<'a> IndexedRules<'a> {
+    pub(crate) fn new(rules: &'a [CssRule]) -> Self {
+        let mut selectors: Vec<_> = rules.iter().flat_map(|rule| rule.selectors.iter().map(move |selector| (rule, selector))).collect();
+        // A rule changes nothing when later ones with the same selector set each of its properties. Those with a
+        // combinator stay, because the steps of each count.
+        let mut set = std::collections::HashMap::<&SimpleSelector, std::collections::HashSet<(&str, bool)>>::new();
+        selectors.reverse();
+        selectors.retain(|(rule, selector)| {
+            if !selector.combinators.is_empty() {
+                return true;
+            }
+            let set = set.entry(*selector).or_default();
+            rule.declarations.keys().filter(|property| set.insert((property, rule.important.contains(*property)))).count() > 0
+        });
+        selectors.reverse();
+        let mut index = SelectorIndex::default();
+        for (number, (_, selector)) in selectors.iter().enumerate() {
+            index.add(selector.compounds.last().map(CompoundSelector::keys).unwrap_or_default(), number);
+        }
+        IndexedRules { selectors, index }
+    }
+
+    /// Those of the selectors that `node` may match, each with its rule, in the order of the rules. It matches no other.
+    fn candidates(&self, node: roxmltree::Node<'_, '_>) -> impl Iterator<Item = (&'a CssRule, &'a SimpleSelector)> {
+        self.index.candidates(node).into_iter().filter_map(|number| self.selectors.get(number).copied())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SimpleSelector {
     compounds: Vec<CompoundSelector>,
     /// Between consecutive compounds: ' ' descendant, '>' child, '+' next sibling,
@@ -1342,7 +1380,7 @@ struct SimpleSelector {
 /// `[name]` or `[name op value]`, op one of `=`, `~`, `^`, `$`, `*`, `|`.
 type AttributeSelector = (String, Option<(char, String)>);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct CompoundSelector {
     tag: Option<String>,
     id: Option<String>,
@@ -1356,6 +1394,18 @@ struct CompoundSelector {
 }
 
 impl CompoundSelector {
+    /// What it asks of an element, as far as [`SelectorIndex`] looks it up.
+    fn keys(&self) -> Vec<Key> {
+        let mut keys: Vec<Key> = self.classes.iter().cloned().map(Key::Class).collect();
+        keys.extend(self.id.clone().map(|id| Key::Attribute("id".into(), id)));
+        keys.extend(self.attributes.iter().filter_map(|(name, test)| match test {
+            Some(('=', value)) => Some(Key::Attribute(name.clone(), value.clone())),
+            _ => None,
+        }));
+        keys.extend(self.tag.clone().filter(|tag| tag != "*").map(Key::Name));
+        keys
+    }
+
     fn matches(&self, node: roxmltree::Node<'_, '_>) -> bool {
         if self.tag.as_deref().is_some_and(|tag| tag != "*" && tag != node.tag_name().name()) {
             return false;
@@ -1414,6 +1464,10 @@ impl SimpleSelector {
     /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops and later calls make none (the
     /// caller then refuses the document), so a flat run of siblings under `a ~ b` cannot cost one walk per
     /// element or selector unbounded.
+    ///
+    /// A descendant or later-sibling step that found its element looks farther when the rest of the selector does not
+    /// match from there. Only the last step of each kind can still find another element: once the ancestors of an element
+    /// have run out, those farther up have only some of the same ones, and so it is with siblings.
     fn matches<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>, checks: &mut usize) -> bool {
         let Some(last) = self.compounds.last() else {
             return false;
@@ -1421,31 +1475,40 @@ impl SimpleSelector {
         if *checks > MAX_CSS_SELECTOR_CHECKS || !last.matches(node) {
             return false;
         }
-        let mut current = node;
-        for index in (0..self.combinators.len()).rev() {
-            let (Some(previous), Some(combinator)) = (self.compounds.get(index), self.combinators.get(index)) else {
-                return false;
-            };
-            // shortcut: descendant and later-sibling steps take the nearest match without
-            // backtracking, which misses a few long selector chains; fine for SVG styling.
-            let next = |n: roxmltree::Node<'a, 'input>| if matches!(combinator, '>' | ' ') { n.parent_element() } else { n.prev_sibling_element() };
-            let mut candidate = next(current);
+        let toward = |at: usize, n: roxmltree::Node<'a, 'input>| {
+            let is_up = matches!(self.combinators.get(at), Some('>' | ' '));
+            (at, if is_up { n.parent_element() } else { n.prev_sibling_element() })
+        };
+        // The compounds before this one are still to match, and it matched `current`.
+        let (mut matched, mut current) = (self.combinators.len(), node);
+        // The last element looked at by a descendant step and by a later-sibling step after it, with the compound of each.
+        let (mut ancestor, mut sibling) = (None, None);
+        while let Some(before) = matched.checked_sub(1) {
+            let mut candidate = toward(before, current);
             loop {
-                let Some(n) = candidate else {
+                let (at, found) = candidate;
+                match (self.combinators.get(at), found) {
+                    (Some(' '), Some(n)) => (ancestor, sibling) = (Some((at, n)), None),
+                    (Some(' '), None) => return false,
+                    (Some('~'), _) => sibling = found.map(|n| (at, n)),
+                    // The siblings farther back have the same parent.
+                    (Some('>'), _) => sibling = None,
+                    _ => {}
+                }
+                if let Some(n) = found {
+                    *checks = checks.saturating_add(1);
+                    if *checks > MAX_CSS_SELECTOR_CHECKS {
+                        return false;
+                    }
+                    if self.compounds.get(at).is_some_and(|compound| compound.matches(n)) {
+                        (matched, current) = (at, n);
+                        break;
+                    }
+                }
+                let Some((at, n)) = sibling.or(ancestor) else {
                     return false;
                 };
-                *checks = checks.saturating_add(1);
-                if *checks > MAX_CSS_SELECTOR_CHECKS {
-                    return false;
-                }
-                if previous.matches(n) {
-                    current = n;
-                    break;
-                }
-                if matches!(combinator, '>' | '+') {
-                    return false;
-                }
-                candidate = next(n);
+                candidate = toward(at, n);
             }
         }
         true
@@ -1455,8 +1518,14 @@ impl SimpleSelector {
 /// CSS block at-rules whose content never styles geometry; skipped without a warning.
 const QUIET_AT_RULES: &[&str] = &["font-face", "keyframes", "-webkit-keyframes", "page", "counter-style", "charset", "namespace"];
 
-pub(crate) fn parse_stylesheets(
-    root: roxmltree::Node<'_, '_>,
+/// Whether the `media` of a `<style>` element lets it apply to a drawing on a screen.
+pub(crate) fn is_for_screen(style: &roxmltree::Node<'_, '_>) -> bool {
+    style.attribute("media").is_none_or(|media| matches!(media.trim(), "" | "all" | "screen"))
+}
+
+/// The rules of the style sheets with these texts, one after another.
+pub(crate) fn parse_stylesheets<'a>(
+    sheets: impl Iterator<Item = &'a str>,
     extra: &[&str],
     path_name: &str,
     warnings: &mut Vec<String>,
@@ -1464,13 +1533,7 @@ pub(crate) fn parse_stylesheets(
     let mut rules = Vec::new();
     let mut dropped = 0usize;
     let mut warn = |message: String| push_warning(warnings, &mut dropped, message);
-    for node in root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style") {
-        if let Some(media) = node.attribute("media")
-            && !matches!(media.trim(), "" | "all" | "screen")
-        {
-            continue;
-        }
-        let stylesheet = node.text().unwrap_or("");
+    for stylesheet in sheets {
         if stylesheet.len() > MAX_CSS_BYTES {
             return Err(svg_error(path_name, "CSS stylesheet exceeds the 1 MiB limit"));
         }
@@ -1743,7 +1806,9 @@ fn parse_attribute_selector(content: &str) -> Option<AttributeSelector> {
     if name.is_empty() {
         return None;
     }
-    let value = value.trim().trim_matches(['"', '\'']);
+    let value = value.trim();
+    let quoted = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    let value = quoted.unwrap_or_else(|| value.trim_matches(['"', '\'']));
     Some((name.to_string(), Some((op, value.to_string()))))
 }
 
@@ -1773,7 +1838,13 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
     Ok((declarations, important))
 }
 
-pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap, rules: &[CssRule], extra: &[&str], checks: &mut usize) -> StyleMap {
+pub(crate) fn computed_style(
+    node: roxmltree::Node<'_, '_>,
+    inherited: &StyleMap,
+    rules: &IndexedRules<'_>,
+    extra: &[&str],
+    checks: &mut usize,
+) -> StyleMap {
     let mut result = inherited.clone();
     result.remove("display");
     let mut winners = CascadeWinners::new();
@@ -1781,15 +1852,13 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
     for (property, value) in style_properties(node, extra) {
         result.insert(property, value);
     }
-    for rule in rules {
-        for selector in &rule.selectors {
-            if selector.matches(node, checks) {
-                let (ids, classes, tags) = selector.specificity;
-                for (property, value) in &rule.declarations {
-                    let priority = (rule.important.contains(property), ids, classes, tags, rule.order);
-                    if winners.get(property).is_none_or(|(old_priority, _)| priority >= *old_priority) {
-                        winners.insert(property.clone(), (priority, value.clone()));
-                    }
+    for (rule, selector) in rules.candidates(node) {
+        if selector.matches(node, checks) {
+            let (ids, classes, tags) = selector.specificity;
+            for (property, value) in &rule.declarations {
+                let priority = (rule.important.contains(property), ids, classes, tags, rule.order);
+                if winners.get(property).is_none_or(|(old_priority, _)| priority >= *old_priority) {
+                    winners.insert(property.clone(), (priority, value.clone()));
                 }
             }
         }
@@ -2470,6 +2539,25 @@ mod tests {
     }
 
     #[test]
+    fn a_use_with_two_references_copies_the_shape_its_plain_href_names() {
+        for both in [r##"href="#wide" x:href="#narrow""##, r##"x:href="#narrow" href="#wide""##] {
+            let got = read(&format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink"><defs><rect id="wide" width="9" height="2"/><rect id="narrow" width="3" height="2"/></defs><use {both}/></svg>"##
+            ));
+            assert_eq!(got.shapes.len(), 1, "{both}");
+            assert!(near(bounds(&got, 0).width(), 9.0), "{both}");
+        }
+        for (links, message) in
+            [(r##"x:href="#wide" href="""##, "<use> supports only local fragment references"), (r##"f:href="#wide""##, "<use> has no href reference")]
+        {
+            let svg = format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink" xmlns:f="urn:foreign"><defs><rect id="wide" width="9" height="2"/></defs><use {links}/></svg>"##
+            );
+            fails(&svg, message);
+        }
+    }
+
+    #[test]
     fn use_cycles_missing_and_external_references_are_errors() {
         for svg in [
             r##"<svg><defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>"##,
@@ -2850,6 +2938,102 @@ mod tests {
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
     }
 
+    /// Whether the compounds of `selector` up to `at` match `node` from any of the elements that each step can take.
+    fn matches_from_any(selector: &SimpleSelector, at: usize, node: roxmltree::Node<'_, '_>) -> bool {
+        let step = |before: usize| {
+            let is_match = |n: roxmltree::Node<'_, '_>| n.is_element() && matches_from_any(selector, before, n);
+            match selector.combinators[before] {
+                ' ' => node.ancestors().skip(1).any(is_match),
+                '~' => node.prev_siblings().skip(1).any(is_match),
+                '>' => node.parent_element().is_some_and(is_match),
+                _ => node.prev_sibling_element().is_some_and(is_match),
+            }
+        };
+        selector.compounds[at].matches(node) && at.checked_sub(1).is_none_or(step)
+    }
+
+    #[test]
+    fn a_step_tries_farther_elements_when_the_nearest_does_not_lead_to_a_match() {
+        fn elements(depth: usize, count: &mut u32) -> String {
+            let one = |count: &mut u32| {
+                *count += 1;
+                let class = if count.count_ones() % 2 == 0 { "a" } else { "b" };
+                let inner = if depth == 0 { String::new() } else { elements(depth - 1, count) };
+                format!("<g class='{class}'>{inner}</g>")
+            };
+            (0..3).map(|_| one(count)).collect()
+        }
+        let text = format!("<svg>{}</svg>", elements(3, &mut 0));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let (mut matched, mut tried) = (0, 0);
+        // Four classes with three steps between them, in every combination.
+        for number in 0..4usize.pow(3) * 2usize.pow(4) {
+            let class = |place: u32| if (number >> place) & 1 == 0 { ".a" } else { ".b" };
+            let step = |place: u32| [" ", ">", "+", "~"][(number >> (4 + 2 * place)) & 3];
+            let text = format!("{}{}{}{}{}{}{}", class(0), step(0), class(1), step(1), class(2), step(2), class(3));
+            let selector = parse_selector(&text).unwrap();
+            for node in xml.descendants().filter(|n| n.is_element()) {
+                let expected = matches_from_any(&selector, 3, node);
+                assert_eq!(selector.matches(node, &mut 0), expected, "{text} on {node:?}");
+                matched += usize::from(expected);
+                tried += 1;
+            }
+        }
+        assert!(matched > 1000 && matched < tried, "{matched} of {tried}");
+    }
+
+    #[test]
+    fn an_imported_shape_takes_the_style_of_a_farther_match() {
+        for css in [".a > .b path", ".q ~ .b path", ".a + .c ~ path"] {
+            let text = format!(
+                "<svg><style>{css}{{data-kind:engrave}}</style><g class='a'><g class='q'/><g class='b'><g><g class='b'>
+                <g class='a'/><g class='c'/><g class='c'/><path d='M0 0L1 1'/></g></g></g></g></svg>"
+            );
+            assert_eq!(read(&text).shapes[0].kind, Tag::Engrave, "{css}");
+        }
+        assert_eq!(
+            read("<svg><style>.a > .b path{data-kind:engrave}</style><g class='b'><g class='b'><path d='M0 0L1 1'/></g></g></svg>").shapes[0].kind,
+            Tag::Cut
+        );
+    }
+
+    #[test]
+    fn siblings_with_one_parent_do_not_test_it_again() {
+        let text = format!("<svg>{}</svg>", "<a/>".repeat(100));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let last = xml.root_element().last_element_child().unwrap();
+        for (selector, expected) in [("q > a ~ a", 2), ("q a ~ a", 2), ("q ~ a", 99), ("q > a a", 1)] {
+            let mut checks = 0;
+            assert!(!parse_selector(selector).unwrap().matches(last, &mut checks), "{selector}");
+            assert_eq!(checks, expected, "{selector}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_selector_keeps_the_other_quote() {
+        let value = |content: &str| parse_attribute_selector(content).and_then(|(_, test)| test);
+        for (content, op, expected) in [("id=\"a'\"", '=', "a'"), ("id='a\"'", '=', "a\""), ("id='a'", '=', "a"), ("class~=a", '~', "a")] {
+            assert_eq!(value(content), Some((op, expected.to_string())), "{content}");
+        }
+    }
+
+    /// A `<style>` element of another type styles nothing, and its selectors take nothing from the budget.
+    #[test]
+    fn a_style_element_is_read_only_when_its_type_is_css() {
+        let kind = |attribute: &str| {
+            let got = read(&format!("<svg><style{attribute}>path{{data-kind:engrave}}</style><path d='M0 0L1 1'/></svg>"));
+            got.shapes[0].kind
+        };
+        for attribute in ["", " type=''", " type='text/css'", " type='TEXT/CSS'"] {
+            assert_eq!(kind(attribute), Tag::Engrave, "{attribute}");
+        }
+        for attribute in [" type='text/plain'", " type='text/less'"] {
+            assert_eq!(kind(attribute), Tag::Cut, "{attribute}");
+        }
+        let paths = r#"<path d="M0 0L1 1"/>"#.repeat(4000);
+        assert_eq!(read(&format!("<svg><style type='text/plain'>a ~ path{{fill:red}}</style>{paths}</svg>")).shapes.len(), 4000);
+    }
+
     /// The walk past the budget makes the one test that crosses it, and the selectors after it none. The caller
     /// refuses the document only once the element's style is worked out.
     #[test]
@@ -2859,16 +3043,49 @@ mod tests {
         let xml = roxmltree::Document::parse(&text).unwrap();
         let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
         for css in ["q ~ path, q ~ path{fill:red}", "q path, q path{fill:red}", "q ~ path{fill:red} q path{fill:red}"] {
-            let text = format!("<svg><style>{css}</style></svg>");
-            let sheet = roxmltree::Document::parse(&text).unwrap();
-            let rules = parse_stylesheets(sheet.root_element(), &[], "", &mut Vec::new()).unwrap();
+            let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
             let most = MAX_CSS_SELECTOR_CHECKS;
             for (before, after) in [(0, 40), (most - 40, most), (most - 5, most + 1)] {
                 let mut checks = before;
-                computed_style(path, &StyleMap::new(), &rules, &[], &mut checks);
+                computed_style(path, &StyleMap::new(), &IndexedRules::new(&rules), &[], &mut checks);
                 assert_eq!(checks, after, "{css} from {before}");
             }
         }
+    }
+
+    /// Every selector that matches an element is found for it, and one that asks for something else is not tried.
+    #[test]
+    fn an_element_is_tried_with_the_selectors_that_it_may_match() {
+        let css = "rect{fill:a} *{fill:b} .a{fill:c} .b.a{fill:d} #r{fill:e} [x=\"1\"]{fill:f} [x^='1']{fill:g} g .a{fill:h} \
+                   rect:not(.a){fill:i} .a:first-child{fill:j} g{fill:k}";
+        let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
+        let indexed = IndexedRules::new(&rules);
+        let text = "<svg><rect class='a'/><g x='1'><path class='b a a' id='r'/><rect x='12'/></g></svg>";
+        let xml = roxmltree::Document::parse(text).unwrap();
+        let mut tried = Vec::new();
+        for node in xml.descendants().filter(|n| n.is_element()) {
+            let found: Vec<usize> = indexed.candidates(node).map(|(rule, _)| rule.order).collect();
+            let matching = rules.iter().filter(|rule| rule.selectors[0].matches(node, &mut 0));
+            assert!(matching.map(|rule| rule.order).all(|order| found.contains(&order)), "{node:?}");
+            tried.push(found);
+        }
+        // The `svg`, the first `rect`, the `g`, the `path` and the second `rect`. `*` and `[x^='1']` are tried on each.
+        let all: [&[usize]; 5] = [&[1, 6], &[0, 1, 2, 6, 7, 8, 9], &[1, 5, 6, 10], &[1, 2, 3, 4, 6, 7, 9], &[0, 1, 6, 8]];
+        assert_eq!(tried, all);
+    }
+
+    /// A rule is left out only when the later ones with its selector set all that it sets, as important as it does.
+    #[test]
+    fn a_repeated_selector_is_tried_once_for_each_property() {
+        let css = format!("{}a{{fill:c;stroke:d}} b{{fill:e}} a{{fill:f}}", "a{fill:x} a{fill:y !important} g a{fill:z}".repeat(50));
+        let rules = parse_stylesheets(std::iter::once(css.as_str()), &[], "", &mut Vec::new()).unwrap();
+        let indexed = IndexedRules::new(&rules);
+        let xml = roxmltree::Document::parse("<svg><a/></svg>").unwrap();
+        let a = xml.root_element().first_element_child().unwrap();
+        // The last important one, the 50 with a step, and the last two.
+        assert_eq!(indexed.candidates(a).count(), 53);
+        let style = computed_style(a, &StyleMap::new(), &indexed, &[], &mut 0);
+        assert_eq!((style["fill"].as_str(), style["stroke"].as_str()), ("y", "d"));
     }
 
     #[test]

@@ -331,6 +331,14 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// [`take_answer`](Files::take_answer), and whether nobody was asked about replacing a file at the path of a
+    /// [`Picked::Saved`] answer whose file the app writes. Mostly no file was there, but a service that never asks
+    /// answers `true` also for a path where it found one. An app creates such a file without replacing one or following
+    /// a link (`craft_atomic::WriteOptions::write_new_no_follow`), and asks when that fails with `AlreadyExists`.
+    /// A service that cannot tell keeps the default, which answers `false`.
+    fn take_answer_unasked(&self, id: PickId) -> Option<(Picked, bool)> {
+        self.take_answer(id).map(|picked| (picked, false))
+    }
     /// The files a [`by_reference`](PickRequest::by_reference) pick of ticket `id` chose, held by the browser and not
     /// read, once they have come; they are removed. Such a pick that chose files answers here and never in
     /// [`take_answer`](Files::take_answer); one that chose nothing, or failed, answers there as any pick does. A
@@ -501,6 +509,10 @@ struct ScriptState {
     held: bool,
     /// A Save is answered with the suggested name in the suggested folder.
     save_suggested: bool,
+    /// Save answers whose file the app writes are ones nobody was asked about ([`Files::take_answer_unasked`]).
+    unasked: bool,
+    /// The picks in `answered` that nobody was asked about.
+    unasked_answers: HashSet<PickId>,
     /// Picks report `sheet: true` in [`PendingPick`].
     sheets: bool,
     /// Picks the test has not answered yet, oldest first.
@@ -535,7 +547,9 @@ impl ScriptState {
     /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write. A save
     /// to a path that refuses writes answers `Failed`.
     fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
-        let stored = match (self.saves.remove(&id), &picked) {
+        let bytes = self.saves.remove(&id);
+        let app_writes = bytes.is_none();
+        let stored = match (bytes, &picked) {
             (Some(bytes), Picked::Saved { path, .. }) => self.store(path, bytes),
             _ => Ok(()),
         };
@@ -544,6 +558,9 @@ impl ScriptState {
             Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             picked => picked,
         };
+        if self.unasked && app_writes && matches!(picked, Picked::Saved { .. }) {
+            self.unasked_answers.insert(id);
+        }
         self.answered.push(PickAnswer { id, request, picked });
     }
 }
@@ -575,6 +592,14 @@ impl ScriptedFiles {
     /// queue as before.
     pub fn saving_suggested(self) -> Self {
         self.state().save_suggested = true;
+        self
+    }
+
+    /// The Save panels find no file at the names they answer: [`Files::take_answer_unasked`] gives `true` with each
+    /// [`Picked::Saved`] answer of a pick, whose file the app writes. [`Files::save`] writes its own file and keeps
+    /// `false`.
+    pub fn saving_unasked(self) -> Self {
+        self.state().unasked = true;
         self
     }
 
@@ -706,14 +731,20 @@ impl Files for ScriptedFiles {
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.take_answer_unasked(id).map(|(picked, _)| picked)
+    }
+
+    fn take_answer_unasked(&self, id: PickId) -> Option<(Picked, bool)> {
         let mut state = self.state();
         let at = state.answered.iter().position(|a| a.id == id)?;
-        Some(state.answered.remove(at).picked)
+        let unasked = state.unasked_answers.remove(&id);
+        Some((state.answered.remove(at).picked, unasked))
     }
 
     fn forget(&self, id: PickId) {
         let mut state = self.state();
         state.answered.retain(|a| a.id != id);
+        state.unasked_answers.remove(&id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
         state.handles.remove(&id);

@@ -11,7 +11,7 @@ pub(crate) mod stories;
 mod words;
 
 pub use dialog::PatternFillDialog;
-pub use editor::{PatternFillEditor, PatternFillOutput};
+pub use editor::{PatternFillEditor, PatternFillOutput, PatternPickerFn};
 pub use words::PatternWords;
 
 /// A pattern the editor offers: the app's pattern library (PhotoCraft's Patterns, a bitmap each)

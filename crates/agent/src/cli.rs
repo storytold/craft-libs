@@ -488,7 +488,7 @@ pub fn stdin_message(turn: &Turn<'_>) -> String {
 struct Staged(Option<PathBuf>);
 
 impl Staged {
-    /// The run's folder, made on first use: new, and on Unix only the person can open it.
+    /// The run's folder, made on first use: new, and only the person can open it.
     fn dir(&mut self, workdir: &Path) -> std::io::Result<PathBuf> {
         if let Some(dir) = &self.0 {
             return Ok(dir.clone());
@@ -504,18 +504,10 @@ impl Staged {
         Ok(dir)
     }
 
-    /// Write `bytes` to a new file `name` in the run's folder (on Unix only the person can read it).
+    /// Write `bytes` to a new file `name` in the run's folder, which only the person can read.
     fn write(&mut self, workdir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        use std::io::Write as _;
         let path = self.dir(workdir)?.join(name);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        opts.open(&path).and_then(|mut f| f.write_all(bytes))?;
+        crate::create_private(&path, bytes)?;
         Ok(path)
     }
 }
@@ -546,21 +538,33 @@ fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, St
             _ => "png",
         };
         let bytes = base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()).map_err(|e| format!("an attached image is damaged: {e}"))?;
-        let path = staged.write(turn.workdir, &format!("{n}.{ext}"), &bytes).map_err(|e| format!("can't write an attached image: {}", e.kind()))?;
+        let path = staged
+            .write(turn.workdir, &format!("{n}.{ext}"), &bytes)
+            .map_err(|e| format!("can't write an attached image: {}", crate::private_error(&e)))?;
         out.push(path);
     }
     Ok(out)
 }
 
-/// Make the folder `dir` (not its parents), which must not exist yet; on Unix only the person can
-/// open it.
+/// Make the folder `dir` (not its parents), which must not exist yet and which only the person can
+/// open: mode `0700` on Unix and no access control list on macOS, and on Windows an access list of
+/// the person and SYSTEM only, which the files made in it inherit.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt as _;
         std::fs::DirBuilder::new().mode(0o700).create(dir)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use craft_platform::owner_only;
+        owner_only::create_private_dir(dir, &owner_only::current_user_sid()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::DirBuilder::new().create(dir)
     }
@@ -810,7 +814,7 @@ fn run_on(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBoo
         match staged.write(turn.workdir, "mcp.json", claude_config(turn).as_bytes()) {
             Ok(p) => p,
             Err(e) => {
-                outcome.error = Some(format!("can't write the app's MCP settings: {}", e.kind()));
+                outcome.error = Some(format!("can't write the app's MCP settings: {}", crate::private_error(&e)));
                 return outcome;
             }
         }
@@ -1370,6 +1374,24 @@ mod tests {
         assert!(path.is_file());
         drop(staged);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_runs_folder_and_the_token_in_it_are_readable_only_by_the_person() {
+        let workdir = std::env::temp_dir().join(format!("craft-agent-run-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&workdir);
+        crate::tests::shared_folder(&workdir);
+        let mut staged = Staged(None);
+        let settings = staged.write(&workdir, "mcp.json", b"{}").expect("staged");
+        crate::tests::assert_private(settings.parent().expect("folder"));
+        crate::tests::assert_private(&settings);
+        // A name that is taken is an error, and the file there stays as it is.
+        assert_eq!(staged.write(&workdir, "mcp.json", b"other").expect_err("taken").kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&settings).ok().as_deref(), Some(b"{}".as_slice()));
+        drop(staged);
+        assert!(!settings.exists());
+        let _ = std::fs::remove_dir_all(&workdir);
     }
 
     #[test]

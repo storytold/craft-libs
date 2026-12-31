@@ -1,5 +1,6 @@
 //! A disabled node offers no action that would act on it: no Expand or Collapse, no context menu, no value step and no
-//! custom action, on a component's own node and on its sub-nodes, while it still reports its state.
+//! custom action, on a component's own node and on its sub-nodes, while it still reports its state. An enabled value that
+//! is not a finite number offers both steps.
 
 use craft_behavior::PartKey;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, Overlays as _, Props as _, Role, Show as _, Trigger};
@@ -56,11 +57,12 @@ impl Component for Fold {
     }
 }
 
-/// A stepped value in the middle of its range.
+/// A stepped value from 0 to 10.
 #[derive(craft_ui::contract::Component)]
 struct Dial {
     #[common]
     common: Common,
+    value: f64,
 }
 
 impl Component for Dial {
@@ -77,11 +79,27 @@ impl Component for Dial {
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.numeric(Numeric::new(5.0, 0.0..=10.0).step(1.0));
+        access.numeric(Numeric::new(self.value, 0.0..=10.0).step(1.0));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
         cx.response.clone()
+    }
+}
+
+/// NaN and infinity reach assistive technology as no value, and a node with no value offers a step either way.
+#[trial]
+fn a_value_that_is_no_finite_number_is_reported_as_none_and_steps_both_ways() {
+    for (value, reported) in [(10.0, Some(10.0)), (f64::NAN, None), (f64::INFINITY, None), (f64::NEG_INFINITY, None)] {
+        let mut fixture = Fixture::new(move |ui| {
+            Dial { common: Common::new(), value }.label("Dial").show(ui);
+        });
+        fixture.settle();
+        let dial = fixture.by_label("Dial").expect("the value").node;
+        let tree = fixture.tree();
+        assert_eq!(tree.numeric_of(dial).expect("the node has a range").value, reported, "{value}");
+        assert_eq!(tree.declares_key(dial, Declared::Increment), reported.is_none(), "{value}: Increment, not at the end of the range");
+        assert!(tree.declares_key(dial, Declared::Decrement), "{value}: Decrement");
     }
 }
 
@@ -92,7 +110,7 @@ fn a_disabled_node_offers_no_action_and_keeps_its_state() {
     let (gate, shown) = (enabled.clone(), fold.clone());
     let mut fixture = Fixture::new(move |ui| {
         shown.set(Fold { common: Common::new() }.label("Fold").enabled(gate.get()).show(ui).id);
-        Dial { common: Common::new() }.label("Dial").enabled(gate.get()).show(ui);
+        Dial { common: Common::new(), value: 5.0 }.label("Dial").enabled(gate.get()).show(ui);
     });
     for on in [true, false] {
         enabled.set(on);

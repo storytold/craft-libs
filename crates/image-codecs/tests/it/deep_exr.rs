@@ -1170,6 +1170,32 @@ fn gen_deep_cropped(
     out
 }
 
+/// One deep pixel in the corner of a `side` × `side` display window.
+pub(crate) fn one_deep_pixel_on_a_stage(side: usize) -> Vec<u8> {
+    gen_deep_cropped(1, 1, 0, 0, side, side, &RGBA_NO_Z, &[1], &|_, _| vec![1.0])
+}
+
+/// `max_alloc` counts the display window at the size of the flattened image. A window too large even
+/// for one channel is refused too: the image never opens at the data window's size instead.
+#[test]
+fn a_deep_display_stage_is_limited_by_the_size_of_its_image() {
+    let decode = |bytes: &[u8], max_alloc| {
+        let limits = Limits { max_alloc, ..Limits::default() };
+        craft_image_codecs::decode_with(bytes, &craft_image_codecs::DecodeOptions { limits, ..Default::default() })
+    };
+    let gray = gen_deep_cropped(1, 1, 0, 0, 16, 16, &[Chan { name: "Y", ty: 2 }], &[1], &|_, _| vec![1.0]);
+    for (bytes, channels) in [(gray, 1), (one_deep_pixel_on_a_stage(16), 4)] {
+        let size = 16 * 16 * 4 * channels;
+        assert_eq!(decode(&bytes, size).expect("the stage fits").dimensions(), (16, 16));
+        for short in [size - 1, 16 * 16 * 4 - 1] {
+            assert!(matches!(decode(&bytes, short), Err(CodecError::LimitExceeded(_))), "{channels} channels in {short} bytes");
+        }
+        let truncated = &bytes[..bytes.len() - 1];
+        assert!(matches!(decode(truncated, size - 1), Err(CodecError::LimitExceeded(_))));
+        assert!(matches!(decode(truncated, size), Err(CodecError::Malformed { .. })));
+    }
+}
+
 /// A cropped render opens on the full display-window stage: MY27-style renders carry a
 /// `display_window` of the full frame (e.g. 4000×3000) while the deep data window is the
 /// render pass's crop inside it. The image must open at stage size with the data at its

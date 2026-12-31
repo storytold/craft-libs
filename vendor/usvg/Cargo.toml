@@ -113,6 +113,7 @@ version = "0.21.1"
 
 [dependencies.simplecss]
 version = "0.2"
+path = "../simplecss"
 
 [dependencies.siphasher]
 version = "1.0"

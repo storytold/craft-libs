@@ -41,7 +41,7 @@ mod lex;
 #[cfg(feature = "standalone")]
 pub mod standalone;
 
-pub use entity::{decode_entity, escape, escape_dq, reference, unescape, unescape_attr};
+pub use entity::{decode_entity, decode_entity_text, escape, escape_dq, reference, unescape, unescape_attr};
 pub use lex::{Lexer, Limits, Options, Tag, Token};
 
 /// How many bytes of a page [`declared_charset`] looks at.

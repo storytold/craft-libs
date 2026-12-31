@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, rop};
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, limits, rop, tiff};
 
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
@@ -109,15 +109,28 @@ fn compression(info: Bytes) -> Option<u32> {
 }
 
 /// The image file to decode: JPEG, PNG, GIF, TIFF or BMP. None for another format, some of which an
-/// app's build of the `image` crate can also read, and for a TIFF that [`tiff_cost`] refuses.
+/// app's build of the `image` crate can also read, and for a TIFF that [`tiff_cost`] or
+/// [`tiff::File::read`] refuses.
 pub(crate) fn image_file(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
     match image::guess_format(bytes).ok()? {
         image::ImageFormat::Png => return Some(without_profile(bytes)),
-        image::ImageFormat::Tiff => tiff_cost(bytes, 1, 1).map(|_| ())?,
+        image::ImageFormat::Tiff => match tiff::File::read(bytes)? {
+            tiff::File::Packed(_) => {}
+            tiff::File::Other => tiff_cost(bytes, 1, 1).map(|_| ())?,
+        },
         image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::Bmp => {}
         _ => return None,
     }
     Some(bytes.into())
+}
+
+/// The TIFF with fax or JPEG compression that `bytes` are, which the `image` crate does not decode
+/// here.
+fn packed_tiff(bytes: &[u8]) -> Option<tiff::Packed<'_>> {
+    match tiff::File::read(bytes)? {
+        tiff::File::Packed(packed) => Some(packed),
+        tiff::File::Other => None,
+    }
 }
 
 /// A PNG without its color profile, which the decoder would inflate with the header, to any size.
@@ -145,6 +158,9 @@ fn without_profile(bytes: &[u8]) -> Cow<'_, [u8]> {
 /// [`decode_compressed`] it takes any side, with the same cap on what the decoder allocates.
 pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
     let bytes = image_file(bytes)?;
+    if let Some(packed) = packed_tiff(&bytes) {
+        return Some(packed.size());
+    }
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some((MAX_PIXELS * 4) as u64);
@@ -157,8 +173,21 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    decode_beside(bytes, 0)
+}
+
+/// [`decode_compressed`] while another image takes `beside` bytes.
+pub(crate) fn decode_beside(bytes: &[u8], beside: usize) -> Option<Rgba> {
     let file = image_file(bytes)?;
     let bytes = file.as_ref();
+    if let Some(packed) = packed_tiff(bytes) {
+        let (cost, memory) = packed.work()?;
+        charge_decode(cost)?;
+        let (w, h) = packed.size();
+        let bytes = (w * h * 4).saturating_add(memory).saturating_add(beside);
+        return if limits::may_add(bytes) { packed.decode() } else { None };
+    }
+    craft_png::check_palette(bytes).ok()?;
     let reader = |left| {
         let data = Metered { data: std::io::Cursor::new(bytes), left };
         let mut r = image::ImageReader::new(data).with_guessed_format().ok()?;
@@ -176,8 +205,11 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     }
     // A few bytes of JPEG or PNG decode to millions of pixels, so the pixels of one file are
     // budgeted as a whole: an image past the budget is left out before it is decoded.
-    let (cost, read) = decode_work(bytes, w, h)?;
+    let (cost, read, kept) = decode_work(bytes, w, h)?;
     charge_decode(cost)?;
+    if !limits::may_add((kept * 4).saturating_add(beside)) {
+        return None;
+    }
     let img = reader(read)?.decode().ok()?.to_rgba8();
     Some(Rgba { w, h, px: img.into_raw() })
 }
@@ -227,14 +259,17 @@ impl std::io::Seek for Metered<'_> {
 /// for every [`JPEG_SCANS`] after a JPEG's first scan; and what [`tiff_cost`] says of a TIFF's
 /// packed bytes. None for a file that is refused: more than [`MAX_PIXELS`] in the image and that GIF
 /// frame (the decoder keeps both), more than [`MAX_DECODE_PIXELS`] in all, or a header that is cut
-/// short or that [`tiff_cost`] refuses.
+/// short or that [`tiff_cost`] refuses. A TIFF with fax or JPEG compression costs what
+/// [`tiff::Packed::work`] says.
 pub(crate) fn decode_cost(bytes: &[u8], w: usize, h: usize) -> Option<u64> {
-    decode_work(bytes, w, h).map(|(cost, _)| cost)
+    if let Some(packed) = packed_tiff(bytes) {
+        return packed.work().map(|(cost, _)| cost);
+    }
+    decode_work(bytes, w, h).map(|(cost, _, _)| cost)
 }
 
-/// [`decode_cost`], and the bytes the decoder may read. That is several times a TIFF's length, for
-/// its fields as well as its pixels, and what the decoder reads past the end of its parts.
-fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
+/// [`decode_cost`], the bytes the decoder may read, and the pixels it keeps.
+fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64, usize)> {
     let image = (w as u64).checked_mul(h as u64)?;
     let (kept, more, read) = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Jpeg) => {
@@ -253,17 +288,17 @@ fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
         _ => (image, 0, u64::MAX),
     };
     let cost = kept.saturating_add(more);
-    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read))
+    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read, kept as usize))
 }
 
 /// The scans of a JPEG that cost as much as decoding its pixels once.
-const JPEG_SCANS: u64 = 8;
+pub(crate) const JPEG_SCANS: u64 = 8;
 
 /// Most bytes [`Metered`] gives at a time.
 const READ_AHEAD: usize = 512;
 
-/// The pixels that setting up the decoder of an LZW or deflated strip or tile costs.
-const PART_COST: u64 = 4096;
+/// The pixels that setting up the decoder of a compressed TIFF strip or tile costs.
+pub(crate) const PART_COST: u64 = 4096;
 
 /// Most samples a TIFF's pixel can have. The decoder inflates them all to use the first few.
 const MAX_SAMPLES: u64 = 8;
@@ -288,9 +323,8 @@ fn gif_frame(bytes: &[u8]) -> Option<(usize, usize)> {
 /// What decoding a TIFF of `w` by `h` costs on top of its pixels, and the number of its strips or
 /// tiles. The cost is the pixels of its tiles to the right of the image, in the image's rows (the
 /// decoder stops at the last one), and for LZW or deflated strips or tiles a pixel for each byte of
-/// the file and [`PART_COST`] for each part. None for JPEG compression (a JPEG inside has a size of
-/// its own), fax compression (a row's codes are not held to its width, and each one searches the row
-/// above), more than [`MAX_SAMPLES`], tiles with samples that are neither color nor alpha (the
+/// the file and [`PART_COST`] for each part. None for JPEG and fax compression, which
+/// [`tiff::Packed`] reads, more than [`MAX_SAMPLES`], tiles with samples that are neither color nor alpha (the
 /// decoder goes over the image's whole row for each row of each tile), a tile side over
 /// [`MAX_COMPRESSED_SIDE`], strips or tiles that hold more bytes together than the file, one of these
 /// fields given twice or with a count that is not its own, and 64-bit offsets.
@@ -374,15 +408,16 @@ pub(crate) fn decode_left() -> u64 {
     DECODE_LEFT.with(std::cell::Cell::get)
 }
 
-/// Pixels that the compressed images of one file (nested metafiles included) may decode to.
+/// Pixels that one compressed image may decode to, and those of each chunk of a file
+/// ([`crate::Limits`], nested metafiles included) together.
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 thread_local! {
-    /// What is left of [`MAX_DECODE_PIXELS`] for the file being parsed on this thread.
+    /// The pixels left for the file being parsed on this thread.
     static DECODE_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_DECODE_PIXELS) };
 }
 
-/// Starts a file's decode budget (`MAX_DECODE_PIXELS` for every parse outside the tests).
+/// Starts a file's decode budget (`MAX_DECODE_PIXELS` a chunk for every parse outside the tests).
 pub(crate) fn set_decode_budget(pixels: u64) {
     DECODE_LEFT.with(|d| d.set(pixels));
 }
@@ -421,7 +456,11 @@ pub(crate) fn decode_clip(info: Bytes, bits: Bytes, keep_alpha: bool, src: [i64;
         return None;
     }
     let (ow, oh) = (clip.x1 - clip.x0, clip.r1 - clip.r0);
-    let mut px = vec![0u8; ow.checked_mul(oh)?.checked_mul(4)?];
+    let len = ow.checked_mul(oh)?.checked_mul(4)?;
+    if !limits::may_add(len) {
+        return None;
+    }
+    let mut px = vec![0u8; len];
     // The depth, palette and masks are the same for every pixel: pick the row decoder once.
     let kind = RowKind::new(&hd, pal, keep_alpha);
     for (y, line) in (clip.r0..clip.r1).zip(px.chunks_exact_mut(ow * 4)) {
@@ -743,6 +782,14 @@ fn swap_rows(px: &mut [u8], a: usize, b: usize, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_not_decoded() {
+        use craft_png::test_support::{cut_palette_png, indexed_png};
+        let whole = decode_compressed(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).unwrap();
+        assert_eq!(whole.px, [10, 20, 30, 128]);
+        assert!(decode_compressed(&cut_palette_png(1, 1).unwrap()).is_none());
+    }
 
     /// The pipeline before `decode_clip`: decode the whole bitmap, then copy the clipped part out.
     fn decode_whole(info: Bytes, bits: Bytes, keep_alpha: bool) -> Option<Rgba> {

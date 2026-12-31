@@ -1,6 +1,8 @@
 //! A read-only node offers Expand and Collapse only where the request is served: not on a component's own node, on a
 //! focus stop or on a part whose click opens and closes, which take it as an activation the read-only component
-//! refuses, and still on a part that takes the request itself. Each still reports its state.
+//! refuses, and still on a part that takes the request itself. Each still reports its state. Click on the component's own
+//! node goes with them, and stays where a read-only component has a use for it: on text and with parts that take the
+//! focus.
 
 use craft_behavior::{AccessAction, Input, PartKey, PartRef, Sense};
 use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, Name, PartsCx, Props as _, Role, Show as _};
@@ -14,6 +16,7 @@ use egui::{Id, Rect, Vec2, pos2};
 use std::cell::Cell;
 use std::rc::Rc;
 
+const FACE: PartKey = PartKey::new("face");
 const STOP: PartKey = PartKey::new("stop");
 const CHEVRON: PartKey = PartKey::new("chevron");
 const LATER: PartKey = PartKey::new("later");
@@ -36,6 +39,39 @@ impl Component for Fold {
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::new(120.0, 30.0)
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.expanded(false);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A closed picker whose face, a part with no node, opens the list.
+#[derive(craft_ui::contract::Component)]
+struct Picker {
+    #[common]
+    common: Common,
+}
+
+impl Component for Picker {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: PickerStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, 30.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(FACE, rect).sense(Sense::CLICK).pointer_only("the picker opens with the keys").toggles("list");
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -129,6 +165,7 @@ fn a_read_only_node_offers_expand_and_collapse_only_where_they_are_served() {
     let (gate, shown, held) = (read_only.clone(), root.clone(), seen.clone());
     let mut fixture = Fixture::new(move |ui| {
         Fold { common: Common::new() }.label("Fold").read_only(gate.get()).show(ui);
+        Picker { common: Common::new() }.label("Picker").read_only(gate.get()).show(ui);
         shown.set(Panel { common: Common::new(), seen: held.clone() }.label("Panel").read_only(gate.get()).show(ui).id);
     });
     for on in [false, true] {
@@ -142,7 +179,11 @@ fn a_read_only_node_offers_expand_and_collapse_only_where_they_are_served() {
         for node in [stop.node, chevron.node, later.node] {
             assert_eq!(tree.expanded_of(node), Some(true), "each part reports it is open (read-only: {on})");
         }
+        assert_eq!(tree.declares_key(fold.node, Declared::Click), !on, "the disclosure's Click (read-only: {on})");
         assert_eq!(tree.declares_key(fold.node, Declared::Expand), !on, "the disclosure's Expand (read-only: {on})");
+        let picker = fixture.by_label("Picker").expect("the picker");
+        assert!(tree.declares_key(picker.node, Declared::Expand), "the picker's face takes Expand (read-only: {on})");
+        assert_eq!(tree.declares_key(picker.node, Declared::Click), !on, "the picker's Click (read-only: {on})");
         assert_eq!(tree.declares_key(stop.node, Declared::Collapse), !on, "the focus stop's Collapse (read-only: {on})");
         assert_eq!(tree.declares_key(later.node, Declared::Collapse), !on, "the clicked part's Collapse (read-only: {on})");
         assert!(tree.declares_key(chevron.node, Declared::Collapse), "the chevron takes Collapse itself (read-only: {on})");

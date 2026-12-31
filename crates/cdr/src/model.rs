@@ -846,6 +846,12 @@ pub struct Drawing {
     pub version: u16,
     /// Page size from the document settings, in points.
     pub page_size: Option<(f64, f64)>,
+    /// Whether the drawing shows the fills of open curves, from the document settings (R119).
+    /// `None` when the file does not hold the setting, and with [`Warning::Damaged`] when its value
+    /// is not one the reader knows. The sample files hold it from version 15; a `.cmx` file never
+    /// does. An open curve keeps the fill its record names whatever the setting is, and the
+    /// application decides what to draw.
+    pub open_curves_filled: Option<bool>,
     pub pages: Vec<Page>,
     /// Layers every page shows, from the master page.
     pub master: Vec<Layer>,

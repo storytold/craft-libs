@@ -186,6 +186,17 @@ impl Shift for craft_behavior::HitShape {
     }
 }
 
+impl Shift for craft_behavior::dock::Zones {
+    fn shifted(&self, by: &RecordShift) -> Self {
+        self.with_rects(self.rects().map(|rect| rect.shifted(by)))
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        let ([body, inner], [to_body, to_inner]) = (self.rects(), to.rects());
+        self.with_rects([body.snapped(&to_body, within), inner.snapped(&to_inner, within)])
+    }
+}
+
 /// A hit shape in a body layer's space (`local`) moves too: a record holding a transformed body never moves, as the
 /// body's own layer blocks it.
 impl<O: Clone> Shift for craft_behavior::Shape<O> {

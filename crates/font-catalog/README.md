@@ -26,7 +26,7 @@ The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
 - Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
-- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families.
+- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all TrueType and OpenType fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families. When fontconfig has no font, the shared collection holds the font store's fonts alone.
 
 `listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.
 
@@ -56,7 +56,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 - Each launch still lists the font folders. A file's faces come from the list while the file has the same size, modification time, change time where the file system keeps one (on Windows with the `system` feature), and file number (creation time on Windows). Removed files leave the list. A file that gave no faces, or that changed during the scan or within 3 seconds before it, is read again at the next launch.
 - A list that is damaged, larger than 64 MiB or from another build of the app is not used, and the scan reads every file. So the first launch after an update reads every font file once. Confined folders are checked as they are for a file the scan reads.
-- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. On Unix only the user can read the file, and a list that others can read is made private again at the next launch. A drive that keeps no permissions can't protect it. On Windows it has the folder's permissions.
+- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. Only the user can read the file, and on Windows SYSTEM too. On Unix, a list whose mode lets others read it is made private again at the next launch, and on macOS its access control list is removed then. Where the system refuses either change, the list is used as it is. On Windows, a list that others can read is made private the next time it is written. A drive that keeps no permissions, such as one with FAT32 or exFAT, can't protect it.
 - The list is replaced in one step after a scan that found a change, once lookups no longer wait for that scan. Several copies of one app can share a folder. Apps with different font folders each need their own.
 
 ## Lookup
@@ -106,7 +106,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 ## Shared collection for the UI and documents
 
-With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
+With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. If fontconfig has no fonts, the build leaves out fontique's system fonts. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
 
 ## Try it
 

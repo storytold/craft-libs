@@ -3,7 +3,7 @@
 
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Switch};
-use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
@@ -26,13 +26,12 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
     if env.options.area_tabs {
         area_tabs(ui, env, state);
     }
-    Row::new().show(ui, |ui, _| {
+    // One line while the dialog has the room, past its paragraph length too; a narrow dialog breaks it between controls.
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
         if !env.options.area_tabs {
             area_select(ui, env, state);
         }
         filter_select(ui, env, state);
-    });
-    Row::new().show(ui, |ui, _| {
         search(ui, now, env, state);
         keyboard_toggle(ui, env, state);
     });
@@ -47,7 +46,7 @@ fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let mut on = was_on;
     let mut delay = Some(was_delay);
-    Row::new().show(ui, |ui, _| {
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
         Switch::new(Bind::bound(&mut on)).label(words.hold_shortcuts.clone()).id_salt("holds").show(ui);
         if was_on {
             let label = words.hold_delay.clone();

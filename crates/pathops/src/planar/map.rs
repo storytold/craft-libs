@@ -1,8 +1,8 @@
 use super::graph::{
-    Edge, Fill, InputAnchors, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear,
-    without_spurs,
+    Edge, Fill, InputAnchors, Outlines, Places, cycle_bezpath, far_end, find, half_segs, leaving_angle, nearest_for, origin, pin_ends,
+    there_and_back, twin, unshear, without_spurs,
 };
-use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
+use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, copy_mid, mid};
 use super::touch::join_within;
 use super::*;
 use crate::offset::close_all;
@@ -11,6 +11,7 @@ use crate::weld::stub_limits;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
+/// If any point in `merged` has no face, the separate merge takes no slivers.
 pub(crate) struct Rest {
     pub(crate) shape: usize,
     pub(crate) merged: Vec<Point>,
@@ -34,8 +35,8 @@ pub(crate) struct Map {
     pub(super) holes: Vec<(Vec<usize>, BezPath)>,
     pub(super) face_holes: Vec<Vec<usize>>,
     pub(super) tidy: Tidy,
-    /// The inputs' anchors, which results snap back onto.
-    pub(super) anchors: InputAnchors,
+    /// The inputs' anchors and straight edges, which results go back onto.
+    pub(super) places: Places,
 }
 
 /// With `cover`, also finds which inputs cover each sliver, which only [`Map::merge`] reads;
@@ -164,7 +165,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
             continue;
         }
         let bp = cycle_bezpath(&edges, &cycle);
-        let area = bp.area();
+        let area = signed_area(&bp);
         if area > 0.0 && !is_sliver(&bp, tidy.precision) {
             faces.push((cycle, bp, area));
         } else if area > 0.0 {
@@ -207,9 +208,8 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
         })
         .collect();
 
-    // The inputs' anchors, which results land on again up to the sweep's tolerance.
-    let anchors = InputAnchors::new(shapes.iter().flat_map(|s| &s.path.subpaths).flat_map(|sp| sp.anchors.iter().map(|a| a.p)), 2.0 * eps);
-    Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, anchors })
+    let places = Places::new(shapes, &edges, eps, precision);
+    Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, places })
 }
 
 fn sweep_graph(
@@ -269,7 +269,7 @@ fn sweep_graph(
     // middles and ends lie within `tol` of each other are such copies, and their ends are one vertex.
     let tol = 16.0 * eps;
     let cell_of = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
-    let mids: Vec<Option<Point>> = pieces.iter().map(|(segs, _)| mid(segs)).collect();
+    let mids: Vec<Option<Point>> = pieces.iter().map(|(segs, _)| copy_mid(segs, tol)).collect();
     let mut by_mid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (k, m) in mids.iter().enumerate() {
         if let Some(m) = m {
@@ -284,7 +284,7 @@ fn sweep_graph(
     // one vertex. A vertex's cluster stays within the limits of a stub as a whole: a run of short,
     // nearly level segments (a finely flattened or traced path) is real geometry, not one stub after
     // another, and must not collapse into one vertex.
-    let (stub_x, stub_y) = stub_limits(eps, DEFAULT_PRECISION);
+    let (stub_x, stub_y) = stub_limits(eps, precision);
     let outlines = Outlines::new(inputs, eps);
     let mut extent: Vec<kurbo::Rect> = points.iter().map(|&p| kurbo::Rect::from_points(p, p)).collect();
     // The pieces at each end of those that go out and back below, once one of them is found.
@@ -390,10 +390,12 @@ fn sweep_graph(
         }
         // Coincident pieces the sweep left apart are one edge lying on the inputs of both.
         let key = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-        let here = mid(&segs);
+        // A curve further than `precision` from a line is an edge of its own beside it.
+        let flat = tol.min(precision);
+        let here = copy_mid(&segs, flat);
         let twin_of = between.get(&key).and_then(|v| {
             v.iter().copied().find(|&e| {
-                let other = edges.get(e).and_then(|e| mid(&e.segs));
+                let other = edges.get(e).and_then(|e| copy_mid(&e.segs, flat));
                 matches!((here, other), (Some(a), Some(b)) if a.distance(b) < precision)
             })
         });
@@ -409,7 +411,8 @@ fn sweep_graph(
         edges.push(Edge { segs, ends, sources, pinned });
     }
     // Honor finer precision down to stub_y (4 * eps), the most the sweep moves a point.
-    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(stub_y));
+    let reach = stub_limits(eps, DEFAULT_PRECISION).0.min(precision).max(stub_y);
+    join_turns(&mut edges, &points, inputs, stub_y, reach);
     Some((points, edges))
 }
 
@@ -522,7 +525,7 @@ pub(super) fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     let near = |p: Point| {
         b.iter().any(|s| {
             let hull = kurbo::Rect::from_points(s.c.p0, s.c.p1).union(kurbo::Rect::from_points(s.c.p2, s.c.p3));
-            hull.inflate(apart, apart).contains(p) && kurbo::ParamCurveNearest::nearest(&s.c, p, 1e-9).distance_sq <= apart * apart
+            hull.inflate(apart, apart).contains(p) && nearest_for(&PathSeg::Cubic(s.c), p, apart).distance_sq <= apart * apart
         })
     };
     a.iter().all(|s| {
@@ -537,8 +540,9 @@ impl Map {
     /// the faces' outlines can leave them in when its sweep rounds their shared corners apart
     /// (#893). A sliver next to a merged face that only inputs marked in `cover` fill merges with
     /// them, so it doesn't stay as a hairline gap between them. With `rest`, a sliver goes in only
-    /// when its input covers it, and not when the merge of the faces merged on their own takes it
-    /// in. Outer outlines come out positive, holes negative. None when a point is in no face.
+    /// when its input covers it and the separate merge does not take it. That merge takes slivers
+    /// only if every point in `rest.merged` is in a face. Outer outlines come out positive and holes
+    /// negative. Returns `None` when a point in `inside` is in no face.
     pub(crate) fn merge(&self, inside: &[Point], cover: &[bool], rest: Option<&Rest>) -> Option<PathData> {
         let halves = 2 * self.edges.len();
         // The face on each half-edge's side; holes bound the face around them. Slivers come after
@@ -570,7 +574,11 @@ impl Map {
             *picked.get_mut(face_at(p)?)? = true;
         }
         let mut other = vec![false; self.faces.len()];
-        for i in rest.iter().flat_map(|r| &r.merged).filter_map(|&p| face_at(p)) {
+        for &p in rest.iter().flat_map(|r| &r.merged) {
+            let Some(i) = face_at(p) else {
+                other.fill(false);
+                break;
+            };
             if let Some(o) = other.get_mut(i) {
                 *o = true;
             }
@@ -614,7 +622,7 @@ impl Map {
             let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(&self.edges, h)).collect();
             subpaths.push(segs_to_subpath(&tidy_segments(segs, true, &self.tidy), true)?);
         }
-        (!subpaths.is_empty()).then(|| unshear(PathData::new(subpaths), &self.anchors))
+        (!subpaths.is_empty()).then(|| unshear(PathData::new(subpaths), &self.places))
     }
 }
 
@@ -643,7 +651,7 @@ pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Regio
 
 /// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
 fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
-    let Map { edges, faces, holes, face_holes, tidy, anchors, .. } = m;
+    let Map { edges, faces, holes, face_holes, tidy, places, .. } = m;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(edges, h)).collect();
@@ -655,7 +663,7 @@ fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
         .filter_map(|((cycle, _, _), hs)| {
             let mut subpaths = vec![subpath(cycle)?];
             subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
-            let path = unshear(PathData::new(subpaths), anchors);
+            let path = unshear(PathData::new(subpaths), places);
             let sources =
                 interior_point(&path).map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect()).unwrap_or_default();
             Some(Region { path, sources })
@@ -664,7 +672,7 @@ fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
 }
 
 fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
-    let Map { edges, around, tidy, anchors, .. } = m;
+    let Map { edges, around, tidy, places, .. } = m;
     let regions = face_regions(m, shapes);
 
     // Edges: chains of segments through vertices where nothing else meets.
@@ -673,7 +681,7 @@ fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
             .into_iter()
             .filter_map(|(segs, closed, source)| {
                 let sp = segs_to_subpath(&tidy_segments(segs, closed, tidy), closed)?;
-                Some(Shape::new(unshear(PathData::new(vec![sp]), anchors), FillRule::NonZero, shapes.get(source)?.key))
+                Some(Shape::new(unshear(PathData::new(vec![sp]), places), FillRule::NonZero, shapes.get(source)?.key))
             })
             .collect()
     };
@@ -756,7 +764,7 @@ pub fn interior_point(path: &PathData) -> Option<Point> {
             .iter()
             .filter_map(|sp| {
                 let piece = PathData::single(sp.clone());
-                Some((close_all(&piece.to_bezpath()).area().abs(), piece.bounds()?))
+                Some((signed_area(&piece.to_bezpath()).abs(), piece.bounds()?))
             })
             .filter(|(_, bb)| bb.height() > 0.0)
             .collect();

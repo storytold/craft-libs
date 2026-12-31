@@ -29,6 +29,7 @@ pub(crate) mod number_on_commit;
 pub(crate) mod number_plus;
 pub(crate) mod number_popup_arrow_stop;
 pub(crate) mod number_popup_escape;
+pub(crate) mod number_popup_mixed;
 pub(crate) mod number_put_back;
 pub(crate) mod number_scrub_step;
 pub(crate) mod number_select;

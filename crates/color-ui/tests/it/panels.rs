@@ -1271,6 +1271,63 @@ fn a_fill_stroke_panel_names_its_buttons_as_the_host_asks() {
     assert_eq!(names(false), [false, false, true, true], "the panel's words");
 }
 
+/// The default button of the FillStroke layout shows the default fill in front of the default stroke, as the wells
+/// stand: white over black, or the colors the host gives.
+#[trial]
+fn a_fill_stroke_panels_default_button_shows_the_fill_over_the_stroke() {
+    let (fill, stroke) = (Srgba::rgb(0.9, 0.1, 0.3), Srgba::rgb(0.1, 0.7, 0.3));
+    for (given, [front, back]) in [(None, [Srgba::WHITE, Srgba::BLACK]), (Some([Some(fill), Some(stroke)]), [fill, stroke])] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut state = ColorPanelState::default();
+            let panel = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke);
+            let panel = if let Some(colors) = given { panel.default_colors(colors) } else { panel };
+            let _ = panel.show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let button = fixture.by_label("Default fill and stroke").expect("the default button").rect;
+        let shapes = fixture.frame_clipped_shapes();
+        let square = |color: Srgba| {
+            let square = shapes.iter().find_map(|(clip, shape)| match shape {
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from(color) && button.contains_rect(rect.rect) => {
+                    rect.rect.intersect(*clip).is_positive().then_some(rect.rect)
+                }
+                _ => None,
+            });
+            square.unwrap_or_else(|| panic!("the button shows {color:?}"))
+        };
+        let (front, back) = (square(front), square(back));
+        assert!(front.min.x < back.min.x && front.min.y < back.min.y, "the fill is the top-left square: {front:?} {back:?}");
+    }
+}
+
+/// The FillStroke layout shows the host's preset button and reports its press in the pair's output. A panel whose host
+/// asks for none, and the foreground and background layout, have no such button.
+#[trial]
+fn a_fill_stroke_panel_shows_the_hosts_preset_button() {
+    let (fill_stroke, foreground) = (ColorPanelLayout::FillStroke, ColorPanelLayout::ForegroundBackground);
+    for (layout, asked, has) in [(fill_stroke, true, true), (fill_stroke, false, false), (foreground, true, false)] {
+        let pressed = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&pressed);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut state = ColorPanelState::default();
+            let panel = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(layout);
+            let panel = if asked { panel.preset_button("White and black", [Some(Srgba::WHITE), Some(Srgba::BLACK)]) } else { panel };
+            let out = panel.show(ui);
+            if out.pair.is_some_and(|pair| pair.preset) {
+                seen.set(true);
+            }
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let button = fixture.by_label("White and black").map(|node| node.rect);
+        assert_eq!(button.is_some(), has, "{layout:?}");
+        assert!(!pressed.get(), "{layout:?}: nothing is reported before a press");
+        if let Some(button) = button {
+            fixture.click_at(button.center()).settle();
+        }
+        assert_eq!(pressed.get(), has, "{layout:?}: the press is reported");
+    }
+}
+
 /// The spectrum's tooltip is the shown mode's name, and a Shift click on it moves the state to the next mode without
 /// editing a paint.
 #[trial]

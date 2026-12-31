@@ -92,8 +92,8 @@ pub enum WaitTrouble {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Approval {
-    /// The code the page shows.
-    pub code: UserCode,
+    /// The code the page shows, when there is one to compare.
+    pub code: Option<UserCode>,
     /// How long the request still lasts. The dialog counts down by itself from the pass that first shows it: for a
     /// request that arrived while the window was not drawn, give the stage again with the time left then.
     pub left: Duration,
@@ -104,7 +104,12 @@ pub struct Approval {
 impl Approval {
     /// A request with `code` that lasts `left` longer.
     pub const fn new(code: UserCode, left: Duration) -> Self {
-        Approval { code, left, trouble: None }
+        Approval { code: Some(code), left, trouble: None }
+    }
+
+    /// A request that lasts `left` longer and has no code to compare: the browser comes back to the app by itself.
+    pub const fn without_code(left: Duration) -> Self {
+        Approval { code: None, left, trouble: None }
     }
 
     /// Sets what stands in the way.
@@ -171,8 +176,8 @@ pub enum SignInRequest {
 /// Sign In to ArtCraft, opened in the app's [`DialogHost`](craft_ui::dialog::DialogHost).
 ///
 /// - While waiting it shows the code the browser page must show, and counts down the time left. The code has the focus
-///   and a name that spells it. The time is announced once at one minute, and the dialog stops by itself with
-///   [`SignInProblem::Expired`] when it runs out.
+///   and a name that spells it. For an [`Approval::without_code`] the line that says what to do has the focus. The time
+///   is announced once at one minute, and the dialog stops by itself with [`SignInProblem::Expired`] when it runs out.
 /// - The app moves the dialog along with [`set_stage`](Self::set_stage) and takes the person's requests with
 ///   [`take_request`](Self::take_request) after the host runs. When the approval arrives, the app closes the dialog and
 ///   opens an [`IdentityDialog`](crate::IdentityDialog).
@@ -246,11 +251,13 @@ impl SignInDialog {
         self
     }
 
-    /// Moves the dialog to `stage`. The same request given again takes its new time left.
+    /// Moves the dialog to `stage`. The same request given again takes its new time left. A request without a code
+    /// counts as a new one when it has over a second more left than the one before.
     pub fn set_stage(&mut self, stage: SignInStage) {
         let (same_request, same_time, news) = match (&self.stage, &stage) {
             (SignInStage::Waiting(old), SignInStage::Waiting(new)) => {
-                let same = old.code == new.code;
+                let longer = new.left > old.left.saturating_add(Duration::from_secs(1));
+                let same = old.code == new.code && (new.code.is_some() || !longer);
                 self.new_code |= !same;
                 (same, same && old.left == new.left, !same || old.trouble != new.trouble)
             }
@@ -438,24 +445,29 @@ impl StackDialog for SignInDialog {
                     notes(ui, [&replaced, &None]);
                 }
                 SignInStage::Waiting(approval) => {
+                    let show_stop = |ui: &mut Ui, mut stop: DetailText| {
+                        if let Some(request) = code_focus {
+                            stop = stop.request_focus(request);
+                        }
+                        stop.default_stop().show(ui);
+                    };
                     Stack::new().fill_width().gap(Gap::Stack).id_salt("code").show(ui, |ui, _| {
-                        Stack::new().fill_width().gap(Gap::None).id_salt("steps").show(ui, |ui, _| {
-                            // The card of a browser that did not open says what to do in place of this line.
-                            if approval.trouble != Some(WaitTrouble::BrowserDidNotOpen) {
-                                Text::new(words.approve.clone()).show(ui);
-                            }
-                            Text::new(words.check_code.clone()).show(ui);
-                        });
-                        centered_plate(ui, |ui| {
-                            let mut code = DetailText::new(approval.code.grouped(), words.check_code.clone())
-                                .spoken(approval.code.spelled())
-                                .role(TypeRole::Display)
-                                .default_stop();
-                            if let Some(request) = code_focus {
-                                code = code.request_focus(request);
-                            }
-                            code.show(ui);
-                        });
+                        if let Some(code) = &approval.code {
+                            Stack::new().fill_width().gap(Gap::None).id_salt("steps").show(ui, |ui, _| {
+                                // The card of a browser that did not open says what to do in place of this line.
+                                if approval.trouble != Some(WaitTrouble::BrowserDidNotOpen) {
+                                    Text::new(words.approve.clone()).show(ui);
+                                }
+                                Text::new(words.check_code.clone()).show(ui);
+                            });
+                            centered_plate(ui, |ui| {
+                                let code = DetailText::new(code.grouped(), words.check_code.clone()).spoken(code.spelled()).role(TypeRole::Display);
+                                show_stop(ui, code);
+                            });
+                        } else {
+                            // Without a code this line is what the focus lands on.
+                            show_stop(ui, DetailText::new(words.approve.clone(), words.waiting.clone()).wraps());
+                        }
                         notes(ui, [&page_name, &replaced]);
                     });
                     Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("wait").show(ui, |ui, _| {

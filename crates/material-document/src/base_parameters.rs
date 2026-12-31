@@ -27,6 +27,23 @@ pub struct BaseParameters {
     pub pixel_ratio_mode: ParameterInheritance,
 }
 
+impl BaseParameters {
+    /// Largest absolute sampling multiplier on either axis for a graph or node.
+    pub const MAX_PIXEL_SIZE: f32 = 8192.0;
+
+    pub(crate) fn default_pixel_size() -> [f32; 2] {
+        [1.0; 2]
+    }
+
+    pub(crate) fn checked_pixel_size(size: [f32; 2]) -> Result<[f32; 2], String> {
+        if size.iter().any(|component| !component.is_finite() || component.abs() > Self::MAX_PIXEL_SIZE) {
+            return Err(format!("Pixel size components must be finite and between -{0} and {0}", Self::MAX_PIXEL_SIZE));
+        }
+
+        Ok(size)
+    }
+}
+
 impl Default for BaseParameters {
     fn default() -> Self {
         BaseParameters {
@@ -36,7 +53,7 @@ impl Default for BaseParameters {
             format_mode: ParameterInheritance::Absolute,
             seed: 0,
             seed_mode: ParameterInheritance::RelativeToInput,
-            pixel_size: [1.0; 2],
+            pixel_size: Self::default_pixel_size(),
             pixel_size_mode: ParameterInheritance::RelativeToInput,
             functions: BTreeMap::new(),
             tiling: [true, true],

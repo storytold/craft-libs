@@ -1,7 +1,9 @@
 //! The cursor service's images (8.5): a painted pointer reaches the window as its cursor image where the window takes
 //! one at its size, and is painted at the pointer otherwise.
 
-use craft_behavior::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
+use craft_behavior::{
+    CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, CursorRing, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone,
+};
 use craft_host::target::{Backend, Caps, Os, Runtime, ShellInfo};
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, ModeChoice, Rgba, Size, TextSize, ThemeDef, format, resolve};
 use craft_ui::runtime::cursor;
@@ -1257,6 +1259,212 @@ fn the_marks_of_a_tip_the_window_cannot_take_are_painted_with_its_ring() {
     frames.take_paint().expect("the frames record their paint").textures_delta.clear();
     let marks = frames.cursor_image().expect("the pointer still shows its centre mark");
     assert!(marks.size[0] < 20, "the marks without their ring: {:?}", marks.size);
+}
+
+/// The points of a circle of `radius` round the pointer.
+fn circle_points(radius: f32) -> Vec<Pos2> {
+    craft_ui::primitives::ellipse(Pos2::ZERO, [Vec2::X * radius, Vec2::Y * radius])
+}
+
+/// A tool's pointer with the ring of its brush round it is one window image: the pointer's pixels as they are on its own,
+/// at the size the window gives it, and the ring at its own radius.
+#[trial]
+fn a_ring_round_a_tools_pointer_is_one_image_with_it() {
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    const RADIUS: i32 = 60;
+    let arrow = PaintedCursor::arrow(false);
+    let ringed = arrow.clone().ringed(vec![CursorRing::new(circle_points(RADIUS as f32))]).toned(RingTone::BlackOnWhite);
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        let mut frames = frames(linux(), 1.0);
+        let mut root = RootEnv::new();
+        root.values.set(size);
+        frames.root(root);
+        let alone = painted(&mut frames, arrow.clone()).image.expect("the arrow");
+        let seen = painted(&mut frames, ringed.clone());
+        assert_eq!(seen.shapes, 0, "{size:?}: nothing is painted apart from the pointer");
+        let image = seen.image.expect("the arrow and its ring");
+        let [hot, own] = [&image, &alone].map(|image| image.hotspot.map(i32::from));
+        for y in -own[1]..=own[1] {
+            for x in -own[0]..=own[0] {
+                assert_eq!(pixel(&image, hot[0] + x, hot[1] + y), pixel(&alone, own[0] + x, own[1] + y), "{size:?}: the arrow at ({x}, {y})");
+            }
+        }
+        let ring = pixel(&image, hot[0] - RADIUS, hot[1]);
+        assert!(ring[3] > 200 && ring[..3].iter().all(|c| *c <= 96), "{size:?}: the ring is black {RADIUS} points out: {ring:?}");
+        assert_eq!(pixel(&image, hot[0] - RADIUS / 2, hot[1])[3], 0, "{size:?}: open inside the ring");
+    }
+}
+
+/// A dashed ring has a dash and a gap by turns all the way round, with no seam where it closes; one too short for dashes
+/// is solid.
+#[trial]
+fn a_dashed_ring_round_a_pointer_has_even_dashes() {
+    let mut frames = frames(linux(), 2.0);
+    let mut runs = |radius: f32| {
+        let cursor = PaintedCursor::Crosshair.ringed(vec![CursorRing::dashed(circle_points(radius))]);
+        let image = painted(&mut frames, cursor).image.expect("the crosshair and its ring");
+        let hot = image.hotspot.map(f32::from);
+        // How long each run of drawn or open samples round the ring is, from the first change on.
+        let drawn: Vec<bool> = (0..3600)
+            .map(|i| Vec2::angled(i as f32 / 3600.0 * std::f32::consts::TAU) * radius * 2.0)
+            .map(|at| pixel(&image, (hot[0] + at.x).round() as i32, (hot[1] + at.y).round() as i32)[3] > 128)
+            .collect();
+        let Some(first) = (1..drawn.len()).find(|&i| drawn[i] != drawn[i - 1]) else { return vec![] };
+        let mut runs = vec![0];
+        for i in 0..drawn.len() {
+            let at = (first + i) % drawn.len();
+            if i > 0 && drawn[at] != drawn[(at + drawn.len() - 1) % drawn.len()] {
+                runs.push(0);
+            }
+            *runs.last_mut().expect("a run") += 1;
+        }
+        runs
+    };
+    let dashes = runs(40.0);
+    assert!(dashes.len() >= 40 && dashes.len() % 2 == 0, "dashes and gaps by turns: {dashes:?}");
+    let mean = 3600 / dashes.len();
+    assert!(dashes.iter().all(|run| (mean / 2..=mean * 2).contains(run)), "even dashes and gaps, the closing ones too: {dashes:?}");
+    assert_eq!(runs(3.0), Vec::<usize>::new(), "a ring too short for dashes is solid");
+}
+
+/// A dashed ring a point inside a solid one does not cut the solid one's line with its halo.
+#[trial]
+fn rings_close_together_stay_whole() {
+    let mut frames = frames(linux(), 2.0);
+    let rings = vec![CursorRing::new(circle_points(40.0)), CursorRing::dashed(circle_points(39.0))];
+    let image = painted(&mut frames, PaintedCursor::Crosshair.ringed(rings).toned(RingTone::BlackOnWhite)).image.expect("the rings");
+    let hot = image.hotspot.map(f32::from);
+    // The darkest pixel across the outer line, at each step round it.
+    let lightest = (0..360)
+        .map(|i| Vec2::angled(i as f32 / 360.0 * std::f32::consts::TAU))
+        .map(|way| {
+            let across = [39.75_f32, 40.0, 40.25].map(|r| (Vec2::new(hot[0], hot[1]) + way * r * 2.0).round());
+            // An open pixel is black too, but shows no line.
+            across.map(|p| pixel(&image, p.x as i32, p.y as i32)).into_iter().filter(|c| c[3] > 128).map(|c| c[0]).min().unwrap_or(255)
+        })
+        .max();
+    assert!(lightest.is_some_and(|light| light < 128), "the outer line is black all the way round: {lightest:?}");
+}
+
+/// The image of a ring with a sharp corner has room for the point its halo makes there.
+#[trial]
+fn a_sharp_corner_of_a_ring_fits_its_image() {
+    let mut frames = frames(linux(), 1.0);
+    let corner = vec![Pos2::new(0.0, -60.0), Pos2::new(16.0, 0.0), Pos2::new(-16.0, 0.0)];
+    let image = painted(&mut frames, PaintedCursor::Crosshair.ringed(vec![CursorRing::new(corner)])).image.expect("the ring");
+    let [width, height] = image.size.map(i32::from);
+    let inked = |y: i32| (0..width).any(|x| pixel(&image, x, y)[3] > 0);
+    assert!((0..height).any(inked), "the ring is drawn");
+    assert!(!inked(0), "the corner is cut off at the top of the image, {width} by {height}");
+}
+
+/// A dashed ring far larger than the screen has a bounded number of dashes, a point given twice changes nothing, and a
+/// ring that is no ring leaves the pointer alone.
+#[trial]
+fn unusual_rings_round_a_pointer_are_drawn_within_bounds() {
+    let mut frames = frames(linux(), 1.0);
+    let mut dashed = |points: Vec<Pos2>| painted(&mut frames, PaintedCursor::Crosshair.ringed(vec![CursorRing::dashed(points)]));
+    // Too large for an image, so its dashes are painted, each a line on its halo.
+    let huge = dashed(circle_points(1.0e6)).shapes;
+    assert!(huge > 100 && huge <= 1000, "{huge} shapes");
+    let once = circle_points(40.0);
+    let twice = once.iter().flat_map(|&p| [p, p]).collect();
+    assert!(dashed(once).image.expect("the ring").rgba == dashed(twice).image.expect("the ring").rgba, "a repeated point");
+    let alone = dashed(vec![]).image.expect("the crosshair");
+    let mut broken = circle_points(20.0);
+    broken[3].x = f32::NAN;
+    for points in [vec![Pos2::ZERO, Pos2::new(20.0, 0.0)], broken] {
+        let rings = vec![CursorRing::new(points.clone())];
+        assert_eq!(PaintedCursor::Crosshair.ringed(rings), PaintedCursor::Crosshair, "{points:?}");
+        assert!(dashed(points.clone()).image.expect("the crosshair").rgba == alone.rgba, "{points:?}");
+    }
+}
+
+/// Where the window cannot take the ring round a tool's pointer (too large for an image, or cut by its region), the
+/// window keeps the tool's own pointer and the ring is painted; with `BrushTipMarks::WithRing` both are painted.
+#[trial]
+fn a_tools_pointer_stays_whole_where_the_window_cannot_take_its_ring() {
+    use craft_ui::runtime::cursor::BrushTipMarks;
+    let arrow = PaintedCursor::arrow(false);
+    let ringed = |radius: f32| arrow.clone().ringed(vec![CursorRing::new(circle_points(radius))]);
+    // The region's edge runs through a ring of 20 points.
+    let edge = |left: f32| Rect::from_min_max(Pos2::new(AT.x + left, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let cut_at = |frames: &mut Frames, cursor: PaintedCursor, left: f32| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            let region = cursor::CursorRegion::new(egui::LayerId::background(), edge(left));
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, region);
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        let shapes = paint.shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Noop)).count();
+        Seen { image: frames.cursor_image().cloned(), icon: frames.cursor_icon(), shapes }
+    };
+    let cut = |frames: &mut Frames, cursor: PaintedCursor| cut_at(frames, cursor, -10.0);
+
+    // A window that takes no images: the ring is painted in its region, and the arrow over it as it is on its own.
+    let mut wayland = frames(linux().backend(Backend::Wayland), 2.0);
+    let own = painted(&mut wayland, arrow.clone());
+    let seen = cut(&mut wayland, ringed(20.0));
+    assert!(own.image.is_none() && seen.image.is_none(), "Wayland at 2 paints the pointer");
+    assert!(own.shapes > 0 && seen.shapes > own.shapes, "the arrow and its ring: {} and {} shapes", own.shapes, seen.shapes);
+
+    let mut frames = frames(linux(), 1.0);
+    let alone = painted(&mut frames, arrow.clone()).image.expect("the arrow");
+    for seen in [painted(&mut frames, ringed(3000.0)), cut(&mut frames, ringed(20.0))] {
+        assert!(seen.image.is_some_and(|image| image.rgba == alone.rgba), "the window has the arrow as it is on its own");
+        assert!(seen.shapes > 0, "the ring is painted");
+    }
+    let rings = cut(&mut frames, ringed(20.0)).shapes;
+
+    let mut root = RootEnv::new();
+    root.values.set(BrushTipMarks::WithRing);
+    frames.root(root);
+    let seen = cut(&mut frames, ringed(20.0));
+    assert!(seen.image.is_none() && seen.icon == egui::CursorIcon::None, "the window shows no part of it");
+    assert!(seen.shapes > rings, "the arrow is painted with the ring");
+    // The pointer has left the region, and the ring reaches back into it.
+    let seen = cut_at(&mut frames, ringed(20.0), 10.0);
+    assert!(seen.image.is_some_and(|image| image.rgba == alone.rgba), "the window has the arrow again");
+    assert_eq!(seen.shapes, rings, "the ring stays in the region");
+}
+
+/// On Windows with tool cursors at one or two pixels per point, a pointer inside a ring is as large as it is on its own,
+/// in one image with the ring and beside a ring too large for an image.
+#[trial]
+fn a_ringed_pointer_keeps_the_windows_tool_cursor_scale() {
+    use craft_ui::runtime::cursor::{ToolCursorSize, WindowsToolCursorScale};
+    let arrow = PaintedCursor::arrow(false);
+    // How far down the arrow reaches from its hotspot, inside a ring of 60 points.
+    let reach = |image: &CustomCursorImage| {
+        let [x, y] = image.hotspot.map(i32::from);
+        let last = (0..40.min(i32::from(image.size[1]) - y)).filter(|&down| pixel(image, x, y + down)[3] > 128).max();
+        last.expect("the arrow's upright edge")
+    };
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        let mut frames = frames(linux().os(Os::Windows), 1.25);
+        let mut root = RootEnv::new();
+        root.values.set(WindowsToolCursorScale::OneOrTwo);
+        root.values.set(size);
+        frames.root(root);
+        let alone = reach(&painted(&mut frames, arrow.clone()).image.expect("the arrow"));
+        for radius in [60.0, 3000.0] {
+            let image = painted(&mut frames, arrow.clone().ringed(vec![CursorRing::new(circle_points(radius))])).image.expect("the arrow");
+            assert!((reach(&image) - alone).abs() <= 1, "{size:?}, a ring of {radius}: {} and {alone} pixels", reach(&image));
+        }
+    }
+}
+
+/// A cursor that is a ring already, one whose arrow the system draws and the hidden one take no rings.
+#[trial]
+fn a_brush_tip_and_a_system_arrow_take_no_rings() {
+    let rings = || vec![CursorRing::new(circle_points(20.0))];
+    for cursor in [PaintedCursor::circle(20.0), small_tip(), PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add), PaintedCursor::Hidden] {
+        assert_eq!(cursor.clone().ringed(rings()), cursor);
+    }
+    let arrow = PaintedCursor::arrow(false).ringed(rings()).toned(RingTone::Dark);
+    assert_eq!(arrow.clone().ringed(rings()), arrow, "a second call replaces the rings and keeps the pointer and the tone");
+    assert_eq!(arrow.ringed(vec![]), PaintedCursor::arrow(false), "no rings give the pointer alone");
+    assert_eq!(PaintedCursor::Crosshair.ringed(vec![]), PaintedCursor::Crosshair);
 }
 
 /// A black-on-white brush ring is a black core in an opaque white halo in every theme and drawing cursor look, its centre

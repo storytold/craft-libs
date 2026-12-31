@@ -1,16 +1,20 @@
 //! Typing runs, submit and escape, undo, completion, the number field and the caret blink.
 
 use super::kit::Rig;
-use craft_behavior::Intent;
-use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::primitives::{Completer, Completion};
-use craft_ui::testing::focus::intents_of;
+use craft_behavior::{Input, Intent};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, ContainerProps, Mount, Overlay, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::primitives::{Completer, Completion, SubmitKey};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Dispatch, Scope};
+use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
+use craft_ui::testing::focus::{Stop, intents_of, is_focused, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::text::{caret, painted};
-use craft_ui::testing::trial;
+use craft_ui::testing::{Frames, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Event, Key, Modifiers};
-use std::cell::Cell;
+use craft_ui_test_kit::body::Slab;
+use egui::{Event, Key, Modifiers, Ui};
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 struct Prefixes;
@@ -89,6 +93,65 @@ fn a_value_set_outside_ends_the_typing_run() {
     assert_eq!(*value.borrow(), Some(SET), "Enter commits the value that was set, not the draft");
 }
 
+/// Enter pressed in a popup stays down while the popup closes onto a control, and Shift joins it. The app runs
+/// Shift+Enter itself, so the repeat is that command's alone: it stays in egui's input for the app, and neither
+/// activates a button, nor submits a field, nor breaks its line. A fresh Shift+Enter reaches each of them.
+#[trial]
+fn a_held_enter_that_a_command_owns_does_nothing_in_the_control_under_a_closed_popup() {
+    for (control, broken) in [("button", "Hi"), ("one line", "Hi"), ("lines", "Hi\n")] {
+        let binding = Binding::parse("Shift+Enter").expect("the trial's chord parses");
+        let own = CommandDef::new("fieldsTrial.own", "Own", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![own], 1).expect("the trial's catalog is valid")));
+        let row = named_id("popup row");
+        let (open, id, acts, kept) = (Cell::new(true), Cell::new(row), Cell::new(0), Cell::new(false));
+        let text = RefCell::new("Hi".to_owned());
+        let mut show = |ui: &mut Ui| {
+            let (shown, acted) = if control == "button" {
+                let out = Button::new("Go").show(ui);
+                (out.response.id, out.clicked())
+            } else {
+                let mut text = text.borrow_mut();
+                let field = TextField::new("Reply", Bind::bound(&mut *text)).id_salt("reply");
+                let field = if control == "lines" { field.lines(3).submits().submit_key(SubmitKey::Enter) } else { field };
+                let out = field.show(ui);
+                (out.response.id, out.submitted)
+            };
+            id.set(shown);
+            acts.set(acts.get() + u32::from(acted));
+            if open.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::popover())).sizing(Sizing::Content);
+                Slab::new(props).id_salt("popup").show(ui, |ui, _| {
+                    widget(ui, row);
+                    register_stop(ui.ctx(), Stop::new(row, KeyUse::of(Input::Pointer)));
+                });
+            }
+            kept.set(ui.input(|input| input.key_pressed(Key::Enter)));
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(row));
+        frames.idle(2, &mut show);
+        assert!(is_focused(&frames.ctx, row), "CONTROL: the popup's row has the focus, {control}");
+        frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+        open.set(false);
+        request(&frames.ctx, FocusTarget::Id(id.get()));
+        frames.idle(3, &mut show);
+        assert_eq!(acts.get(), 0, "CONTROL: the popup's Enter is not the control's, {control}");
+
+        frames.hold(Modifiers::SHIFT);
+        frames.frame(vec![key_repeat(Key::Enter, Modifiers::SHIFT)], &mut show);
+        assert!(kept.get(), "the repeat stays in egui's input for the app, {control}");
+        frames.idle(2, &mut show);
+        assert_eq!((acts.get(), text.borrow().as_str()), (0, "Hi"), "the repeat does nothing in the control, {control}");
+
+        frames.frame(vec![key_release(Key::Enter, Modifiers::SHIFT)], &mut show);
+        frames.frame(vec![key_press(Key::Enter, Modifiers::SHIFT)], &mut show);
+        frames.idle(2, &mut show);
+        let fresh = u32::from(control != "lines");
+        assert_eq!((acts.get(), text.borrow().as_str()), (fresh, broken), "a fresh press reaches the control, {control}");
+    }
+}
+
 /// Enter on an open completion list commits the text as typed unless the field completes on Enter; Tab always takes
 /// the highlighted candidate.
 #[trial]
@@ -126,6 +189,7 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
         let mut rig = Rig::new("");
         rig.focus();
         let presses = Cell::new(0);
+        let submits = Cell::new(0);
         let frame = |rig: &mut Rig, events: Vec<Event>| {
             let (text, seen) = (&mut rig.text, &mut rig.seen);
             let list = seen.id.with("completions");
@@ -137,6 +201,7 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
                 }
                 let field = TextField::new("Name", Bind::bound(&mut *text)).complete(Prefixes).complete_on_enter().id_salt("name");
                 let out = field.show(ui);
+                submits.set(submits.get() + usize::from(out.submitted));
                 seen.rect = out.response.rect;
                 seen.id = out.response.id;
             });
@@ -146,8 +211,33 @@ fn a_held_enter_reaches_the_completion_list_as_one_press() {
             frame(&mut rig, vec![]);
         }
         let repeat = if marked { key_repeat(Key::Enter, Modifiers::NONE) } else { key_press(Key::Enter, Modifiers::NONE) };
-        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat]);
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat, key_press(Key::Space, Modifiers::NONE)]);
         assert_eq!(presses.get(), 1, "the list reads one press and no repeat, repeats marked: {marked}");
+        for _ in 0..4 {
+            frame(&mut rig, vec![]);
+        }
+        assert_eq!(rig.text, "alpha", "Enter picks the lead completion");
+
+        frame(&mut rig, vec![key_repeat(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(submits.get(), 0, "adding Shift to the held completion key does not submit the field");
+        frame(&mut rig, vec![key_repeat(Key::Enter, Modifiers::ALT)]);
+        assert_eq!(submits.get(), 0, "adding Alt to the held completion key does not submit the field");
+
+        frame(
+            &mut rig,
+            vec![
+                key_repeat(Key::Enter, Modifiers::NONE),
+                key_release(Key::Enter, Modifiers::NONE),
+                key_repeat(Key::Space, Modifiers::NONE),
+                Event::Text(" ".into()),
+                key_release(Key::Space, Modifiers::NONE),
+            ],
+        );
+        assert_eq!(submits.get(), 0, "the held completion key does not submit the field before key-up");
+        assert_eq!(rig.text, "alpha ", "Space still types after the popup closes");
+
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(submits.get(), 1, "a fresh Shift+Enter submits the field");
     }
 }
 

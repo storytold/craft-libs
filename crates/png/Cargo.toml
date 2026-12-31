@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test_support`: PNG and ICO files with a palette of any length, for the tests of the crates that check one.
+test-support = []
+
 [dependencies]
 png = "0.18"
 thiserror = { workspace = true }

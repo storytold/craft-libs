@@ -132,10 +132,8 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
         let shown = form.show(ui, |ui, _, value| {
             // Ok(true) when the name replaces a saved workspace.
             let check = set.check_name(&value.name).map(|(_, replaced)| replaced.is_some());
-            let help = match check {
-                Err(WorkspaceError::NameTaken) if !app_judges => Some(Help::Status(Tone::Bad, words.built_in.clone())),
-                Err(WorkspaceError::SpecialCharacters) if !app_judges => Some(Help::Status(Tone::Bad, words.special_characters.clone())),
-                Err(WorkspaceError::Period) if !app_judges => Some(Help::Status(Tone::Bad, words.period.clone())),
+            let help = match &check {
+                Err(error) if !app_judges => name_refusal(error, &words).map(|reason| Help::Status(Tone::Bad, reason)),
                 Ok(true) => Some(Help::Status(Tone::Warn, words.replaces.clone())),
                 _ => None,
             };
@@ -635,7 +633,8 @@ impl Outcome for EditWorkspacesOutput {
 ///   it under [`WorkspaceDeletes::NotCurrent`], so a host that keeps the default reports that refusal);
 ///   a built-in workspace offers neither, and Restore Original while the set holds an override for it. Delete and
 ///   Restore Original are two buttons, or one that switches by the selected workspace ([`WorkspaceRemoval`]).
-/// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action.
+/// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action. A
+///   name the set does not take ([`WorkspaceSet::check_name`]) is refused with the reason and reports nothing.
 /// - The dialog stays open after an action and reports it in [`EditWorkspacesOutput::action`] for that pass; the
 ///   host runs it on the set (`WorkspaceSet::rename`, `delete_live` and `restore_original` with its live workspace) and
 ///   shows the dialog over the changed set from the next pass. Close or Escape ends it.
@@ -671,8 +670,12 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
         // A binding that holds a value lends its name to the name box for the pass; a kept one leaves the text to the
         // list manager's own memory.
         let mut name = bound.as_mut().and_then(read_bind).map(|value| value.name);
-        let mut list =
-            ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..]).cancel_label(close).exact_names(true);
+        // The list manager refuses the names of the other entries itself.
+        let refusal = |name: &str| set.check_name(name).err().and_then(|error| name_refusal(&error, &words));
+        let mut list = ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..])
+            .cancel_label(close)
+            .exact_names(true)
+            .rename_refusal(&refusal);
         if let Some(open) = open {
             list = list.opened(open);
         }
@@ -686,6 +689,16 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
             write_bind(bind, EditWorkspaces { name });
         }
         EditWorkspacesOutput { response: shown.response, action: shown.choice.and_then(action_of) }
+    }
+}
+
+/// Why the set refuses a name, for the user; `None` for a refusal that needs no words, as of an empty name.
+fn name_refusal(error: &WorkspaceError, words: &WorkspaceDialogWords) -> Option<Label> {
+    match error {
+        WorkspaceError::NameTaken => Some(words.built_in.clone()),
+        WorkspaceError::SpecialCharacters => Some(words.special_characters.clone()),
+        WorkspaceError::Period => Some(words.period.clone()),
+        _ => None,
     }
 }
 
@@ -807,10 +820,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
         self.list.id()
     }
 
-    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<EditWorkspacesAction>> {
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<EditWorkspacesAction>> {
+        let words = Env::of(ui).words::<WorkspaceDialogWords>();
+        let set = &self.set;
+        let refusal = |name: &str| set.check_name(name).err().and_then(|error| name_refusal(&error, &words));
         // Every action keeps the dialog open, so it ends only by Close, Escape or the close box; a choice the list
         // manager reports in that closing pass is the answer.
-        self.list.show(ui, stack).map(|answer| match answer.ok().and_then(action_of) {
+        self.list.show_refusing(ui, Some(&refusal)).map(|answer| match answer.ok().and_then(action_of) {
             Some(action) => DialogResult::Ok(action),
             None => DialogResult::Cancel,
         })
