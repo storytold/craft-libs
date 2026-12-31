@@ -2326,8 +2326,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if self.state.gesture.is_none() && !self.state.spent {
                     self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
+                // The button came up in the pass that starts the drag: the release follows a pass later, and the moves of
+                // this pass already carry the button-up's modifiers.
+                self.release_mods = frame.release == Some(start.button);
                 self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods));
                 self.drag_moves(start, pos, press);
+                self.release_mods = false;
             }
             PressPhase::Release { start, pos, click, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
