@@ -228,19 +228,23 @@ fn add_char_styles(doc: &mut Document, found: &[(String, String)], defs: &[(Stri
 fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (Vec<String>, Vec<super::styles::NamedStyle>) {
     let mut odt = odt;
     let mut defs: Vec<super::styles::NamedStyle> = Vec::new();
+    // The names in `odt`, to look one up: a file can chain thousands of styles.
+    let mut found: std::collections::HashSet<String> = odt.iter().cloned().collect();
     each_para(blocks, 0, &mut |p| {
         let Some(name) = p.extra.as_mut().and_then(|x| x.style.take()) else { return };
         // The style and its custom parents, parents first, each once (a loop ends the chain).
+        // However long the chain is: `fold_long_chains` keeps it within the document's reach.
         let mut chain: Vec<(String, super::styles::NamedStyle)> = Vec::new();
         let mut cur = Some(name.clone());
         while let Some(n) = cur.take() {
-            if odt.contains(&n) || chain.iter().any(|(m, _)| *m == n) || chain.len() >= 16 {
+            if found.contains(&n) {
                 break;
             }
             let Some(def) = styles.named_style(&n) else { break };
             if let super::styles::Parent::Named(p) = &def.parent {
                 cur = Some(p.clone());
             }
+            found.insert(n.clone());
             chain.push((n, def));
         }
         for (n, def) in chain.into_iter().rev() {
@@ -248,13 +252,86 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
             defs.push(def);
         }
         // A custom style, or an index style WordCraft has under its own id (TOC 1…).
-        if (odt.contains(&name) || super::writer::generating_style(&name).is_some())
+        if (found.contains(&name) || super::writer::generating_style(&name).is_some())
             && let Some(x) = p.extra.as_mut()
         {
             x.style = Some(super::styles::style_id(&name));
         }
     });
     (odt, defs)
+}
+
+/// How many styles of a based-on chain the document follows, the style itself included
+/// (`StyleSheet::chain`): what a style past them states doesn't reach the paragraph.
+const MAX_BASED_ON: usize = 32;
+
+/// Keep every custom style of `odt` (ODF names, parents first) within [`MAX_BASED_ON`] styles of
+/// the end of its chain, so a paragraph in it shows what the farthest style states. A style
+/// that is deeper states what its custom ancestors state itself, as the document would have
+/// resolved it, and is based on what the farthest of them is based on; the styles based on it
+/// count from there. Shorter chains, which is nearly every file's, stay as they are.
+fn fold_long_chains(doc: &mut Document, odt: &[String]) {
+    use craft_wordmodel::props::{CharProps, ParaProps};
+    if odt.len() < MAX_BASED_ON {
+        return;
+    }
+    let sheet = Arc::make_mut(&mut doc.styles);
+    let at: HashMap<String, usize> = sheet.styles.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
+    let custom: std::collections::HashSet<String> = odt.iter().map(|n| super::styles::style_id(n)).collect();
+    // The styles of the chain from `id` that aren't custom ones (Normal, a heading's): a custom
+    // one there is a loop back into the chain, which counts from where it was entered.
+    let outside = |styles: &[craft_wordmodel::styles::Style], id: Option<&str>| {
+        let mut n = 0;
+        let mut cur = id;
+        while n < MAX_BASED_ON
+            && let Some(s) = cur.filter(|id| !custom.contains(*id)).and_then(|id| at.get(id)).and_then(|i| styles.get(*i))
+        {
+            n += 1;
+            cur = s.based_on.as_deref();
+        }
+        n
+    };
+    // How many styles the chain of each custom style seen so far has.
+    let mut depth: HashMap<String, usize> = HashMap::new();
+    for id in odt.iter().map(|n| super::styles::style_id(n)) {
+        let Some(&i) = at.get(&id).filter(|_| !depth.contains_key(&id)) else { continue };
+        let parent = sheet.styles.get(i).and_then(|s| s.based_on.clone());
+        let mut above = match parent.as_ref().and_then(|p| depth.get(p)) {
+            Some(d) => *d,
+            None => outside(&sheet.styles, parent.as_deref()),
+        };
+        if above >= MAX_BASED_ON {
+            // Its custom ancestors, nearest first, and what the farthest is based on.
+            let mut up = Vec::new();
+            let mut base = parent;
+            while up.len() < MAX_BASED_ON
+                && let Some(j) = base.as_ref().filter(|b| depth.contains_key(*b)).and_then(|b| at.get(b))
+            {
+                up.push(*j);
+                base = sheet.styles.get(*j).and_then(|s| s.based_on.clone());
+            }
+            let (mut para, mut chr) = (ParaProps::default(), CharProps::default());
+            for s in up.iter().rev().chain([&i]).filter_map(|j| sheet.styles.get(*j)) {
+                // Tab stops add up along a chain, as `StyleSheet::para_style_props` has them.
+                let mut own = s.para.clone();
+                if let Some(add) = own.tabs.as_mut()
+                    && let Some(under) = para.tabs.take()
+                {
+                    let mut tabs: Vec<_> = under.into_iter().filter(|t| !add.iter().any(|a| (a.pos - t.pos).abs() < 0.5)).collect();
+                    tabs.append(add);
+                    *add = tabs;
+                }
+                para.overlay(&own);
+                chr.overlay(&s.chr);
+            }
+            let base = base.filter(|b| *b != id);
+            above = outside(&sheet.styles, base.as_deref());
+            if let Some(s) = sheet.styles.get_mut(i) {
+                (s.para, s.chr, s.based_on) = (para, chr, base);
+            }
+        }
+        depth.insert(id, above + 1);
+    }
 }
 
 /// Add the custom styles `named` (ODF names `odt`, parents first) to the document: each with its
@@ -316,6 +393,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
         };
         Arc::make_mut(&mut doc.styles).upsert(style);
     }
+    fold_long_chains(doc, odt);
 }
 
 /// `chr` with what a style turns off (`off`: bold, italic, underline, strike-through) said so:

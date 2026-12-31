@@ -170,3 +170,102 @@ fn what_a_style_turns_off_stays_off() {
         assert!(date.contains(want), "{want} in {date}");
     }
 }
+
+/// Paragraph styles `S0` … `S{n-1}`, each based on the next and the last on Standard, where style
+/// `i` has the properties `own(i)` gives (the attributes of its `style:paragraph-properties`).
+fn chain_of(n: usize, own: impl Fn(usize) -> &'static str) -> String {
+    (0..n)
+        .map(|i| {
+            let parent = if i + 1 == n { "Standard".to_string() } else { format!("S{}", i + 1) };
+            format!(
+                r#"<style:style style:name="S{i}" style:family="paragraph" style:parent-style-name="{parent}"><style:paragraph-properties {}/></style:style>"#,
+                own(i)
+            )
+        })
+        .collect()
+}
+
+/// A document with the common styles `defs` and one paragraph in each of the styles `named`.
+fn open_in(defs: &str, named: &[&str]) -> Document {
+    let styles = format!(r#"<office:document-styles {NS_T}><office:styles>{defs}</office:styles></office:document-styles>"#);
+    let body: String = named.iter().map(|n| format!(r#"<text:p text:style-name="{n}">x</text:p>"#)).collect();
+    let content =
+        format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+    import(&package(&content, Some(&styles))).unwrap()
+}
+
+/// The alignment and left indent paragraph `i` of the body shows.
+fn shown(d: &Document, i: usize) -> (craft_wordmodel::Align, f32) {
+    let r = d.styles.resolve_para(&d.body[i].as_para().unwrap().props);
+    (r.align, r.indent_left)
+}
+
+#[test]
+fn a_style_keeps_what_its_seventeenth_style_states() {
+    // #13160: the chain ended at 16 styles, so the paragraph opened left-aligned.
+    let defs = chain_of(17, |i| if i == 16 { r#"fo:text-align="center""# } else { "" });
+    let d = open_in(&defs, &["S0"]);
+    assert_eq!(shown(&d, 0).0, craft_wordmodel::Align::Center);
+    // Each style is still a style of the document, based on the next.
+    let ids = styles_of(&d);
+    let s0 = d.styles.get(ids[0].as_deref().expect("S0")).expect("the style");
+    assert!(s0.para.align.is_none() && s0.based_on.is_some(), "{s0:?}");
+}
+
+#[test]
+fn a_chain_longer_than_the_document_follows_looks_the_same() {
+    // The farthest style centres, indents and sets a tab stop; one in the middle indents further
+    // and sets another.
+    let tab = |at: &str| {
+        format!(
+            r#"<style:paragraph-properties><style:tab-stops><style:tab-stop style:position="{at}"/></style:tab-stops></style:paragraph-properties>"#
+        )
+    };
+    let defs: String = (0..100)
+        .map(|i| {
+            let parent = if i == 99 { "Standard".to_string() } else { format!("S{}", i + 1) };
+            let own = match i {
+                99 => {
+                    tab("3cm").replace("<style:paragraph-properties>", r#"<style:paragraph-properties fo:text-align="center" fo:margin-left="1cm">"#)
+                }
+                40 => tab("5cm").replace("<style:paragraph-properties>", r#"<style:paragraph-properties fo:margin-left="2cm">"#),
+                _ => String::new(),
+            };
+            format!(r#"<style:style style:name="S{i}" style:family="paragraph" style:parent-style-name="{parent}">{own}</style:style>"#)
+        })
+        .collect();
+    // Whichever paragraph comes first: the styles are found from the one a paragraph names.
+    for named in [["S0", "S39", "S41", "S70", "S99"], ["S99", "S70", "S41", "S39", "S0"]] {
+        let d = open_in(&defs, &named);
+        // And written and read again.
+        for d in [&d, &import(&export(&d).unwrap()).unwrap()] {
+            for (i, name) in named.iter().enumerate() {
+                let r = d.styles.resolve_para(&d.body[i].as_para().unwrap().props);
+                assert_eq!(r.align, craft_wordmodel::Align::Center, "{name}");
+                let near = matches!(*name, "S0" | "S39");
+                assert!((r.indent_left - if near { 56.69 } else { 28.35 }).abs() < 0.01, "{name}: {}", r.indent_left);
+                assert_eq!(r.tabs.len(), if near { 2 } else { 1 }, "{name}: {:?}", r.tabs);
+            }
+        }
+    }
+}
+
+#[test]
+fn thousands_of_styles_in_a_chain_or_a_loop_are_read() {
+    // A chain of 3,000 styles, and 3,000 more in a loop, with a paragraph in every tenth.
+    let n = 3000;
+    let mut defs = chain_of(n, |i| if i == 2999 { r#"fo:text-align="center""# } else { "" });
+    for i in 0..n {
+        defs.push_str(&format!(r#"<style:style style:name="L{i}" style:family="paragraph" style:parent-style-name="L{}"/>"#, (i + 1) % n));
+    }
+    let names: Vec<String> = (0..n).step_by(10).flat_map(|i| [format!("S{i}"), format!("L{i}")]).collect();
+    let d = open_in(&defs, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(d.body.len(), names.len());
+    let ids = styles_of(&d);
+    for i in (0..names.len()).step_by(2) {
+        assert_eq!(shown(&d, i).0, craft_wordmodel::Align::Center, "{}", names[i]);
+        // The document follows the chain to its end, the style all are based on.
+        let chain = d.styles.chain(ids[i].as_deref().expect("its style"));
+        assert!(chain.first().is_some_and(|root| root.based_on.is_none()), "{}: its chain is cut short", names[i]);
+    }
+}
