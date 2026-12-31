@@ -207,6 +207,8 @@ struct Session<S: DocumentSettings> {
     tab: TabId,
     /// The card the user picked in the open tab (the saved row in Saved).
     card: Option<usize>,
+    /// The last explicit pick survives edits that remove the selection outline.
+    last_pick: Option<usize>,
     /// The orientation picked with the control; built-in cards turn with it.
     orientation: Option<Orientation>,
     /// The Save Document Preset pane's name, while the pane stands in for the details.
@@ -224,6 +226,7 @@ impl<S: DocumentSettings> Default for Session<S> {
         Session {
             tab: TabId::Recent,
             card: None,
+            last_pick: None,
             orientation: None,
             naming: None,
             name_tried: false,
@@ -239,6 +242,7 @@ impl<S: DocumentSettings> Session<S> {
     /// and what the details rows remembered.
     fn reset(&mut self) {
         self.card = None;
+        self.last_pick = None;
         self.orientation = None;
         self.naming = None;
         self.name_tried = false;
@@ -386,9 +390,11 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     {
         session.tab = tab;
         session.card = None;
+        session.last_pick = None;
     }
     if shared.reset_saved_card && session.tab == TabId::Saved {
         session.card = None;
+        session.last_pick = None;
     }
     let recents: Vec<S> = shared.recents.iter().filter(|recent| recent.fits()).cloned().collect();
     let mut library = match bound.saved {
@@ -435,10 +441,14 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     if let Some(tab) = left.tab.filter(|tab| *tab != session.tab) {
         session.tab = tab;
         session.card = None;
+        session.last_pick = None;
     }
     if let Some(picked) = left.picked {
-        S::apply_card(values, &picked.card, setup, &mut session.memory);
-        session.card = Some(picked.index);
+        if picked.activated || session.last_pick != Some(picked.index) {
+            S::apply_card(values, &picked.card, setup, &mut session.memory);
+            session.card = Some(picked.index);
+            session.last_pick = Some(picked.index);
+        }
         if picked.activated {
             form.request_close_as(CloseReason::Activated);
         }
@@ -452,6 +462,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         if library.delete(id).is_ok() {
             changed = true;
             session.card = None;
+            session.last_pick = None;
             if let Some(name) = name {
                 bound.events.borrow_mut().push(NamedPresetEvent::Delete(name));
             }
@@ -467,6 +478,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
                 let stored = library.get(id).map_or_else(|| name.trim().to_owned(), |item| item.name.clone());
                 bound.events.borrow_mut().push(NamedPresetEvent::Create { name: stored });
                 session.tab = TabId::Saved;
+                session.last_pick = None;
                 session.card = Some(library.items().iter().filter(|item| item.value.fits()).count().saturating_sub(1));
                 session.naming = None;
                 session.name_tried = false;
