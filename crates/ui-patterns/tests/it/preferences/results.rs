@@ -609,7 +609,11 @@ fn a_setting_of_a_custom_page_is_a_result_and_gets_the_highlight() {
 fn a_press_on_the_search_field_closes_the_search_results() {
     let (mut fixture, _, _) = results("snap");
     assert!(panel(&fixture, "snap"), "the results show");
-    let field = fixture.by_label("Search settings").expect("the search field");
-    fixture.click(&field).settle();
+    let at = fixture.by_label("Search settings").expect("the search field").center();
+    // The button stays down for some frames, as a hand holds it.
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.idle(3);
+    fixture.frame(vec![pointer::release(at)]);
+    fixture.idle(3);
     assert!(!panel(&fixture, "snap"), "the press closed them");
 }
