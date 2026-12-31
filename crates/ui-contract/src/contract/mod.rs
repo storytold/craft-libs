@@ -2,8 +2,10 @@
 
 pub(crate) mod body;
 mod canvas_layer;
+mod change;
 mod collection;
 mod container;
+mod container_style;
 mod cx;
 pub(crate) mod editor;
 pub use editor::{EditorHandle, EditorStep};
@@ -21,9 +23,10 @@ mod lazy;
 pub(crate) mod level;
 #[cfg(feature = "suite")]
 mod level_table;
+mod live_room;
 mod looks;
 mod memo;
-mod memo_view;
+pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
@@ -46,9 +49,10 @@ pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
 pub use crate::runtime::access::{
-    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+    Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
+pub use crate::runtime::env::changes::AnyChange;
 pub use crate::runtime::keys::MenuKey;
 pub use crate::runtime::memory::{Remember, Savable, SaveKey, Slot};
 pub use crate::runtime::motion::{Animate, Interpolate, MotionSpec, Presence, Tween, spec};
@@ -60,33 +64,40 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
+#[cfg(feature = "testing")]
+pub(crate) use change::PROBE;
+pub use change::{Change, ChangeCx, Changeable};
+pub(crate) use change::{Taken, change_kept, changed, note_measured};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{reset_scroll, scroll_extent, scroll_position};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing, scrolled_down_around};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
-    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename,
-    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
+    RenameTab, ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
 #[doc(hidden)]
 pub use container::InMenu;
 pub use container::{
-    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    PastEnd, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
+    HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
+pub use container_style::ContainerStyle;
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
 pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
 #[doc(hidden)]
-pub use cx::{END_ARROW, START_ARROW, THUMB};
+pub use cx::{END_ARROW, START_ARROW};
+pub use cx::{THUMB, THUMB_END, THUMB_START};
 pub use entry::{Entry, step_stop, step_stops};
 #[doc(hidden)]
 pub use footer_slot::FooterSlot;
@@ -96,28 +107,31 @@ pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
+pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
+pub use items::{EmptyTextStyle, HeaderTextStyle};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
-pub use items::{measure_item, show_item, show_item_in_flow};
+pub use items::{measure_built_item, measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
-    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
-    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
+    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
 #[cfg(feature = "suite")]
 pub use level::{Catalog, CatalogEntry, Level, StoryLayout, Surface, catalog, stale_table_rows, story_title};
+pub use live_room::LiveRoom;
 pub use looks::Looks;
 pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::{ColumnLead, PaintUi};
-pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved};
 
 impl Common {
     /// The fill axis requested by the caller's sizing.
@@ -132,10 +146,11 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
+#[doc(hidden)]
+pub use steps::style_of;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
-use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, StyleKey};
@@ -143,10 +158,11 @@ pub use craft_behavior::Input;
 use craft_behavior::{CellSpace, ItemLayout, ItemSource, PartRef, Proposal, ScrollPos, SelectionModel, Sense};
 use egui::{Id, IdSalt, Pos2, Rect, Ui, Vec2};
 use run::ShowAt;
+use std::any::TypeId;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, DropZones, NameBeside, OsFile, OsFiles, WindowDropTarget, ZoneShape};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -171,6 +187,8 @@ pub enum IdSource {
     /// Derived from the parent scope and the order of its siblings.
     #[default]
     Auto,
+    /// An automatic id whose sibling order is tracked under the enclosing pattern's type.
+    AutoFor(TypeId),
     /// A salt added to the parent scope's id.
     Salt(IdSalt),
     /// The caller's id.
@@ -269,6 +287,19 @@ pub trait Meta {
     fn set_sizing(&mut self, sizing: Sizing, _: Internal) {
         self.common_mut(Internal::new()).sizing = Some(sizing);
     }
+    /// The component after `change`, when that is a `Changeable::Change` of its type; the derive writes it.
+    #[doc(hidden)]
+    fn changed(self, _change: &dyn std::any::Any, _cx: &ChangeCx<'_>) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+    /// Whether `change` is a `Changeable::Change` of the component's type; the derive writes it.
+    #[doc(hidden)]
+    fn takes_change(_change: &dyn std::any::Any) -> bool {
+        false
+    }
 }
 
 /// Written by the derive from a `#[container]` field, for containers and collections.
@@ -346,7 +377,8 @@ pub enum DisabledLook {
     /// `paint_over`, not its focus ring. Each colour under the veil shows mixed toward that surface by the disabled
     /// share, and its parts do not show through each other. A component that shows data (a picture, a colour, a plot)
     /// takes it, so the data dims with the rest. The children of its body are not under the veil; each shows its own
-    /// disabled look.
+    /// disabled look. A `Ui` egui disabled with its disabled alpha already fades the colours painted in it, so there
+    /// the veil covers only paint callbacks, which egui does not fade.
     Faded,
 }
 
@@ -366,6 +398,11 @@ pub enum EscapeEdit {
 pub trait Component: Meta + Sized {
     /// The AccessKit role.
     const ROLE: Role;
+    /// The role used only for control feedback timing. A row shown as a list-box
+    /// option can request immediate paint without changing its component type.
+    fn feedback_role(&self) -> Role {
+        Self::ROLE
+    }
     /// Roles `access` may pick per instance.
     const ALT_ROLES: &'static [Role] = &[];
     /// How input reaches the component.
@@ -418,6 +455,10 @@ pub trait Component: Meta + Sized {
     /// canvas view), not a value the user edits. The wheel moves a view without focus, as it scrolls a scroll
     /// region; a bound value control takes it only while focused or armed.
     const BINDS_VIEW: bool = false;
+    /// Whether a press on the component takes the keyboard even in a region whose presses leave it where it is
+    /// (`PressKeepsFocus`): a menu bar, whose keys (the arrows between titles, Enter, the menus it opens) work on the
+    /// bar itself, not on what the region's controls act on.
+    const PRESS_TAKES_FOCUS: bool = false;
     /// How a disabled instance looks: token states (the default), or its enabled look faded.
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a
@@ -509,6 +550,14 @@ pub trait Component: Meta + Sized {
         false
     }
 
+    /// Whether the component breaks its content onto more lines where it does not fit, so it shows whole at its least (a
+    /// link that wraps). In a row too short for its children it narrows before the labels beside it are cut. A
+    /// component that takes no click or focus and is taller at its least does so without saying it. A bar does not narrow
+    /// it first, and one that keeps its line there reports that line as its least.
+    fn wraps_whole(&self) -> bool {
+        false
+    }
+
     /// The root's sense; the shape's default unless a canvas control.
     fn sense(&self) -> Sense {
         if Self::CANVAS_CONTROL { Sense::empty() } else { <Self::Shape as ShowShape>::DEFAULT_SENSE }
@@ -518,6 +567,14 @@ pub trait Component: Meta + Sized {
     /// device's lines to points with it. A scroll region and a collection state theirs in their props.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {
         craft_behavior::WheelNotch::DEFAULT
+    }
+
+    /// The modifiers the component's own wheel taker is gated to (`WheelTaker::only_with`): it takes only the wheel
+    /// turned with exactly these held, and every other turn goes on as if it were absent. `None`, the default, takes
+    /// every turn the sense asks for. The `Sense` names the wheel shares the gate applies to (empty: every share the
+    /// taker senses), so a component can scroll plainly and zoom only with a modifier (L-95).
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
+        None
     }
 
     /// Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.
@@ -572,11 +629,37 @@ pub trait Component: Meta + Sized {
         cx.activation().is_some()
     }
 
+    /// Whether an activation while `part` is the focused part (`None` for the component's own focus) flips something
+    /// back and forth, as a check, a disclosure or a popup does: a held Enter or Space then activates at its press, and
+    /// its auto-repeats activate nothing. The default is a component that shows a `bool`, with the focus on the
+    /// component itself. A bound toggle command and the popup of the focused part (`PartBuilder::toggles`) flip
+    /// whatever this returns.
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_none() && steps::shows_two_states(cx)
+    }
+
     /// Content only; surface, state fill and focus ring are painted by the pipeline.
     fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
     /// Content above the body or items.
     fn paint_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
+
+    /// The rect inside the component its own tooltip hangs from, or its field's when it shows that one, in the
+    /// component's layer; `None`, the default, hangs it from the whole rect. A component that draws its content at one
+    /// edge of a wider hit area returns the part the content stands in (an icon button at the end of a caption row).
+    /// The hit area stays the whole rect, and the tooltips of parts hang from the parts. An anchor the clip hides whole
+    /// is not used.
+    fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
+        None
+    }
+
+    /// Whether what a click on `part` opens and closes is open now, for a part whose node says
+    /// `SubNode::expands_by_click`; `None` when the click no longer opens and closes anything. The node said `shown`,
+    /// which the default gives back, and the app can have changed it since. An Expand of an open part, or a Collapse of
+    /// a closed one, then clicks nothing. The pipeline asks before `update`, for such a request only.
+    fn part_expanded(&self, _part: craft_behavior::PartRef, shown: bool) -> Option<bool> {
+        Some(shown)
+    }
 
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
     fn access(&self, _access: &mut Access, _cx: &Cx<'_, Self>) {}
@@ -688,6 +771,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// value and takes no rich tooltip.
     const MEMBERS: bool = false;
 
+    /// Opt draw-only items into a shared run in a transformed body. Unlike [`Self::MEMBERS`], these items can
+    /// extend past their row and use the body's view to clip their accessible bounds. A row with a rich
+    /// tooltip ([`ItemCx::tip`]) or an auto-height detail body ([`ItemCx::detail`]) keeps its own run.
+    ///
+    /// Switching between a shared run and a row's own run changes the row's accessibility ID even if
+    /// its key stays the same. Keep batching, the presence of a body transform and each row's eligibility
+    /// stable while an assistive client holds a target. If adding or removing a rich tooltip or opening
+    /// or closing a detail changes the run, reacquire the row from the updated tree before retrying
+    /// a click or focus request.
+    fn batch_transformed_items(&self) -> bool {
+        false
+    }
+
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
@@ -714,6 +810,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         None
     }
 
+    /// Centre an explicit reveal in the collection's own viewport so neighbouring rows are visible too.
+    /// Key movement and other implicit reveals still use the nearer edge.
+    fn center_reveal(&self) -> bool {
+        false
+    }
+
     /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
     /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
     /// collection has one, takes precedence.
@@ -738,9 +840,24 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         self.item_layout(source, room.x, cx)
     }
 
+    /// `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose
+    /// tiles fill the width answers it, so the bar covers no tile. `None`, the default, leaves the bar over the end of
+    /// the rows. The items step asks for it when the rows run past the view or the bar zooms them, at most twice a pass.
+    fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout> {
+        None
+    }
+
+    /// Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no
+    /// scroll bar shows, or the one across the full width where the rows fit at that width. Without this call the rows
+    /// use the layout `item_layout_in_room` gave. A collection that keeps its layout for `parts` keeps this one in its
+    /// place.
+    fn layout_settled(&self, _layout: &Self::ItemLayout) {}
+
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs`, in a view
+    /// `filtered` made the items' positions in the caller's source, and in a scope with a `Change` every value of the
+    /// scope).
     fn measures_items(&self) -> bool {
         false
     }
@@ -760,14 +877,16 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// The width the collection asks for when it takes its width from its content, over its widest row: a grid of
     /// cards asks for its declared number of columns. 0 asks for nothing. `item` is as `item_layout_in_room` gets it;
-    /// `line` is the ideal widths of all the rows added up, for a collection whose rows stand side by side (measured
-    /// with `measures_items`, else 0).
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, _cx: &StyleCx<'_>) -> f32 {
+    /// `line` is the rows side by side, their ideal widths added up and their count, for a collection whose rows
+    /// stand in a line (measured with `measures_items`, else empty).
+    fn ideal_width(&self, _item: Option<Vec2>, _line: Line, _cx: &StyleCx<'_>) -> f32 {
         0.0
     }
 
     /// A view of `source` for this pass, such as the rows a filter keeps; `None` shows `source` as it is. `kept` is the
-    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place.
+    /// item whose rename runs: the view keeps it whether or not it matches, so it is named in place. `ItemCx::at` uses
+    /// the position returned by `ItemSource::given_at`. When that returns `None`, it uses the first position of the
+    /// item's key in `source`, or the position in the view if the key is absent.
     fn filtered<'s>(
         &self,
         _source: &'s dyn ItemSource<Self::Key>,
@@ -788,6 +907,11 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// makes, under the row-hook contract on `ItemCx`.
     fn dress<'r>(&self, item: Self::Item<'r>, _row: &RowState) -> Self::Item<'r> {
         item
+    }
+
+    /// An inline rename problem for an item's proposed name.
+    fn rename_problem(&self, _key: &Self::Key, _name: &str) -> Option<crate::runtime::env::Label> {
+        None
     }
 
     /// The rename editor at `label`: the label rect the renaming item reports (`ItemOutput::label_rect`), else its row.
@@ -815,6 +939,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         0.0
     }
 
+    /// The indent of one level of a sub-row (`ItemSource::sub_row`), by which its toggles take presses: the control's
+    /// icon side by default. A collection whose rows draw them by a style returns the indent an app gave that style.
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        cx.control().icon
+    }
+
+    /// The part of the style's `metrics.padding`, on each side, that the collection counts itself: in `item_layout`,
+    /// `item_layout_in_room` and `ideal_width`, or because its layout does not depend on the room (a tab strip's lead, the
+    /// headers of a cell grid). The items step takes only the rest of the padding off the room it hands them. None by
+    /// default: a collection that takes its style's padding off its width itself returns that padding here, or the
+    /// padding comes off twice.
+    fn padding_in_layout(&self, _style: &Self::Style, _cx: &StyleCx<'_>) -> craft_behavior::Insets {
+        craft_behavior::Insets::default()
+    }
+
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index
     /// among the declared columns, so a move or a hide keeps it). Called only for a column `hosts_header` answers
     /// `true` for.
@@ -828,6 +967,14 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Whether the item `key` may be renamed; a rename request on another item does nothing.
     fn can_rename(&self, _key: &Self::Key) -> bool {
         true
+    }
+
+    /// What Tab and Shift+Tab in an open rename do at the item `key`: they commit, select the next item to stop at and go
+    /// on there. In a collection whose selection is a pick beside the current item
+    /// ([`picks_beside_current`](CollectionProps::picks_beside_current)), they move the current item and keep the picks.
+    /// `None`, the default, keeps the selection and opens the field of the next renamable item.
+    fn rename_tab(&self, _key: &Self::Key) -> Option<RenameTab> {
+        None
     }
 
     /// Whether the section `key` may use the collection's rename lifecycle, while remaining outside selection.
@@ -870,9 +1017,35 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
     /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
-    /// ([`reorder::tree_gap_below_top`]). A stacking key that would take them to the top level takes them into the root
-    /// row there ([`reorder::key_gap_below_top`]). A `siblings_only` rule does not ask for its drops.
+    /// ([`reorder::tree_gap_below_top`]). A stacking key keeps them in the group that holds them: one place is past the item
+    /// before or after them there, with everything in it, and all the way is that group's start or end. Items of several
+    /// groups do not move, and a row's own parts ([`NavOutline::is_part`](craft_behavior::NavOutline::is_part)) go where
+    /// [`reorder::key_move`] takes them. A `siblings_only` rule does not ask for its drops.
     fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
+        true
+    }
+
+    /// Whether the dragged items lie only at the top level of a tree whose reorder rule lands `into_groups`, never inside
+    /// a root row. A drop anywhere over the rows then takes the nearest gap between two root rows, each with everything in
+    /// it, and a stacking key moves them past whole root rows. Items that [`top_level_takes`](Self::top_level_takes)
+    /// refuses there have no place at all. A `siblings_only` rule does not ask.
+    fn top_level_only(&self, _drag: &ListDrag<Self::Key>) -> bool {
+        false
+    }
+
+    /// Whether the items `a` and `b` share a parent, for [`DragScope::Siblings`]. `None`,
+    /// the default, reads it from the depths of the shown items. A collection that shows items without the groups that
+    /// hold them, as a filtered tree does, answers from its own tree.
+    fn siblings(&self, _a: &Self::Key, _b: &Self::Key) -> Option<bool> {
+        None
+    }
+
+    /// Whether the selected item `row` moves along when `grabbed`, another selected item, is dragged or moved by a stacking
+    /// key. A refused item stays where it is, unless an item that moves holds it: it counts for the landing place and not
+    /// for the drag's count. The grabbed item, or for a key the lead, always moves. By default the whole selection goes, or
+    /// the part of it that [`DragScope`] names, which is asked about after that choice. The free move of a spatial layout
+    /// (`CollectionEvent::Move`) does not ask.
+    fn drags_with(&self, _grabbed: &Self::Key, _row: &Self::Key) -> bool {
         true
     }
 
@@ -910,13 +1083,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// default is the height of `CollectionProps::empty` laid out at `width`; an override replaces the empty text, so
     /// it replaces `empty` as well.
     fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx.tokens, text, width))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx, text, width))
     }
 
     /// The width the empty state asks for where the collection takes its width from its content. The default is
     /// `CollectionProps::empty` on one line.
     fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx.tokens, text))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx, text))
     }
 
     /// Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as
@@ -946,7 +1119,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(text) = self.items().empty.clone() {
-            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect);
+            let key = cx.resolved.automation_key.map(std::sync::Arc::<str>::from);
+            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect, key);
         }
     }
 }
@@ -955,29 +1129,32 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component in the flow of `ui`.
     fn show(self, ui: &mut Ui) -> Self::Output {
-        label::show_leaf_in_flow(self, ui)
+        // The label scope is read between the environment walk and the run. Keep all three in the same tree.
+        if crate::runtime::pass_state::in_component_tree() {
+            return label::show_leaf_in_flow(self, ui);
+        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::with_component_tree(&ctx, || label::show_leaf_in_flow(self, ui))
     }
 
     /// Shows the component at `rect`, with no allocation.
     fn show_at(self, ui: &mut Ui, rect: Rect) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), None)
     }
 
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Flow, Some(Box::new(tip)))
     }
 
     /// Shows the component at `rect` with rich tooltip content.
     fn show_at_with_tip(self, ui: &mut Ui, rect: Rect, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), Some(Box::new(tip)))
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
-    /// memory stage and reads memory through a peek that moves no slot.
+    /// memory stage and reads memory through a peek that moves no slot. In a scope an app may change components in
+    /// (`Change`), measure `with_changes(ui)`: the component as it is shown.
     fn measure_in(&mut self, ui: &Ui, proposal: Proposal) -> Vec2 {
         run::measure_under(self, ui, None, proposal, None)
     }
@@ -987,31 +1164,31 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
 pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
     /// past it, as after [`show`](Self::show).
     fn show_at_taking_room<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        run::show_container_taking(&mut Some(self), ui, rect, &mut body)
+        run::show_container_taking(&mut run::container_slot(self), ui, rect, &mut body)
     }
 
     /// Measures the container with `body` without allocating: steps 1 to 5 under the id `show` would use next, with
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
+    /// In a scope an app may change components in (`Change`), measure `with_changes(ui)`: the container as it is shown.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
         run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
-    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`].
+    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`]. The
+    /// container takes the changes of `env` from `with_changes_of(env)`.
     fn measure_with_env<R>(
         &mut self,
         ctx: &egui::Context,
@@ -1040,8 +1217,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
 
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1052,8 +1228,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, Some(Box::new(tip)))
     }
 }
 

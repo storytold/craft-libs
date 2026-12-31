@@ -164,7 +164,7 @@ pub enum DisabledSolidLook {
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum SurfaceKind {
     /// The window behind everything.
@@ -197,7 +197,7 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
-    /// The app's colour as a surface: the strong accent, square corners, no edge.
+    /// The app's colour as a surface: the accent fill, square corners, no edge.
     Brand,
 }
 
@@ -222,10 +222,29 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentFill,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
-            SurfaceKind::Scrim | SurfaceKind::Brand => super::Ink::OnDark,
+            SurfaceKind::Scrim => super::Ink::OnDark,
+            SurfaceKind::Brand => super::Ink::OnAccentFill,
             _ => super::Ink::OnPanel,
         }
     }
@@ -296,6 +315,17 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// A ring at the outer edge that frames the rest of the look: in a state where it shows (any colour but clear),
+    /// the kind's surface, the border and the inner line stand inside it, so it covers none of a bevel, as Windows
+    /// frames its default push button.
+    pub ring: Option<Stateful<StyleColor>>,
+    /// The ring width.
+    pub ring_width: f32,
+    /// Whether an adjustment changed a style whose surface told the keyboard focus (`style::focus`): where this one doesn't,
+    /// the component gets a ring.
+    pub(super) guarded: bool,
+    /// The surface casts no shadow, whatever its kind casts; its edge and fill stay the kind's.
+    pub shadowless: bool,
 }
 
 impl SurfaceLook {
@@ -312,6 +342,10 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            ring: None,
+            ring_width: 0.0,
+            guarded: false,
+            shadowless: false,
         }
     }
 
@@ -359,15 +393,129 @@ impl SurfaceLook {
         self
     }
 
+    /// Drops the kind's shadow ([`SurfaceLook::shadowless`]).
+    pub fn shadowless(mut self) -> Self {
+        self.shadowless = true;
+        self
+    }
+
     /// Sets the border colours and width.
     pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self {
         self.border = Some(border);
         self.border_width = width;
         self
     }
+
+    /// Sets the ring colours and width.
+    pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self {
+        self.ring = Some(ring);
+        self.ring_width = width;
+        self
+    }
+
+    /// The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the
+    /// surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's
+    /// edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look)
+    /// returns it.
+    pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        use egui::emath::GuiRounding as _;
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let inset = if ring.is_some() { self.ring_width } else { 0.0 };
+        let edge = style.map_or(0.0, |style| style.edge.thickness(pixels_per_point));
+        let border = if self.border.is_some() { border_width } else { 0.0 };
+        // A kind's surface lies on the pixel grid.
+        let rect = if style.is_some() { rect.round_to_pixels(pixels_per_point) } else { rect };
+        rect.shrink(inset + edge.max(border))
+    }
+
+    /// How this look lays its edges in `state`: the kind's surface style, the ring when it shows in `state` (the rest
+    /// stands `ring_width` inside it), and the width the border draws at. Under a bevel the border (a state line:
+    /// invalid, focus) is a bevel ring wide and covers the outer ring exactly, so the inner ring still shows.
+    pub(crate) fn edges(
+        &self,
+        tokens: &super::UiTokens,
+        state: &super::StateSet,
+        pixels_per_point: f32,
+    ) -> (Option<super::surface::SurfaceStyle>, Option<StyleColor>, f32) {
+        let style = self.kind_in(state).map(|kind| self.kind_style(tokens, kind));
+        let ring = self.ring.as_ref().map(|ring| state.resolve(ring)).filter(|ring| ring.egui().a() > 0);
+        let border_width = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Bevel { width, .. }) => super::surface::ring_width(width, pixels_per_point),
+            _ => self.border_width,
+        };
+        (style, ring, border_width)
+    }
+
+    /// Whether this look shows an edge in the disabled `state`: the kind's line or bevel, the border, the ring, or the
+    /// inner line, which a disabled look draws a hairline wide at high contrast whatever its border's width is.
+    pub(crate) fn shows_edge(&self, tokens: &super::UiTokens, state: &super::StateSet, pixels_per_point: f32) -> bool {
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let kind = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Border(line)) => !line.is_empty(),
+            Some(super::surface::SurfaceEdge::Bevel { .. }) => true,
+            _ => false,
+        };
+        let line = |line: &Option<Stateful<StyleColor>>| line.as_ref().is_some_and(|line| state.resolve(line).egui().a() > 0);
+        kind || ring.is_some() || self.disabled_inner(state).is_some() || (border_width > 0.0 && line(&self.border))
+    }
+
+    /// The inner line a disabled look shows in `state`, its own line for a control that is on. A mixed value is not on,
+    /// and the disabled value of a `Stateful` does not read the flags.
+    pub(crate) fn disabled_inner(&self, state: &super::StateSet) -> Option<StyleColor> {
+        let inner = self.inner.as_ref().filter(|_| !state.flags.contains(craft_theme::Flags::MIXED))?;
+        Some(state.resolve(inner)).filter(|inner| inner.egui().a() > 0)
+    }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, no flat edge when the border replaces it, and no shadow when the look casts none. The state fill
+    /// replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        if self.shadowless {
+            style.shadow = None;
+        }
+        style
+    }
 }
 
-/// A component's text.
+/// How heavy a text is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextWeight {
+    /// The interface face's regular weight.
+    Regular,
+    /// Its semibold weight.
+    Semibold,
+}
+
+/// `scale` as a factor on a text's size, or 1 for one no text can be set at.
+#[inline]
+pub(crate) fn usable_factor(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+}
+
+/// Where the lines of a multi-line run sit within the run's width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HAlign {
+    /// At the start edge: left, right in a right-to-left interface.
+    #[default]
+    Start,
+    /// Centred.
+    Center,
+    /// At the end edge: right, left in a right-to-left interface.
+    End,
+}
+
+/// A component's text. The component lays it out and draws it with `TextRun::look`, which applies all of it but the
+/// colour.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextLook {
@@ -377,12 +525,122 @@ pub struct TextLook {
     pub color: Stateful<StyleColor>,
     /// The fill the text is painted on when that is not the component's surface fill.
     pub ground: Option<Stateful<StyleColor>>,
+    /// How the letters are set; `None` sets them as the role does. The accessible name stays as written. Text the user edits
+    /// or copies (a text or number field's value, a selectable text) takes no capitals from here, as its letters are the
+    /// value; a field's placeholder, unit and other fixed text do.
+    pub case: Option<craft_theme::LetterCase>,
+    /// How heavy the text is set; `None` sets it as the role does. A stretch that a component sets apart in semibold stays
+    /// so. A monospace text has one weight and stays as it is.
+    pub weight: Option<TextWeight>,
+    /// A factor on the role's size. One that is not above zero, or not finite, counts as 1.
+    pub scale: f32,
+    /// A line through the letters. A text the user edits has none.
+    pub strike: bool,
+    /// Where the text sits in the room it has; `None` leaves the component's own place. It shows where a text has room
+    /// to spare (a list row's label, a menu item, a title, a field's value): a text measured to its own width has none,
+    /// and a component that places a text by what it is (a number column) keeps that place.
+    pub align: Option<HAlign>,
+    /// The family the text is set in, in place of the role's face; `None` takes the role's. A line of it is no higher
+    /// than [`line_height`](Self::line_height), so a component keeps the same room for every family: letters taller than
+    /// that reach out of the line above and below alike. A family with no face falls back to the role's.
+    pub font: Option<crate::fonts::FontRef>,
+    /// The height of a line as a multiple of the font's own row height, which counts as no taller than the role's line
+    /// height at the look's scale; `None`, and a value that is not finite or not above zero, is one row.
+    pub line_spacing: Option<f32>,
 }
 
 impl TextLook {
     /// A text look.
     pub fn new(role: TypeRole, color: Stateful<StyleColor>) -> Self {
-        TextLook { role, color, ground: None }
+        TextLook { role, color, ground: None, case: None, weight: None, scale: 1.0, strike: false, align: None, font: None, line_spacing: None }
+    }
+
+    /// This look in `role`: its colour, case, weight and factor on the size stay.
+    #[must_use]
+    pub fn in_role(&self, role: TypeRole) -> Self {
+        TextLook { role, ..self.clone() }
+    }
+
+    /// This look in the role of `other`, a text it stands beside.
+    #[must_use]
+    pub fn in_role_of(&self, other: &TextLook) -> Self {
+        self.in_role(other.role)
+    }
+
+    /// This look for a value the user edits or copies, whose letters are the value: without the capitals the look sets.
+    /// The capitals of its role stay.
+    #[must_use]
+    #[inline]
+    pub fn as_written(&self) -> std::borrow::Cow<'_, Self> {
+        match self.case {
+            Some(craft_theme::LetterCase::Upper) => std::borrow::Cow::Owned(TextLook { case: None, ..self.clone() }),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    /// This look for a text that a component shows among a host's own, set in `host`: the host's case, weight, alignment,
+    /// family and line spacing where this look names none, its strike, and its size on top of this look's. The role and the
+    /// colour stay this look's.
+    #[must_use]
+    pub fn set_in(&self, host: &TextLook) -> Self {
+        TextLook {
+            case: self.case.or(host.case),
+            weight: self.weight.or(host.weight),
+            scale: self.factor() * host.factor(),
+            strike: self.strike || host.strike,
+            align: self.align.or(host.align),
+            font: self.font.clone().or_else(|| host.font.clone()),
+            line_spacing: self.line_spacing.or(host.line_spacing),
+            ..self.clone()
+        }
+    }
+
+    /// The factor the text's size takes: [`scale`](Self::scale), or 1 for one no text can be set at.
+    #[inline]
+    pub fn factor(&self) -> f32 {
+        usable_factor(self.scale)
+    }
+
+    /// The height to keep for a line of the text: the role's line height at the look's size and line spacing. A line in a
+    /// family or at a line spacing of the look's own is no higher, but by what a letter from a taller fallback face adds,
+    /// or a monospace part at the monospace size, which takes that size's line.
+    #[inline]
+    pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        let spacing = self.line_spacing.and_then(crate::runtime::egui::text_layout::usable_spacing).unwrap_or(1.0);
+        sizes.get(self.role).line_height * self.factor() * spacing
+    }
+
+    /// The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the
+    /// text in, else 0: what a measure that makes no room for the line of `own` takes the largest of ([`grown`](super::grown)).
+    #[inline]
+    pub fn grown_line(&self, own: TypeRole, sizes: &craft_theme::TypeTokens) -> f32 {
+        super::grown(self.line_height(sizes), sizes.get(own).line_height)
+    }
+
+    /// The size of the text in points: the role's at the look's scale.
+    pub fn size(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        sizes.get(self.role).size * self.factor()
+    }
+
+    /// What the size of a laid-out text depends on, as the key of a size a component keeps: all of the look but its
+    /// colours.
+    pub fn layout_key(&self) -> impl std::hash::Hash + Eq + 'static {
+        (self.role, self.case, self.weight, self.factor().to_bits(), self.font.clone(), self.line_spacing.map(f32::to_bits))
+    }
+
+    /// How the letters are set: the look's own case, or the role's.
+    #[inline]
+    pub fn letter_case(&self) -> craft_theme::LetterCase {
+        self.case.unwrap_or(self.role.letter_case())
+    }
+
+    /// `text` in the look's letter case, for text a component hands on as a string; a run with the look (`TextRun::look`)
+    /// needs none of it. `folder` is the interface language's (`cx.env.folder()`): a Turkish `i` keeps its dot in capitals.
+    pub fn cased<'t>(&self, text: &'t str, folder: craft_i18n::Folder) -> std::borrow::Cow<'t, str> {
+        match self.letter_case() {
+            craft_theme::LetterCase::Upper => std::borrow::Cow::Owned(folder.to_upper(text)),
+            _ => std::borrow::Cow::Borrowed(text),
+        }
     }
 
     /// Declares the fill the text is painted on, for a text that sits on a part's own fill.
@@ -426,7 +684,7 @@ pub enum TrackFill {
     /// `text.muted` on a `line.control_edge` groove.
     #[default]
     Muted,
-    /// `accent.solid` on a `line.outline` groove: VectorCraft's.
+    /// `accent.indicator` on a `line.button_edge` groove: VectorCraft's.
     Accent,
     /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
     Plain,
@@ -488,7 +746,8 @@ pub enum ScrollBarRest {
     /// pointer.
     #[default]
     Thin,
-    /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
+    /// The thumb at the bar's whole thickness on a tinted track in every state, in a colour that shows on the track at
+    /// rest: FilmCraft's.
     Solid,
 }
 
@@ -513,10 +772,6 @@ pub struct TrackLook {
     pub unfilled: Stateful<StyleColor>,
     /// The part of the groove the value fills.
     pub filled: Stateful<StyleColor>,
-    /// The edge around the groove, for a track drawn as a bar.
-    pub edge: Stateful<StyleColor>,
-    /// The width of the edge.
-    pub edge_width: f32,
     /// The thickness of the groove.
     pub thickness: f32,
     /// The thickness of the groove when a gradient ramp is its face.
@@ -548,12 +803,15 @@ pub struct FocusLook {
     pub stroke: Stroke,
     /// How far the ring sits outside the shape.
     pub offset: f32,
+    /// Whether an adjustment changed a style whose ring showed (`style::focus`): where this one doesn't and the surface
+    /// doesn't tell the focus, the shared ring is drawn.
+    pub(super) guarded: bool,
 }
 
 impl FocusLook {
     /// A focus look.
     pub const fn new(stroke: Stroke, offset: f32) -> Self {
-        FocusLook { stroke, offset }
+        FocusLook { stroke, offset, guarded: false }
     }
 }
 
@@ -584,6 +842,40 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
 
     /// The component's layout metrics.
     fn metrics(&self) -> Metrics;
+
+    /// Keeps the keyboard focus visible after an adjustment changed the style from `was` (`style::focus`).
+    #[doc(hidden)]
+    fn keep_focus(&mut self, was: &Self, cx: &super::StyleCx<'_>) {
+        let _ = (was, cx);
+    }
+
+    /// Calls `visit` with the name and the value of each open field, for the suite's check of adjusted looks. A style of
+    /// an app lists none.
+    #[cfg(feature = "suite")]
+    #[doc(hidden)]
+    fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn std::any::Any)) {
+        let _ = visit;
+    }
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "suite")]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {
+        fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn ::std::any::Any)) {
+            $(visit(stringify!($field), &mut self.$field);)*
+        }
+    };
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "suite"))]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {};
 }
 
 /// The part of a `ComponentStyle` the pipeline reads, as a trait object: the pipeline is compiled once for every

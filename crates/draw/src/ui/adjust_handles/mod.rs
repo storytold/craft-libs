@@ -16,9 +16,12 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AdjustHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The circle at each adjustment point: the shared handle look, filled with `color.data.yellow` in every state. The
+    /// tool takes the presses, at a reach of its own.
+    pub handle: HandleLook,
 }
 
 /// Paint-only circle handles at document points, using the shared handle painter and yellow data colour.

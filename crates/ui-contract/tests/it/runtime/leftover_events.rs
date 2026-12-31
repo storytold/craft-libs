@@ -1,16 +1,19 @@
 //! `runtime::keys::leftover_events`: the keys of a pass that nothing took, for a host that runs shortcuts of its own on
 //! a window's input.
 
+use craft_behavior::Input;
 use craft_keymap::Overrides;
-use craft_ui::contract::Tracked;
+use craft_ui::contract::{ContainerProps, Mount, Overlay, Props as _, ShowContainer as _, Sizing, Tracked};
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, EditCommands, Scope, Trigger,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, Dispatch, EditCommands, Scope, Trigger,
 };
+use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::runtime::keys::leftover_events;
-use craft_ui::testing::focus::key_release;
+use craft_ui::runtime::keys::{leftover_events, unclaimed_events};
+use craft_ui::testing::focus::{Stop, is_focused, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::body::Slab;
 use egui::{Event, Key, Modifiers, Ui};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -23,6 +26,58 @@ fn key_events(events: Vec<Event>) -> Vec<(Key, bool)> {
 /// The texts of `events` the host pastes, in order.
 fn pasted(events: Vec<Event>) -> Vec<String> {
     events.into_iter().filter_map(|event| if let Event::Paste(text) = event { Some(text) } else { None }).collect()
+}
+
+/// Enter pressed in a popup stays down while the popup closes and the focus goes to a field, and Cmd and Shift join it.
+/// The repeats reach the app when it runs an enabled command on that chord itself (`Dispatch::App`). Without one, or
+/// with the command disabled, they are still the popup's press and reach nothing.
+#[trial]
+fn a_held_enter_from_a_closed_popup_reaches_the_command_the_app_runs_itself() {
+    const RENDER: &str = "leftoverTrial.render";
+    let chord = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (bound, enabled) in [(true, true), (true, false), (false, true)] {
+        let case = format!("bound: {bound}, enabled: {enabled}");
+        let (row, field) = (named_id("popup row"), named_id("field under the popup"));
+        let binding = Binding::parse(if bound { "Cmd+Shift+Enter" } else { "F1" }).expect("the trial's chord parses");
+        let render = CommandDef::new(RENDER, "Render", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+        let mut states = CommandStates::new();
+        states.set(RENDER, CommandState::new().enabled(enabled));
+        let catalog = AppCatalog::new(vec![render], 1).expect("the trial's catalog is valid");
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)));
+        let (open, unclaimed) = (Cell::new(true), RefCell::new(Vec::new()));
+        let mut show = |ui: &mut Ui| {
+            widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+            if open.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::popover())).sizing(Sizing::Content);
+                Slab::new(props).id_salt("popup").show(ui, |ui, _| {
+                    widget(ui, row);
+                    register_stop(ui.ctx(), Stop::new(row, KeyUse::of(Input::Pointer)));
+                });
+            }
+            unclaimed.borrow_mut().extend(unclaimed_events(ui.ctx()));
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(row));
+        frames.idle(2, &mut show);
+        assert!(is_focused(&frames.ctx, row), "CONTROL: the popup's row has the focus, {case}");
+        frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+        open.set(false);
+        request(&frames.ctx, FocusTarget::Id(field));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, field), "CONTROL: the field has the focus, {case}");
+        unclaimed.borrow_mut().clear();
+
+        frames.frame(vec![key_repeat(Key::Enter, chord)], &mut show);
+        let expected: &[(Key, bool)] = if bound && enabled { &[(Key::Enter, true)] } else { &[] };
+        assert_eq!(key_events(unclaimed.take()), expected, "the held key's repeat with Cmd and Shift, {case}");
+
+        frames.frame(vec![key_release(Key::Enter, chord)], &mut show);
+        unclaimed.borrow_mut().clear();
+        frames.frame(vec![key_press(Key::Enter, chord)], &mut show);
+        assert_eq!(key_events(unclaimed.take()), [(Key::Enter, true)], "a fresh press is nobody's hold, {case}");
+    }
 }
 
 /// With nothing focused, a host reading the leftover events after the window's content gets the press and release of
@@ -52,6 +107,112 @@ fn leftover_events_holds_the_keys_no_command_took() {
     frames.frame(vec![key_press(Key::F4, Modifiers::NONE)], &mut show);
     frames.frame(vec![key_release(Key::F4, Modifiers::NONE)], &mut show);
     assert_eq!(keys(left.take()), [(Key::F4, true), (Key::F4, false)], "an unbound key's are left over");
+}
+
+/// With a text field focused, the unclaimed events still hold a key nothing took, where the leftover events hold
+/// nothing; the field's typing and a key whose command fired are not in them. Each input frame runs a second pass,
+/// which egui gives none of the frame's events, so the host reading every pass gets each event once.
+#[trial]
+fn an_unclaimed_event_reaches_the_host_whatever_has_focus_and_a_claimed_one_does_not() {
+    let mut frames = Frames::new();
+    let binding = Binding::parse("F1").expect("the trial's chord parses");
+    let help = CommandDef::new("leftoverTrial.unclaimed", "Help", Scope::app()).with_default(binding);
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![help], 1).expect("the trial's catalog is valid")));
+    let field = named_id("unclaimed field");
+    let (unclaimed, left) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (focused, rerun, passes) = (Cell::new(false), Cell::new(false), Cell::new(0));
+    let mut show = |ui: &mut Ui| {
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+        focused.set(is_focused(ui.ctx(), field));
+        unclaimed.borrow_mut().extend(unclaimed_events(ui.ctx()));
+        left.borrow_mut().extend(leftover_events(ui.ctx()));
+        passes.set(passes.get() + 1);
+        if rerun.take() {
+            ui.ctx().request_discard("the trial reruns each input frame");
+        }
+    };
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(field));
+    frames.idle(2, &mut show);
+    assert!(focused.get(), "the text field has the focus");
+    take_output(&frames.ctx);
+    unclaimed.borrow_mut().clear();
+    left.borrow_mut().clear();
+    let mut input = |events: Vec<Event>| {
+        rerun.set(true);
+        passes.set(0);
+        frames.frame(events, &mut show);
+        assert!(passes.get() > 1, "the input frame runs a second pass");
+    };
+
+    input(vec![key_press(Key::F4, Modifiers::NONE)]);
+    input(vec![key_release(Key::F4, Modifiers::NONE)]);
+    assert_eq!(
+        key_events(unclaimed.take()),
+        [(Key::F4, true), (Key::F4, false)],
+        "a key nothing took reaches the host once, though a field has the focus"
+    );
+    assert!(key_events(left.take()).is_empty(), "the leftover events stay empty while a component has the focus");
+
+    input(vec![key_press(Key::Z, Modifiers::NONE), text("z")]);
+    input(vec![key_release(Key::Z, Modifiers::NONE)]);
+    let typed = unclaimed.take();
+    assert!(typed.is_empty(), "the field's typing, its press, text and release, is the field's: {typed:?}");
+
+    input(vec![key_press(Key::F1, Modifiers::NONE)]);
+    input(vec![key_release(Key::F1, Modifiers::NONE)]);
+    assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the command fired");
+    assert!(key_events(unclaimed.take()).is_empty(), "the press and release of a key whose command fired are the command's");
+    assert!(focused.get(), "the field kept the focus through it all");
+}
+
+/// A key the app plays this frame wins over a bare shortcut on it: the press fires nothing and reaches the app with its
+/// physical key, while the same chord with a modifier, a key the app does not play, and a frame without the claim run
+/// their commands (LoopCraft #134: Colemak prints L, a mode switch, on the U position that plays B6).
+#[trial]
+fn a_played_key_wins_over_a_bare_shortcut_and_leaves_modified_chords_to_their_commands() {
+    use craft_ui::runtime::commands::PlayedKeys;
+    let mut frames = Frames::new();
+    let mode = CommandDef::new("playedTrial.mode", "Mode", Scope::app()).with_default(Binding::parse("L").expect("the trial's chord parses"));
+    let shifted = CommandDef::new("playedTrial.shifted", "Shifted", Scope::app()).with_default(Binding::parse("Shift+L").expect("parses"));
+    let catalog = AppCatalog::new(vec![mode, shifted], 1).expect("the trial's catalog is valid");
+    // The piano is played by position: the key at the U position plays, whatever the layout types on it.
+    let piano = PlayedKeys::new(|_typed, physical| physical == Some(Key::U));
+    let unclaimed = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| unclaimed.borrow_mut().extend(unclaimed_events(ui.ctx()));
+    let at = |key: Key, physical: Key, modifiers: Modifiers, pressed: bool| Event::Key {
+        key,
+        physical_key: Some(physical),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id.to_string()).collect::<Vec<_>>();
+    frames.commands(CommandInput::new().catalog(catalog.clone()).played_keys(piano.clone()));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+    unclaimed.borrow_mut().clear();
+
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, true)], &mut show);
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, false)], &mut show);
+    assert!(fired(&frames).is_empty(), "the bare L at the played position runs no shortcut");
+    let played: Vec<_> = unclaimed
+        .take()
+        .into_iter()
+        .filter_map(|event| if let Event::Key { physical_key, pressed, .. } = event { Some((physical_key, pressed)) } else { None })
+        .collect();
+    assert_eq!(played, [(Some(Key::U), true), (Some(Key::U), false)], "the app plays the press and release by position");
+
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::SHIFT, true), at(Key::L, Key::U, Modifiers::SHIFT, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.shifted"], "a chord with a modifier on the played key runs its command");
+    frames.frame(vec![at(Key::L, Key::L, Modifiers::NONE, true), at(Key::L, Key::L, Modifiers::NONE, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.mode"], "L at its own position, which the app does not play, runs the shortcut");
+
+    frames.commands(CommandInput::new().catalog(catalog));
+    unclaimed.borrow_mut().clear();
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, true), at(Key::L, Key::U, Modifiers::NONE, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.mode"], "a frame that plays no keys runs the bare shortcut");
 }
 
 /// With nothing focused and nothing bound, both pastes of a pass are the host's: the second one reaches it as the first

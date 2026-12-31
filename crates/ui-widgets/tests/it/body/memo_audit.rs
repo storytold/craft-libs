@@ -8,6 +8,7 @@ use craft_ui::contract::{
     Bind, ContainerProps, Entry, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::form::Field;
+use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::lock_keys;
@@ -544,6 +545,82 @@ fn a_view_back_after_frames_away_replays_under_the_audit() {
     let ran = last_frame_memo_runs(fixture.ctx());
     assert!(!ran.iter().any(|(_, _, run)| *run == MemoRun::Ran), "the views replay: {ran:?}");
     assert!((middle_of(&fixture, "Mode", region(0)) - label).abs() <= 0.5, "the label shows where it was before the view went away");
+}
+
+/// A view in a scroll area keeps its id when a component shown before it gives the container around it another `Auto`
+/// ordinal. Its kept run names the container of its run as its parent, so the view runs once there, and then replays.
+#[trial]
+fn a_view_whose_container_takes_another_id_runs_once_there() {
+    let above = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&above);
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, region(0), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("area").show(ui, |ui, _| {
+                if shown.get() {
+                    Stack::new().show(ui, |ui, _| ui.allocate_space(Vec2::new(1.0, 10.0)));
+                } else {
+                    ui.allocate_space(Vec2::new(1.0, 10.0));
+                }
+                Stack::new().show(ui, |ui, _| {
+                    MemoView::new("members", Members { radios: false }, members).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    audit_replays(fixture.ctx(), true);
+    for on in [true, false] {
+        above.set(on);
+        fixture.frame(vec![]);
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Ran], "the view runs in its container's new id");
+        fixture.frame(vec![]);
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Replayed], "the view replays in the next frame");
+    }
+}
+
+/// A panel body: an optional section, a section with a view of its own, and a section after it.
+#[derive(MemoProps)]
+struct Sections {
+    above: bool,
+}
+
+fn sections(props: &mut Sections, ui: &mut Ui) {
+    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("area").show(ui, |ui, _| {
+        if props.above {
+            Stack::new().show(ui, |ui, _| Button::new("Above").show(ui));
+        }
+        Stack::new().show(ui, |ui, _| MemoView::new("members", Members { radios: false }, members).show(ui));
+        Stack::new().show(ui, |ui, _| Button::new("Below").show(ui));
+    });
+}
+
+/// When the first section goes, the last one takes the id the middle one had. The middle section's view must not replay
+/// under that id: the body's own replay would then hold a node that no other node lists, which a platform adapter
+/// panics on. The fixture fails on such a tree.
+#[trial]
+fn a_replayed_body_stays_one_tree_when_its_first_section_goes() {
+    let above = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&above);
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 160.0)), |ui| {
+            MemoView::new("sections", Sections { above: shown.get() }, sections).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    for on in [false, true] {
+        above.set(on);
+        fixture.frame(vec![]);
+        fixture.settle();
+        let runs = last_pass_memo_runs(fixture.ctx());
+        assert!(runs.iter().any(|(name, _, run)| name.ends_with("Sections") && *run == MemoRun::Replayed), "the body replays: {runs:?}");
+        let nodes = &fixture.tree().update().nodes;
+        assert_eq!(nodes.iter().any(|(_, node)| node.label() == Some("Above")), on, "the tree is the one of these sections");
+        for label in ["Zoom", "Below"] {
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(label)), "the tree includes {label}");
+        }
+    }
 }
 
 /// An options bar's members: a caption, or a radio group in its place.

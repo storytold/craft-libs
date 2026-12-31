@@ -8,7 +8,7 @@ pub(crate) mod guides;
 pub(crate) mod smart_guides;
 pub(crate) use smart_guides::{paint_lines, paint_measures};
 
-pub use guides::{GuideCommands, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
+pub use guides::{GuideCommands, GuideDragLine, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
 pub use smart_guides::{Measure, SmartGuides, SmartGuidesStyle, SmartLine};
 pub use words::CanvasControlWords;
 
@@ -39,7 +39,7 @@ pub use outline::{
 };
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
 pub use safe_margins::{SafeMargins, SafeMarginsStyle};
-pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
+pub use task_bar::{GripBarStyle, TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
 // End of canvas-controls-b.
 
 // Brush overlays.

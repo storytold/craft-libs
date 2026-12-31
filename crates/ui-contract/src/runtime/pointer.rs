@@ -336,6 +336,8 @@ pub(crate) struct Shapes {
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
+    /// The layers the running pass lets the pointer through ([`pass_through`]), made click-through at its end.
+    this_through: SmallVec<[Layer; 2]>,
     /// The viewport's shown, interactable layers as its last finished pass left them, bottom first, each with its
     /// screen rect and whether egui's modal gate lets it take input, and the top modal layer ([`end_pass`]): where the
     /// pointer-move gate finds the layer under a point of a window other than the one egui's memory reads.
@@ -508,8 +510,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
-            // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
-            memory.release_mods.keep(released.button, if released.synthesized { mods } else { released.mods });
+            memory.release_mods.keep(released.button, released.mods);
         }
         (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved, memory.release_mods.clone())
     });
@@ -610,6 +611,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.this_parents.clear();
         shapes.running.clear();
         shapes.this_follows.clear();
+        shapes.this_through.clear();
         std::mem::swap(&mut shapes.last_idle_controls, &mut shapes.this_idle_controls);
         shapes.this_idle_controls.clear();
         shapes.next = 0;
@@ -671,10 +673,23 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
     let parent = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         let parent = shapes.running.last().copied();
         shapes.running.push(id);
+        if let Some(parent) = parent {
+            shapes.this_parents.insert(id, parent);
+        }
         parent
     });
+    // A live run already has the stack and parent map together. Only replay needs to
+    // open the map separately, and the enclosing record inherits the replayed journal.
     if let Some(parent) = parent {
-        note_parent(ctx, (id, parent));
+        crate::runtime::replay::journal_distinct(
+            ctx,
+            || (id, parent),
+            |ctx, &(child, parent)| {
+                PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+                    shapes.this_parents.insert(child, parent);
+                });
+            },
+        );
     }
 }
 
@@ -682,15 +697,6 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
 pub(crate) fn leave_run(ctx: &Context) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         shapes.running.pop();
-    });
-}
-
-/// Records that the component `child` ran inside `parent` in the running pass. A settled region's replay records its
-/// components' links again, as its run made them.
-fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
-    crate::runtime::replay::journal_distinct(ctx, || (child, parent), |ctx, link: &(Id, Id)| note_parent(ctx, *link));
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
-        shapes.this_parents.insert(child, parent);
     });
 }
 
@@ -792,6 +798,16 @@ pub fn mods(ctx: &Context) -> Mods {
     with_pass_raw(ctx, |pointer| pointer.frame.as_ref().map_or(Mods::NONE, |frame| frame.mods))
 }
 
+/// The modifiers held in `viewport` in its latest pass, as [`mods`] gives those of the running one; none once the viewport
+/// is closed. A canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn mods_in(ctx: &Context, viewport: ViewportId) -> Mods {
+    crate::runtime::replay::note_input(ctx, Input::Modifiers);
+    PerViewport::<Stamped<Arc<PassPointer>>>::with_existing(ctx, viewport, |record| record.value().frame.as_ref().map(|frame| frame.mods))
+        .flatten()
+        .unwrap_or(Mods::NONE)
+}
+
 /// The press state of a pass: the buttons held, and the primary press and the release the pass brought.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -838,6 +854,14 @@ pub fn press_state(ctx: &Context) -> PressState {
             release: frame.and_then(|frame| frame.release),
         }
     })
+}
+
+/// Whether a press starts, is open or ends in the running pass. A tracked input (`Input::Press`). The part that takes a
+/// press belongs to the component around it, so a component that would show its content from another place waits until
+/// this is false: moved before, the content loses its press.
+pub fn press_running(ctx: &Context) -> bool {
+    let state = press_state(ctx);
+    state.press.is_some() || state.release.is_some() || !state.buttons.is_empty() || press_captured(ctx)
 }
 
 /// Where the primary press of the running pass started. A tracked input (`Input::Press`): a layer's dismissal decides by
@@ -1096,10 +1120,14 @@ pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
 /// the layer before it (a canvas drawn underneath, one that takes only drags too) lose the press and the hover there,
 /// and the roots registered after it (what the caller shows over it) keep theirs, their drags included. Nothing handles
 /// the root's press: a press on none of the later roots ends there. A dock drawn over a host's canvas holds its rect
-/// so, and a press on its empty body never reaches the canvas.
+/// so, and a press on its empty body never reaches the canvas. The wheel there does not reach what registered before
+/// it either; a scroll body over it scrolls as elsewhere.
 pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect) {
     let shape = Shape::new(craft_behavior::HitShape::Rect(rect), craft_behavior::Sense::PRESS, id, None, craft_behavior::HitPriority::BODY, 0);
     record_shapes_in(ui.ctx(), pass::current_viewport(ui.ctx()), ui.layer_id(), id, ui.clip_rect(), [shape]);
+    // Only the part of the held rect the clip shows covers the wheel; what the clip cuts off is not on screen.
+    let shown = rect.intersect(ui.clip_rect());
+    crate::runtime::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(id, shown).covers(true), Some(ui.clip_rect()));
 }
 
 /// Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the
@@ -1145,6 +1173,25 @@ pub(crate) fn follows_part(ctx: &Context, layer: Layer, rect: Rect) {
     follows_pointer(ctx, areas::layer_to_screen(ctx, layer) * rect.expand2(grow));
 }
 
+/// Lets the pointer through `layers` from the next hit test on, while the running code asks it in every pass: egui's
+/// hit test and the runtime's resolution of what lies under a point skip those layers, so a press there lands on what
+/// lies beneath them, and none of their components or egui widgets takes it. A pick tool over a picture of an
+/// interface asks it for the picture's floating windows and popups, so a click on them reaches the tool on the
+/// picture's own layer. It holds per layer, not per rect: where one of `layers` reaches past the picture, the pointer
+/// passes there too. A replay of the run asks it again; a measure pass asks nothing.
+///
+/// The hit facts of a pass are those of the pass before: the layers are made click-through at the end of the pass
+/// that asks, after every layer has shown, and each layer's host writes its own input state again when it shows, so a
+/// layer no pass asks for takes the pointer again from the next hit test.
+pub fn pass_through(ctx: &Context, layers: &[areas::LayerKey]) {
+    if layers.is_empty() || !crate::runtime::measure::effect(ctx, "pointer::pass_through") {
+        return;
+    }
+    let layers: SmallVec<[Layer; 2]> = SmallVec::from_slice(layers);
+    crate::runtime::replay::journal(ctx, || layers.clone(), |ctx, layers| pass_through(ctx, layers));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.this_through.extend(layers));
+}
+
 /// Lets a pointer move run no pass when nothing it would change differs: egui's gate
 /// ([`egui::Context::set_pointer_move_gate`]) answers [`move_needs_pass`]. An app opts in once; without it every move
 /// runs a pass.
@@ -1157,6 +1204,8 @@ pub fn gate_pointer_moves(ctx: &Context) {
 /// The end hook: keeps the running viewport's layers for [`move_needs_pass`], which egui asks between passes, when its
 /// memory reads only the main window's areas.
 pub(crate) fn end_pass(ctx: &Context) {
+    let through = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| std::mem::take(&mut record.this_through));
+    areas::pass_pointer_through(ctx, &through);
     let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
     let modal = areas::top_modal_layer(ctx);
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
@@ -1236,6 +1285,16 @@ pub(crate) fn record_body_layer(ctx: &Context, layer: Layer, parent: Layer, root
 /// Whether `layer` showed the transformed body of the root `root` on `parent` in the last pass.
 pub(crate) fn is_body_of(ctx: &Context, layer: Layer, root: Id, parent: Layer) -> bool {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_bodies.get(&layer) == Some(&(root, parent)))
+}
+
+/// Whether `layer` showed a transformed body on `parent` in the last pass, directly or in other transformed bodies.
+pub(crate) fn in_body_on(ctx: &Context, layer: Layer, parent: Layer) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        std::iter::successors(Some(layer), |at| record.last_bodies.get(at).map(|(_, on)| *on))
+            .skip(1)
+            .take(areas::MAX_SUBLAYER_DEPTH)
+            .any(|on| on == parent)
+    })
 }
 
 /// Records the egui widgets that stand for the root at `root` (`click` when they sense a click): the root's own at
@@ -1375,8 +1434,40 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
-/// The bounds of the part `part` of `owner` (the arena root or a member) in last pass's shape record: pointer-only
-/// parts have no access node, so this record is where their place is read.
+/// The last bounds and clip of the shape of `part` of `member`, an arena root or a member of it (`None` for its own
+/// shape), in its layer.
+pub(crate) fn last_member_bounds(ctx: &Context, root: Id, member: Id, part: Option<PartRef>) -> Option<(Layer, Rect, Rect)> {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.last.iter().find_map(|(&layer, roots)| {
+            let entry = roots.get(&root)?;
+            let (shape, placed) = entry.shapes.iter().zip(&entry.placed).find(|(shape, _)| shape.owner == member && shape.part == part)?;
+            Some((layer, shape.shape.bounds(), placed.clip))
+        })
+    })
+}
+
+/// The bounds of every component and part in last pass's shape record, keyed as focus stops are, by owner and part
+/// (`None` for the component's own shapes). A move along a declared column or in a group of placed rows uses the full
+/// shape of each member (`whole`). Other spatial moves measure the union of the shapes clipped to the viewport.
+pub(crate) fn stop_bounds(ctx: &Context, whole: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let mut bounds = std::collections::HashMap::new();
+        for root in record.last.values().flat_map(|roots| roots.values()) {
+            for (shape, placed) in root.shapes.iter().zip(&root.placed) {
+                let full = shape.shape.bounds();
+                let rect = if whole { full } else { full.intersect(placed.clip) };
+                bounds.entry((shape.owner, shape.part)).and_modify(|all: &mut Rect| *all = all.union(rect)).or_insert(rect);
+            }
+        }
+        bounds
+    })
+}
+
+/// The bounds of the part `part` of `owner` (the arena root or a member) as the running pass registered it so far, or,
+/// between passes, as the last pass did: pointer-only parts have no access node, so this record is where their place
+/// is read. A run that reads a part it registered gets this pass's place, so what it shows never depends on an earlier
+/// pass.
 pub(crate) fn part_bounds(ctx: &Context, owner: Id, part: craft_behavior::PartRef) -> Option<egui::Rect> {
     owned_part_bounds(ctx, |shape_owner| shape_owner == owner, part)
 }
@@ -1404,7 +1495,7 @@ fn owned_part_bounds(ctx: &Context, owner: impl Fn(Id) -> bool, part: craft_beha
     let viewport = pass::current_viewport(ctx);
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record
-            .last
+            .this
             .values()
             .flat_map(|roots| roots.values())
             .flat_map(|root| root.shapes.iter().zip(&root.placed))
@@ -1560,6 +1651,11 @@ impl Under {
         self.hover_top.filter(|(_, owner)| *owner == root).map(|(winner, _)| winner)
     }
 
+    /// Whether a shape of the component `id` hovers: a press winner, or the shape that hovers beside them.
+    fn hovers(&self, id: Id) -> bool {
+        [self.press.click, self.press.drag, self.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
+    }
+
     /// Whether a shape of `root` lies under the point.
     pub(crate) fn contains(&self, root: Id) -> bool {
         self.over.contains(&root)
@@ -1569,7 +1665,8 @@ impl Under {
 /// The press winners at `at` for egui's press targets `targets` ([`Under::press`]): the pass's hover answer when the
 /// press is at the hover point, else found once per point and targets. A secondary press (`button`) is resolved among
 /// the shapes that sense `Sense::CONTEXT_CLICK` alone: a shape on top that takes no context click passes it to the next
-/// one under it, so a box that only drags leaves a right-click to the page beneath.
+/// one under it, so a box that only drags leaves a right-click to the page beneath. A middle press likewise passes the
+/// shapes that sense `Sense::PASSES_MIDDLE`.
 pub(crate) fn press_winners(ctx: &Context, at: Pos2, targets: PressTargets, button: PointerButton) -> PressWinners {
     let held = frame_raw(ctx).mods;
     let mods = if button == PointerButton::Primary {
@@ -1589,7 +1686,8 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
     let found = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         // Hover is qualified by held modifiers, not the modifiers saved with a button down. Reusing it after
         // Alt was released in the same input batch would give the press back to the control under the region.
-        let hover = (!record.last_qualified || (button == PointerButton::Primary && mods == held))
+        // The hover answer is a primary press's: a middle press can pass over the shapes that won it.
+        let hover = (button != PointerButton::Middle && (!record.last_qualified || (button == PointerButton::Primary && mods == held)))
             .then_some(&record.hover)
             .and_then(|hover| hover.as_ref())
             .filter(|(point, asked, _)| *point == at && *asked == targets)
@@ -1717,12 +1815,18 @@ pub(crate) fn parts_under(ctx: &Context, root: Id) -> SmallVec<[PartRef; 4]> {
 /// container reads it for the components in its body before they run. While a press is open it holds for none: only
 /// the press's target hovers, and that target reads it from its press.
 pub fn hovers(ctx: &Context, id: Id) -> bool {
-    with_hover(ctx, pass::current_viewport(ctx), |under, captured| {
-        !captured
-            && under.is_some_and(|under| {
-                [under.press.click, under.press.drag, under.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
-            })
-    })
+    with_hover(ctx, pass::current_viewport(ctx), |under, captured| !captured && under.is_some_and(|under| under.hovers(id)))
+}
+
+/// Whether a shape of the component `id` would show hover ([`hovers`]) if no press were open: a row of a menu reads it
+/// under the held press that opened the menu, whose target is the menu's opener.
+pub(crate) fn hovers_under_press(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.hovers(id)))
+}
+
+/// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
+pub(crate) fn over(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.contains(id) || under.owners.contains(&id)))
 }
 
 /// The resolutions of what lies under a point the running viewport's latest pass made.
@@ -1850,14 +1954,18 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             {
                 top = Some((rank, winner, root));
             }
-            let takes_context = |index: &usize| {
+            let takes_button = |index: &usize| {
                 let sense = entry.shapes[*index].sense;
-                !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK)
+                match button {
+                    PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
+                    PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
+                    _ => true,
+                }
             };
-            let context_kept: Vec<usize>;
-            let pressable: &[usize] = if context {
-                context_kept = kept.iter().copied().filter(takes_context).collect();
-                &context_kept
+            let button_kept: Vec<usize>;
+            let pressable: &[usize] = if matches!(button, PointerButton::Secondary | PointerButton::Middle) {
+                button_kept = kept.iter().copied().filter(takes_button).collect();
+                &button_kept
             } else {
                 &kept
             };

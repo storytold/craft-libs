@@ -22,7 +22,7 @@ fn spread(ui: &mut Ui, group: RadioGroup<'_, u8>) -> (StoryOutput, Option<Respon
     let shown = group.show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
             Radio::new(1u8).label("Small").show(ui);
-            Row::new().show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 second = Some(Radio::new(2u8).label("Medium").show(ui));
                 Radio::new(3u8).label("Large").show(ui);
             });
@@ -155,15 +155,15 @@ fn radio(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     selected.map(StoryOutput::from).unwrap_or_default()
 }
 
-/// The radio buttons of an app that sets `ChoiceLook::Strong` at its root: the selected one fills with the strong
-/// accent under a white dot. Beside it a mixed group, which selects none, and a disabled group.
-#[story(RadioGroup<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Strong")]
-fn radio_group_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// The radio buttons of an app that sets `ChoiceLook::Fill` at its root: the selected one fills with the accent
+/// fill under a white dot. Beside it a mixed group, which selects none, and a disabled group.
+#[story(RadioGroup<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Fill")]
+fn radio_group_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut output = StoryOutput::default();
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(ChoiceLook::Strong);
+            overrides.values.set(ChoiceLook::Fill);
         },
         |ui| {
             Row::new().show(ui, |ui, _| {

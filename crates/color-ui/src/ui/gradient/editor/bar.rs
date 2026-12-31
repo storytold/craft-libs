@@ -82,36 +82,37 @@ pub enum StopDrop {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GradientBarStyle {
+    /// The least size. The ramp and its rows of markers keep their heights at the top of a taller one, `inset` is the
+    /// room at the ends, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The width a bar asks for when the layout offers none.
-    length: f32,
+    pub length: f32,
     /// Height of the ramp.
-    ramp_height: f32,
-    /// Inset of the ramp at both ends of the bar.
-    inset: f32,
-    /// Side of a stop marker's square.
-    marker: f32,
+    pub ramp_height: f32,
+    /// Inset of the ramp at both ends of the bar: the room half a marker at either end has.
+    pub inset: f32,
+    /// Side of a stop marker's square: change `inset` with it, or the markers at the ends pass the bar's.
+    pub marker: f32,
     /// Height of a stop marker's pointer.
-    pointer: f32,
+    pub pointer: f32,
     /// Radius of a midpoint diamond.
-    diamond: f32,
-    /// How far from a marker and a diamond a press takes it.
-    hit: f32,
+    pub diamond: f32,
+    /// The width a press takes a marker or a diamond in: change it with `marker` and `diamond`.
+    pub hit: f32,
     /// How far above or below the ramp a dragged stop is removed.
-    tear_off: f32,
+    pub tear_off: f32,
     /// Marker outlines, pointers and diamonds.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The outline of a hovered marker.
-    hovered: StyleColor,
+    pub hovered: StyleColor,
     /// The outline of the selected marker and the fill of the selected diamond.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The one-point edge round the ramp.
-    ramp_edge: Stateful<StyleColor>,
-    /// The line that marks a drop place.
-    drop: StyleColor,
+    pub ramp_edge: Stateful<StyleColor>,
 }
 
 /// The selection and the drag the bar remembers.
@@ -684,7 +685,8 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             let by = dir.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
             let Some(m) = self.selected_marker.filter(|m| geo.valid(&stops, *m)).filter(|_| dir.x != 0.0) else { continue };
             let moved = match m {
-                StopRef::Midpoint(row, i) => stops::set_midpoint(&stops, row, i, midpoint(&stops, row, i) + by, &self.rules).map(|(s, _)| (s, m)),
+                // A press moves the diamond from where it is drawn.
+                StopRef::Midpoint(row, i) => stops::nudge_midpoint(&stops, row, i, by, &self.rules).map(|(s, _)| (s, m)),
                 _ => stops::move_to(&stops, m.row(), m.index(), location(&stops, m.row(), m.index()) + by, &self.rules)
                     .map(|(s, j)| (s, m.with_index(j))),
             };
@@ -725,9 +727,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             tear_off: cx.control().height * TEAR_OFF_SHARE,
             edge: Stateful::new(rest).off(States::new(rest, rest, rest, disabled)),
             hovered: cx.color(colors.text.normal),
-            selected: cx.color(colors.accent.solid),
+            selected: cx.color(colors.accent.indicator),
             ramp_edge: Stateful::new(ramp_rest).off(States::new(ramp_rest, ramp_rest, ramp_rest, ramp_disabled)),
-            drop: cx.color(colors.accent.solid),
         }
     }
 
@@ -847,7 +848,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
         GradientRamp::paint(&ui.content_painter(cx), geo.ramp, egui::CornerRadius::ZERO, &GradientRamp::colors(stops, sampler));
         let dragging = cx.recall::<Held>().drag.is_some();
         let draw = ui.draw();
-        draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        if !draw.disabled_outline(geo.ramp, CornerRadius::ZERO, cx.state()) {
+            draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        }
         let edge_of = |m: StopRef| {
             if self.selected_marker == Some(m) {
                 style.selected

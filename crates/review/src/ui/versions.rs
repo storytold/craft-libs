@@ -643,7 +643,7 @@ struct TimelineMark {
 /// filled accent dot for the version on the canvas and an accent ring for the others.
 fn paint_timeline(cx: &ContentPainterCx<'_>, rect: Rect, mark: TimelineMark) {
     let style = cx.style_cx();
-    let (accent, line) = (style.color(style.tokens.color.accent.solid), style.color(style.tokens.color.line.border));
+    let (accent, line) = (style.color(style.tokens.color.accent.indicator), style.color(style.tokens.color.line.border));
     let radius = style.tokens.shape.radius.sm;
     let center = rect.center();
     cx.with_draw(|draw| {

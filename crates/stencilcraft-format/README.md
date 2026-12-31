@@ -2,8 +2,12 @@
 
 Reader and writer for the versioned `.stencilcraft` JSON file. The file is a v2 envelope: a
 JSON header `{"stencilcraft":{"name":"stencilcraft","version":2}}` (`FORMAT_VERSION` 2) with
-the document fields sharing the top-level object with the header. Readers and writers use
-only version 2; older and newer versions are rejected. `DocumentFields` owns field names,
+the document fields sharing the top-level object with the header. `FORMAT_VERSION` (2) is
+the base version, written unless the content needs more; `NEWEST_FORMAT_VERSION` (3) is the
+newest the crate reads. Readers accept versions 2 and 3 and reject every other version. A
+writer picks version 3 only for content a version 2 reader would lose (`File::to_json_pretty_at`;
+`craft-stencilcraft-document` chooses), so a build that reads only version 2 refuses that file by
+its header instead of reading part of it. `DocumentFields` owns field names,
 flattening, required fields, defaults, and omission of default
 canvas members. Its type parameters let consumers use their typed model fields directly;
 `File::<DocumentFields<...>>::read_typed` and `to_json_pretty` handle the shared schema and
@@ -18,8 +22,8 @@ craft-stencilcraft-format = { git = "https://github.com/storytold/craft-libs", r
 ```
 
 `File::read` parses JSON into the default JSON-valued schema. For typed models, use
-`File::<DocumentFields<...>>::read_typed`; both readers validate the name and exact supported
-version and ignore unknown top-level members. `File::new` and `to_json_pretty`
+`File::<DocumentFields<...>>::read_typed`; both readers validate the name and the supported
+version range and ignore unknown top-level members. `File::new` and `to_json_pretty`
 write the current header and flattened fields. Absent `next-shape-id` defaults to 1 and absent
 `images` defaults to an empty list.
 

@@ -490,3 +490,48 @@ fn an_open_menu_takes_letters_and_arrows_from_a_focused_text_field() {
     assert_eq!(*text.borrow(), "100%", "the letter does not reach the field");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), field.get(), "focus is back in the field");
 }
+
+/// A menu bar that took the focus from no stop gives it up when a row runs: after a pick from a title the pointer
+/// opened, and after one from F10 with nothing focused, no stop holds the focus, so the bar takes no more keys (its
+/// Escape among them). Escape in the open menu is no pick and still leaves the focus on the title.
+#[trial]
+fn a_pick_from_a_bar_that_took_the_focus_from_nothing_leaves_no_stop_focused() {
+    let ran = Rc::new(Cell::new(0_u32));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&View", |ui| {
+            if MenuItem::new("&One").show(ui).ran {
+                seen.set(seen.get() + 1);
+            }
+            MenuItem::new("&Two").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        craft_ui::buttons::Button::new("Target").show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), None, "nothing holds the focus to begin with");
+
+    let view = fixture.by_label("View").expect("the View title");
+    fixture.click(&view);
+    fixture.settle();
+    let one = fixture.by_label("One").expect("View is open");
+    fixture.click(&one);
+    fixture.settle();
+    assert_eq!(ran.get(), 1, "the click runs One");
+    assert!(fixture.by_label("Two").is_none(), "the pick closes the menu");
+    assert_eq!(fixture.focused_stop(), None, "after a pick from a title the pointer opened, no stop holds the focus");
+
+    fixture.key(egui::Key::F10, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Two").is_some(), "F10 and Down open View");
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(ran.get(), 2, "Enter runs One");
+    assert_eq!(fixture.focused_stop(), None, "after a pick from F10 with nothing focused, no stop holds the focus");
+
+    fixture.key(egui::Key::F10, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Two").is_none(), "Escape closes View");
+    assert!(fixture.focused_stop().is_some(), "Escape leaves the focus on the title");
+}
