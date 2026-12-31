@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels, craft-ui-widgets, craft-ui-macros: two look switches are deprecated
+
+- `DialogCloseLook` and `ReadoutHeight` still work and keep their defaults. No app sets them, and an app can give both
+  looks itself, so they will be removed.
+- `DialogCloseLook::Framed`: a `Change<TitleRow>` that calls `action_look(TitleActionLook::Framed)`, in the scope the
+  dialogs show in (`with_env` around `DialogHost::run` or around a dialog shown directly). It frames the actions of every
+  other title row in that scope too, such as a panel's, and it wins over `DialogHeaderLook::Flat`, where the switch does
+  nothing.
+- `ReadoutHeight::Control`: an `Adjust<FieldRowStyle>` that sets `metrics.min_size.y` to `cx.control().height`, on the
+  readouts or around their form. Around a form, any other `Field` lower than a control grows too, for example one that
+  shows only text without `Field::value`.
+- `#[derive(EnvValue)]` and `#[derive(MemoProps)]` on a deprecated type give no deprecation warning.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

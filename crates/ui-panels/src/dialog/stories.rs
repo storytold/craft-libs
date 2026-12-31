@@ -5,13 +5,13 @@ use super::{BlockingOverlay, ButtonPlace, Dialog, DialogFrame, DialogHost, JobPr
 use crate::buttons::Button;
 use crate::choice::Checkbox;
 use crate::contract::overlay::UnfocusedEscape;
-use crate::contract::{Bind, FooterSlot, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Change, FooterSlot, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::Text;
 use crate::layout::GridFit;
 use crate::layout_components::{Grid, Row};
 use crate::runtime::env::{Label, with_env};
 use crate::runtime::focus::Initial;
-use crate::sections::{DialogRole, FooterButton};
+use crate::sections::{DialogRole, FooterButton, TitleActionLook, TitleRow};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::ColumnWidth;
 use egui::Ui;
@@ -142,11 +142,15 @@ fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown
 }
 
-/// The dialog of an app that sets `DialogCloseLook::Framed` at its root: the close x stands in an outlined square.
+/// Title rows whose actions stand in outlined squares.
+static FRAMED_ACTIONS: Change<TitleRow<'static>> = TitleRow::change("craft.story.framed-actions", |row, _| row.action_look(TitleActionLook::Framed));
+
+/// The dialog of an app that frames the actions of its dialogs' title rows with a `Change`: the close x stands in an
+/// outlined square.
 #[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Framed close")]
 fn dialog_framed_close(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     dialog_under(ui, data, |overrides| {
-        overrides.values.set(super::DialogCloseLook::Framed);
+        overrides.change(&FRAMED_ACTIONS);
     })
 }
 

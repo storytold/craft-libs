@@ -1563,6 +1563,7 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
 /// The look of a dialog's close x: a standard-size icon button, bare by default and outlined under
 /// `DialogCloseLook::Framed`, a square either way.
 #[trial]
+#[allow(deprecated, reason = "checks the deprecated switch until it is removed")]
 fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
     use craft_theme::{ControlSize, Variant};
     for (look, framed) in [(None, false), (Some(craft_ui::dialog::DialogCloseLook::Framed), true)] {
@@ -1585,6 +1586,7 @@ fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
 /// of the title's capitals, in a dialog, a prompt, a dialog under the title band and a framed close x, whose outline
 /// shows whole inside the clip it is painted under.
 #[trial]
+#[allow(deprecated, reason = "checks the deprecated switch until it is removed")]
 fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
     use craft_ui::dialog::{DialogCloseLook, DialogHeaderLook, Prompt};
     // The title in capitals only, so its ink spans exactly its capitals.

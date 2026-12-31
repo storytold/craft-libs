@@ -156,6 +156,8 @@ pub enum DialogTitleAlign {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
+#[allow(deprecated, reason = "the derived `Default` names the default variant")]
+#[deprecated(note = "set `TitleRow::action_look` to `TitleActionLook::Framed` with a `Change<TitleRow>` in the scope the dialogs show in")]
 pub enum DialogCloseLook {
     /// A bare x: a ghost icon button, filled only under the pointer.
     #[default]
@@ -285,6 +287,7 @@ pub(crate) fn header_in(
     };
     // Only a padded shell's header is adapted to the flat strip (`adapt_header`); any other keeps the ruled row.
     let flat = band.is_some() && env.get::<DialogHeaderLook>() == DialogHeaderLook::Flat;
+    #[allow(deprecated, reason = "the switch works until it is removed")]
     let look = match env.get::<DialogCloseLook>() {
         _ if flat => TitleActionLook::Corner,
         DialogCloseLook::Plain => TitleActionLook::Plain,

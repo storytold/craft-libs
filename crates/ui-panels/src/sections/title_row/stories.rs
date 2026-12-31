@@ -32,8 +32,7 @@ fn title_row(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     output
 }
 
-/// The framed action look: each action an outlined square, as an app's dialogs show their close x under
-/// `DialogCloseLook::Framed`.
+/// The framed action look: each action an outlined square.
 #[story(TitleRow<'static>, covers = [], drive = Drive::Never)]
 fn title_row_framed_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     TitleRow::new("Grid options")
