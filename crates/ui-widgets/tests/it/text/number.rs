@@ -467,9 +467,10 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
     use craft_ui::runtime::focus::{FocusTarget, request};
     use craft_ui::runtime::frame::take_output;
     use craft_ui::testing::access::NodeKey;
+    use craft_ui::testing::focus::set_value;
     use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
     use craft_ui::text::StepArrows;
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
     enum Case {
         /// The field names itself.
         Named,
@@ -478,9 +479,12 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
         Focused,
         /// The binding refuses every value over 50.
         Refused,
+        Fixed,
+        Blank,
+        AccessSet,
         StepButton,
     }
-    for case in [Case::Named, Case::InRow, Case::Focused, Case::Refused, Case::StepButton] {
+    for case in [Case::Named, Case::InRow, Case::Focused, Case::Refused, Case::Fixed, Case::Blank, Case::AccessSet, Case::StepButton] {
         let (value, field) = (Cell::new(50.0_f64), Cell::new((egui::Id::NULL, Rect::NOTHING)));
         let mut show = |ui: &mut Ui| {
             let mut now = value.get();
@@ -489,8 +493,11 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
                 |env| env.wheel = Some(WheelScope::Free),
                 |ui| {
                     let mut number = |ui: &mut Ui, name: &'static str| {
-                        let binding = Bind::bound(&mut now).check_with(case == Case::Refused, |&refused, &value| {
-                            if refused && value > 50.0 { Validity::Refuse(Message::new("Too fast")) } else { Validity::Ok }
+                        let binding = Bind::bound(&mut now).check_with(case, |&case, &value| match case {
+                            Case::Refused if value > 50.0 => Validity::Refuse(Message::new("Too fast")),
+                            Case::Fixed => Validity::Fix(50.0),
+                            Case::Blank => Validity::Fix(f64::INFINITY),
+                            _ => Validity::Ok,
                         });
                         let mut number = NumberField::named(name, binding).range(0.0..=100.0).step(1.0).unit("rpm");
                         if case == Case::StepButton {
@@ -530,7 +537,11 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
             said.extend(take_output(&frames.ctx).announcements);
             assert_eq!(said, ["Speed 52 rpm"], "the press ends and announces the wheel run immediately");
             frames.frame(vec![release(up)], &mut show);
-        } else {
+        } else if case == Case::AccessSet {
+            frames.frame(vec![set_value(field.get().0, 75.0)], &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+            assert_eq!(said, ["Speed 52 rpm"], "SetValue ends and announces the wheel run immediately");
+        } else if case != Case::Blank {
             // The pass that ends the first gesture starts the next one.
             frames.advance(craft_behavior::GESTURE_GAP * 2.0);
             frames.frame(vec![wheel_lines(1.0)], &mut show);
@@ -544,7 +555,9 @@ fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
         let (left, expected): (f64, &[&str]) = match case {
             Case::Named | Case::InRow => (53.0, &["Speed 52 rpm", "Speed 53 rpm"]),
             Case::Focused => (53.0, &[]),
-            Case::Refused => (50.0, &[]),
+            Case::Refused | Case::Fixed => (50.0, &[]),
+            Case::Blank => (f64::INFINITY, &["Speed —"]),
+            Case::AccessSet => (75.0, &["Speed 52 rpm"]),
             Case::StepButton => (53.0, &["Speed 52 rpm"]),
         };
         assert_eq!(value.get(), left, "{case:?}: the value the gesture left");

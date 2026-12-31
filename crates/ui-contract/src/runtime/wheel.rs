@@ -547,7 +547,7 @@ impl State {
     /// (`brought`): a scroll of the panel around a control must not hand it the next turn. `before` holds the takers of
     /// the pass before the last one. A control that a scroll moves while the pointer stays over it counts too; one that
     /// its own steps move does not, and neither does one that shows for the first time where nothing scrolled (a dialog
-    /// that opens under the pointer, or a control that shows while the wheel steps another value control).
+    /// that opens under the pointer, or a control that shows while the wheel steps another value control or moves a canvas).
     fn note_brought(&mut self, at: Option<Pos2>, events: &[PointerEvent], before: &[WheelTaker<Id>], hidden: &egui::IdSet) {
         let acted = at != self.pointer
             || events.iter().any(|event| match event {
@@ -566,12 +566,13 @@ impl State {
             self.brought.clear();
         } else {
             let last = &self.last;
-            let scrolling = self.gesture.owner.is_some_and(|owner| !last.iter().any(|taker| taker.owner == owner && taker.value));
-            // Whether a scroll region under the pointer moved without the wheel (Page Down, a glide to a row).
+            // Whether a scroll region under the pointer takes the running gesture, or moved without the wheel (Page Down, a
+            // glide to a row).
             let scrolled = || {
-                last.iter()
-                    .filter(|taker| taker.scrolls && at.is_some_and(|at| taker.rect.contains(at)))
-                    .any(|taker| before.iter().find(|old| old.owner == taker.owner).is_some_and(|old| old.room != taker.room))
+                last.iter().filter(|taker| taker.scrolls && at.is_some_and(|at| taker.rect.contains(at))).any(|taker| {
+                    self.gesture.owner == Some(taker.owner)
+                        || before.iter().find(|old| old.owner == taker.owner).is_some_and(|old| old.room != taker.room)
+                })
             };
             self.brought.retain(|id| over.iter().any(|(owner, _)| *owner == *id));
             for &(owner, rect) in &over {
@@ -580,7 +581,7 @@ impl State {
                 }
                 let old = before.iter().find(|taker| taker.owner == owner).map(|taker| taker.rect);
                 let entered = old.is_some() && !self.over_values.contains(&owner);
-                if entered || (old != Some(rect) && (scrolling || scrolled())) {
+                if entered || (old != Some(rect) && scrolled()) {
                     self.brought.push(owner);
                 }
             }

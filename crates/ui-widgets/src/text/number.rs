@@ -1382,8 +1382,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
     /// selection does not have.
-    fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
-        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+    fn painted_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
+        self.shown_unit(units, value).filter(|_| value.is_some() && !non_finite(value))
     }
 
     /// `stored` in the shown unit.
@@ -1779,8 +1779,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let ruled = self.ruled(&cx.env, false, names);
         let name = cx.env.resolve(&parts_name(cx.label(), cx.field_label())).as_str().to_owned();
-        let unit = self.shown_unit(&cx.env.units(), Some(value)).map(|unit| cx.env.resolve(&unit).as_str().to_owned());
-        let parts = [Some(name), Some(self.rest_text(value, &ruled, &cx.env)), unit];
+        let text =
+            if self.shows_blank(Some(value)) && !self.derives(Some(value)) { BLANK.to_owned() } else { self.rest_text(value, &ruled, &cx.env) };
+        let unit = self.painted_unit(&cx.env.units(), Some(value)).map(|unit| cx.env.resolve(&unit).as_str().to_owned());
+        let parts = [Some(name), Some(text), unit];
         let said: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
         announce(&cx.response.ctx, said.join(" "), Politeness::Polite);
     }
@@ -2599,7 +2601,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         };
         let access_step = self.scalar_access_step;
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
-        if let Some(unit) = self.painted_unit(cx) {
+        if let Some(unit) = self.painted_unit(&cx.env.units(), cx.value()) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
@@ -2627,7 +2629,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NumberFace::Plain => {}
             }
         }
-        if self.painted_unit(cx).is_some()
+        if self.painted_unit(&cx.env.units(), cx.value()).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
         {
             unit.paint_at(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role, self.options.scale);
@@ -2677,7 +2679,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The binding's check has run: a value it refused canceled the run, and one it fixed is the commit's.
         if let Some(ended) = self.wheel_ended
             && let Some(after) = edit.events.iter().find_map(|event| match event {
-                EditEvent::Commit { id, after, .. } if *id == ended => Some(after),
+                EditEvent::Commit { id, before, after, .. } if *id == ended && before.same() != Some(after) => Some(after),
                 _ => None,
             })
         {

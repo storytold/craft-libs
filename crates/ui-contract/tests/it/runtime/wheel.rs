@@ -7,11 +7,13 @@ use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_ui::contract::overlay::{Anchor, Place};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Mount, Overlay, Pointer as _, Props as _, Role,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Input, Mount, Overlay, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _, Sizing, reset_scroll,
 };
 use craft_ui::runtime::env::{RootEnv, WheelSpeed};
+use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
+use craft_ui::testing::focus::{Stop, register_stop, widget};
 use craft_ui::testing::pointer;
 use craft_ui::testing::sensing::{ProbeRoot, show};
 use craft_ui::testing::wheel::{register, take, take_share};
@@ -1305,6 +1307,8 @@ impl ScrolledControl {
             let view = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
             register(ui.ctx(), WheelTaker::new(panel, view).vertical(true).scrolls(true).room(room));
             if shown {
+                widget(ui, control);
+                register_stop(ui.ctx(), Stop::new(control, KeyUse::of(Input::Pointer)));
                 let rect = Rect::from_min_size(Pos2::new(0.0, top.get()), Vec2::new(100.0, 20.0));
                 register(ui.ctx(), WheelTaker::new(control, rect).vertical(true).value(true));
             }
@@ -1340,6 +1344,20 @@ fn a_free_value_control_scrolled_under_a_still_pointer_waits_for_the_pointer() {
         assert!(scrolled.holds_pointer(), "CONTROL: the control is still under the pointer");
         assert_eq!(scrolled.new_gesture(act.clone()), (false, true), "after {act:?} the control steps");
     }
+}
+
+#[trial]
+fn a_focused_free_value_control_scrolled_under_a_still_pointer_takes_the_next_turn() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::focus::egui_focused;
+
+    let mut scrolled = ScrolledControl::new(125.0);
+    assert_eq!(scrolled.turn(vec![pointer::wheel(-30.0)]), (true, false), "the panel scrolls");
+    assert!(scrolled.holds_pointer(), "the scroll brought the control under the pointer");
+    request(&scrolled.frames.ctx, FocusTarget::Id(scrolled.control));
+    scrolled.turn(Vec::new());
+    assert_eq!(egui_focused(&scrolled.frames.ctx), Some(scrolled.control));
+    assert_eq!(scrolled.new_gesture(Vec::new()), (false, true), "the focused control takes the next turn");
 }
 
 /// A control that first shows during a panel scroll (a lazily built row), or that the scroll moves while the pointer
@@ -1379,15 +1397,22 @@ fn a_free_value_control_that_a_scroll_shows_or_moves_under_the_pointer_waits() {
     assert_eq!(crossed.new_gesture(Vec::new()), (true, false), "a control the scroll moved");
 }
 
-/// A value control that first shows under a still pointer during another value control's gesture can take the next one.
+/// A value control that first shows under a still pointer during the gesture of another value control, or of a canvas
+/// that scrolls nothing around it, can take the next one.
 #[trial]
-fn a_free_value_control_that_shows_during_another_value_controls_gesture_takes_the_next_turn() {
+fn a_free_value_control_that_shows_during_an_unrelated_gesture_takes_the_next_turn() {
+    for first_is_value in [true, false] {
+        shows_during_the_gesture_of(first_is_value);
+    }
+}
+
+fn shows_during_the_gesture_of(first_is_value: bool) {
     let (first, second) = (Id::unique("first_value_control"), Id::unique("second_value_control"));
     let at = ScrolledControl::AT;
     let shown = Cell::new(false);
     let read = Cell::new((false, false));
     let mut show = |ui: &mut Ui| {
-        register(ui.ctx(), WheelTaker::new(first, Rect::from_center_size(at, CONTROL_SIZE)).vertical(true).value(true));
+        register(ui.ctx(), WheelTaker::new(first, Rect::from_center_size(at, CONTROL_SIZE)).vertical(true).value(first_is_value));
         if shown.get() {
             register(ui.ctx(), WheelTaker::new(second, Rect::from_center_size(at, CONTROL_SIZE / 2.0)).vertical(true).value(true));
         }
