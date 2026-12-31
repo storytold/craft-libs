@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a focused clip leaves the arrow keys to the app's commands
+
+- A clip that had keyboard focus took every arrow chord and did nothing with it, so frame steps, nudges and slips bound
+  to arrows stopped working after a click on a clip.
+
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
 - On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
