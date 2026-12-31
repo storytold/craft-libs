@@ -983,14 +983,28 @@ impl EdgeTracer for Rim {
 // not thousands in one place, and the live segment keeps following the pointer.
 #[trial]
 fn magnetic_off_the_image_follows_the_rim() {
+    let wander: [(f64, f64); 7] = [(380.0, 100.0), (460.0, 120.0), (470.0, 260.0), (450.0, 140.0), (360.0, 160.0), (470.0, 200.0), (440.0, 60.0)];
+    assert_magnetic_tracks_pointer(wander);
+}
+
+#[trial]
+fn magnetic_retraces_without_runaway_fastening() {
+    for x in [200.0, 440.0] {
+        for distance in [22.0, 25.0, 40.0] {
+            let reversals = (0..24).map(|i| (x, if i % 2 == 0 { 100.0 + distance } else { 100.0 }));
+            assert_magnetic_tracks_pointer(std::iter::once((x, 100.0)).chain(reversals));
+        }
+    }
+}
+
+fn assert_magnetic_tracks_pointer(path: impl IntoIterator<Item = (f64, f64)>) {
     let mut rig = rig("Magnetic Lasso", MagneticLassoTool::new(Rim), Fake::empty());
     rig.fixture().room(egui::vec2(800.0, 400.0)).frame(Vec::new());
     focus(&mut rig);
     click(&mut rig, (300.0, 100.0), NONE);
-    let wander: [(f64, f64); 7] = [(380.0, 100.0), (460.0, 120.0), (470.0, 260.0), (450.0, 140.0), (360.0, 160.0), (470.0, 200.0), (440.0, 60.0)];
     let mut from = (300.0, 100.0);
     let mut travelled = 0.0;
-    for to in wander {
+    for to in path {
         let n = (to.0 - from.0).hypot(to.1 - from.1).div_euclid(3.0).max(1.0) as usize;
         for k in 1..=n {
             let t = k as f64 / n as f64;

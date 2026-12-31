@@ -146,6 +146,8 @@ struct MagneticOutline {
     freehand: bool,
     /// The button is down (a drag follows the edges or draws freehand).
     down: bool,
+    /// Placed pointer travel available for automatic fastening.
+    fastening_travel: f64,
     /// The pointer's last position (the trail ends at a fastened point instead after one fastens).
     pointer: Point,
 }
@@ -167,6 +169,7 @@ impl MagneticOutline {
 
     /// The live segment fastens: its end becomes a fastening point.
     fn fasten_live(&mut self) {
+        self.fastening_travel = 0.0;
         let live = std::mem::take(&mut self.live);
         let before = self.path.len();
         for q in live.into_iter().skip(1) {
@@ -367,6 +370,7 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             self.outline = None;
             return;
         }
+        o.fastening_travel = 0.0;
         o.anchors.pop();
         let keep = o.anchors.last().map_or(1, |&a| a + 1);
         o.path.truncate(keep);
@@ -388,7 +392,8 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         let Some(o) = outline.as_mut() else { return };
         o.extend_trail(q, search.width);
         let target = tracer.snap(q, search).unwrap_or(q);
-        for _ in 0..64 {
+        let travel_per_anchor = spacing / 2.0;
+        for remaining in (0..=64).rev() {
             let Some(&from) = o.path.last() else { return };
             let mut live = tracer.trace(from, target, &o.trail, search);
             if live.is_empty() {
@@ -396,10 +401,12 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             }
             // The part of the outline `spacing` behind its start no longer changes as the pointer
             // moves: it fastens.
-            let Some((head, point)) = fasten.then(|| cut(&live, spacing)).flatten() else {
+            let can_fasten = fasten && remaining > 0 && o.fastening_travel >= travel_per_anchor;
+            let Some((head, point)) = can_fasten.then(|| cut(&live, spacing)).flatten() else {
                 o.live = live;
                 return;
             };
+            o.fastening_travel -= travel_per_anchor;
             o.path.extend(head.into_iter().skip(1));
             o.anchors.push(o.path.len() - 1);
             // Edges are looked for along the pointer's path from where it passed the new point, measured where the
@@ -416,8 +423,8 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
     /// down or up under it) traces the live segment again but fastens nothing.
     fn moved(&mut self, pointer: &ToolPointer, p: Point, zoom: f64) {
         let Some(o) = self.outline.as_mut() else { return };
-        let fasten = o.pointer != p;
-        o.pointer = p;
+        let last = std::mem::replace(&mut o.pointer, p);
+        let fasten = last != p;
         if o.freehand {
             // ⌥-drag: the pointer's path is the outline.
             if o.path.last().is_none_or(|q| q.distance(p) >= 0.5) {
@@ -429,12 +436,20 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         let search = self.settings.search(pen_pressure(pointer));
         let spacing = self.settings.spacing(zoom);
         let step = (spacing / 2.0).max(1.0);
-        let last = o.trail.last().copied().unwrap_or(p);
         // A long jump (a fast flick, automation) is walked in steps, so points keep fastening
         // along it.
         let n = ((last.distance(p) / step).ceil() as usize).clamp(1, 256);
+        let mut placed = self.tracer.place(last);
         for k in 1..=n {
-            self.follow(last.lerp(p, k as f64 / n as f64), search, spacing, fasten);
+            let q = last.lerp(p, k as f64 / n as f64);
+            let next = self.tracer.place(q);
+            if let Some(o) = self.outline.as_mut() {
+                // A retraced edge can revisit the same guide points. Limit fastening by fresh pointer
+                // travel, allowing the traced edge to be longer than the pointer's path.
+                o.fastening_travel = o.fastening_travel.min(spacing) + placed.distance(next);
+            }
+            placed = next;
+            self.follow(q, search, spacing, fasten);
         }
     }
 
@@ -525,6 +540,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
                 freehand: false,
                 down: true,
                 pointer: p,
+                fastening_travel: 0.0,
             });
             return ToolAction::Claimed;
         };
@@ -534,6 +550,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         }
         o.down = true;
         o.pointer = p;
+        o.fastening_travel = 0.0;
         if pointer.mods.alt {
             // A straight segment to here; dragging on draws freehand.
             if o.path.last().is_none_or(|q| q.distance(p) > 1e-9) {
