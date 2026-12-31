@@ -153,6 +153,17 @@ fn a_middle_pan_closes_the_painted_hand_with_the_option_and_the_systems_without_
 }
 
 #[trial]
+fn a_middle_press_over_content_does_not_start_a_pan_when_the_pointer_leaves_before_the_slop() {
+    let navigation = options(true);
+    let mut rig = Rig::new(navigation, HandTool::new(navigation), false, true);
+    let at = rig.center();
+    rig.after(vec![pointer::moved(at)]);
+    rig.after(vec![pointer::middle(at, true)]);
+    assert_ne!(rig.after(vec![Event::PointerGone]), Some(CLOSED));
+    assert!(!rig.pans.get());
+}
+
+#[trial]
 fn a_middle_press_for_the_tool_or_autoscroll_does_not_close_the_hand() {
     let mut tool = options(true);
     tool.middle_press = MiddlePress::Tool;
