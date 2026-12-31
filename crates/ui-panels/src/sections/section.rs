@@ -89,6 +89,9 @@ pub struct Section<'a> {
     open: Option<Bind<'a, bool>>,
     collapsible: bool,
     strength: HeaderStrength,
+    /// What follows the title in the header, muted and in the regular weight: the kind of what the section is for.
+    #[prop(into)]
+    detail: Option<Label>,
     /// The gate that enables the body while it is on.
     gate: Option<Bind<'a, bool>>,
     /// How the header's gate looks, forwarded to its title row.
@@ -135,6 +138,7 @@ impl<'a> Section<'a> {
             open: None,
             collapsible,
             strength: HeaderStrength::Section,
+            detail: None,
             gate: None,
             gate_look: GateLook::default(),
             menu: None,
@@ -323,6 +327,10 @@ impl Container for Section<'_> {
             .gate_mixed(cx.gate_is_mixed());
         let row = match self.access_key {
             Some((letter, at)) => row.title_access_key(letter, at),
+            None => row,
+        };
+        let row = match self.detail.clone() {
+            Some(detail) => row.note(detail).plain_note(),
             None => row,
         };
         // The row edits the shown copies of the open state and the gate, which step 15 applies.

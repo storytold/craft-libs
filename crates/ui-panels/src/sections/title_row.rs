@@ -380,6 +380,9 @@ pub struct TitleRow<'a> {
     /// A note run on after the title, as "· note" in muted body text: a story's name after its component's.
     #[prop(into)]
     note: Option<Label>,
+    /// The note stands without its dot, as the second half of the title ("Camera RAW  MCRAW").
+    #[prop(flag)]
+    plain_note: bool,
     /// Text at the end of the title band, in faint caption text: the kind of what the title names ("Pixel layer").
     #[prop(into)]
     subtitle: Option<Label>,
@@ -486,6 +489,7 @@ impl<'a> TitleRow<'a> {
             tone: None,
             level: OutlineLevel::from_one(2),
             note: None,
+            plain_note: false,
             subtitle: None,
             icon: None,
             icon_ink: Ink::OnPanel,
@@ -624,7 +628,7 @@ impl<'a> TitleRow<'a> {
         }
         let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).galley.size().x;
         let title = width(&TextRun::new(cx.resolved.label).look(&cx.style.text));
-        let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str())) + cx.gap());
+        let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str(), self.plain_note)) + cx.gap());
         let mut subtitle = None;
         if let Some(text) = &self.subtitle {
             let side = width(&subtitle_run(text.as_str(), &cx.style.subtitle));
@@ -792,7 +796,7 @@ impl Component for TitleRow<'_> {
         let look = &cx.style.text;
         let title = cx.layout(&TextRun::new(cx.resolved.label).look(look)).galley.size();
         let width = |run: &TextRun<'_>| cx.layout(run).galley.size().x + cx.gap();
-        let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str())));
+        let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str(), self.plain_note)));
         let subtitle = self.subtitle.as_ref().map_or(0.0, |subtitle| width(&subtitle_run(subtitle.as_str(), &cx.style.subtitle)));
         let beside = self.subtitle.as_ref().map_or(0.0, |_| cx.style.subtitle.grown_line(TypeRole::Caption, &cx.tokens.typography));
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
@@ -1037,7 +1041,10 @@ impl Component for TitleRow<'_> {
         let dropped = |rect: Rect| rect.translate(Vec2::new(0.0, placed.drop));
         ui.draw().text_on_centre_line(dropped(placed.title), &title);
         if let (Some(rect), Some(note)) = (placed.note, &self.note) {
-            ui.draw().text_on_centre_line(dropped(rect), &note_run(note.as_str()).elide());
+            let run = note_run(note.as_str(), self.plain_note).elide();
+            // half of the title rather than a remark after it, so it takes the faint ink a subtitle takes
+            let run = if self.plain_note { run.color(cx.resolve(&cx.style.subtitle.color)) } else { run };
+            ui.draw().text_on_centre_line(dropped(rect), &run);
         }
         if let (Some(rect), Some(subtitle)) = (placed.subtitle, &self.subtitle) {
             let run = subtitle_run(subtitle.as_str(), &cx.style.subtitle).color(cx.resolve(&cx.style.subtitle.color));
@@ -1054,7 +1061,7 @@ impl Component for TitleRow<'_> {
             access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
         }
         if let Some(note) = &self.note {
-            access.description(format!("\u{b7} {}", note.as_str()));
+            access.description(if self.plain_note { note.as_str().to_owned() } else { format!("\u{b7} {}", note.as_str()) });
         }
     }
 
@@ -1072,9 +1079,11 @@ fn capitals_drop(cx: &PartsCx<'_, TitleRow<'_>>, look: &TextLook) -> f32 {
     (middle("x") - middle("H")).max(0.0)
 }
 
-/// The note after the title: "· note" in muted body text.
-fn note_run(note: &str) -> TextRun<'static> {
-    TextRun::spans(vec![Span::new(format!("\u{b7} {note}")).muted()]).role(TypeRole::Body)
+/// The note after the title: "· note" in muted body text, or the note alone when `plain`.
+fn note_run(note: &str, plain: bool) -> TextRun<'static> {
+    let text = if plain { note.to_owned() } else { format!("\u{b7} {note}") };
+    let span = Span::new(text);
+    TextRun::spans(vec![if plain { span } else { span.muted() }]).role(TypeRole::Body)
 }
 
 /// The subtitle at the band's end in `look`; the paint gives it the look's colour.

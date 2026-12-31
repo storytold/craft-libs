@@ -68,3 +68,18 @@ fn a_keyed_component_with_no_node_reports_its_key_around_its_content() {
     let inside = fixture.by_label("Inside").expect("the content is on screen");
     assert!(target.rect.contains_rect(inside.rect), "the keyed node holds the content it shows");
 }
+
+/// A section's detail stands after its title and is read with it, without the dot a title note has.
+#[trial]
+fn a_sections_detail_is_shown_and_read_after_its_title() {
+    let mut open = true;
+    let mut fixture = Fixture::new(move |ui| {
+        Section::new("Source").detail("RAW").open(Bind::bound(&mut open)).show(ui, |ui, _| {
+            craft_ui::display::Text::new("Body").show(ui);
+        });
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "RAW"), "{:?}", fixture.texts());
+    let described = fixture.tree().keys().into_iter().any(|node| fixture.tree().description_of(node) == Some("RAW"));
+    assert!(described, "the detail is read with the header");
+}
