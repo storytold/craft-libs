@@ -44,6 +44,7 @@ fn review_rig() -> Rig {
     rig
 }
 
+/// Cancel Import closes the review in the command-list layout.
 #[trial]
 fn an_import_review_can_be_canceled_in_command_lists() {
     let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
@@ -51,6 +52,33 @@ fn an_import_review_can_be_canceled_in_command_lists() {
     assert!(rig.has("Cancel Import"));
     rig.click("Cancel Import");
     assert!(!rig.has("Cancel Import"));
+}
+
+/// Import in the command-list layout applies Save's shortcut, and Done returns to the lists.
+#[trial]
+fn an_import_in_command_lists_applies_the_shortcut_and_done_restores_the_lists() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    assert!(rig.has_role(Role::LIST_ITEM, "Save"));
+    rig.review(set(&[command("Save", "Cmd+J")]), ImportOptions::default());
+    rig.click("Import");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+J"]);
+    assert!(!rig.has_role(Role::LIST_ITEM, "Save"));
+    rig.click("Done");
+    assert!(rig.has_role(Role::LIST_ITEM, "Save"));
+}
+
+/// A read-only import review stays open and leaves the overrides unchanged when Import is clicked.
+#[trial]
+fn a_read_only_import_review_does_not_apply_the_shortcuts() {
+    let mut rig = review_rig();
+    let before = rig.shared.borrow().km.overrides().clone();
+    rig.shared.borrow_mut().options.editable = false;
+    rig.pass();
+    let import = rig.named("Import", Role::BUTTON);
+    assert!(rig.fixture.tree().is_disabled_key(import.node));
+    rig.click("Import");
+    assert_eq!(*rig.shared.borrow().km.overrides(), before);
+    assert!(rig.has("Cancel Import"));
 }
 
 /// In a short window the review's buttons stand above the bars: the browsing header, which a review disables, gives

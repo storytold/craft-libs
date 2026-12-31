@@ -251,6 +251,7 @@ fn escape_on_an_app_tab_closes_the_dialog_over_a_hidden_set_form() {
     }
 }
 
+/// Escape on an app tab closes the dialog with a shortcut staged on the hidden shortcuts page.
 #[trial]
 fn escape_on_an_app_tab_closes_the_dialog_over_a_staged_shortcut() {
     let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new(), Some("F3"));
@@ -260,6 +261,7 @@ fn escape_on_an_app_tab_closes_the_dialog_over_a_staged_shortcut() {
     assert!(outcomes.borrow().iter().any(|outcome| matches!(outcome, Outcome::Cancel)));
 }
 
+/// Escape on an app tab closes the dialog with a pending conflict on the hidden shortcuts page.
 #[trial]
 fn escape_on_an_app_tab_closes_the_dialog_over_a_conflict_bar() {
     let (mut fixture, outcomes) = dialog_with_an_app_tab(DialogState::new(), None);
@@ -269,6 +271,21 @@ fn escape_on_an_app_tab_closes_the_dialog_over_a_conflict_bar() {
     click(&mut fixture, Role::TAB, "Menus");
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
     assert!(outcomes.borrow().iter().any(|outcome| matches!(outcome, Outcome::Cancel)));
+}
+
+/// The Reset All question hides the conflict bar until Escape cancels the question.
+#[trial]
+fn the_conflict_bar_returns_after_canceling_reset_all() {
+    let (mut fixture, _) = dialog_with_an_app_tab(DialogState::new(), None);
+    click(&mut fixture, Role::BUTTON, "Save: F2");
+    fixture.key(egui::Key::E, egui::Modifiers::COMMAND).settle();
+    assert!(fixture.by_label("Take It").is_some());
+    click(&mut fixture, Role::BUTTON, "Reset All…");
+    assert!(fixture.by_label("Reset All").is_some());
+    assert!(fixture.by_label("Take It").is_none());
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Reset All").is_none());
+    assert!(fixture.by_label("Take It").is_some());
 }
 
 /// Reset All… on an app tab asks on the shortcuts page, where the question shows.

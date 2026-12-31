@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_keymap::{Binding, CommandRef, Overrides, Platform, Profiles};
-use craft_menu::shortcuts::{HostedShortcuts, ShortcutsAnswer};
-use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Ui};
-use serde_json::{Value, json};
+use craft_menu::shortcuts::{HostedShortcuts, Options};
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::dialog::{Dialog, DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, ViewportId, ViewportInfo, vec2};
+use serde_json::json;
 
 use super::fixture::{builtins, keymap};
 
@@ -187,69 +189,117 @@ fn closing_a_hosted_dialog_after_save_answers_what_save_stored() {
     }
 }
 
-/// The shortcuts dialog whose own answer never reaches the host, as when its parent finishes in the same pass.
-struct Dropped {
-    dialog: HostedShortcuts,
-    answered: bool,
+/// A settings dialog that finishes after showing its window.
+struct WindowSettings {
+    open: bool,
+    finish: bool,
 }
 
-impl StackDialog for Dropped {
-    type Result = ShortcutsAnswer;
+impl StackDialog for WindowSettings {
+    type Result = ();
 
     fn id(&self) -> DialogId {
-        StackDialog::id(&self.dialog)
+        dialog_id("settings")
     }
 
-    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<ShortcutsAnswer>> {
-        if !self.answered {
-            self.answered = self.dialog.show(ui, stack).is_some();
-        }
-        None
-    }
-
-    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
-        self.dialog.set_json_field(ctx, field, value)
-    }
-
-    fn answer_on_cancel(&self) -> Option<ShortcutsAnswer> {
-        self.dialog.answer_on_cancel()
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new("Settings").viewport().opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
+            ui.set_min_size(vec2(1100.0, 700.0));
+        });
+        (self.finish || shown.output.closed.is_some()).then_some(DialogResult::Cancel)
     }
 }
 
-/// Cancel after Save, in a pass whose answer the host drops and then closes the dialog, still answers what Save stored.
+/// Escape in the parent's window preserves the saved set when the parent finishes in the same frame.
 #[trial]
-fn a_dropped_cancel_after_save_still_answers_what_save_stored() {
-    let save = CommandRef::parse_key("file.save").expect("a command key");
+fn escape_after_save_keeps_the_saved_set_when_the_parent_finishes() {
+    let windows = Windows::new();
+    let place = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(1280.0, 800.0));
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(place),
+        outer_rect: Some(place),
+        native_pixels_per_point: Some(1.0),
+        focused: Some(true),
+        ..Default::default()
+    });
+    let mut host = DialogHost::new();
+    let parent = host.open(WindowSettings { open: true, finish: false });
+    let frame = |host: &mut DialogHost| windows.frame(vec![], vec![], |ui| host.run(ui));
+    let out = frame(&mut host);
+    let window = out
+        .builders
+        .iter()
+        .find(|(id, spec)| *id != ViewportId::ROOT && spec.title.as_deref() == Some("Settings"))
+        .expect("Settings opens in its own window")
+        .0;
+
     let mut profiles = Profiles::default();
     profiles.save_as("Mine", Overrides::new(), &builtins()).expect("a new set");
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.room(egui::vec2(1000.0, 700.0));
-    let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).automation_key("shortcuts");
-    let id = host.borrow_mut().open(Dropped { dialog, answered: false });
-    fixture.settle();
-    let ctx = fixture.ctx().clone();
-    for (field, value) in [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true))] {
-        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field}");
+    let mut options = Options::default();
+    options.size = Some(vec2(1120.0, 700.0));
+    let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).options(options);
+    let id = host.open_child(dialog, parent);
+    windows.focus(window);
+    for _ in 0..4 {
+        frame(&mut host);
     }
-    fixture.settle();
-    if fixture.by_label("Save").is_none() {
-        let more = fixture.by_label("More").expect("the set row's More");
-        fixture.click(&more).settle();
+    let chord = "Cmd+Shift+J";
+    for (field, value) in [("command", json!("file.save")), ("pressed", json!(chord)), ("assign", json!(true))] {
+        assert_eq!(host.set_json_field(&windows.ctx, id, field, value), Ok(()), "{field}");
     }
-    let button = fixture.by_label("Save").expect("the set row's Save");
-    fixture.click(&button).settle();
-    let cancel = keyed(&fixture, "shortcuts.cancel");
-    fixture.click(&cancel).settle();
-    assert!(host.borrow().get::<Dropped>().is_some_and(|dialog| dialog.answered), "Cancel answered");
+    let mut out = frame(&mut host);
+    for _ in 0..3 {
+        out = frame(&mut host);
+    }
+    let at = out
+        .trees
+        .iter()
+        .rev()
+        .filter(|(id, _)| *id == window)
+        .find_map(|(_, tree)| {
+            let save = tree.with_role(Role::BUTTON).into_iter().find(|&node| tree.name_of(node) == Some("Save") && !tree.is_disabled_key(node))?;
+            tree.bounds_of(save).map(|rect| rect.center())
+        })
+        .expect("the enabled set Save button is in Settings");
+    for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+        windows.send(window, vec![event]);
+        frame(&mut host);
+    }
 
-    assert!(host.borrow_mut().cancel_by_id(&ctx, id), "the host closes the dialog");
-    let answer = host.borrow_mut().take::<Dropped>();
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let stored = Binding::parse(chord).expect("a chord");
+    let out = frame(&mut host);
+    let child = host.get::<HostedShortcuts>().expect("the shortcuts dialog is open");
+    let profiles = child.profiles().expect("the dialog has sets");
+    assert!(child.keymap().bindings(&save).contains(&stored));
+    assert_eq!(profiles.sets().get("Mine"), Some(child.keymap().overrides()));
+
+    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let text_focused = |out: &craft_ui_test_kit::windows::Out| {
+        out.trees.iter().rev().find(|(id, _)| *id == window).is_some_and(|(_, tree)| tree.role_of(tree.focused_key()) == Some(Role::TEXT_INPUT))
+    };
+    if text_focused(&out) {
+        for pressed in [true, false] {
+            windows.send(window, vec![key(Key::Tab, pressed)]);
+            frame(&mut host);
+        }
+        assert!(!text_focused(&frame(&mut host)), "Escape is available to the dialog");
+    }
+
+    host.get_mut::<WindowSettings>().expect("Settings is open").finish = true;
+    windows.send(window, vec![key(Key::Escape, true)]);
+    let out = frame(&mut host);
+    assert!(
+        out.texts.iter().any(|(id, texts)| *id == window && texts.iter().any(|text| text.text == "Keyboard Shortcuts")),
+        "Settings shows the child in its final frame"
+    );
+    assert!(!host.is_open::<WindowSettings>() && !host.is_open::<HostedShortcuts>());
+
+    let answer = host.take::<HostedShortcuts>();
     let Some(DialogResult::Ok(answer)) = answer else { panic!("the saved set is answered: {answer:?}") };
-    let stored = Binding::parse("Cmd+Shift+J").expect("a chord");
     assert!(answer.keymap.bindings(&save).contains(&stored));
     let profiles = answer.profiles.expect("the dialog has sets");
+    assert_eq!(profiles.active(), "Mine");
     assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()));
 }
 

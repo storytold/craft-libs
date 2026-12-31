@@ -333,6 +333,8 @@ pub(crate) enum Then {
         saves: bool,
     },
     Import,
+    /// The set this step named is gone.
+    Gone,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1508,10 +1510,10 @@ impl DialogState {
         }
     }
 
-    /// The pending conflict the user can currently answer.
+    /// The pending conflict the user can answer while no question or import review is open.
     pub(crate) fn visible_conflict(&self, env: &Env) -> Option<&ConflictBar> {
         self.conflict.as_ref().filter(|conflict| {
-            conflict.before.is_none() || (env.options.editable && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab))
+            !self.modal() && (conflict.before.is_none() || (env.options.editable && !self.is_recording() && !env.has_app_tab(self.tab)))
         })
     }
 
@@ -1880,7 +1882,7 @@ impl DialogState {
         self.check_set_targets(env);
     }
 
-    /// Marks missing Rename and Delete targets so a set that later takes the name is safe.
+    /// Marks missing targets so a later set with the same name is safe.
     pub(crate) fn check_set_targets(&mut self, env: &Env) {
         if let Some(SetForm { kind: SetFormKind::Rename { from, gone }, .. }) = &mut self.set_form
             && let Some((p, _)) = env.sets.as_ref()
@@ -1889,6 +1891,14 @@ impl DialogState {
         }
         if let Some(Prompt::DeleteSet { set, gone }) = &mut self.prompt {
             *gone |= env.sets.as_ref().is_none_or(|(p, _)| !p.sets().contains_key(set));
+        }
+        if let (Some(Prompt::SaveChanges { then, .. }), Some((p, b))) = (&mut self.prompt, env.sets.as_ref()) {
+            match then {
+                Then::Switch(name) | Then::NewSet { based_on: Some(name), .. } if p.get(name, b).is_none() => {
+                    *then = Then::Gone;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1954,10 +1964,13 @@ impl DialogState {
         self.after_save_prompt(env, Then::Switch(name.to_string()));
     }
 
-    /// New Set…: a copy of the current shortcuts (`based_on: None`) or of a set. A name that is
-    /// taken (ignoring case) is refused, before any prompt to save. `saves`: Save on a built-in set
-    /// opened the form, so Cancel keeps the new set.
+    /// New Set…: copies the current shortcuts or a named set. A missing base or a taken name is refused
+    /// before any prompt to save. With `saves`, Cancel keeps the new set.
     pub(crate) fn new_set(&mut self, env: &mut Env, name: &str, based_on: Option<&str>, saves: bool) {
+        if based_on.is_some_and(|name| env.sets.as_ref().is_none_or(|(p, b)| p.get(name, b).is_none())) {
+            self.refuse(profile_error(env, &ProfileError::NotFound));
+            return;
+        }
         if Self::name_taken(env, name) {
             self.refuse(profile_error(env, &ProfileError::NameTaken));
             return;
@@ -2009,6 +2022,7 @@ impl DialogState {
                 self.outcome = Some(Outcome::Import { formats });
                 Ok(())
             }
+            Then::Gone => Err(ProfileError::NotFound),
         };
         self.report(env, result);
     }
@@ -2047,10 +2061,9 @@ impl DialogState {
     /// Deletes a user set, unless it is `gone`. Deleting the active set loads the one that becomes active, or no
     /// overrides when no set is left.
     fn delete_set(&mut self, env: &mut Env, name: &str, gone: bool) {
-        let known = env.sets.as_ref().is_some_and(|(p, b)| p.get(name, b).is_some());
         self.reconcile_sets(env);
         let result = match env.sets.as_mut() {
-            Some((p, b)) if known && !gone => {
+            Some((p, b)) if !gone => {
                 let was_active = p.active_name(b) == name;
                 p.delete(name, b).map(|()| was_active)
             }
@@ -2164,6 +2177,7 @@ impl DialogState {
 
     /// Answers the open prompt.
     pub(crate) fn answer(&mut self, env: &mut Env, answer: Answer) {
+        self.check_set_targets(env);
         let Some(prompt) = self.prompt.take() else { return };
         match (prompt, answer) {
             (_, Answer::Cancel) => {}
@@ -2246,6 +2260,9 @@ impl DialogState {
 
     /// Import as New Set (with sets), else applies the plan to the keymap as one undo step.
     pub(crate) fn import_reviewed(&mut self, env: &mut Env) {
+        if !env.options.editable {
+            return;
+        }
         let Some(mut r) = self.review.take() else { return };
         self.reconcile_sets(env);
         let result = match env.sets.as_mut() {

@@ -436,6 +436,7 @@ fn a_refused_action_leaves_the_set_that_took_the_missing_name() {
     }
 }
 
+/// A set that later takes a missing name survives Rename and Delete actions for that name.
 #[trial]
 fn a_set_that_takes_a_missing_name_between_passes_survives_rename_and_delete() {
     for action in ["Rename…", "Delete"] {
@@ -467,6 +468,35 @@ fn a_set_that_takes_a_missing_name_between_passes_survives_rename_and_delete() {
         }
         assert!(rig.has("The set was not found"), "{action}");
         assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{action}");
+    }
+}
+
+/// Save and Don't Save keep the active set when the queued switch target disappears and another set takes its name.
+#[trial]
+fn a_queued_switch_is_refused_when_its_target_disappears() {
+    for answer in ["Save", "Don't Save"] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let defaults = builtins();
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", overrides, &defaults).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &defaults).expect("room for Mine 2");
+        profiles.save_as("Other", Overrides::new(), &defaults).expect("room for Other");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F3);
+        rig.choose("Set:", "Mine 2");
+        assert!(rig.has("Save changes to “Other”?"));
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+            builtins.push(("Mine", Overrides::new()));
+        }
+        rig.answer(answer);
+        assert!(rig.has("The set was not found"), "{answer}");
+        assert_eq!(rig.active_set().as_deref(), Some("Other"), "{answer}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{answer}");
     }
 }
 
@@ -505,19 +535,26 @@ fn a_rename_form_whose_set_is_gone_never_renames_the_set_that_takes_its_name() {
     }
 }
 
-/// An import refused because there is no room for another set still reports a set that made way for a new built-in.
+/// An import at the set limit changes nothing unless a user set has to make way for a built-in.
 #[trial]
 fn an_import_refused_for_room_reports_a_set_that_made_way_for_a_new_built_in() {
     let others: Vec<String> = (1..MAX_SETS).map(|i| format!("Set {i}")).collect();
     let names: Vec<&str> = std::iter::once("Other").chain(others.iter().map(String::as_str)).collect();
     let mut rig = Rig::mac_with_sets(profiles_with(&names));
-    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Other", Overrides::new()));
     let before = set_names(&rig);
+    let active = rig.active_set();
+    let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
+    assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
+    assert!(rig.has("There are too many sets"));
+    assert_eq!(set_names(&rig), before);
+    assert_eq!(rig.active_set(), active);
+    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Other", Overrides::new()));
     assert_eq!(rig.import_json("{}"), Err(ProfileError::WrongFormat));
     assert_eq!(set_names(&rig), before);
     assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
 
-    let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
     assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
     assert!(!set_names(&rig).contains(&"Other".to_owned()), "the user's Other made way for the built-in one");
     assert!(rig.has_outcome(|o| matches!(o, Outcome::Changed)));

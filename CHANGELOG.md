@@ -17,6 +17,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In the command-list layout, the import review opens in place of the lists.
 - A Rename form or Delete question whose set is gone refuses the action even if another set takes the name. A Rename
   form also keeps refusing on a second try or after an import gives another set that name.
+- A switch or copy waiting on Save Changes is refused if its target set is gone.
+- The Import button is disabled in a read-only review.
+- The conflict bar stays hidden while a question or import review is open.
 - An import that is refused because there are too many sets reports `Outcome::Changed` when a set had to make way for a new
   built-in one of the same name.
 

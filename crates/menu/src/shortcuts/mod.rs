@@ -890,7 +890,9 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// Reads a craft-keymap JSON set the app loaded after [`Outcome::Import`]. With sets it becomes
     /// a new set, which is loaded; without, its overrides replace the keymap's as one undo step.
-    /// Returns the set's name.
+    /// Returns the set's name on success. Refused text adds no set or shortcuts and shows an error.
+    /// If there are too many sets, a user set that shares its name with a new built-in can still get
+    /// another name, which [`Outcome::Changed`] reports.
     pub fn import_json(self, ui: &Ui, state: &mut DialogState, text: &str) -> Result<String, ProfileError> {
         self.import_json_in(&Say::of(ui), state, text)
     }
