@@ -260,11 +260,6 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
-        if let EditEvent::Commit { id, .. } = &event
-            && self.core.edit_cause() == crate::contract::EditCause::Pointer
-        {
-            self.core.drag_ended = Some(*id);
-        }
         if self.core.asks_edit() {
             let cause = (self.core.made_by(), self.core.step);
             self.core.causes.resize(self.events.len(), Default::default());
@@ -470,6 +465,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
             (None, Mixed::Same(held)) => EditEvent::commit(id, Mixed::Same(held.clone()), held),
             (None, Mixed::Mixed) => EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed)),
         };
+        // An adopted commit says itself whether a drag ended: a press here can end a child's text.
+        if !running.wheel && self.core.edit_cause() == crate::contract::EditCause::Pointer {
+            self.core.drag_ended = Some(id);
+        }
         self.queue(event);
     }
 

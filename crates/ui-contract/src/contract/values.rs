@@ -701,7 +701,8 @@ pub struct EditResponse<T> {
     pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
-    /// The gesture a drag of the pass ended, for a control that adopts its commit and whose `before_edit` hook refuses it.
+    /// The gesture whose commit in this pass ended a drag, for a control that adopts the commit and whose `before_edit`
+    /// hook refuses it.
     pub(crate) drag_ended: Option<GestureId>,
 }
 

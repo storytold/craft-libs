@@ -4,12 +4,16 @@
 use super::kit::{APP_VALUE, AT, HELD, INITIAL, PlainStyle, Scrub, near};
 use craft_behavior::{CancelReason, EditEvent, Mixed, Sense};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Show as _};
+use craft_ui::contract::{
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditReply, EditResponse, HookProps as _, MeasureCx, PaintUi, Props as _, Role, Show as _,
+};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Frames, trial};
-use egui::{Modifiers, Pos2, Ui, Vec2};
+use craft_ui::testing::{Fixture, Frames, trial};
+use craft_ui::text::NumberField;
+use egui::{Event, Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 fn start() -> Pos2 {
     Pos2::new(AT.left() + 10.0, AT.center().y)
@@ -176,4 +180,70 @@ fn a_mixed_composite_adopts_its_childs_edit_onto_the_start_value() {
     assert_eq!(commits[0].0, Mixed::Mixed, "the edit began from the mixed value");
     assert!(near(commits[0].1, HELD), "the child's last value is the commit's: {}", commits[0].1);
     assert!(matches!(field, Mixed::Same(value) if near(value, HELD)), "every target took the value: {field:?}");
+}
+
+/// A composite that takes clicks itself beside the number field whose edit it adopts.
+#[derive(craft_ui::contract::Component)]
+struct ClickableField<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, f64>,
+}
+
+impl Component for ClickableField<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = EditResponse<f64>;
+
+    fn style(_: &StyleCx<'_>, _: ClickableFieldStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        AT.size()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, f64>> {
+        Some(self.value.reborrow())
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let shown = cx.value().copied().unwrap_or(0.0);
+        let (field, _) = cx.rect.split_left_right_at_fraction(0.5);
+        let child = ui.child("field", field, NumberField::new("Size", Bind::given(Some(shown))));
+        cx.adopt(&child, &0.0, |value, mine| *mine = value.unwrap_or_default());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
+        cx.edit_response()
+    }
+}
+
+/// A press on the composite itself that ends a refused typed value of its child is no drag: the value from before the
+/// edit comes back, not the first digit.
+#[trial]
+fn a_press_on_a_composite_that_ends_its_childs_text_is_no_drag() {
+    let value = Rc::new(RefCell::new(10.0));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        let field = ClickableField { common: Common::new(), value: Bind::bound(&mut *now) };
+        field.before_edit(|edit| if *edit.new <= 40.0 { EditReply::Accept } else { EditReply::Refuse }).show_at(ui, AT);
+    });
+    fixture.settle();
+    let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    for text in ["4", "2"] {
+        fixture.frame(vec![Event::Text(text.into())]).settle();
+        assert_eq!(*value.borrow(), 4.0, "typed {text}");
+    }
+    let own = Pos2::new(AT.right() - 4.0, AT.center().y);
+    fixture.frame(vec![moved(own)]).frame(vec![press(own)]).settle();
+    fixture.frame(vec![release(own)]).settle();
+    assert_eq!(*value.borrow(), 10.0);
 }
