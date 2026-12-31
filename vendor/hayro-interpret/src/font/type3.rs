@@ -488,6 +488,11 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         self.inner.end_text_show();
     }
 
+    // Craft patch (text baselines): so is where its glyphs go.
+    fn set_text_clips(&mut self, clips: bool) {
+        self.inner.set_text_clips(clips);
+    }
+
     fn pop_clip_path(&mut self) {
         self.inner.pop_clip_path();
     }

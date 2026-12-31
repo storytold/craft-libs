@@ -1192,6 +1192,45 @@ trailer << /Root 1 0 R >>
     }
 
     #[test]
+    fn text_in_a_type3_glyph_that_also_clips_keeps_its_exact_position() {
+        // The one glyph of the Type 3 font /F2 is a line of Helvetica in the text rendering mode
+        // `mode`. Filled only, it goes on a whole row; as part of the clip too, it stays.
+        let at = |mode: u8, y: f32| {
+            let proc = format!("100 0 0 -10 100 30 d1 BT /F1 20 Tf {mode} Tr (HHxg) Tj ET");
+            let content = format!("BT /F2 1 Tf 1 0 0 1 10 {y} Tm (A) Tj ET");
+            let pdf = format!(
+                "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 40] /Contents 4 0 R /Resources << /Font << /F2 6 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream
+{content}
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+6 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 -10 100 30] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 65 /Widths [100] /Encoding << /Type /Encoding /Differences [65 /a] >> /CharProcs << /a 7 0 R >> /Resources << /Font << /F1 5 0 R >> >> >> endobj
+7 0 obj << /Length {} >> stream
+{proc}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+                content.len(),
+                proc.len()
+            );
+            let pdf = Pdf::new(pdf.into_bytes()).unwrap();
+            let pixmap = render_pdf(&pdf, 1.0, InterpreterSettings::default(), None, None)
+                .unwrap()
+                .remove(0);
+            let data = pixmap.data_as_u8_slice().to_vec();
+            assert!(data.chunks(4).any(|p| p[0] < 128), "no text drawn in mode {mode}");
+            data
+        };
+        assert_eq!(at(0, 15.9), at(0, 15.6));
+        for mode in 4..=6 {
+            assert_ne!(at(mode, 15.9), at(mode, 15.6), "text rendering mode {mode}");
+        }
+    }
+
+    #[test]
     fn text_drawn_above_screen_sizes_keeps_its_exact_position() {
         // At 3 pixels a point, baselines 72.15 and 72.3 rows down (y = 15.95 and 15.9 pt) would
         // both snap to row 72; kept exact, the 0.15 pixel step must move the ink.
