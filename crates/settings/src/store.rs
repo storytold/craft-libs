@@ -397,9 +397,9 @@ impl<T: Settings> SettingsStore<T> {
         };
         let backup = backup_path(path);
         let (mut doc, text, restored_from) = match self.contents(path) {
-            Ok(Contents::Good(doc, text)) => (doc, text, None),
+            Ok(Contents::Good(doc, text)) => (*doc, text, None),
             Ok(own @ (Contents::Blank | Contents::Damaged)) => match self.contents(&backup) {
-                Ok(Contents::Good(doc, text)) => (doc, text, Some(backup)),
+                Ok(Contents::Good(doc, text)) => (*doc, text, Some(backup)),
                 _ if matches!(own, Contents::Blank) => (DocumentMut::new(), String::new(), None),
                 _ => return,
             },
@@ -427,7 +427,7 @@ impl<T: Settings> SettingsStore<T> {
     /// upgraded value marks the store dirty, so an opened store saves it.
     fn load(&mut self, path: &Path, legacy: &[LegacyFile<T>], damaged: Damaged, report: &mut LoadReport) {
         match self.contents(path) {
-            Ok(Contents::Good(doc, text)) => self.adopt(doc, &text, report),
+            Ok(Contents::Good(doc, text)) => self.adopt(*doc, &text, report),
             Ok(Contents::Blank) => {
                 if !self.restore(path, report) {
                     self.adopt(DocumentMut::new(), "", report);
@@ -459,7 +459,7 @@ impl<T: Settings> SettingsStore<T> {
         let backup = backup_path(path);
         match self.contents(&backup) {
             Ok(Contents::Good(doc, text)) => {
-                self.adopt(doc, &text, report);
+                self.adopt(*doc, &text, report);
                 // A failed migration keeps the defaults.
                 if report.source == Source::File {
                     // A good file written during recovery takes precedence over the backup.
@@ -491,7 +491,7 @@ impl<T: Settings> SettingsStore<T> {
                 Ok(moved) => report.broken_moved_to = Some(moved),
                 Err(e) => self.set_read_only(report, ReadOnlyReason::CannotMoveAside(e)),
             },
-            Ok(Contents::Good(doc, text)) => self.adopt(doc, &text, report),
+            Ok(Contents::Good(doc, text)) => self.adopt(*doc, &text, report),
             Ok(Contents::Missing | Contents::Blank) => {}
             Err(e) => self.set_read_only(report, ReadOnlyReason::Unreadable(e)),
         }
@@ -599,7 +599,7 @@ impl<T: Settings> SettingsStore<T> {
     /// overwriting it, the same as at startup.
     fn check_disk(&mut self, path: &Path) -> Result<(OnDisk, Option<DocumentMut>), SettingsError> {
         let (mut doc, text) = match self.contents(path) {
-            Ok(Contents::Good(doc, text)) => (doc, text),
+            Ok(Contents::Good(doc, text)) => (*doc, text),
             // A blank file parses as an empty document, and adopting that below would replace this store's document,
             // with every comment and unknown key the app does not manage. It is not an edit to adopt: keep what this
             // store loaded, and leave the file and its backup alone.
@@ -646,7 +646,7 @@ impl<T: Settings> SettingsStore<T> {
             return Ok(Contents::Blank);
         }
         Ok(match document::parse(&text) {
-            Ok(doc) => Contents::Good(doc, text),
+            Ok(doc) => Contents::Good(Box::new(doc), text),
             Err(_) => Contents::Damaged,
         })
     }
@@ -672,7 +672,7 @@ enum Contents {
     /// Not UTF-8 or not TOML.
     Damaged,
     /// The parsed document and its text.
-    Good(DocumentMut, String),
+    Good(Box<DocumentMut>, String),
 }
 
 /// What a save does with the file on disk before writing; see [`SettingsStore::check_disk`].
