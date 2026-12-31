@@ -3078,8 +3078,11 @@ impl BodyHooks<'_> {
         // The surface at the final rect, then the rules.
         if let Some(kind) = props.surface {
             let rect = if props.surface_below_header {
-                let top = plan.regions.header.max.y.min(plan.rect.max.y);
-                Rect::from_min_max(Pos2::new(plan.rect.min.x, top), plan.rect.max)
+                // Keep the surface inside the component's content rect: the header row stays transparent, and a
+                // component style that adds padding must not have the body surface fill it.
+                let content = Rect::from_min_max(plan.inner.min - plan.pad, plan.inner.max + plan.pad);
+                let top = plan.regions.header.max.y.clamp(content.min.y, content.max.y);
+                Rect::from_min_max(Pos2::new(content.min.x, top), content.max)
             } else {
                 plan.rect
             };
