@@ -188,3 +188,14 @@ fn a_field_shows_another_text_while_it_is_edited() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(shown_text(&mut fixture), "1.50");
 }
+
+static MANY_PLACES: ValueText =
+    ValueText::new("trial.many-places", |text, cx| cx.read(text), |value, cx| cx.number(value, 0..=40)).decimals(|_| Some(0..=40));
+
+/// More decimals than a field shows count as the most it shows.
+#[trial]
+fn more_decimals_than_a_field_shows_are_the_most_it_shows() {
+    let (fixture, _) = focused(1.0 / 3.0, |field| field.value_text(&MANY_PLACES));
+    let field = fixture.focused_stop().expect("the field has the focus").0;
+    assert_eq!(fixture.tree().value(field), Some("0.333333333333"));
+}

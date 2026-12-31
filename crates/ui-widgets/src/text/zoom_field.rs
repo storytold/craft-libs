@@ -87,7 +87,8 @@ impl ZoomField {
         }
     }
 
-    /// The app's `text` reads and writes the percentage ([`NumberField::value_text`]).
+    /// The app's `text` reads and writes the percentage ([`NumberField::value_text`]). The field keeps the decimals of a
+    /// zoom, whatever [`ValueText::decimals`] says.
     #[must_use]
     pub fn value_text(mut self, text: &'static ValueText) -> Self {
         self.app_text = Some(text);

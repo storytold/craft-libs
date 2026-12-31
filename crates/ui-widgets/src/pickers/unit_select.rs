@@ -162,7 +162,8 @@ impl<'a> UnitSelect<'a> {
         self
     }
 
-    /// The app's `text` reads and writes the number ([`NumberField::value_text`]), told the unit the select shows.
+    /// The app's `text` reads and writes the number ([`NumberField::value_text`]), told the unit the select shows. The
+    /// field keeps the decimals of that unit, whatever [`ValueText::decimals`] says.
     #[must_use]
     pub fn value_text(mut self, text: &'static ValueText) -> Self {
         crate::contract::set_value_text(&mut self, text);

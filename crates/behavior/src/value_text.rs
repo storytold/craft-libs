@@ -47,8 +47,8 @@ impl ValueText {
     /// `decimals` gives the least and most decimals the field shows, zeros written only up to the least; `None` leaves
     /// the unit's usual ones. [`TextCx::write`] and the field's steps follow them, so a step changes a digit the text
     /// shows: under a whole "12%" Alt with Up or the wheel steps by one, not by a tenth. Not called for a field with
-    /// decimals or a codec of its own ([`TextCx::own_decimals`]), which keeps those. A typed value keeps the decimals it
-    /// was typed with.
+    /// decimals or a codec of its own ([`TextCx::own_decimals`]), which keeps those: the fields of `UnitSelect` and
+    /// `ZoomField` and the sizes of `ConstraintFields` have one. A typed value keeps the decimals it was typed with.
     ///
     /// `write` has to show these decimals. When it writes others of its own, a step can leave a value it doesn't show.
     #[must_use]
@@ -88,9 +88,9 @@ impl TextCx<'_> {
     }
 
     /// `value` with the user's decimal mark and between the least and most places of `decimals`, zeros written only up to
-    /// the least.
+    /// the least. A field shows at most 12 places, so a larger number counts as 12.
     pub fn number(&self, value: f64, decimals: RangeInclusive<usize>) -> String {
-        NumberCodec::new(self.codec.reader().clone(), *decimals.end()).at_least(*decimals.start()).write_own(value)
+        NumberCodec::new(self.codec.reader().clone(), (*decimals.end()).min(MOST_DECIMALS)).at_least(*decimals.start()).write_own(value)
     }
 
     /// In `write`, whether the text is the one an edit starts from, rather than the one the field shows at rest.
