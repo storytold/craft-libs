@@ -473,7 +473,7 @@ const LONG_PATH: usize = 248;
 
 /// `path` for a Windows function. If either form reaches [`LONG_PATH`], use the absolute form.
 /// Add the `\\?\` prefix if the absolute form needs it.
-fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     let given = wide(path.as_os_str().encode_wide())?;
     let absolute: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
     if absolute.len() < LONG_PATH {

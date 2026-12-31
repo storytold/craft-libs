@@ -123,6 +123,6 @@ fn title_row_with_switch_gate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 
 #[story(TitleRow<'static>, covers = [], drive = Drive::Never)]
 fn title_row_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    // A floating window's drag bar: no title, the Close action at the end.
-    TitleRow::new("").strength(HeaderStrength::Bar).actions([HeaderAction::Close]).show(ui).edit.into()
+    // A floating window's drag bar: no painted title, the window's name for assistive technology, the Close action at the end.
+    TitleRow::new("").strength(HeaderStrength::Bar).spoken("Layers").actions([HeaderAction::Close]).show(ui).edit.into()
 }
