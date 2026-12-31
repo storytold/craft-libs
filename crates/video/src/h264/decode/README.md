@@ -272,6 +272,8 @@ file (any supported format, samples above 8 bits as 16-bit little-endian); `H264
 - FMO (slice groups), SP/SI slices, data partitioning (Extended profile), MVC/SVC NAL units.
 - Error concealment is minimal: undecodable slices leave the prediction/previous content; missing
   references are replaced by other references.
+- A lost reference picture is not an error to the decoder. `GapWatch` tells it from the slice headers (a step in
+  `frame_num` other than one, where the stream allows no gaps).
 - No SIMD intrinsics (the hot loops are written to auto-vectorise); CABAC residual decoding is
   inherently serial and now dominates.
 

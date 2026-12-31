@@ -1098,3 +1098,62 @@ fn recycled_buffers_follow_a_change_of_sample_type() {
         assert!(kept > 0 && left == 0, "period {i} (wide {wide}): {narrow_held} 8-bit and {wide_held} wide buffers held");
     }
 }
+
+/// The `avcC` record of the synthetic parameter sets, with 4-byte lengths.
+fn avcc() -> Vec<u8> {
+    let mut out = vec![1, 66, 0, 30, 0xff];
+    for (count, unit) in [(0xe1, sps(66, 2, false, PocType::T2)), (1, pps(false, false))] {
+        let nal = &unit[4..];
+        out.push(count);
+        out.extend((nal.len() as u16).to_be_bytes());
+        out.extend(nal);
+    }
+    out
+}
+
+/// One access unit of length-prefixed slices.
+fn unit(slices: &[Pic]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in slices {
+        let unit = slice_nal(p, false);
+        let nal = &unit[4..];
+        out.extend((nal.len() as u32).to_be_bytes());
+        out.extend(nal);
+    }
+    out
+}
+
+fn p_picture(frame_num: u32) -> Pic {
+    Pic { frame_num, ref_idc: 2, mbs: vec![None; NMB], ..Default::default() }
+}
+
+fn i_picture(idr: bool, frame_num: u32) -> Pic {
+    let mut seed = 7u32;
+    Pic { idr, frame_num, ref_idc: 3, mbs: (0..NMB).map(|_| Some(random_mb(&mut seed))).collect(), ..Default::default() }
+}
+
+#[test]
+fn gaps_are_looked_for_once_a_picture_however_many_slices_it_has() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(!watch.sample(&unit(&[p_picture(1)])));
+    // memory operation 5 resets the counter, and takes effect with the next picture, not the next slice
+    let half = |first_mb: u32| Pic { first_mb, mbs: vec![None; NMB / 2], mmcos: vec![(5, 0, 0)], ..p_picture(2) };
+    assert!(!watch.sample(&unit(&[half(0), half((NMB / 2) as u32)])), "the second slice");
+    assert!(!watch.sample(&unit(&[p_picture(1)])), "counted from 0 after the reset");
+    assert!(watch.sample(&unit(&[p_picture(3)])), "a picture left out is still seen");
+}
+
+#[test]
+fn gaps_of_the_pictures_left_out_behind_an_opening_i_picture_are_none() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    // a run that starts at an I picture that is no IDR, without the pictures that lean on the group before
+    assert!(!watch.sample(&unit(&[i_picture(false, 5)])));
+    assert!(!watch.sample(&unit(&[p_picture(8)])), "the first picture after it");
+    assert!(!watch.sample(&unit(&[p_picture(9)])));
+    assert!(watch.sample(&unit(&[p_picture(11)])), "a picture left out later is seen");
+    // behind an IDR nothing may be left out
+    watch.reset();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(watch.sample(&unit(&[p_picture(3)])));
+}
