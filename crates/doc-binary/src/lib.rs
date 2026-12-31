@@ -898,7 +898,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
-                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                let base = fmt.style_base(ctx.sheet, pb.props.style.as_deref());
+                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, base, ctx.work, ctx.revs);
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -956,7 +957,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                        look_up_style(&mut pb, ctx, cp, cp_end);
+                        let base = fmt.style_base(ctx.sheet, pb.props.style.as_deref());
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, base, ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),

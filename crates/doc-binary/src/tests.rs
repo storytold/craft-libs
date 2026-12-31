@@ -3685,6 +3685,36 @@ fn complex_script_toggles_read_the_paragraph_styles_value() {
     assert_eq!((rc.bold, rc.italic), (true, false));
 }
 
+/// The style-relative toggles of a paragraph mark and of an inline picture's anchor read the
+/// paragraph style's value too, as the text's do: under a Normal that is bold, complex-script
+/// bold and complex-script italic, 0x81 (inverted) turns the first two off and 0x80 (the style's
+/// value) keeps the third on. The picture comes first in its paragraph, before any text looked
+/// the style up.
+#[test]
+fn toggles_on_a_mark_and_a_picture_read_the_paragraph_styles_value() {
+    let on = &[0x01u8][..];
+    let normal = std_bytes(1, 0x0FFF, "Normal", &[], &grpprl(&[(0x0835, on), (0x085C, on), (0x085D, on)]));
+    let text = "\u{1}\r\r";
+    let run = grpprl(&[(0x6A03, &0u32.to_le_bytes()), (0x0835, &[0x81]), (0x085C, &[0x81]), (0x085D, &[0x80])]);
+    let spec = StructSpec {
+        extra_pairs: vec![(1, stsh_bytes(&[normal]))],
+        data_stream: picf_with_png(24),
+        chpx_runs: vec![(0, run)],
+        ..structured_spec(text, 3)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2);
+    let want = (Some(false), Some(false), Some(true));
+    let toggles = |p: &craft_wordmodel::props::CharProps| (p.bold, p.bold_cs, p.italic_cs);
+    assert_eq!(paras[0].objects.len(), 1, "the picture is read");
+    assert_eq!(toggles(&paras[0].runs[0].props), want, "the picture");
+    for p in &paras {
+        assert_eq!(p.props.style.as_deref(), Some("Normal"));
+        assert_eq!(toggles(&p.mark), want, "the mark");
+    }
+}
+
 /// Looking ahead for a paragraph's style reads no more characters, over the whole document, than
 /// the character budget lets the walk read, however often the piece table names the same bytes:
 /// in one long stretch without a paragraph mark, and in many paragraphs.
