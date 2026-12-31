@@ -47,8 +47,9 @@ WASM, FREEBSD, WINDOWS = "wasm32-unknown-unknown", "x86_64-unknown-freebsd", "x8
 # workflows only run tests of craft-pdf, craft-platform and craft-ui-contract on WASM. The commands of the first two are
 # this file's own. The third has none: built alone for WASM, Cargo warns that it does not use craft-font-catalog.
 # Every command uses the lint job's stable toolchain, where the WASM workflow checks craft-pcraft-format and
-# craft-vectorcraft-format with the minimum Rust version. The Workspace workflow lints every crate on Windows itself. The rows of WINDOWS are crates with code of their
-# own for Windows whose build for it needs no C compiler: craft-font-store, craft-scanner and craft-update build `ring`.
+# craft-vectorcraft-format with the minimum Rust version.
+# The Workspace workflow lints every crate on Windows itself. The rows of WINDOWS are crates with code of their own for
+# Windows whose build for it needs no C compiler: craft-font-store, craft-scanner and craft-update build `ring`.
 OTHER_SYSTEMS = {
     WASM: (
         ("check", "craft-ai-core craft-atomic craft-crw craft-ecproj-format craft-font-store craft-geom craft-jpeg craft-pathops "
