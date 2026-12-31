@@ -23,31 +23,48 @@ pub(crate) fn convert(
     cache: &mut converter::Cache,
 ) -> Option<ServerOrColor> {
     // Check for existing.
-    if let Some(paint) = cache.paint.get(node.element_id()) {
+    // Craft patch (shared definitions in several viewports).
+    if let Some(paint) = cache
+        .shared_id(node, state)
+        .and_then(|id| cache.paint.get(id))
+    {
         return Some(ServerOrColor::Server(paint.clone()));
     }
+    let reads = state.view_box_reads.get();
+    let mut id = NonEmptyString::new(node.element_id().to_string())?;
+    let is_again = cache.paint.contains_key(id.get());
 
     // Unwrap is safe, because we already checked for is_paint_server().
-    let paint = match node.tag_name().unwrap() {
-        EId::LinearGradient => convert_linear(node, state),
-        EId::RadialGradient => convert_radial(node, state),
-        EId::Pattern => convert_pattern(node, state, cache),
+    let tag_name = node.tag_name().unwrap();
+    if is_again {
+        id = match tag_name {
+            EId::LinearGradient => cache.gen_linear_gradient_id(),
+            EId::RadialGradient => cache.gen_radial_gradient_id(),
+            _ => cache.gen_pattern_id(),
+        };
+    }
+    let id_copy = id.get().to_string();
+    let paint = match tag_name {
+        EId::LinearGradient => convert_linear(node, id, state),
+        EId::RadialGradient => convert_radial(node, id, state),
+        EId::Pattern => convert_pattern(node, id, state, cache),
         _ => unreachable!(),
     };
 
     if let Some(ServerOrColor::Server(paint)) = &paint {
-        cache
-            .paint
-            .insert(node.element_id().to_string(), paint.clone());
+        cache.paint.insert(id_copy.clone(), paint.clone());
+        cache.share(node, state, reads, id_copy);
     }
 
     paint
 }
 
 #[inline(never)]
-fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
-    let id = NonEmptyString::new(node.element_id().to_string())?;
-
+fn convert_linear(
+    node: SvgNode,
+    id: NonEmptyString,
+    state: &converter::State,
+) -> Option<ServerOrColor> {
     let stops = convert_stops(find_gradient_with_stops(node)?);
     if stops.len() < 2 {
         return stops_to_color(&stops);
@@ -82,9 +99,11 @@ fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
 }
 
 #[inline(never)]
-fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
-    let id = NonEmptyString::new(node.element_id().to_string())?;
-
+fn convert_radial(
+    node: SvgNode,
+    id: NonEmptyString,
+    state: &converter::State,
+) -> Option<ServerOrColor> {
     let stops = convert_stops(find_gradient_with_stops(node)?);
     if stops.len() < 2 {
         return stops_to_color(&stops);
@@ -149,12 +168,11 @@ fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
 #[inline(never)]
 fn convert_pattern(
     node: SvgNode,
+    id: NonEmptyString,
     state: &converter::State,
     cache: &mut converter::Cache,
 ) -> Option<ServerOrColor> {
     let node_with_children = find_pattern_with_children(node)?;
-
-    let id = NonEmptyString::new(node.element_id().to_string())?;
 
     let view_box = {
         let n1 = resolve_attr(node, AId::ViewBox);

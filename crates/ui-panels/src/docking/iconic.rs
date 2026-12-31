@@ -519,6 +519,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
     #[prop(must_use)]
     pointer_keeps_focus: bool,
+    /// Whether the column's inner edge and its flyouts' edges hold the sizes, as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`](super::DockConfig::lock_holds_sizes)). Off by default.
+    #[prop]
+    hold_sizes: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -641,6 +645,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             active_look: None,
             framed: false,
             pointer_keeps_focus: false,
+            hold_sizes: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -785,7 +790,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let inset = self.card.map_or(0.0, |place| sizes.inset(place));
         let (least, most) = (least + inset, most + inset);
         let most = most.min((self.within.width() - sizes.least_pane).max(rect.width()));
-        Divider::column_edge(rect, self.edge, (least, most), sizes.reach)
+        Divider::column_edge(rect, self.edge, (least, most), sizes.reach).held(self.hold_sizes)
     }
 
     /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel.
@@ -1303,7 +1308,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 .least(least)
                 .docked(self.framed)
                 .sized(fixed)
-                .pointer_keeps_focus(self.pointer_keeps_focus);
+                .pointer_keeps_focus(self.pointer_keeps_focus)
+                .hold_size(self.hold_sizes);
             let flyout = match growth {
                 Some(growth) => flyout.growth(growth),
                 None => flyout,
