@@ -4,11 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-zip: check a whole archive before using any of it
+### craft-print: a printer driver's options are complete and have readable names
 
-- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
-  that disagrees with the central directory, also when the caller would not read that entry. It keeps nothing it unpacks,
-  has its own size limit, reports progress and can be stopped. Reads are unchanged.
+- `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
+  commands. Before, such a tray showed as `BypassTray` instead of "Manual Feeder", and a driver that uses both forms
+  lost these options.
+- `parse_ppd` reads a choice that a tab separates from its keyword. Before, the option was missing or had fewer choices.
+- `parse_ppd` and `parse_ppd_media` read the letters that a name has as hexadecimal codes, in the file's
+  `*LanguageEncoding` (ISO Latin-1, Windows ANSI or UTF-8). An option shows as "Papierquelle auswählen" instead of
+  `Papierquelle ausw<E4>hlen`. In other encodings a coded part is read only when all of its codes are ASCII characters.
+- `ppd_text` reads a file that states Windows ANSI and is not valid UTF-8 as Windows ANSI, so curly quotes and dashes
+  in its names are kept.
 
 ### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
 
@@ -4357,6 +4363,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
+
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. It keeps nothing it unpacks,
+  has its own size limit, reports progress and can be stopped. Reads are unchanged.
 
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 

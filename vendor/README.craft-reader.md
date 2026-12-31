@@ -808,6 +808,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -885,6 +890,10 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
 
 ## PNG palettes that end inside a color
 
