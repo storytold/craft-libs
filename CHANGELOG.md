@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a color wheel can follow the height of its panel
+
+- `ColorWheel::room_height` takes the height that the app's layout leaves for the wheel. The wheel is then as large as
+  both its width and that height allow, without the usual largest size. A height below the wheel's least size counts as
+  that size. A wheel that is given no height keeps its size: it follows its width up to the largest size.
+
 ### craft-ipc, craft-win32: a closed connection is noticed on Windows
 
 - On Windows, a server did not notice that a client had closed its connection. It kept the client's connection place,
