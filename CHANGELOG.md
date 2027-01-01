@@ -71,6 +71,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Thumbnails::retain` does the same with finished pictures. Before, a value in a job whose destructor called the queue
   again, such as a `ThumbSource::revision_guard` that asks for a thumbnail, could lock up the thread.
 
+### craft-dwg: which raw entities a DWG keeps
+
+- New: `keeps_raw_entity(kind, in_blocks, version)` says whether a save as DWG keeps an entity of a type `craft_dxf` has
+  no model for, such as a `3DSOLID` or a surface, in the BLOCKS section or in ENTITIES. An application can take the
+  others off the groups that list them.
+
 ### craft-ui-patterns: a double click on a snapshot's name in `HistoryPanel` renames it
 
 - A double click on the name of a snapshot opens it for editing, as F2 and Rename in the row's menu do. Before, it only
