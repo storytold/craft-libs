@@ -8,8 +8,9 @@ returns. nextest does not show what a passing test prints, so its log does not t
 everything. This script reads that output from nextest's JUnit report of the run.
 
 The exit status is that of the command. After a run that passed it is 1 when a test misses something that the job itself
-provides (PROVIDED). Whatever else a test can miss, such as ffmpeg or a display, is only listed. A failed build and a run
-without tests leave no report: then there is no list, and the exit status stays.
+provides (PROVIDED). Whatever else a test can miss, such as ffmpeg or a display, is only listed. A failed build leaves no
+report: then there is no list, and the exit status stays. A run without tests leaves one. A run that passed and left none
+has no list either, and GitHub shows a warning.
 """
 import argparse
 import json
@@ -190,7 +191,8 @@ def main(arguments=None):
         try:
             tests = read(report)
         except FileNotFoundError:
-            print("nextest wrote no report of its tests, so the ones that skip something are not listed.")
+            warning = "::warning::" if on_github and status == 0 else ""
+            print(f"{warning}nextest wrote no report of its tests, so the ones that skip something are not listed.")
             return status
         except Unreadable as reason:
             print(f"{error}The tests that skip something are not listed, since nextest's report cannot be read: {reason}")

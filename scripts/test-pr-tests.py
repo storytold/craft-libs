@@ -294,11 +294,11 @@ class Results(unittest.TestCase):
         done = "     Summary [   1.000s] 5 tests run: 5 passed, 0 skipped\n"
         head = "Tests that passed but said that they skip something:"
         early = f"::group::{head} 2 of 5\n  craft-a::it a: SKIPPED: Summary\n  craft-a::it b: SKIPPED: x\n::endgroup::\n"
-        self.assertEqual(pr.result(done + early, 0, 50, 1), (True, "5 passed in 1 crate; 2 tests ended early"))
+        self.assertEqual(pr.result(done + early, 0, 50, 1), (True, "5 passed in 1 crate; 2 tests skipped something"))
         self.assertEqual(pr.result(done + f"{head} none of 5\n", 0, 50, 1), (True, "5 passed in 1 crate"))
         self.assertEqual(pr.result(FAILED + early, 100, 50, 1),
-                         (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; 2 tests ended early"))
-        self.assertEqual(pr.result(STOPPED + early, 124, 50, 3), (True, f"{UNFINISHED}; 2 tests ended early"))
+                         (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; 2 tests skipped something"))
+        self.assertEqual(pr.result(STOPPED + early, 124, 50, 3), (True, f"{UNFINISHED}; 2 tests skipped something"))
         error = f"::error::{MISSED}\n"
         self.assertEqual(pr.result(done + early + error, 1, 50, 1, left=2),
                          (False, f"The test run failed: {MISSED}; the full CI tests 2 more"[:137] + "..."))
@@ -312,7 +312,7 @@ class Results(unittest.TestCase):
         head = "Tests that passed but said that they skip something:"
         printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n"
         for early, words in (("", ""), (f"{head} none of 5\n", ""),
-                             (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test ended early")):
+                             (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test skipped something")):
             with self.subTest(early):
                 self.assertEqual(pr.result(printed + FAILED + printed + early, 100, 50, 1),
                                  (False, f"2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate{words}"))
@@ -576,7 +576,7 @@ class Steps(unittest.TestCase):
         cargo = f'if [[ "$*" == *--no-run* ]]; then exit 0; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}'
         given = {"LOG": "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped", "REPORT": SKIPPING, "GITHUB_ACTIONS": "true"}
         code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="", **given)
-        self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates; 1 test ended early\n"))
+        self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates; 1 test skipped something\n"))
         code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="/given", **given)
         self.assertEqual((code, outputs), (1, f"text=The test run failed: {MISSED}\n"))
 
@@ -589,7 +589,7 @@ trap 'printf "%s" "$LOG" >&2; exit 100' TERM
 kill -ALRM "$PPID"
 while :; do :; done"""
         code, _, outputs = self.run_tests(cargo, LOG=STOPPED, REPORT=SKIPPING, CRAFT_FONTS_DIR="")
-        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}; 1 test ended early\n"))
+        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}; 1 test skipped something\n"))
 
     @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
     def test_a_build_stops_at_the_limit_with_the_programs_it_started(self):

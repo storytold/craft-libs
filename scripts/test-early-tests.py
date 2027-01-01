@@ -164,11 +164,16 @@ class Script(unittest.TestCase):
         listed = [f"{early.HEAD} 1 of 1", "  craft-a::it a: SKIPPED: no display"]
         for status in (0, 100):
             self.assertEqual(self.script(case("a", err="SKIPPED: no display"), STATUS=str(status)), (status, [RAN, *listed]))
-        # A failed build and a run without tests.
-        for status in (101, 0):
-            code, printed = self.script(text="", STATUS=str(status))
-            self.assertEqual((code, printed[0], len(printed)), (status, RAN, 2))
-            self.assertIn("wrote no report", printed[1])
+        # A run without tests.
+        self.assertEqual(self.script(), (0, [RAN, f"{early.HEAD} none of 0"]))
+
+    def test_a_run_without_a_report_keeps_its_status_and_gets_a_warning_when_it_passed(self):
+        """A failed build leaves no report. A run that passed leaves one, unless its settings name another file."""
+        text = "nextest wrote no report of its tests, so the ones that skip something are not listed."
+        for status, env, start in ((101, {}, ""), (101, {"GITHUB_ACTIONS": "true"}, ""), (0, {}, ""),
+                                   (0, {"GITHUB_ACTIONS": "true"}, "::warning::")):
+            with self.subTest(status=status, **env):
+                self.assertEqual(self.script(text="", STATUS=str(status), **env), (status, [RAN, start + text]))
 
     def test_a_test_that_misses_what_the_job_provides_fails_the_run(self):
         says = {

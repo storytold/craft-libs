@@ -247,11 +247,11 @@ def lint_systems(changed, members, limit=LIMIT):
 
 
 def early_tests(lines):
-    """(the words for the number of tests that ended early, the error) that scripts/early-tests.py printed in `lines`. nextest
-    indents what a failed test printed, so a test has no such lines."""
+    """(the words for the number of tests that skipped something, the error) that scripts/early-tests.py printed in `lines`.
+    nextest indents what a failed test printed, so a test has no such lines."""
     count = next((int(match["count"]) for line in lines if (match := EARLY.fullmatch(line))), 0)
     error = next((match["text"] for line in lines if (match := EARLY_ERROR.fullmatch(line))), "")
-    return f"; {count:,} test{'s' * (count != 1)} ended early" if count else "", error
+    return f"; {count:,} test{'s' * (count != 1)} skipped something" if count else "", error
 
 
 def unfinished(lines, minutes):
