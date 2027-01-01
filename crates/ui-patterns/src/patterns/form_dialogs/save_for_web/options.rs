@@ -163,7 +163,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             }
         });
         Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
-            format_row(ui, kit, options);
+            format_row(ui, kit, options, asked);
             format_options(ui, kit, options);
         });
         if options.format.indexed() {
@@ -208,12 +208,18 @@ pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) 
 
 /// Switches the format of `options` to `format`: to the preset of `presets` that a switch from the current format
 /// lands on ([`WebPreset::switched_from`]), the first of them in `presets` when several name the switch, else to
-/// `format` alone.
-pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPreset], format: WebFormat) {
+/// `format` alone. Returns the name of the preset it applied, which the caller treats as a pick of that preset.
+pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPreset], format: WebFormat) -> Option<String> {
     let from = options.format;
     match presets.iter().find(|preset| from != format && preset.options.format == format && preset.switched_from.contains(&from)) {
-        Some(preset) => apply_preset(options, preset),
-        None => options.format = format,
+        Some(preset) => {
+            apply_preset(options, preset);
+            Some(preset.name.clone())
+        }
+        None => {
+            options.format = format;
+            None
+        }
     }
 }
 
@@ -329,12 +335,14 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
     });
 }
 
-fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, asked: &mut Asked) {
     let words = kit.words;
     let entries: Vec<Entry<WebFormat>> = kit.formats.iter().map(|format| Entry::new(*format, Label::from(format.name()))).collect();
     row(ui, &words.format, "format", |ui| {
-        if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned() {
-            switch_format(options, kit.presets, format);
+        if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned()
+            && let Some(name) = switch_format(options, kit.presets, format)
+        {
+            asked.picked_preset = Some(name);
         }
     });
 }

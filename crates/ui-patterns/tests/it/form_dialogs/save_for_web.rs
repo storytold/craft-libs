@@ -1895,6 +1895,30 @@ fn a_format_switch_lands_on_the_preset_named_for_it() {
     assert!(preset.is_set_in(&current(&host)), "automation's GIF to JPEG lands on the named preset too");
 }
 
+/// A switch that lands on a preset is a pick of it: the host is told to swap in the preset's colour table, after the
+/// restore of the switch's own change, by the Format list and by automation.
+#[trial]
+fn a_format_switch_that_lands_on_a_preset_asks_for_its_color_table() {
+    let preset = WebPreset::new("GIF 16", gif(16)).switched_from([WebFormat::Png24]);
+    let mut start = gif(8);
+    start.format = WebFormat::Png24;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start.clone()).presets(vec![preset.clone()]));
+    let picked = (ColorTableEdit::Preset("GIF 16".into()), Vec::new());
+
+    pick_format(&mut fixture, "GIF");
+    assert!(preset.is_set_in(&current(&host)), "PNG-24 to GIF lands on the named preset");
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "the switch asks for the preset's colour table last: {events:?}");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "png24".into()).unwrap();
+    fixture.settle();
+    let _ = table_events(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "gif".into()).unwrap();
+    fixture.settle();
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "automation's switch asks for it too: {events:?}");
+}
+
 /// A refused batch leaves every setting as it was: writing the old format back is a format switch, which must not
 /// land on the preset the host named for that switch. Nor does it tell the host to drop the colour table's edits.
 #[trial]

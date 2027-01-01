@@ -541,9 +541,13 @@ impl StackDialog for HostedSaveForWeb {
             }
             "format" => {
                 let format: WebFormat = parsed(field, &value)?;
-                switch_format(&mut self.options, &self.presets, format);
+                let landed = switch_format(&mut self.options, &self.presets, format);
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
+                if let Some(name) = landed {
+                    self.inputs.push(WebInput::Preset(Some(name.clone())));
+                    self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+                }
                 Ok(())
             }
             "preset" => {
