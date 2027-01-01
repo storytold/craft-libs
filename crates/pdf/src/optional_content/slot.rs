@@ -12,22 +12,22 @@ use super::LayerError;
 use super::owners::{RefCounts, refs_in};
 use super::work::{MAX_HOPS, Reader, Work};
 
-/// The object an entry's value lives in, following a chain of references to the last one.
-/// `None` for a dangling reference or a chain that does not end.
-pub(crate) fn chase(reader: &mut Reader, head: ObjRef) -> Option<(ObjRef, Arc<Object>)> {
+/// The object an entry's value lives in, following a chain of references to the last one, as far
+/// as [`Reader::look`] follows it. `None` for a dangling reference; an error for a chain that goes
+/// on past that, whose end an edit must not take for absent.
+pub(crate) fn chase(reader: &mut Reader, head: ObjRef) -> Result<Option<(ObjRef, Arc<Object>)>, LayerError> {
     let mut at = head;
     let mut object = reader.get(at);
     for _ in 0..MAX_HOPS {
-        match &*object {
-            Object::Ref(next) => {
-                at = *next;
-                object = reader.get(at);
-            }
-            Object::Null => return None,
-            _ => return Some((at, object)),
-        }
+        let Object::Ref(next) = &*object else { break };
+        at = *next;
+        object = reader.get(at);
     }
-    None
+    match &*object {
+        Object::Ref(_) => Err(LayerError::Damaged("a chain of references is too long to follow".into())),
+        Object::Null => Ok(None),
+        _ => Ok(Some((at, object))),
+    }
 }
 
 /// The objects that hold the values of more than one of the entries describing a configuration
@@ -142,7 +142,7 @@ impl<'d> Holders<'d> {
         if let Some(known) = self.known.get(&head) {
             return *known;
         }
-        let at = chase(&mut self.reader, head).map(|(at, _)| at);
+        let at = chase(&mut self.reader, head).ok().flatten().map(|(at, _)| at);
         let facts = Facts { at, lone: self.counts.lone(&mut self.reader, head) };
         self.known.insert(head, facts);
         facts
@@ -327,7 +327,7 @@ impl Slot {
     pub(crate) fn of(doc: &Document, entry: Object, shared: &Shared) -> Result<Self, LayerError> {
         let direct = |value| Self { target: None, value };
         Ok(match entry {
-            Object::Ref(head) => match chase(&mut shared.work.reader(doc), head) {
+            Object::Ref(head) => match chase(&mut shared.work.reader(doc), head)? {
                 Some((at, before)) => {
                     shared.work.charge(&before)?;
                     let target = Target {
