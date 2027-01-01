@@ -132,7 +132,10 @@ fn an_out_and_back_drag_selects_and_an_along_guide_drag_does_nothing() {
     let from = at(&mut fixture, 67.5, 50.5);
     let out = at(&mut fixture, 80.0, 80.0);
     let back = at(&mut fixture, 65.5, 52.5);
-    fixture.press_at(from).move_to(out).move_to(back);
+    fixture.press_at(from).move_to(out);
+    assert!(!sizes(&mut fixture).is_empty(), "past the slop the readout shows");
+    fixture.move_to(back);
+    assert!(sizes(&mut fixture).is_empty(), "back within the slop the readout hides, as the release will cancel");
     fixture.release_at(back);
     let events = fixture.tool_mut().take_events();
     assert!(drawn(&events).is_none(), "{events:?}");

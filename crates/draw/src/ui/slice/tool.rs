@@ -166,6 +166,15 @@ impl SliceTool {
         (raw_now.x - raw_start.x).abs() <= CLICK_SLOP && (raw_now.y - raw_start.y).abs() <= CLICK_SLOP
     }
 
+    /// Whether the drag's feedback (preview, readout, accessibility bounds) shows: the rectangle is
+    /// a slice-to-be and the gesture is not (yet) a click by its endpoints - a drag that went past
+    /// the slop and came back within it shows nothing, matching the cancel-and-select its release
+    /// will give, Fixed Size aside (drawn from the press).
+    fn previewing(&self, rect: Rect, drag: &Drag) -> bool {
+        self.drawn(rect, drag.run.began(), Self::is_click(drag.raw_start, drag.raw_at))
+            && (self.fixed_size() || !Self::is_click(drag.raw_start, drag.raw_at))
+    }
+
     /// Reports the new slice's `Begin` (past the click slop, or at the press for Fixed Size) and an `Update` when its
     /// rectangle changed.
     fn update_new(&mut self) {
@@ -182,7 +191,7 @@ impl SliceTool {
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let Some(drag) = &self.drag else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if !self.drawn(rect, drag.run.began(), Self::is_click(drag.raw_start, drag.raw_at)) {
+        if !self.previewing(rect, drag) {
             return;
         }
         let (words, units) = (cx.words::<SliceToolWords>(), cx.units());
@@ -307,7 +316,7 @@ impl CanvasTool for SliceTool {
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(drag), Some(space), Some(style)) = (&self.drag, cx.space(), cx.style()) else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if !self.drawn(rect, drag.run.began(), Self::is_click(drag.raw_start, drag.raw_at)) {
+        if !self.previewing(rect, drag) {
             return;
         }
         let quad = space.view.quad(rect).to_vec();
@@ -340,7 +349,7 @@ impl CanvasTool for SliceTool {
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
         let drag = self.drag.as_ref()?;
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if !self.drawn(rect, drag.run.began(), Self::is_click(drag.raw_start, drag.raw_at)) {
+        if !self.previewing(rect, drag) {
             return None;
         }
         let units = cx.units();
