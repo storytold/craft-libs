@@ -148,6 +148,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
   it, as pasted text does.
 
+### craft-pathops: the outlines of many strokes that lie over each other are united in less time
+
+- `stroke_region` unites the contours of an outline a few at a time also when the outline has slivers that are wound the
+  other way than the rest, as it has where a line turns tightly. Before, one such sliver made it sweep every contour at
+  once. Slivers no wider than 0.02 point can now count as covered where they lie over another part of the outline. Before,
+  each left a gap of its own width there.
+- Small contours that lie next to each other share a sweep. Before, each had a sweep of its own first.
+- A sweep finds the place of a height on a curve in fewer steps, and looks for each such place once. Coordinates of
+  results can change by rounding.
+- The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
+  that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
+
 ### craft-ui: an app can underline its links only under the pointer
 
 - `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
