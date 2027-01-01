@@ -3,10 +3,11 @@
 
 use super::kit::{Dial, Field, Seen};
 use super::{ROW_A, START};
+use craft_host::target::Os;
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{FieldLayout, LinkLabelLook, LinkLabelUnderline, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2, pos2};
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -158,12 +159,13 @@ fn an_inside_underline_is_painted_under_the_name_inside_the_clip() {
 fn a_hovered_look_underlines_a_link_label_under_the_pointer() {
     const NONE: [bool; 2] = [false, false];
     const EDGE: [bool; 2] = [true, false];
-    let one_line = (Row::new(), SideLabel::new(), ROW_A);
+    // Each case has a row of its own, whose value its drag starts from.
+    let one_line = || (Row::new(), SideLabel::new(), ROW_A);
     let long = Row { label: "Opacity of the selected objects", ..Row::new() };
     let wrapped = (long, SideLabel::new().layout(FieldLayout::After), NARROW);
     for (place, (row, side, at), line) in [
-        (LinkLabelUnderline::Edge, one_line.clone(), EDGE),
-        (LinkLabelUnderline::Inside, one_line, [false, true]),
+        (LinkLabelUnderline::Edge, one_line(), EDGE),
+        (LinkLabelUnderline::Inside, one_line(), [false, true]),
         // egui draws the line of a name that wraps, one under each of its rows.
         (LinkLabelUnderline::Inside, wrapped, EDGE),
     ] {
@@ -198,6 +200,31 @@ fn a_hovered_look_underlines_a_link_label_under_the_pointer() {
 
         fixture.theme(Mode::Dark, Contrast::High).settle();
         assert_eq!(Painted::of(&mut fixture, &row).lines(), line, "{case}: at high contrast the label keeps its line");
+    }
+}
+
+/// While Alt is held, the letter of the access key is a span of its own, without the kerning to its neighbors. It stays
+/// one when the line of `LinkLabelLook::Hovered` shows under the pointer, so no letter moves, on one line and wrapped.
+#[trial]
+fn a_hovered_look_moves_no_letter_while_the_access_key_shows() {
+    let wraps = SideLabel::new().layout(FieldLayout::After);
+    for (label, side, at) in [("AVAVA", SideLabel::new(), ROW_A), ("AVAVA AVAVA AVAVA AVAVA", wraps, NARROW)] {
+        let row = Row { label, ..Row::new() };
+        let shown = row.clone();
+        let mut fixture = Fixture::new(move |ui| shown.show(ui, "link", side.clone().link().access_key('V', Some(1)), at));
+        fixture.os(Os::Windows).root_value(LinkLabelLook::Hovered).settle();
+        let plain = Painted::of(&mut fixture, &row);
+        assert_eq!(plain.text.rows.len() > 1, at == NARROW, "{label}: only the long name wraps");
+
+        fixture.hold(Modifiers::ALT);
+        let at_rest = Painted::of(&mut fixture, &row);
+        assert_ne!(at_rest.letters(), plain.letters(), "{label}: the key's letter loses its kerning");
+        assert_eq!(at_rest.lines(), [false, false], "{label}: at rest only the key's letter has a line");
+
+        fixture.frame(vec![pointer::moved(row.label_at())]);
+        let hovered = Painted::of(&mut fixture, &row);
+        assert_eq!(hovered.lines(), [true, false], "{label}: the whole name has the line under the pointer");
+        assert_eq!(hovered.letters(), at_rest.letters(), "{label}: no letter moves");
     }
 }
 

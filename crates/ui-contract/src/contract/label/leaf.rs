@@ -8,7 +8,7 @@ use crate::contract::InBar;
 use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Pointer as _, Styled as _};
-use crate::primitives::{DataWidth, IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{DataWidth, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
@@ -510,7 +510,11 @@ impl Component for LabelLeaf {
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
             let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
-                TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
+                // Where the line comes and goes with the pointer, the access key's letter is a span of its own under the
+                // line too, so the name has the same kerning in both states and no letter moves.
+                let mut lined = TextRun::mnemonic(cx.core.resolved.label, key.filter(|_| cx.style.hides_underline));
+                lined.spans.iter_mut().for_each(|span| span.underline = true);
+                lined
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, key)
             };
