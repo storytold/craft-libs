@@ -293,6 +293,18 @@ fn user_slices_move_and_resize_and_other_slices_only_select() {
     }
 }
 
+/// A layer slice follows its layer, so it cannot be divided; it can still be promoted and has its options.
+#[trial]
+fn divide_is_off_for_a_layer_slice() {
+    let enabled = |command: SliceCommand, origin| command.enabled(Some(origin), false, true);
+    assert!(!enabled(SliceCommand::Divide, SliceOrigin::Layer));
+    assert!(enabled(SliceCommand::Divide, SliceOrigin::User));
+    assert!(enabled(SliceCommand::Divide, SliceOrigin::Auto));
+    assert!(enabled(SliceCommand::Promote, SliceOrigin::Layer));
+    assert!(enabled(SliceCommand::Options, SliceOrigin::Layer));
+    assert!(!SliceCommand::Divide.enabled(None, false, true));
+}
+
 /// Shift on a corner handle keeps the slice's proportions with the opposite corner fixed (PhotoCraft #26574); Shift on
 /// an edge handle resizes as without it.
 #[trial]

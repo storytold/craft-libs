@@ -1485,6 +1485,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-draw: Divide is off for a layer-based slice
+
+- `SliceCommand::enabled` answers no for Divide while the selected slice is a layer slice. Dividing one replaced it with
+  user slices that no longer followed the layer. User and auto slices, and the other commands, are as before.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
