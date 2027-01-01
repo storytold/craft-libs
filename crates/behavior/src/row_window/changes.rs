@@ -15,6 +15,8 @@ const SHORT: usize = 1024;
 const GUESSES: usize = 16;
 /// The rows looked for in the source to find the stretches that stayed together.
 const MOST_LOOKS: usize = 1024;
+/// The stretches that are kept, each of which takes a change of the list of its own.
+const MOST_STRETCHES: usize = 64;
 /// The rows to each side that are looked for where none that was in view is left.
 const MOST_BESIDE: usize = 256;
 
@@ -248,7 +250,8 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                 continue;
             }
             looks += 1;
-            let middle = self.look(source, one.nth + (other.nth - one.nth) / 2).filter(|_| looks <= MOST_LOOKS)?;
+            let goes_on = looks <= MOST_LOOKS && stretches.len() <= MOST_STRETCHES;
+            let middle = self.look(source, one.nth + (other.nth - one.nth) / 2).filter(|_| goes_on)?;
             // Of three that are gone all between are taken to be.
             if one.now.is_some() || other.now.is_some() || middle.now.is_some() {
                 waiting.extend([(middle, other), (one, middle)]);

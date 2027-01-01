@@ -1075,8 +1075,10 @@ fn rows_that_come_in_many_places_are_read_when_they_are_needed() {
         assert_eq!((shown.showing, window.list().len()), (Showing::Rows, 20_000));
         rows.reads.get()
     };
-    let (few, many) = (counted(10), counted(100));
-    assert!(many < few * 2, "{few} and {many} reads");
+    for apart in [10, 100, 1_000] {
+        let reads = counted(apart);
+        assert!(reads < 20_000 / 10, "{reads} reads with {apart} rows from one that stayed to the next");
+    }
 }
 
 /// What a frame reads of the source does not grow with the source, in the first frame and in the frame after any common
