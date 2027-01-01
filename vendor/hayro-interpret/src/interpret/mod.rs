@@ -14,7 +14,7 @@ use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
-    FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
+    FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
     outside_view,
 };
 use hayro_syntax::content::TypedIter;
@@ -200,12 +200,19 @@ pub enum InterpreterWarning {
     /// An image failed to decode.
     /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
     /// one of the renderer's own limits or its buffers could not be allocated.
+    /// Craft patch (omission reports): also a picture that is left out for any other reason
+    /// while it would be shown: an image with no size, an Indexed image with no table, or a
+    /// `/SMask`, `/Mask` or `/SMaskInData` that is dropped so the picture draws opaque.
+    /// Hidden optional content, off-canvas images and zero-area images are not reported.
     ImageDecodeFailure,
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
     /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
     /// filter stopped at one of the document's decode limits. What was decoded is drawn.
+    /// Craft patch (omission reports): or a form, an annotation appearance or a pattern cell is
+    /// left out because it can't be read (a form with no `/BBox`) or because forms, patterns or
+    /// glyphs nest past the limits.
     ContentTruncated,
 }
 
@@ -361,7 +368,18 @@ pub fn interpret_page<'a>(
                     })
                 }),
             };
-            if let Some(apx) = normal.and_then(|o| FormXObject::new(&o)) {
+            // Craft patch (omission reports): an appearance that is there and can't be built (no
+            // `/BBox`) leaves out what it holds.
+            let apx = normal.and_then(|o| match FormXObject::try_new(&o) {
+                Ok(form) => Some(form),
+                Err(lost) => {
+                    if let Some(warning) = lost.warning() {
+                        (context.settings.warning_sink)(warning);
+                    }
+                    None
+                }
+            });
+            if let Some(apx) = apx {
                 let Some(rect) = annot.get::<Rect>(RECT) else {
                     continue;
                 };
@@ -1107,9 +1125,9 @@ fn interpret_window<'a>(
                 let stream = resources
                     .get_x_object(x.0)
                     .filter(|s| !(cull && outside_view(s, context)));
-                if let Some(x_object) = stream.and_then(|s| {
-                    XObject::new(
-                        &s,
+                if let Some(stream) = stream {
+                    match XObject::try_new(
+                        &stream,
                         &context.settings.warning_sink,
                         Some(&context.settings.extended_warning_sink),
                         &cache,
@@ -1117,9 +1135,12 @@ fn interpret_window<'a>(
                         transfer_function.clone(),
                         // PdfCraft patch (38): an image in a device space draws in its default.
                         &defaults,
-                    )
-                }) {
-                    draw_xobject(&x_object, resources, context, device);
+                    ) {
+                        Ok(x_object) => draw_xobject(&x_object, resources, context, device),
+                        // Craft patch (omission reports): a picture or form that can't be built is
+                        // reported, unless hidden optional content keeps it from being seen.
+                        Err(lost) => report_lost(lost, stream.dict(), context),
+                    }
                 }
             }
             TypedInstruction::InlineImage(i) => {
@@ -1148,7 +1169,7 @@ fn interpret_window<'a>(
                 // PdfCraft patch: inline images are not cached (see `DecodedImageKey`).
                 // PdfCraft patch (38): an inline image in a device space, named directly or by a
                 // resource, draws in its default.
-                if let Some(x_object) = ImageXObject::new(
+                match ImageXObject::try_new(
                     i.0,
                     |name| named_color_space_and_default(name, resources, &defaults, context),
                     &warning_sink,
@@ -1159,7 +1180,14 @@ fn interpret_window<'a>(
                     transfer_function,
                     Some(&defaults),
                 ) {
-                    draw_image_xobject(&x_object, context, device);
+                    Ok(x_object) => draw_image_xobject(&x_object, context, device),
+                    // Craft patch (omission reports): an inline image that can't be built, as an
+                    // image XObject that can't.
+                    Err(lost) => {
+                        if let (true, Some(warning)) = (context.ocg_state.is_visible(), lost.warning()) {
+                            (context.settings.warning_sink)(warning);
+                        }
+                    }
                 }
             }
             TypedInstruction::TextRise(t) => {

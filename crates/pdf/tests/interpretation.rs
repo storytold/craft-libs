@@ -13,6 +13,11 @@ mod vertical_forms;
 #[path = "interpretation/unmapped_codes.rs"]
 mod unmapped_codes;
 
+// A picture the renderer leaves out is reported; what is left out on purpose is not.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/omitted_pictures.rs"]
+mod omitted_pictures;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {

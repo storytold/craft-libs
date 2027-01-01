@@ -1,0 +1,294 @@
+//! A picture the renderer leaves out is reported: `InterpreterWarning::ImageDecodeFailure` where
+//! a picture or its mask is lost, `ContentTruncated` where a form holding pictures is. What is
+//! left out on purpose (hidden content, nothing to show) stays silent.
+
+use craft_pdf::interpret::{
+    BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint, PathDrawMode,
+    SoftMask, TransformExt, font::Glyph, pattern::Pattern,
+};
+use kurbo::{Affine, BezPath, Rect};
+use std::sync::{Arc, Mutex};
+
+/// What one interpretation drew and reported.
+struct Drawn {
+    /// Images handed to the device whose decode gave pixels.
+    decoded: usize,
+    warnings: Vec<InterpreterWarning>,
+}
+
+#[derive(Default)]
+struct Counter {
+    decoded: usize,
+}
+
+impl<'a> Device<'a> for Counter {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: Affine, paint: &Paint<'a>, _: &PathDrawMode) {
+        if let Paint::Pattern(pattern) = paint
+            && let Pattern::Tiling(cell) = &**pattern
+        {
+            cell.interpret(self, Affine::IDENTITY, false);
+        }
+    }
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, _: &GlyphDrawMode) {
+        if let Glyph::Type3(glyph) = glyph {
+            glyph.interpret(self, transform, glyph_transform, paint);
+        }
+    }
+    fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
+        match image {
+            Image::Raster(raster) => raster.with_rgba(|_, _| self.decoded += 1, None),
+            Image::Stencil(stencil) => stencil.with_stencil(|_, _| self.decoded += 1, None),
+        }
+    }
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// A one-page file: `content` under `resources`, with `page_extra` in the page dictionary and the
+/// objects `objects` (numbered from 10). Object 9 is an optional content group that is off.
+fn file(resources: &str, content: &str, page_extra: &str, objects: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >> >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents 4 0 R /Resources << {resources} >> {page_extra} >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         9 0 obj << /Type /OCG /Name (Hidden) >> endobj\n{objects}trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes()
+}
+
+/// An object `n` that is a stream with `dict` and `data`.
+fn stream(n: u32, dict: &str, data: &str) -> String {
+    format!("{n} 0 obj << {dict} /Length {} >> stream\n{data}\nendstream endobj\n", data.len())
+}
+
+/// A 2 x 2 RGB image object `n`, with `extra` in its dictionary.
+fn rgb_image(n: u32, extra: &str) -> String {
+    stream(n, &format!("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 {extra}"), &"A".repeat(12))
+}
+
+/// Interprets the page of `bytes` once for each of `times`, with one cache throughout.
+fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
+    let pdf = craft_pdf::open_slice(bytes, None).unwrap();
+    let page = &pdf.pages()[0];
+    let cache = InterpreterCache::new();
+    (0..times)
+        .map(|_| {
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let sink = warnings.clone();
+            let settings = InterpreterSettings { warning_sink: Arc::new(move |w| sink.lock().unwrap().push(w)), ..Default::default() };
+            let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), settings);
+            let mut counter = Counter::default();
+            craft_pdf::interpret_page(page, &mut context, &mut counter).unwrap();
+            let warnings = std::mem::take(&mut *warnings.lock().unwrap());
+            Drawn { decoded: counter.decoded, warnings }
+        })
+        .collect()
+}
+
+const DO: &str = "q 4 0 0 2 0 0 cm /Im0 Do Q";
+const IMAGE_RES: &str = "/XObject << /Im0 10 0 R >> /Properties << /Hid 9 0 R >>";
+
+fn has(drawn: &Drawn, warning: InterpreterWarning) -> bool {
+    drawn.warnings.iter().any(|w| std::mem::discriminant(w) == std::mem::discriminant(&warning))
+}
+
+/// Every one of two draws reports `warning` and `decoded` pictures, the second one from the cache.
+#[track_caller]
+fn assert_reported(bytes: &[u8], warning: InterpreterWarning, decoded: usize) {
+    let runs = draw(bytes, 2);
+    for (i, run) in runs.iter().enumerate() {
+        assert!(has(run, warning), "draw {i}: {:?}", run.warnings);
+        assert_eq!(run.decoded, decoded, "draw {i}");
+    }
+}
+
+#[track_caller]
+fn assert_silent(bytes: &[u8], decoded: usize) {
+    for (i, run) in draw(bytes, 2).iter().enumerate() {
+        assert!(run.warnings.is_empty(), "draw {i}: {:?}", run.warnings);
+        assert_eq!(run.decoded, decoded, "draw {i}");
+    }
+}
+
+const FAILURE: InterpreterWarning = InterpreterWarning::ImageDecodeFailure;
+
+#[test]
+fn a_whole_image_is_silent() {
+    assert_silent(&file(IMAGE_RES, DO, "", &rgb_image(10, "")), 1);
+}
+
+#[test]
+fn an_image_with_no_size_is_reported() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    assert_reported(&file(IMAGE_RES, DO, "", &image), FAILURE, 0);
+}
+
+#[test]
+fn an_indexed_image_with_no_table_is_reported() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace [/Indexed /DeviceRGB 1] /BitsPerComponent 8", "AAAA");
+    assert_reported(&file(IMAGE_RES, DO, "", &image), FAILURE, 0);
+}
+
+#[test]
+fn an_image_that_fails_after_its_filter_is_reported() {
+    // No data at all; a sample size of no bits; a stencil mask with a `/Decode` that can't be used.
+    for dict in [
+        "/Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        "/Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 0",
+        "/Width 8 /Height 2 /ImageMask true /Decode [0]",
+    ] {
+        let data = if dict.contains("BitsPerComponent 8") { "" } else { "AAAAAAAAAAAA" };
+        let image = stream(10, &format!("/Type /XObject /Subtype /Image {dict}"), data);
+        assert_reported(&file(IMAGE_RES, DO, "", &image), FAILURE, 0);
+    }
+}
+
+#[test]
+fn a_mask_that_points_at_nothing_is_reported() {
+    for key in ["/SMask 99 0 R", "/Mask 99 0 R"] {
+        assert_reported(&file(IMAGE_RES, DO, "", &rgb_image(10, key)), FAILURE, 1);
+    }
+}
+
+#[test]
+fn no_mask_is_silent() {
+    assert_silent(&file(IMAGE_RES, DO, "", &rgb_image(10, "/SMask /None")), 1);
+}
+
+#[test]
+fn a_soft_mask_that_is_dropped_is_reported() {
+    // The mask has no size, so it can't be read, and the image would be drawn opaque.
+    let mask = stream(11, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8", "AAAA");
+    let image = rgb_image(10, "/SMask 11 0 R");
+    assert_reported(&file(IMAGE_RES, DO, "", &format!("{image}{mask}")), FAILURE, 1);
+}
+
+#[test]
+fn a_readable_soft_mask_is_silent() {
+    let mask = stream(11, "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", "AAAA");
+    let image = rgb_image(10, "/SMask 11 0 R");
+    assert_silent(&file(IMAGE_RES, DO, "", &format!("{image}{mask}")), 1);
+}
+
+#[test]
+fn a_stencil_mask_image_that_is_whole_is_silent() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /Width 8 /Height 2 /ImageMask true /BitsPerComponent 1", "AA");
+    assert_silent(&file(IMAGE_RES, DO, "", &image), 1);
+}
+
+#[test]
+fn an_inline_image_that_is_lost_is_reported() {
+    let content = "q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
+    assert_reported(&file(IMAGE_RES, content, "", ""), FAILURE, 0);
+}
+
+#[test]
+fn an_inline_image_that_is_whole_is_silent() {
+    let content = "q 4 0 0 2 0 0 cm BI /CS /RGB /BPC 8 /W 2 /H 2 ID AAAAAAAAAAAA EI Q";
+    assert_silent(&file(IMAGE_RES, content, "", ""), 1);
+}
+
+#[test]
+fn a_picture_lost_inside_a_form_is_reported() {
+    let form = stream(12, "/Type /XObject /Subtype /Form /BBox [0 0 4 2] /Resources << /XObject << /Im0 10 0 R >> >>", DO);
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    let bytes = file("/XObject << /Fm0 12 0 R >>", "/Fm0 Do", "", &format!("{form}{image}"));
+    assert_reported(&bytes, FAILURE, 0);
+}
+
+#[test]
+fn a_form_with_no_box_is_reported() {
+    let form = stream(10, "/Type /XObject /Subtype /Form", "0 0 4 2 re f");
+    assert_reported(&file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form), InterpreterWarning::ContentTruncated, 0);
+}
+
+#[test]
+fn an_annotation_appearance_with_no_box_is_reported() {
+    let annot = "11 0 obj << /Type /Annot /Subtype /Square /Rect [0 0 4 2] /AP << /N 12 0 R >> >> endobj\n";
+    let form = stream(12, "/Type /XObject /Subtype /Form", "0 0 4 2 re f");
+    let bytes = file("", "", "/Annots [11 0 R]", &format!("{annot}{form}"));
+    assert_reported(&bytes, InterpreterWarning::ContentTruncated, 0);
+}
+
+#[test]
+fn forms_nested_past_the_limit_are_reported() {
+    // Each form draws the next, 60 deep; the ones past the limit are left out.
+    let mut objects = String::new();
+    for n in 0..60u32 {
+        let next = if n == 59 { "/Im0 Do".to_owned() } else { format!("/F{} Do", n + 1) };
+        let resources = format!("/XObject << /F{} {} 0 R /Im0 10 0 R >>", n + 1, 20 + n + 1);
+        objects.push_str(&stream(20 + n, &format!("/Type /XObject /Subtype /Form /BBox [0 0 4 2] /Resources << {resources} >>"), &next));
+    }
+    objects.push_str(&rgb_image(10, ""));
+    let bytes = file("/XObject << /F1 21 0 R >>", "/F1 Do", "", &objects);
+    assert_reported(&bytes, InterpreterWarning::ContentTruncated, 0);
+}
+
+// What is left out on purpose stays silent.
+
+#[test]
+fn a_lost_picture_in_hidden_optional_content_is_silent() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    // Hidden by marked content, and by the picture's own `/OC`.
+    assert_silent(&file(IMAGE_RES, &format!("/OC /Hid BDC {DO} EMC"), "", &image), 0);
+    let own = stream(10, "/Type /XObject /Subtype /Image /OC 9 0 R /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    assert_silent(&file(IMAGE_RES, DO, "", &own), 0);
+    let inline = "/OC /Hid BDC q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q EMC";
+    assert_silent(&file(IMAGE_RES, inline, "", ""), 0);
+}
+
+#[test]
+fn a_form_with_no_box_in_hidden_optional_content_is_silent() {
+    let form = stream(10, "/Type /XObject /Subtype /Form /OC 9 0 R", "0 0 4 2 re f");
+    assert_silent(&file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form), 0);
+}
+
+#[test]
+fn an_image_with_a_zero_size_is_silent() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /Width 0 /Height 0 /ColorSpace /DeviceRGB /BitsPerComponent 8", "");
+    assert_silent(&file(IMAGE_RES, DO, "", &image), 0);
+}
+
+#[test]
+fn a_lost_picture_off_the_canvas_is_silent() {
+    // Culled before it is read: the page never shows it.
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    let content = "q 4 0 0 2 100 100 cm /Im0 Do Q";
+    for run in draw(&file(IMAGE_RES, content, "", &image), 2) {
+        assert_eq!(run.decoded, 0);
+        assert!(run.warnings.len() <= 1, "{:?}", run.warnings);
+    }
+}
+
+#[test]
+fn a_hidden_annotation_with_no_box_in_its_appearance_is_silent() {
+    let annot = "11 0 obj << /Type /Annot /Subtype /Square /F 2 /Rect [0 0 4 2] /AP << /N 12 0 R >> >> endobj\n";
+    let form = stream(12, "/Type /XObject /Subtype /Form", "0 0 4 2 re f");
+    assert_silent(&file("", "", "/Annots [11 0 R]", &format!("{annot}{form}")), 0);
+}
+
+#[test]
+fn a_form_that_draws_itself_is_silent() {
+    let form = stream(10, "/Type /XObject /Subtype /Form /BBox [0 0 4 2] /Resources << /XObject << /Im0 10 0 R >> >>", "/Im0 Do");
+    assert_silent(&file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form), 0);
+}
+
+#[test]
+fn tiling_patterns_nested_past_the_limit_are_reported() {
+    // Each pattern's cell fills with the next, 30 deep; the levels past the limit are left out.
+    let mut objects = String::new();
+    for n in 0..30u32 {
+        let content = if n == 29 { "0 0 4 2 re f".to_owned() } else { format!("/Pattern cs /P{} scn 0 0 4 2 re f", n + 1) };
+        let resources = format!("/Pattern << /P{} {} 0 R >>", n + 1, 20 + n + 1);
+        let dict = format!("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 2] /XStep 4 /YStep 2 /Resources << {resources} >>");
+        objects.push_str(&stream(20 + n, &dict, &content));
+    }
+    let bytes = file("/Pattern << /P1 20 0 R >>", "/Pattern cs /P1 scn 0 0 4 2 re f", "", &objects);
+    assert_reported(&bytes, InterpreterWarning::ContentTruncated, 0);
+}

@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a picture the renderer leaves out is reported
+
+- A render reports `Diagnostics::image_decode_failed` for an image with no size, an Indexed image with no colour table, and a
+  picture whose soft mask, mask, colour key or alpha is dropped so it draws opaque, in page content, inline images, forms,
+  patterns, Type 3 glyphs and annotation appearances, and again when the picture comes from the decoded-image cache. Before,
+  these were drawn or left out without a warning.
+- A form or annotation appearance with no `/BBox`, and forms or tiling patterns nested past the limits, set
+  `Diagnostics::content_truncated`.
+- Hidden optional content, images off the view, images of no area, `/SMask /None` and hidden annotations stay silent, and
+  what is drawn does not change.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during

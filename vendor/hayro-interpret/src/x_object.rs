@@ -31,13 +31,55 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Craft patch (omission reports): what an XObject that can't be built leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// Nothing to show (a zero-sized image, a subtype that paints nothing), or a loss already
+    /// reported where it happened (the page's content budget).
+    Nothing,
+    /// A picture that can't be read: reported as `ImageDecodeFailure`.
+    Picture,
+    /// A form that can't be read: reported as `ContentTruncated`.
+    Content,
+}
+
+impl Lost {
+    pub(crate) fn warning(self) -> Option<InterpreterWarning> {
+        match self {
+            Self::Nothing => None,
+            Self::Picture => Some(InterpreterWarning::ImageDecodeFailure),
+            Self::Content => Some(InterpreterWarning::ContentTruncated),
+        }
+    }
+}
+
+/// Craft patch (omission reports): report `lost` for the XObject `dict`, drawn by `Do` now, when
+/// it would have been seen: outside hidden optional content, its own `/OC` included. A hidden
+/// object is left out on purpose and stays silent.
+pub(crate) fn report_lost(lost: Lost, dict: &Dict<'_>, context: &mut Context<'_>) {
+    let Some(warning) = lost.warning() else {
+        return;
+    };
+    if !context.ocg_state.is_visible() {
+        return;
+    }
+    let has_oc = xobject_oc(dict, context);
+    let visible = context.ocg_state.is_visible();
+    if has_oc {
+        context.ocg_state.end_marked_content();
+    }
+    if visible {
+        (context.settings.warning_sink)(warning);
+    }
+}
+
 pub(crate) enum XObject<'a> {
     FormXObject(FormXObject<'a>),
     ImageXObject(ImageXObject<'a>),
 }
 
 impl<'a> XObject<'a> {
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         stream: &Stream<'a>,
         warning_sink: &WarningSinkFn,
         extended_warning_sink: Option<&ExtendedWarningSinkFn>,
@@ -45,10 +87,10 @@ impl<'a> XObject<'a> {
         decoded_cache: Option<&DecodedImageCache>,
         transfer_function: Option<ActiveTransferFunction>,
         defaults: &DefaultColorSpaces<'_, '_>,
-    ) -> Option<Self> {
+    ) -> Result<Self, Lost> {
         let dict = stream.dict();
-        match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
-            IMAGE => Some(Self::ImageXObject(ImageXObject::new(
+        match dict.get::<Name<'_>>(SUBTYPE).ok_or(Lost::Nothing)?.deref() {
+            IMAGE => Ok(Self::ImageXObject(ImageXObject::try_new(
                 stream,
                 |_| None,
                 warning_sink,
@@ -59,8 +101,8 @@ impl<'a> XObject<'a> {
                 transfer_function,
                 Some(defaults),
             )?)),
-            FORM => Some(Self::FormXObject(FormXObject::new(stream)?)),
-            _ => None,
+            FORM => Ok(Self::FormXObject(FormXObject::try_new(stream)?)),
+            _ => Err(Lost::Nothing),
         }
     }
 }
@@ -80,10 +122,16 @@ pub(crate) struct FormXObject<'a> {
 
 impl<'a> FormXObject<'a> {
     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
+        Self::try_new(stream).ok()
+    }
+
+    /// Craft patch (omission reports): a form with no readable `/BBox` is `Lost::Content`; one the
+    /// page's content budget can't hold was reported by `decode_content`.
+    pub(crate) fn try_new(stream: &Stream<'a>) -> Result<Self, Lost> {
         let dict = stream.dict();
 
         // PdfCraft patch: see `context::MAX_PAGE_CONTENT`.
-        let decoded = crate::context::decode_content(stream)?;
+        let decoded = crate::context::decode_content(stream).ok_or(Lost::Nothing)?;
         // PdfCraft patch: retain absence; present malformed dictionaries stay local-empty.
         let resources = dict
             .contains_key(RESOURCES)
@@ -93,13 +141,13 @@ impl<'a> FormXObject<'a> {
             dict.get::<[f64; 6]>(MATRIX)
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         );
-        let bbox = dict.get::<[f32; 4]>(BBOX)?;
+        let bbox = dict.get::<[f32; 4]>(BBOX).ok_or(Lost::Content)?;
         let group = dict.get::<Dict<'_>>(GROUP);
         let is_transparency_group = group.is_some();
         let is_isolated = group.as_ref().and_then(|g| g.get::<bool>(I)).unwrap_or(false);
         let is_knockout = group.as_ref().and_then(|g| g.get::<bool>(K)).unwrap_or(false);
 
-        Some(Self {
+        Ok(Self {
             decoded,
             matrix,
             is_transparency_group,
@@ -543,7 +591,37 @@ impl<'a> ImageXObject<'a> {
     /// from `defaults`. Masks have none to replace, and `resolve_cs` (an inline image's named
     /// color space) substitutes its own. Craft patch (default spaces): `resolve_cs` also gives the
     /// cache key of the default it substituted, if it did (see `default_color_space`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        stream: &Stream<'a>,
+        resolve_cs: impl FnOnce(&Name<'_>) -> Option<(ColorSpace, Option<u128>)>,
+        warning_sink: &WarningSinkFn,
+        extended_warning_sink: Option<&ExtendedWarningSinkFn>,
+        cache: &Cache,
+        decoded_cache: Option<&DecodedImageCache>,
+        is_mask: bool,
+        transfer_function: Option<ActiveTransferFunction>,
+        defaults: Option<&DefaultColorSpaces<'_, '_>>,
+    ) -> Option<Self> {
+        Self::try_new(
+            stream,
+            resolve_cs,
+            warning_sink,
+            extended_warning_sink,
+            cache,
+            decoded_cache,
+            is_mask,
+            transfer_function,
+            defaults,
+        )
+        .ok()
+    }
+
+    /// Craft patch (omission reports): as [`Self::new`], saying what a missing image leaves out.
+    /// An image with no readable size, or an Indexed one with no lookup table, is a picture lost;
+    /// a zero-sized one paints nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_new(
         stream: &Stream<'a>,
         resolve_cs: impl FnOnce(&Name<'_>) -> Option<(ColorSpace, Option<u128>)>,
         warning_sink: &WarningSinkFn,
@@ -553,7 +631,7 @@ impl<'a> ImageXObject<'a> {
         mut is_mask: bool,
         transfer_function: Option<ActiveTransferFunction>,
         defaults: Option<&DefaultColorSpaces<'_, '_>>,
-    ) -> Option<Self> {
+    ) -> Result<Self, Lost> {
         let dict = stream.dict();
 
         let is_stencil_mask = dict
@@ -618,7 +696,7 @@ impl<'a> ImageXObject<'a> {
             if let Some(sink) = extended_warning_sink {
                 sink(ExtendedWarning::MalformedIndexedImage);
             }
-            return None;
+            return Err(Lost::Picture);
         }
 
         let interpolate = dict
@@ -626,18 +704,18 @@ impl<'a> ImageXObject<'a> {
             .or_else(|| dict.get::<bool>(INTERPOLATE))
             .unwrap_or(false);
 
-        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
-        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
+        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH)).ok_or(Lost::Picture)?;
+        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT)).ok_or(Lost::Picture)?;
 
         if width == 0 || height == 0 {
-            return None;
+            return Err(Lost::Nothing);
         }
 
         if malformed_indexed && let Some(sink) = extended_warning_sink {
             sink(ExtendedWarning::MalformedIndexedImage);
         }
 
-        Some(Self {
+        Ok(Self {
             width,
             cache: cache.clone(),
             decoded_cache: decoded_cache.cloned(),
@@ -918,6 +996,20 @@ impl<'a> ImageXObject<'a> {
     /// Whether the image may have a mask of its own, by its dictionary alone.
     fn has_mask(&self) -> bool {
         self.selects_opacity_in_data() || self.has_mask_stream() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+    }
+
+    /// Craft patch (omission reports): whether the dictionary names a mask: an `/SMask` or
+    /// `/Mask` stream, a colour key array, or an entry that points at nothing readable (an object
+    /// that isn't there). `/SMask /None` names none.
+    fn declares_mask(&self) -> bool {
+        let dict = self.stream.dict();
+        let unreadable = |key| {
+            dict.contains_key(key)
+                && dict.get::<Stream<'_>>(key).is_none()
+                && dict.get::<Array<'_>>(key).is_none()
+                && dict.get::<Name<'_>>(key).is_none()
+        };
+        self.has_mask_stream() || dict.get::<Array<'_>>(MASK).is_some() || unreadable(SMASK) || unreadable(MASK)
     }
 
     /// `/BitsPerComponent`, also by its short name in an inline image.
@@ -1230,7 +1322,38 @@ fn decode_context<'a>(
     })
 }
 
+/// Craft patch (omission reports): a decode that returns nothing has left the picture out, so
+/// it says so even where the failing step has no warning of its own (a sample count that doesn't
+/// fit, a colour space that can't convert). A decode that already reported something, as the
+/// limits and the filters do, isn't reported twice. The report goes through `obj`'s sink, so the
+/// decoded-image cache keeps it with the failure and replays it on a later draw.
+fn reporting_losses<T>(
+    obj: &ImageXObject<'_>,
+    decode: impl FnOnce(&ImageXObject<'_>) -> Option<T>,
+) -> Option<T> {
+    let reported = Arc::new(AtomicBool::new(false));
+    let sink: WarningSinkFn = {
+        let (reported, sink) = (reported.clone(), obj.warning_sink.clone());
+        Arc::new(move |warning| {
+            reported.store(true, Ordering::Relaxed);
+            sink(warning);
+        })
+    };
+    let decoded = decode(&obj.reporting_to(&sink));
+    if decoded.is_none() && !reported.load(Ordering::Relaxed) {
+        (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+    }
+    decoded
+}
+
 fn decode_mask(
+    obj: &ImageXObject<'_>,
+    target_dimension: Option<(u32, u32)>,
+) -> Option<DecodedMask> {
+    reporting_losses(obj, |obj| decode_mask_unreported(obj, target_dimension))
+}
+
+fn decode_mask_unreported(
     obj: &ImageXObject<'_>,
     target_dimension: Option<(u32, u32)>,
 ) -> Option<DecodedMask> {
@@ -1270,6 +1393,14 @@ fn decode_mask(
 }
 
 fn decode_raster(
+    obj: &ImageXObject<'_>,
+    target_dimension: Option<(u32, u32)>,
+    retryable_failure: &mut bool,
+) -> Option<DecodedRaster> {
+    reporting_losses(obj, |obj| decode_raster_unreported(obj, target_dimension, retryable_failure))
+}
+
+fn decode_raster_unreported(
     obj: &ImageXObject<'_>,
     target_dimension: Option<(u32, u32)>,
     retryable_failure: &mut bool,
@@ -1558,6 +1689,13 @@ fn decode_raster(
 
     if mask_left_out(obj, alpha.as_ref(), left_out) {
         return None;
+    }
+
+    // Craft patch (omission reports): a mask the image declares and that gave no alpha (its own
+    // decode failed, or it couldn't be read as a picture) leaves the image drawn opaque, so what
+    // it would have hidden shows: that is a loss of the picture's shape.
+    if alpha.is_none() && (opacity_in_data || obj.declares_mask()) {
+        (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
     }
 
     let soft_mask = opacity_in_data || obj.stream.dict().get::<Stream<'_>>(SMASK).is_some();

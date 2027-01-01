@@ -734,14 +734,19 @@ impl<'a> Context<'a> {
         self.nesting_depth
     }
 
+    /// Craft patch (omission reports): whether a form, pattern or glyph procedure may be drawn one
+    /// level deeper. When it may not, what it holds is left out, and `ContentTruncated` says so:
+    /// callers reach this only for content that would have been seen.
     pub(crate) fn begin_nested_interpretation(&mut self) -> bool {
         if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
             warn!("interpreter nesting depth exceeded");
+            (self.settings.warning_sink)(crate::InterpreterWarning::ContentTruncated);
 
             return false;
         }
         if !take_nested_paint(self.nesting_depth + 1) {
             warn!("nested paint budget exceeded");
+            (self.settings.warning_sink)(crate::InterpreterWarning::ContentTruncated);
 
             return false;
         }
