@@ -25,7 +25,9 @@ const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 pub struct ArtboardPropertiesOutput {
     /// The section's response.
     pub response: Response,
-    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or a caption scrub's gesture).
+    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or a caption scrub's gesture). A preset
+    /// picked by keys or the wheel is a gesture: Escape or a blur is a `Cancel` whose `before` is the rect the pick
+    /// began at.
     pub rect: EditEvents<Rect>,
     /// A background picked from the select (White, Black or Transparent).
     pub background: Option<ArtboardBackground>,
@@ -86,14 +88,11 @@ impl<'a> ArtboardProperties<'a> {
                 Field::new(words.size.clone()).show(ui, |ui, cx| {
                     let current = cx.memory::<PreviewedPreset>().shown(self.presets, Size::new(width, height), self.preset);
                     let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
-                    // Only a committed pick names the board; a preview the user may still cancel does not.
-                    preset_picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, self.preset);
-                    if let Some(Some(i)) = pick.value().copied()
-                        && let Some(preset) = self.presets.get(i)
-                    {
-                        let moved = Rect::new(rect.x0, rect.y0, rect.x0 + preset.size.width, rect.y0 + preset.size.height);
-                        rect_events.extend(pick.events.map(|_| moved));
-                    }
+                    // Only a committed pick names the board; a preview the user may still cancel does not. The pick's
+                    // events reach `rect` whole: a cancel too, with the rect the pick began at.
+                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, Size::new(width, height), self.preset);
+                    preset_picked = picked.preset;
+                    rect_events.extend(picked.size.map(|size| Rect::new(rect.x0, rect.y0, rect.x0 + size.width, rect.y0 + size.height)));
                 });
                 // A glyph-labelled number field; the pairs share a row, as W and H in the shape panel.
                 let field = |ui: &mut Ui, glyph: &Label, name: &Label, value: f64, range: &RangeInclusive<f64>| {

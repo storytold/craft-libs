@@ -3,8 +3,8 @@
 //! preset was picked so the app can store its name.
 
 use super::{ArtboardBackground, ArtboardBar, ArtboardBarTarget, ArtboardItem, ArtboardPreset, ArtboardProperties, current_preset, preset_entries};
-use craft_behavior::GESTURE_GAP;
 use craft_behavior::kurbo::{Rect, Size};
+use craft_behavior::{CancelReason, EditEvents, GESTURE_GAP};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::runtime::env::{WheelScope, with_env};
@@ -145,11 +145,14 @@ fn the_properties_section_shows_the_stored_preset() {
 
 const SMALL: Size = Size::new(100.0, 100.0);
 
-/// An app that resizes on every size event, previews included, and stores the name of each preset reported.
+/// An app that resizes on every size event, previews included (or, with `commits_only`, on a commit only), and stores
+/// the name of each preset reported.
 struct Applying {
     size: Size,
     name: Option<&'static str>,
     picked: Vec<usize>,
+    commits_only: bool,
+    cancelled: Vec<CancelReason>,
 }
 
 impl Applying {
@@ -160,10 +163,22 @@ impl Applying {
 
     /// A target of `size`, stored as `name`.
     fn stored(size: Size, name: &'static str) -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Applying { size, name: Some(name), picked: Vec::new() }))
+        Rc::new(RefCell::new(Applying { size, name: Some(name), picked: Vec::new(), commits_only: false, cancelled: Vec::new() }))
     }
 
-    fn report(&mut self, picked: Option<usize>) {
+    /// A target of `size`, stored as `name`, whose app resizes on a commit only.
+    fn committing(size: Size, name: &'static str) -> Rc<RefCell<Self>> {
+        let host = Self::stored(size, name);
+        host.borrow_mut().commits_only = true;
+        host
+    }
+
+    /// Takes the pass's size events and the preset it reported.
+    fn report(&mut self, size: &EditEvents<Size>, picked: Option<usize>) {
+        if let Some(size) = if self.commits_only { size.committed() } else { size.landed() } {
+            self.size = *size;
+        }
+        self.cancelled.extend(size.cancel_reason());
         if let Some(picked) = picked {
             self.name = Some(["Alpha", "Beta", "Gamma"][picked]);
             self.picked.push(picked);
@@ -172,7 +187,10 @@ impl Applying {
 }
 
 fn applying_bar() -> (Fixture, Rc<RefCell<Applying>>) {
-    let host = Applying::gamma();
+    applying_bar_of(Applying::gamma())
+}
+
+fn applying_bar_of(host: Rc<RefCell<Applying>>) -> (Fixture, Rc<RefCell<Applying>>) {
     let shown = Rc::clone(&host);
     let presets = presets();
     let mut fixture = Fixture::new(move |ui| {
@@ -183,10 +201,7 @@ fn applying_bar() -> (Fixture, Rc<RefCell<Applying>>) {
             members = Some(ArtboardBar::new(target, &presets).preset(held.name).show(ui));
         });
         if let Some(members) = members {
-            if let Some(size) = members.size.landed() {
-                held.size = *size;
-            }
-            held.report(members.preset);
+            held.report(&members.size, members.preset);
         }
     });
     fixture.room(egui::vec2(1600.0, 80.0)).settle();
@@ -205,10 +220,7 @@ fn applying_section_of(host: Rc<RefCell<Applying>>) -> (Fixture, Rc<RefCell<Appl
         let board = ArtboardItem::new("Board", Rect::from_origin_size((0.0, 0.0), held.size));
         // A free wheel scope, so a notch over the closed Size field steps it.
         let out = with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| ArtboardProperties::new(&board, &presets).preset(held.name).show(ui));
-        if let Some(rect) = out.rect.landed() {
-            held.size = rect.size();
-        }
-        held.report(out.preset);
+        held.report(&out.rect.map(|rect| rect.size()), out.preset);
     });
     fixture.settle();
     (fixture, host)
@@ -296,4 +308,61 @@ fn a_wheel_run_does_not_outlive_a_switch_between_targets_stored_under_unlisted_n
     assert!(host.picked.is_empty(), "a run begun on the other board names no preset here: {:?}", host.picked);
     let field: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).take_while(|text| text != "W").collect();
     assert!(field.contains(&"Alpha".to_string()) && !field.contains(&"Beta".to_string()), "Size shows the new board's own preset: {field:?}");
+}
+
+/// Opens Size, moves the keys `keys` times and leaves with `then`.
+fn keys_then(fixture: &mut Fixture, keys: &[Key], then: Key) {
+    let size = fixture.by_label("Size").expect("the Size select");
+    fixture.click(&size).settle();
+    for key in keys {
+        fixture.key(*key, Modifiers::NONE).settle();
+    }
+    fixture.key(then, Modifiers::NONE).settle();
+}
+
+fn widgets(host: impl Fn() -> Rc<RefCell<Applying>>) -> [(&'static str, Fixture, Rc<RefCell<Applying>>); 2] {
+    let (bar, bar_host) = applying_bar_of(host());
+    let (section, section_host) = applying_section_of(host());
+    [("the bar", bar, bar_host), ("the section", section, section_host)]
+}
+
+#[trial]
+fn a_pick_through_a_same_size_preset_survives_an_app_that_applies_only_committed_sizes() {
+    for (widget, mut fixture, host) in widgets(|| Applying::committing(TALL, "Alpha")) {
+        keys_then(&mut fixture, &[Key::ArrowDown, Key::ArrowDown], Key::Tab);
+        let host = host.borrow();
+        assert_eq!(host.picked, [2], "{widget}: Tab reports Gamma, reached through Beta of the same size");
+        assert_eq!(host.size, SMALL, "{widget}: the commit resizes to Gamma");
+        assert!(host.cancelled.is_empty(), "{widget}: the pick ends with no cancel: {:?}", host.cancelled);
+    }
+}
+
+#[trial]
+fn a_pick_of_custom_after_a_same_size_preset_is_not_cancelled_by_an_app_that_applies_only_committed_sizes() {
+    for (widget, mut fixture, host) in widgets(|| Applying::committing(TALL, "Beta")) {
+        keys_then(&mut fixture, &[Key::ArrowUp, Key::ArrowUp], Key::Tab);
+        let host = host.borrow();
+        assert_eq!(host.cancelled, [CancelReason::Unchanged], "{widget}: Custom has no size, so the pick ends unchanged, not host-changed");
+        assert_eq!(host.size, TALL, "{widget}: the board keeps its size");
+        assert!(host.picked.is_empty(), "{widget}: Custom names no preset");
+    }
+}
+
+#[trial]
+fn escape_on_a_previewed_preset_gives_an_app_that_applied_it_the_old_size_back() {
+    let trials: [(&str, Size, &'static str, Key); 2] =
+        [("a preset", SMALL, "Gamma", Key::ArrowUp), ("Custom", Size::new(7.0, 9.0), "Retired", Key::ArrowDown)];
+    for (began_on, size, name, key) in trials {
+        for (widget, mut fixture, host) in widgets(|| Applying::stored(size, name)) {
+            let open = fixture.by_label("Size").expect("the Size select");
+            fixture.click(&open).settle();
+            fixture.key(key, Modifiers::NONE).settle();
+            assert_eq!(host.borrow().size, TALL, "{widget}, from {began_on}: the preview resizes");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            let host = host.borrow();
+            assert_eq!(host.size, size, "{widget}, from {began_on}: Escape gives the size the pick began at back");
+            assert_eq!(host.cancelled, [CancelReason::Escape], "{widget}, from {began_on}: the cancel reaches the app");
+            assert!(host.picked.is_empty(), "{widget}, from {began_on}: a cancelled preview names no preset");
+        }
+    }
 }

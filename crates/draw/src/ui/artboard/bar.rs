@@ -38,7 +38,9 @@ pub struct ArtboardBarOutput {
     /// The members' response.
     pub response: Response,
     /// The target's new size: a preset pick, Make Portrait or Make Landscape, or a typed W or H is a `Set`; a
-    /// scrub of a caption is a gesture. The app resizes the board (contents stay) or the next board's size.
+    /// scrub of a caption is a gesture. The app resizes the board (contents stay) or the next board's size. A preset
+    /// pick by keys or the wheel is a gesture too: each row reached is an `Update`, and Escape or a blur is a `Cancel`
+    /// whose `before` is the size the pick began at, so an app that applied the preview gets that size back.
     pub size: EditEvents<Size>,
     /// The background picked.
     pub background: Option<ArtboardBackground>,
@@ -121,13 +123,11 @@ impl<'a> ArtboardBar<'a> {
             // preset of that size, else Custom.
             let current = cx.memory::<PreviewedPreset>().shown(self.presets, shown, self.preset);
             let pick = Select::new(words.size.clone(), Bind::given(current), &entries).show(ui);
-            // Only a committed pick names the target; a preview the user may still cancel does not.
-            preset_picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, self.preset);
-            if let Some(Some(i)) = pick.value().copied()
-                && let Some(preset) = self.presets.get(i)
-            {
-                out = pick.events.map(|_| preset.size);
-            }
+            // Only a committed pick names the target; a preview the user may still cancel does not. The pick's events
+            // reach `size` whole: a cancel too, with the size the pick began at.
+            let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, shown, self.preset);
+            preset_picked = picked.preset;
+            out = picked.size;
         });
         let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
             Field::new(caption.clone())
