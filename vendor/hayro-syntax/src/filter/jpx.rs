@@ -938,7 +938,7 @@ fn wavelet_capacities(data: &[u8], skipped: u8) -> Option<[u64; 2]> {
         let padded = (width + 1).saturating_mul(height + 1);
         // Without decomposition levels the coefficients are copied to the output. Its room can double
         // when a later component or tile has more samples than the first one.
-        let grown =if width * height > first { (width * height - 1).saturating_mul(2) } else { 0 };
+        let grown = if width * height > first { (width * height - 1).saturating_mul(2) } else { 0 };
         output = output.max(padded).max(grown);
         scratch = scratch.max((width.div_ceil(2) + 1).saturating_mul(height.div_ceil(2) + 1));
     }
