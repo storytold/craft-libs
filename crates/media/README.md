@@ -771,8 +771,9 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
 
 - **Transport streams**: 188-byte packets, 192-byte BDAV packets (sync byte after a 4-byte
   arrival timestamp) and 204-byte packets; the packet size is sniffed from five consecutive sync
-  bytes. Lost sync resynchronises on the next aligned run. PSI sections are reassembled across
-  packets and checked with the MPEG CRC-32; the first program of the PAT is demuxed. Continuity
+  bytes. Lost sync resynchronises on the next aligned run, and `read_unit` passes over the same
+  bytes, so a unit with a damaged sync byte inside reads at its indexed size. PSI sections are
+  reassembled across packets and checked with the MPEG CRC-32; the first program of the PAT is demuxed. Continuity
   counter errors, CRC errors and resyncs are reported as warnings.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private

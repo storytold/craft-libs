@@ -1239,6 +1239,83 @@ fn garbage_without_sync_does_not_amplify_reads() {
     assert!(read <= 4 * all.len() as u64, "read {read} bytes of a {}-byte file", all.len());
 }
 
+/// The same packets are passed over when a unit is read as when it was indexed: a packet without its
+/// sync byte in the middle of a unit costs that packet alone, and the unit reads at the size the
+/// index says. With video and audio, and at the places where the blocks of the scan (4096 packets)
+/// and of the read (512) end.
+#[test]
+fn a_unit_with_a_lost_sync_byte_reads_at_its_indexed_size() {
+    for m2ts in [false, true] {
+        let (size, sync) = if m2ts { (192, 4) } else { (188, 0) };
+        for (codec, pid) in [(0x02, 0x1011), (0x03, 0x1100)] {
+            let mut mux = TsMux::new(m2ts);
+            mux.psi(&[(codec, pid)]);
+            let (kind, frame): (_, Vec<u8>) = if codec == 0x02 {
+                (Kind::Video, mpeg2_frame(1, 0, false, 184 * 4200))
+            } else {
+                (Kind::Audio, (0..184 * 4200 / 576).flat_map(|k| mp2_frame(k as u8)).collect())
+            };
+            mux.pes(pid, &pes(if codec == 0x02 { 0xE0 } else { 0xC0 }, Some(90_000), None, &frame, false));
+            let clean = mux.out;
+            let whole = open(&clean).unwrap();
+            let s = whole.find(kind, |_| true).unwrap();
+            let packets = clean.len() / size;
+            for k in [5, 9, 508, 509, 510, 511, 512, 513, 514, 515, 4091, 4092, 4093, 4094, 4095, 4096, 4097, packets - 2] {
+                let mut data = clean.clone();
+                data[k * size + sync] = 0x46;
+                // a lone sync byte inside the packet is no packet start
+                data[k * size + sync + 100] = 0x47;
+                let f = open(&data).unwrap();
+                let case = format!("m2ts {m2ts}, {kind:?}, packet {k}");
+                assert!(f.warnings.iter().any(|w| w.contains("lost packet sync 1 time")), "{case}: {:?}", f.warnings);
+                let units = &f.streams[s].units;
+                for (i, u) in units.iter().enumerate() {
+                    assert_eq!(f.read_unit(&data, s, i).unwrap().len(), u.size as usize, "{case}: unit {i}");
+                }
+                if kind == Kind::Video {
+                    let (want, at) = (whole.read_unit(&clean, s, 0).unwrap(), payload_before(&clean, size, sync, pid, k));
+                    let got = f.read_unit(&data, s, 0).unwrap();
+                    assert_eq!(got.len() + 184, want.len(), "{case}: only the damaged packet is lost");
+                    assert!(got[..at] == want[..at] && got[at..] == want[at + 184..], "{case}: the rest is unchanged");
+                }
+            }
+        }
+    }
+}
+
+/// Elementary-stream bytes of `pid` in the packets before packet `k`.
+fn payload_before(data: &[u8], size: usize, sync: usize, pid: u16, k: usize) -> usize {
+    let mut n = 0;
+    for p in data.chunks(size).take(k).map(|p| &p[sync..]) {
+        if u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid {
+            n += 184 - if p[3] & 0x20 != 0 { 1 + p[4] as usize } else { 0 };
+            if p[1] & 0x40 != 0 {
+                n -= 9 + 5; // the PES header with its time stamp
+            }
+        }
+    }
+    n
+}
+
+/// Garbage between two packets of one unit, of a length that is no multiple of the packet: the
+/// index and the read find the packets again at the same place.
+#[test]
+fn a_unit_with_garbage_inside_reads_at_its_indexed_size() {
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011)]);
+    let frame = mpeg2_frame(1, 0, false, 184 * 600);
+    mux.pes(0x1011, &pes(0xE0, Some(90_000), None, &frame, false));
+    let clean = mux.out;
+    for (k, n) in [(7, 1), (7, 37), (508, 300), (511, 187), (512, 188), (514, 1000), (20, 188 * 513 + 5)] {
+        let mut data = clean.clone();
+        let garbage = (0..n).map(|i| if i % 191 == 3 { 0x47 } else { 0x10 });
+        data.splice(k * 188..k * 188, garbage);
+        let f = open(&data).unwrap();
+        let v = f.find(Kind::Video, |_| true).unwrap();
+        assert_eq!(f.read_unit(&data, v, 0).unwrap(), frame, "{n} bytes before packet {k}");
+    }
+}
+
 #[test]
 fn transport_stream_resyncs_after_garbage() {
     const BLOCK_PACKETS: usize = 4096;
