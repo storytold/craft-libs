@@ -222,4 +222,32 @@ fn a_gain_map_that_cannot_be_written_is_an_error() {
     let image = GainImage { data: vec![0; 16], ..image };
     assert!(write(&image, &meta).is_ok());
     assert!(write(&image, &GainMapMeta { multichannel: true, ..meta }).is_err());
+    // finite, but 0 in the file's millionths: no reader takes a gamma of 0
+    assert!(write(&image, &GainMapMeta { gamma: [1e-7; 3], ..meta }).is_err());
+}
+
+/// The tiles of a grid say the picture's colours too, and the tone map shares them: the profile is in the file once.
+#[test]
+fn the_tiles_carry_the_profile_and_the_file_holds_it_once() {
+    let icc: Vec<u8> = (0..600u32).map(|i| (i * i / 7) as u8).collect();
+    let image = GainImage { width: 4, height: 4, channels: 1, data: vec![0; 16] };
+    let meta = GainMapMeta::default();
+    let (w, h) = (TILE + 200, 64);
+    let options = EncodeOptions { colour: Colour::Icc(&icc), gain_map: Some(GainMap::new(&image, &meta)), ..options(80, Depth::Eight) };
+    let file = encode(w, h, Pixels::Rgb16(&picture(w, h)), &options).unwrap();
+    let ctx = heic_rs::context::Context::open(&file).unwrap();
+    let tiles = &ctx.meta.refs.iter().find(|r| r.from == ctx.meta.primary).unwrap().to;
+    assert_eq!(tiles.len(), 2);
+    for &tile in tiles {
+        assert_eq!(ctx.props(tile).unwrap().icc, Some(&icc[..]));
+    }
+    assert_eq!(file.windows(icc.len()).filter(|part| *part == icc).count(), 1);
+}
+
+/// An empty Exif or XMP block is left out: in `iloc`, a length of 0 means up to the end, not empty.
+#[test]
+fn an_empty_block_is_not_written() {
+    let plain = options(80, Depth::Eight);
+    let write = |options: &EncodeOptions<'_>| encode(8, 8, Pixels::Rgb8(&[0; 8 * 8 * 3]), options).unwrap();
+    assert_eq!(write(&EncodeOptions { exif: Some(&[]), xmp: Some(&[]), ..plain }), write(&plain));
 }

@@ -85,9 +85,9 @@ pub struct EncodeOptions<'a> {
     pub quality: u8,
     pub depth: Depth,
     pub colour: Colour<'a>,
-    /// An Exif block (a TIFF structure, without the `Exif\0\0` header).
+    /// An Exif block (a TIFF structure, without the `Exif\0\0` header). An empty one is not written.
     pub exif: Option<&'a [u8]>,
-    /// An XMP packet.
+    /// An XMP packet. An empty one is not written.
     pub xmp: Option<&'a [u8]>,
     /// The long edge of a thumbnail item to write, at most [`TILE`]: a picture no larger than that gets none, and so
     /// does 0. Phones write one of about 320.
@@ -175,6 +175,10 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
         if !meta.is_valid() || meta.multichannel != (image.channels == 3) {
             return Err(invalid("the gain map's metadata does not fit it"));
         }
+        // (a gamma that rounds to 0, or headrooms that round to the same, can't be read back)
+        if GainMapMeta::from_iso(&iso_metadata(meta)).is_none() {
+            return Err(invalid("the gain map's metadata is out of the range a file can hold"));
+        }
     }
     // every item has a 16-bit id: the tiles, their grids, the thumbnail, the tone map, Exif and XMP
     if tiles > u64::from(u16::MAX) - 6 {
@@ -212,6 +216,11 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
         })
         .transpose()?;
     write(picture, thumbnail, gain_map, options)
+}
+
+/// ISO 21496-1's metadata as JPEG carries it after the namespace.
+fn iso_metadata(meta: &GainMapMeta) -> Vec<u8> {
+    meta.to_iso().get(craft_gainmap::ISO_URN.len()..).unwrap_or_default().to_vec()
 }
 
 /// The thumbnail's size: `edge` on the long side, the shape kept. None when the picture is that small already.
@@ -435,7 +444,11 @@ impl Meta {
             shown.push((self.prop(boxed(b"clap", &be32(&clap))), true));
         }
         let single = tiles.len() == 1;
-        let coded = vec![(hvcc, true), (tile_size, false)];
+        let mut coded = vec![(hvcc, true), (tile_size, false)];
+        if !single {
+            // the tiles say their colours too: ImageIO reads them there for the HDR rendition of an 8-bit picture
+            coded.extend_from_slice(colour);
+        }
         let tile_ids: Vec<u16> = tiles.into_iter().map(|data| self.item(b"hvc1", data, coded.clone(), hidden || !single)).collect();
         if let ([only], Some(item)) = (&tile_ids[..], self.items.last_mut()) {
             item.props.extend(shown);
@@ -472,26 +485,26 @@ fn write(
         let gain_colour = meta.colour(Colour::Cicp { primaries: UNSPECIFIED, transfer: UNSPECIFIED });
         let gain = meta.picture(gain_map, &gain_colour, true);
         // The tone map's properties describe the HDR rendition: the picture's size and primaries, more than 8 bits, and
-        // an HDR transfer. An ICC profile names the primaries, so it is the rendition's too.
-        let hdr = match options.colour {
-            Colour::Icc(icc) => Colour::Icc(icc),
-            Colour::Cicp { primaries, .. } => Colour::Cicp { primaries, transfer: PQ },
-        };
+        // an HDR transfer. An ICC profile names the primaries, so it is the rendition's too (the same box: the file
+        // holds the profile once).
         let mut props = vec![(meta.ispe(size), false), (meta.pixi(10), false)];
-        props.extend(meta.colour(hdr));
-        // a ToneMapImage: its version, then ISO 21496-1's metadata as JPEG carries it after the namespace
-        let data = [&[0u8][..], gain_meta.to_iso().get(craft_gainmap::ISO_URN.len()..).unwrap_or_default()].concat();
+        props.extend(match options.colour {
+            Colour::Icc(_) => colour.clone(),
+            Colour::Cicp { primaries, .. } => meta.colour(Colour::Cicp { primaries, transfer: PQ }),
+        });
+        // a ToneMapImage: its version, then the metadata
+        let data = [&[0u8][..], &iso_metadata(gain_meta)].concat();
         let tone_map = meta.item(b"tmap", data, props, false);
         meta.references.push((b"dimg", tone_map, vec![primary, gain]));
         described.push(tone_map);
         alternatives = Some([tone_map, primary]);
     }
-    if let Some(exif) = options.exif {
+    if let Some(exif) = options.exif.filter(|exif| !exif.is_empty()) {
         // (the offset of the TIFF header in what follows)
         let id = meta.item(b"Exif", [&[0u8; 4], exif].concat(), Vec::new(), true);
         meta.references.push((b"cdsc", id, described.clone()));
     }
-    if let Some(xmp) = options.xmp {
+    if let Some(xmp) = options.xmp.filter(|xmp| !xmp.is_empty()) {
         let id = meta.item(b"mime", xmp.to_vec(), Vec::new(), true);
         if let Some(item) = meta.items.last_mut() {
             item.mime = Some("application/rdf+xml");
