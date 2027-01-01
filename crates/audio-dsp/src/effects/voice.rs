@@ -11,9 +11,17 @@
 //! period and a voiced sound crossfades without beating. A period longer than the room inside the
 //! latency (below about 100 Hz), and unvoiced input, use the widest spacing that fits; below
 //! 100 Hz each crossfade then steps the phase of the voice, which can move its pitch by a few
-//! hertz (5 Hz for 85 Hz shifted up 5 semitones). At a shift
-//! of 0 the effect crossfades over 20 ms to the input delayed by the latency, so a neutral setting
-//! is a plain delay.
+//! hertz (5 Hz for 85 Hz shifted up 5 semitones).
+//!
+//! A tap that raises the pitch reads the line faster than the input comes in, and the top of the
+//! band would fold back from the Nyquist frequency. So each tap reads through a low-pass, a
+//! windowed sinc whose limit falls as the pitch rises: from 2 semitones up it is nine tenths of the
+//! Nyquist frequency over the pitch ratio. The limit glides to a new ratio over 20 ms, and until it
+//! arrives the taps read no faster than it allows.
+//!
+//! At a shift of 0 the output is the input delayed by the latency. A shift starts with one tap at
+//! that delay and at full gain. Once the shift is 0 again, the tap nearer that delay moves there
+//! within 20 ms, so a voiced sound keeps its level all the way.
 //!
 //! The formant shifter (`voice_formant`) moves the spectral envelope of the voice up or down while
 //! its harmonics stay where they are. It runs a short STFT (512 points at up to 50 kHz, hop 128).
@@ -23,13 +31,15 @@
 //! envelope from the predictor. It then multiplies every bin by the envelope read at
 //! `bin / ratio` over the envelope at the bin, with at most 24 dB of boost. Its latency is the
 //! STFT size. `voice_pitch` uses the same stage for Keep Formants: the stage moves the shifted
-//! voice's envelope back by the inverse of the pitch ratio, so the pitch changes and the formants
-//! stay, and the latency grows by the STFT size.
+//! voice's envelope back by the inverse of the pitch ratio, which it follows while the pitch
+//! glides. So the pitch changes and the formants stay, and the latency grows by the STFT size.
 
 use super::stft::{Spectral, StftChannel, fft_size};
 use crate::biquad::{Biquad, Coeffs, FilterType};
 use crate::fft::Fft;
-use crate::{AudioEffect, ParamSpec, ParamValues, Unit, block_len, flush32, param_plumbing};
+use crate::offline::SincTable;
+use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, flush32, param_plumbing};
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 /// Latency, and the most a tap may read either side of it.
@@ -41,10 +51,21 @@ const MAX_HZ: f32 = 1000.0;
 const TRACK_RATE: f32 = 12_000.0;
 /// YIN's threshold on the cumulative mean normalized difference.
 const THRESHOLD: f32 = 0.15;
-/// Length of the crossfade to and from the plain delay at a shift of 0.
+/// Length of each glide: the taps coming to rest on the plain delay once the shift is 0, their
+/// low-pass following a new ratio, and Keep Formants fading in or out.
 const BYPASS_MS: f32 = 20.0;
-/// Samples kept between a tap and the newest sample, for the cubic interpolation.
+/// Samples a tap stays away from either end of the history it reads, so its kernel has samples on
+/// both sides.
 const MARGIN: f64 = 2.0;
+/// Zero crossings of the taps' windowed-sinc kernel either side of its center, and the shape of its
+/// Kaiser window. It loses 0.2 dB at 0.8 of the limit, and lets nothing above -70 dB through from
+/// 1.3 times the limit up.
+const READ_CROSSINGS: f64 = 8.0;
+const READ_BETA: f64 = 7.0;
+/// Limit of the taps' low-pass for a raised pitch, as a share of the Nyquist frequency in the
+/// output. A partial that lands on the Nyquist frequency comes out 17 dB down, and one that lands at
+/// 1.15 times that 70 dB down. Below 2 semitones the share is higher (see [`limit_for`]).
+const RAISED_LIMIT: f64 = 0.9;
 /// Largest step of the sweep phase per sample; one step never crosses two tap boundaries.
 const MAX_STEP: f64 = 0.45;
 /// Analysis input is clipped to this level, so a huge sample cannot overflow the tracker.
@@ -266,10 +287,14 @@ fn normalize(diff: &mut [f32]) {
     }
 }
 
-/// The first dip below the threshold, walked to its local minimum and interpolated.
+/// The deepest point of the first dip below the threshold, interpolated. A strong upper partial puts
+/// ripples on the way down to the period, so the search goes on for a quarter more than the first
+/// lag below the threshold.
 fn pick(cmnd: &[f32], min_tau: usize) -> Option<f64> {
     let last = cmnd.len() - 1;
-    let mut tau = (min_tau..last).find(|&t| cmnd[t] < THRESHOLD)?;
+    let first = (min_tau..last).find(|&t| cmnd[t] < THRESHOLD)?;
+    let end = (first + first / 4 + 1).min(last);
+    let mut tau = (first..end).min_by(|&a, &b| cmnd[a].total_cmp(&cmnd[b]))?;
     while tau + 1 < last && cmnd[tau + 1] < cmnd[tau] {
         tau += 1;
     }
@@ -279,27 +304,78 @@ fn pick(cmnd: &[f32], min_tau: usize) -> Option<f64> {
     Some(tau as f64 + shift)
 }
 
-/// Four-point cubic Hermite read of `line` at a fractional `delay` behind `pos`. `delay` is at
-/// least 2 and leaves two samples in the line behind it.
-#[inline]
-fn read(line: &[f32], mask: usize, pos: usize, delay: f64) -> f64 {
-    let i = delay as usize;
-    let f = delay - i as f64;
-    let at = |k: usize| line[(pos + line.len() - k) & mask] as f64;
-    let (ym1, y0, y1, y2) = (at(i - 1), at(i), at(i + 1), at(i + 2));
-    let c1 = 0.5 * (y1 - ym1);
-    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
-    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
-    ((c3 * f + c2) * f + c1) * f + y0
+/// Limit of the low-pass, as a fraction of the Nyquist frequency, for taps that read the line `rate`
+/// times as fast as the input comes in. It is 1 up to the speed of the input, then falls with the
+/// square of the rate, and from `1 / RAISED_LIMIT` up it is `RAISED_LIMIT / rate`.
+fn limit_for(rate: f64) -> f64 {
+    1.0 / (rate * rate.min(1.0 / RAISED_LIMIT)).max(1.0)
 }
 
-/// Read positions and gains of both taps for one sample.
-#[derive(Clone, Copy, Debug)]
-struct Taps {
-    wet: f64,
-    delay_a: f64,
-    gain_a: f64,
-    delay_b: f64,
+/// The highest rate with at least this limit: the inverse of [`limit_for`].
+fn rate_for(limit: f64) -> f64 {
+    (1.0 / limit).sqrt().max(RAISED_LIMIT / limit)
+}
+
+/// How one tap reads a delay line at a fractional delay: the weights of the samples around it, from
+/// a windowed-sinc kernel that is also a low-pass. Every channel reads with the same weights.
+#[derive(Clone, Debug)]
+struct Read {
+    /// Delay of the oldest sample the read takes. Each weight after the first is for the next newer
+    /// sample.
+    oldest: usize,
+    len: usize,
+    /// Room for the widest kernel.
+    weights: Vec<f32>,
+    /// Brings the sum of the weights to 1.
+    scale: f64,
+}
+
+impl Read {
+    /// A read whose limit goes down to `lowest`.
+    fn new(lowest: f64) -> Self {
+        Read { oldest: 0, len: 0, weights: vec![0.0; 2 * (READ_CROSSINGS / lowest).ceil() as usize + 1], scale: 1.0 }
+    }
+
+    /// Centers the read `delay` samples behind the newest sample, with a low-pass at `limit`, a
+    /// fraction of the Nyquist frequency. It takes no sample older than `span`. The kernel ends at
+    /// the newest sample and at `span`, where a tap is silent or nearly so, which leaves the latency
+    /// and the tail as they are without a low-pass.
+    fn aim(&mut self, kernel: &SincTable, delay: f64, limit: f64, span: usize) {
+        let reach = READ_CROSSINGS / limit;
+        let newest = (delay - reach).max(0.0).ceil() as usize;
+        self.oldest = ((delay + reach) as usize).min(span);
+        self.len = (self.oldest + 1).saturating_sub(newest).min(self.weights.len());
+        let mut from_center = (self.oldest as f64 - delay) * limit;
+        let mut sum = 0.0;
+        for w in &mut self.weights[..self.len] {
+            *w = kernel.at(from_center);
+            sum += f64::from(*w);
+            from_center -= limit;
+        }
+        self.scale = 1.0 / sum;
+    }
+
+    /// Reads `line`, whose length is a power of two and whose newest sample is at `pos`.
+    fn sample(&self, line: &[f32], pos: usize) -> f64 {
+        let start = (pos + line.len() - self.oldest) & (line.len() - 1);
+        // The line is a ring: the samples past its end go on at its start.
+        let (old, new) = self.weights[..self.len].split_at(self.len.min(line.len() - start));
+        self.scale * (weigh(&line[start..], old) + weigh(line, new))
+    }
+}
+
+/// Sum of the first samples of `x` times `weights`, in four running sums so it vectorizes.
+fn weigh(x: &[f32], weights: &[f32]) -> f64 {
+    let x = &x[..weights.len()];
+    let mut sums = [0.0f64; 4];
+    let ((cx, rx), (cw, rw)) = (x.as_chunks::<4>(), weights.as_chunks::<4>());
+    for (x, w) in cx.iter().zip(cw) {
+        for ((s, x), w) in sums.iter_mut().zip(x).zip(w) {
+            *s += *x as f64 * *w as f64;
+        }
+    }
+    let rest: f64 = rx.iter().zip(rw).map(|(x, w)| *x as f64 * *w as f64).sum();
+    (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
 }
 
 /// Pitch shifter for a live voice, 10 ms of latency (±24 semitones and ±100 cents). Keep Formants
@@ -319,12 +395,26 @@ pub struct VoicePitch {
     pos: usize,
     tracker: Tracker,
     ratio: f64,
+    /// Speed at which the taps read the line, as a multiple of the input's: the ratio once the
+    /// low-pass allows it, and 1 at rest.
+    rate: f64,
+    /// The last rates, oldest first, for half a frame of the formant stage. Its length never changes.
+    rates: VecDeque<f64>,
+    /// Highest frequency the taps pass, as a fraction of the Nyquist frequency. It glides over
+    /// `BYPASS_MS` to the limit for the ratio.
+    limit: Smoothed,
+    kernel: SincTable,
+    /// Taps A and B.
+    reads: [Read; 2],
     /// Sweep phase in `[0, 1)`: tap A is at the latency when it is 0.5, tap B when it is 0.
     phase: f64,
     spacing: f64,
-    /// Share of the shifted signal against the plain delay.
-    wet: f64,
-    wet_step: f64,
+    /// Samples the taps still take to come to rest once the shift is 0. At rest (0) the output is
+    /// the plain delay.
+    settle: usize,
+    settle_len: usize,
+    /// Step per sample of the Keep Formants fade.
+    fade_step: f64,
 }
 
 impl VoicePitch {
@@ -339,10 +429,15 @@ impl VoicePitch {
         let ch = crate::sane_channels(channels);
         let latency = ((sample_rate * LATENCY_MS / 1000.0).round() as usize).max(4);
         let len = (2 * latency + 8).next_power_of_two();
+        let limit = Smoothed::with_ms(1.0, sample_rate, BYPASS_MS);
+        let highest = Self::PARAMS[0].max as f64 + Self::PARAMS[1].max as f64 / 100.0;
+        let read = Read::new(limit_for(2f64.powf(highest / 12.0)));
+        let follow = Stage::new(sample_rate, ch);
         let mut s = VoicePitch {
             pv: ParamValues::new(Self::PARAMS),
             latency,
-            follow: Stage::new(sample_rate, ch),
+            rates: vec![1.0; follow.n / 2].into(),
+            follow,
             follow_mix: 0.0,
             follow_on: false,
             max_spacing: latency as f64 - MARGIN,
@@ -351,10 +446,15 @@ impl VoicePitch {
             pos: 0,
             tracker: Tracker::new(sample_rate, ch),
             ratio: 1.0,
+            rate: 1.0,
+            limit,
+            kernel: SincTable::with_window(1.0, READ_CROSSINGS, READ_BETA),
+            reads: [read.clone(), read],
             phase: 0.5,
             spacing: latency as f64 - MARGIN,
-            wet: 0.0,
-            wet_step: 1.0 / (sample_rate * BYPASS_MS / 1000.0).max(1.0) as f64,
+            settle: 0,
+            settle_len: ((sample_rate * BYPASS_MS / 1000.0).round() as usize).max(1),
+            fade_step: 1.0 / (sample_rate * BYPASS_MS / 1000.0).max(1.0) as f64,
         };
         s.apply_params(true);
         s
@@ -363,9 +463,10 @@ impl VoicePitch {
     fn apply_params(&mut self, snap: bool) {
         let shift = self.pv.v("semitones") as f64 + self.pv.v("cents") as f64 / 100.0;
         self.ratio = 2f64.powf(shift / 12.0);
+        self.limit.set(limit_for(self.ratio) as f32);
         self.follow_on = self.pv.v("formant_follow") >= 0.5;
         if snap {
-            self.wet = self.target_wet();
+            self.limit.snap();
             self.follow_mix = self.follow_target();
         }
     }
@@ -374,30 +475,58 @@ impl VoicePitch {
         if self.follow_on { 1.0 } else { 0.0 }
     }
 
-    fn target_wet(&self) -> f64 {
-        if self.ratio == 1.0 { 0.0 } else { 1.0 }
-    }
-
-    /// Moves the crossfade and the sweep by one sample and returns where the taps read.
-    fn advance(&mut self) -> Taps {
-        let target = self.target_wet();
-        self.wet = if self.wet < target { (self.wet + self.wet_step).min(target) } else { (self.wet - self.wet_step).max(target) };
-        if self.wet == 0.0 {
-            // Fully on the plain delay: the next shift starts with tap A at the latency.
-            self.phase = 0.5;
-            self.spacing = self.max_spacing;
-        } else {
-            self.sweep();
+    /// Moves the taps and their low-pass by one sample. Returns the gain of tap A, whose
+    /// complement is the gain of tap B, or `None` at rest, where the output is the plain delay.
+    fn advance(&mut self) -> Option<f64> {
+        let limit = f64::from(self.limit.tick());
+        if self.ratio != 1.0 {
+            if self.settle == 0 {
+                // At rest one tap is at the latency with full gain, and the other is silent, so a
+                // new spacing moves nothing that sounds.
+                self.spacing = self.tracker.spacing(self.max_spacing);
+            }
+            self.settle = self.settle_len;
+            self.sweep(limit);
+        } else if self.settle > 0 {
+            self.come_to_rest();
         }
-        let pb = if self.phase >= 0.5 { self.phase - 0.5 } else { self.phase + 0.5 };
-        let (l, s) = (self.latency as f64, self.spacing);
-        Taps { wet: self.wet, delay_a: l + (self.phase - 0.5) * 2.0 * s, gain_a: (PI * self.phase).sin().powi(2), delay_b: l + (pb - 0.5) * 2.0 * s }
+        if self.settle == 0 {
+            self.rate = 1.0;
+            return None;
+        }
+        // On the way to rest a tap can read faster than the input while the low-pass opens.
+        let limit = limit.min(limit_for(self.rate));
+        let phase_b = if self.phase >= 0.5 { self.phase - 0.5 } else { self.phase + 0.5 };
+        for (read, phase) in self.reads.iter_mut().zip([self.phase, phase_b]) {
+            let delay = self.latency as f64 + (phase - 0.5) * 2.0 * self.spacing;
+            read.aim(&self.kernel, delay, limit, 2 * self.latency);
+        }
+        Some((PI * self.phase).sin().powi(2))
     }
 
-    /// Advances the sweep phase. A tap whose delay changes by `1 - ratio` per sample reads the
-    /// input `ratio` times as fast.
-    fn sweep(&mut self) {
-        let step = ((1.0 - self.ratio) / (2.0 * self.spacing)).clamp(-MAX_STEP, MAX_STEP);
+    /// Moves the tap nearer the latency there in the samples left. It sets off and arrives at the
+    /// speed of the input, and on the way reads at most three eighths faster or slower. It arrives
+    /// at full gain, where it reads the samples of the plain delay, so no fade between two delays is
+    /// needed.
+    fn come_to_rest(&mut self) {
+        let home = (2.0 * self.phase).round() / 2.0;
+        // The way left falls along a smoothstep.
+        let left = |samples: usize| {
+            let u = samples as f64 / self.settle_len as f64;
+            u * u * (3.0 - 2.0 * u)
+        };
+        let phase = home + (self.phase - home) * left(self.settle - 1) / left(self.settle);
+        self.rate = 1.0 - 2.0 * self.spacing * (phase - self.phase);
+        self.phase = phase;
+        self.settle -= 1;
+    }
+
+    /// Advances the sweep phase. A tap whose delay changes by `1 - rate` per sample reads the input
+    /// `rate` times as fast. While the low-pass glides down to a higher ratio, the taps read no
+    /// faster than it allows, so nothing folds back meanwhile.
+    fn sweep(&mut self, limit: f64) {
+        self.rate = self.ratio.min(rate_for(limit));
+        let step = ((1.0 - self.rate) / (2.0 * self.spacing)).clamp(-MAX_STEP, MAX_STEP);
         let raw = self.phase + step;
         let wrapped = !(0.0..1.0).contains(&raw);
         let p = raw - raw.floor();
@@ -433,18 +562,18 @@ impl AudioEffect for VoicePitch {
         self.latency + if self.follow_on { self.follow.n } else { 0 }
     }
     fn tail_samples(&self) -> usize {
-        // A tap reads up to `latency + max_spacing` samples back and the cubic read two samples
-        // more, which is twice the latency in all. Keep Formants spreads a frame over up to the
-        // formant stage's size more. A render drains `latency() + tail_samples()` samples.
+        // A tap reads no sample older than twice the latency. Keep Formants spreads a frame over up
+        // to the formant stage's size more. A render drains `latency() + tail_samples()` samples.
         self.latency + if self.follow_on { self.follow.n } else { 0 }
     }
     fn reset(&mut self) {
         self.lines.iter_mut().for_each(|l| l.iter_mut().for_each(|v| *v = 0.0));
         self.pos = 0;
         self.tracker.reset();
+        self.limit.snap();
+        self.rates.iter_mut().for_each(|r| *r = 1.0);
         self.phase = 0.5;
-        self.spacing = self.max_spacing;
-        self.wet = self.target_wet();
+        self.settle = 0;
         self.follow.reset();
         self.follow_mix = self.follow_target();
     }
@@ -453,8 +582,6 @@ impl AudioEffect for VoicePitch {
         let ch = self.lines.len();
         let dry_at = self.mask + 1 - self.latency;
         let follow_target = self.follow_target();
-        // The formant stage moves the envelope by the inverse of the pitch ratio.
-        let back = (1.0 / self.ratio) as f32;
         for i in 0..len {
             let mut sum = 0.0f32;
             for (c, line) in self.lines.iter_mut().enumerate() {
@@ -469,26 +596,26 @@ impl AudioEffect for VoicePitch {
             }
             let single = self.lines[self.tracker.channel][self.pos];
             self.tracker.push(sum / ch as f32, single);
-            let t = self.advance();
+            let gain_a = self.advance();
+            // The taps' speed at the middle of the frame that the formant stage reads next.
+            let mid_frame = self.rates.pop_front().unwrap_or(1.0);
+            self.rates.push_back(self.rate);
             let mix = if self.follow_mix < follow_target {
-                (self.follow_mix + self.wet_step).min(follow_target)
+                (self.follow_mix + self.fade_step).min(follow_target)
             } else {
-                (self.follow_mix - self.wet_step).max(follow_target)
+                (self.follow_mix - self.fade_step).max(follow_target)
             };
             self.follow_mix = mix;
-            // While Keep Formants is off and faded out, the stage's frames copy the shifted voice,
-            // so switching it on crossfades from a delayed copy instead of from silence.
-            let warp = if mix > 0.0 { back } else { 1.0 };
+            // The formant stage moves the envelope back by the inverse of the taps' speed. While Keep
+            // Formants is off and faded out, the stage's frames copy the shifted voice, so switching
+            // it on crossfades from a delayed copy instead of from silence.
+            let warp = if mix > 0.0 { (1.0 / mid_frame) as f32 } else { 1.0 };
             // A channel the block leaves out still reads its line into the formant stage, so the
             // audio its line holds reaches the stage on time; only its output is dropped.
             for (c, line) in self.lines.iter().enumerate() {
-                let dry = line[(self.pos + dry_at) & self.mask] as f64;
-                let y = if t.wet == 0.0 {
-                    dry
-                } else {
-                    let shifted =
-                        t.gain_a * read(line, self.mask, self.pos, t.delay_a) + (1.0 - t.gain_a) * read(line, self.mask, self.pos, t.delay_b);
-                    t.wet * shifted + (1.0 - t.wet) * dry
+                let y = match gain_a {
+                    Some(g) => g * self.reads[0].sample(line, self.pos) + (1.0 - g) * self.reads[1].sample(line, self.pos),
+                    None => line[(self.pos + dry_at) & self.mask] as f64,
                 };
                 let y = y.clamp(-f32::MAX as f64, f32::MAX as f64);
                 let z = self.follow.tick(c, y as f32, warp);
@@ -777,6 +904,7 @@ impl AudioEffect for VoiceFormant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::design::C;
     use crate::testutil::*;
 
     const SR: f32 = 48000.0;
@@ -881,6 +1009,166 @@ mod tests {
         db((rms(tail).powi(2) - tone * tone).max(0.0).sqrt() / tone)
     }
 
+    /// The output of `p` for a tone of `f` Hz, against the level of the input. The left channel
+    /// carries the cosine and the right one the sine, so each pair of samples gives the level and
+    /// the phase of the tone at that moment. `steps` lists each shift with the samples it lasts.
+    fn phasor(p: &mut VoicePitch, f: f64, steps: &[(f32, usize)]) -> Vec<C> {
+        let n = steps.iter().map(|s| s.1).sum();
+        let (mut l, mut r) = (sine(f, 0.5, SR as f64, n, PI / 2.0), sine(f, 0.5, SR as f64, n, 0.0));
+        let mut pos = 0;
+        for (semis, len) in steps {
+            assert!(p.set_param("semitones", *semis));
+            p.process(&mut [&mut l[pos..pos + len], &mut r[pos..pos + len]]);
+            pos += len;
+        }
+        l.iter().zip(&r).map(|(a, b)| C::new(2.0 * *a as f64, 2.0 * *b as f64)).collect()
+    }
+
+    /// A sustained tone keeps its level and its phase takes no jump when a shift starts, turns into
+    /// the opposite one and goes back to 0, wherever in a sweep that happens. From 20 ms after the
+    /// return on, the output is the input delayed by the latency, bit for bit.
+    #[test]
+    fn a_tone_keeps_its_level_when_a_shift_starts_turns_and_ends() {
+        // The tracker knows the period before the first shift, and each return gets 500 samples
+        // past the 20 ms.
+        let (lead, rest) = (4_800, 500);
+        let back = (SR * BYPASS_MS / 1000.0) as usize + rest;
+        for f in [110.0, 187.0, 251.0, 440.0, 880.0] {
+            for semis in [-12.0, -5.0, 0.5, 7.0, 24.0] {
+                let mut steps = vec![(0.0, lead)];
+                steps.extend((0..4).flat_map(|k| [(semis, 2_400 + 397 * k), (-semis, 1_900 + 211 * k), (0.0, back)]));
+                let mut p = shifter(0.0, 0.0);
+                let z = phasor(&mut p, f, &steps);
+                let (low, high) = z[lead..].iter().map(|v| db(v.abs())).fold((0.0f64, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                assert!(low > -0.1 && high < 0.1, "{f} Hz {semis:+} st: the level went from {low:.2} to {high:.2} dB");
+                // On the way back to the plain delay a tap reads up to three eighths faster than the input.
+                let fastest = 2f64.powf(f64::from(semis.abs()) / 12.0).max(1.375) * 2.0 * PI * f / SR as f64;
+                let step = z[lead - 1..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+                assert!(step < 1.05 * fastest, "{f} Hz {semis:+} st: a step of {step:.4}, and the tone moves by up to {fastest:.4}");
+                let x = sine(f, 0.5, SR as f64, z.len(), PI / 2.0);
+                let mut end = 0;
+                for (shift, len) in steps {
+                    end += len;
+                    let plain = (end - rest..end).all(|i| z[i].re == 2.0 * f64::from(x[i - p.latency()]));
+                    assert_eq!(plain, shift == 0.0, "{f} Hz {shift:+} st: the plain delay before sample {end}");
+                }
+            }
+        }
+    }
+
+    /// With the pitch raised, a partial that lands past the Nyquist frequency is taken out instead
+    /// of folding back into the band: 11.5 kHz raised by 24 semitones at 48 kHz would fold to
+    /// 2 kHz, and 6.9 kHz to 20.4 kHz. What stays in the band keeps its level, both the fundamental
+    /// beside that partial and a partial raised to two thirds of the Nyquist frequency.
+    #[test]
+    fn a_partial_raised_past_the_nyquist_frequency_does_not_fold_back() {
+        // The second half of `x`, shifted.
+        let shifted = |sr: f64, semis: f32, fine: f32, x: &[f32]| {
+            let mut p = VoicePitch::new(sr as f32, 1);
+            assert!(p.set_param("semitones", semis) && p.set_param("cents", fine));
+            p.reset();
+            let mut y = x.to_vec();
+            p.process(&mut [&mut y]);
+            y.split_off(x.len() / 2)
+        };
+        for (sr, semis, fine, high) in [
+            (48_000.0, 24.0, 0.0, 11_500.0),
+            (48_000.0, 24.0, 0.0, 6_900.0),
+            (48_000.0, 24.0, 100.0, 8_000.0),
+            (48_000.0, 12.0, 0.0, 16_000.0),
+            (44_100.0, 7.0, 0.0, 20_000.0),
+            (96_000.0, 24.0, 0.0, 16_000.0),
+        ] {
+            let ratio = 2f64.powf((f64::from(semis) + f64::from(fine) / 100.0) / 12.0);
+            let at = format!("{high} Hz {semis:+} st {fine:+} ct at {sr} Hz");
+            assert!(high * ratio > sr / 2.0, "{at} stays in the band");
+            let partial = sine(high, 0.2, sr, sr as usize / 2, 0.0);
+            let folded = db(rms(&shifted(sr, semis, fine, &partial)) / rms(&partial));
+            assert!(folded < -60.0, "{at}: it folded back at {folded:.1} dB");
+            let voice: Vec<f32> = sine(250.0, 0.3, sr, partial.len(), 0.0).iter().zip(&partial).map(|(a, b)| a + b).collect();
+            let kept = db(tone_amplitude(&shifted(sr, semis, fine, &voice), 250.0 * ratio, sr) / 0.3);
+            assert!(kept.abs() < 0.1, "{at}: the level of the fundamental beside it changed by {kept:.2} dB");
+        }
+        let inside = sine(4_000.0, 0.2, SR as f64, SR as usize / 2, 0.0);
+        let kept = db(rms(&shifted(SR as f64, 24.0, 0.0, &inside)) / rms(&inside));
+        assert!(kept.abs() < 0.1, "4 kHz raised to 16 kHz changed by {kept:.2} dB");
+    }
+
+    /// The low-pass closes before the taps speed up, both while a shift comes in and on the way back
+    /// to the plain delay, so a partial that they move past the Nyquist frequency does not fold back
+    /// in the meantime either.
+    #[test]
+    fn nothing_folds_back_while_a_shift_comes_in_or_ends() {
+        let level = 0.5;
+        // Before and after the change each partial is above the edge, and folded it would be below. The
+        // tap that brings the shift down by 0.2 semitones has a longer way back at each later moment.
+        for (partial, from, to, edge) in [(11_500.0, 0.0, 24.0, 6_000.0), (23_500.0, -0.2, 0.0, 18_000.0)] {
+            let low_pass = Coeffs::design(FilterType::LowPass, SR as f64, edge, std::f64::consts::FRAC_1_SQRT_2, 0.0);
+            let peaks = (0..8).map(|k| {
+                let at = 6_000 + 1_901 * k;
+                let mut y = sine(partial, level, SR as f64, at + 6_000, 0.0);
+                let mut p = shifter(from, 0.0);
+                p.process(&mut [&mut y[..at]]);
+                assert!(p.set_param("semitones", to));
+                p.process(&mut [&mut y[at..]]);
+                (0..4).for_each(|_| Biquad::new().process(&low_pass, &mut y));
+                y[at..].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+            });
+            let heard = db(f64::from(peaks.fold(0.0, f32::max)) / level);
+            assert!(heard < -40.0, "{partial} Hz from {from} to {to} st is heard below {edge} Hz at {heard:.1} dB");
+        }
+    }
+
+    /// The pitch begins to rise as soon as an upward shift is set, however small it is: after 5 ms a
+    /// tone is higher by more than a hundredth.
+    #[test]
+    fn an_upward_shift_is_heard_from_its_start() {
+        let f = 440.0;
+        for semis in [1.0, 5.0, 24.0] {
+            let z = phasor(&mut shifter(0.0, 0.0), f, &[(0.0, 4_800), (semis, 240)]);
+            let turn = z[z.len() - 1] * z[z.len() - 2].conj();
+            let speed = turn.im.atan2(turn.re) / (2.0 * PI * f / SR as f64);
+            assert!(speed > 1.01, "{semis:+} st: the tone moves {speed:.4} times as fast after 5 ms");
+        }
+    }
+
+    /// The low-pass glides to the limit of a new ratio: a partial that the new limit takes out
+    /// fades away, and one that it lets in again fades in, instead of stopping or starting at once.
+    #[test]
+    fn a_partial_past_the_new_limit_fades_out_and_in_again() {
+        // 8 kHz is below the limit of 12 kHz at +12 semitones and above the one of 6 kHz at +24.
+        let steps = [(12.0, 6_000), (24.0, 3_000), (12.0, 3_000), (24.0, 3_000), (0.0, 3_000)];
+        let level: Vec<f64> = phasor(&mut shifter(12.0, 0.0), 8_000.0, &steps).iter().map(|v| v.abs()).collect();
+        for (i, want) in [(5_999, 1.0), (8_999, 0.0), (11_999, 1.0), (14_999, 0.0), (17_999, 1.0)] {
+            assert!((level[i] - want).abs() < 0.05, "sample {i}: the level is {:.3} and not {want}", level[i]);
+        }
+        let step = level[3_000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+        assert!(step < 0.02, "the level jumped by {step:.3}");
+    }
+
+    /// A reset starts the shifter afresh at the shift that is set, whatever it did before.
+    #[test]
+    fn a_reset_forgets_the_sweep_and_the_glide() {
+        // At 16 kHz the first sound comes out within half a frame of the formant stage.
+        for (sr, keep) in [(SR, 0.0), (16_000.0, 1.0)] {
+            let fresh = |semis: f32| {
+                let mut p = VoicePitch::new(sr, 2);
+                assert!(p.set_param("semitones", semis) && p.set_param("formant_follow", keep));
+                p.reset();
+                p
+            };
+            let x = vowel(200.0, 600.0, 1_500.0, sr as f64, 6_000);
+            let mut used = fresh(0.0);
+            run(&mut used, &x);
+            assert!(used.set_param("semitones", 12.0));
+            run(&mut used, &x[..300]);
+            used.reset();
+            let (y, want) = (run(&mut used, &x), run(&mut fresh(12.0), &x));
+            assert!(y.iter().any(|v| v.abs() > 0.05), "{sr} Hz: the output is silent");
+            assert_eq!(y.iter().zip(&want).position(|(a, b)| a != b), None, "{sr} Hz: the first sample that differs");
+        }
+    }
+
     /// The output of a burst, shifted or not, comes from taps within the spacing of the latency:
     /// nothing sounds earlier than `latency - tail` or later than `latency + tail` around it.
     #[test]
@@ -906,33 +1194,35 @@ mod tests {
     fn the_tail_covers_the_oldest_sample_a_tap_reads() {
         for semis in [-24.0, -3.0, 5.0, 24.0] {
             let mut p = shifter(semis, 0.0);
-            let oldest = (0..SR as usize).map(|_| p.advance()).map(|t| t.delay_a.max(t.delay_b) as usize + 2).max().unwrap_or(0);
+            let mut oldest = 0;
+            for _ in 0..SR as usize {
+                assert!(p.advance().is_some(), "{semis}: the taps are at rest");
+                oldest = p.reads.iter().fold(oldest, |o, r| o.max(r.oldest));
+            }
             assert!(oldest > p.latency(), "{semis}: the taps never sweep past the latency");
             assert!(oldest <= p.latency() + p.tail_samples(), "{semis}: a tap reads {oldest} samples back");
         }
     }
 
-    /// A gliding voiced tone with a shift change part way gives the same output however the
-    /// stream is cut into blocks, spacing changes included.
+    /// A gliding voiced tone gives the same output however the stream is cut into blocks, spacing
+    /// changes included, while the shift changes, goes back to 0 and starts again on the way there.
     #[test]
     fn output_does_not_depend_on_how_the_stream_is_cut() {
         let n = 40_000;
         let x: Vec<f32> = (0..n)
             .map(|i| (0.4 * (2.0 * std::f64::consts::PI * (120.0 * i as f64 / 48_000.0 + 0.6 * (i as f64 / 48_000.0).powi(2) * 200.0)).sin()) as f32)
             .collect();
-        let change = 17_321;
+        let changes = [(17_321, -9.0), (22_003, 0.0), (22_400, 12.0), (30_011, 0.0), (33_333, 3.0)];
         let run_cut = |sizes: &mut dyn FnMut() -> usize| {
-            let mut p = shifter(4.0, -20.0);
+            let mut p = shifter(4.0, 0.0);
             let mut y = x.clone();
             let mut pos = 0;
             while pos < n {
-                if pos == change {
-                    p.set_param("semitones", -9.0);
+                if let Some((_, semis)) = changes.iter().find(|c| c.0 == pos) {
+                    p.set_param("semitones", *semis);
                 }
-                let mut len = sizes().min(n - pos);
-                if pos < change {
-                    len = len.min(change - pos);
-                }
+                let next = changes.iter().map(|c| c.0).find(|at| *at > pos).unwrap_or(n);
+                let len = sizes().min(next - pos);
                 p.process(&mut [&mut y[pos..pos + len]]);
                 pos += len;
             }
@@ -948,18 +1238,19 @@ mod tests {
     /// the voice is still shifted afterwards.
     #[test]
     fn non_finite_and_huge_samples_give_finite_output() {
-        let mut p = shifter(-7.0, 0.0);
         let mut x = sine(200.0, 0.5, SR as f64, SR as usize * 2, 0.0);
         for (i, bad) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX].into_iter().enumerate() {
             x[3000 + i * 1500] = bad;
             x[3001 + i * 1500] = bad;
         }
-        let y = run(&mut p, &x);
-        assert!(y.iter().all(|v| v.is_finite()));
-        let want = 200.0 * 2f64.powf(-7.0 / 12.0);
-        let tail = settled(&y);
-        assert!(cents(peak_hz(tail, want * 0.9, want * 1.1), want).abs() < 2.0);
-        assert!(db(rms(tail) / (0.5 / std::f64::consts::SQRT_2)).abs() < 1.0, "level {}", rms(tail));
+        for semis in [-7.0, 12.0] {
+            let y = run(&mut shifter(semis, 0.0), &x);
+            assert_eq!(y.iter().position(|v| !v.is_finite()), None, "{semis:+} st: the first sample that is not finite");
+            let want = 200.0 * 2f64.powf(f64::from(semis) / 12.0);
+            let tail = settled(&y);
+            assert!(cents(peak_hz(tail, want * 0.9, want * 1.1), want).abs() < 2.0, "{semis:+} st");
+            assert!(db(rms(tail) / (0.5 / std::f64::consts::SQRT_2)).abs() < 1.0, "{semis:+} st: level {}", rms(tail));
+        }
     }
 
     /// Two-pole resonance magnitude at `f`, 1 at `center`.
@@ -1128,13 +1419,39 @@ mod tests {
         }
     }
 
-    /// The formant shifter with a shift change part way, and the pitch shifter with Keep Formants
+    /// Keep Formants moves the envelope back by the pitch that the taps gave the middle of its
+    /// frame. So the first formant of a vowel keeps its level in the 10 ms after a shift to -12
+    /// semitones, when the sound from before still comes out, and 5 to 15 ms after a shift to +24
+    /// semitones, when the pitch has begun to rise.
+    #[test]
+    fn keep_formants_moves_the_envelope_with_the_pitch() {
+        // Two periods of the vowel.
+        let n = 480;
+        let formant = Coeffs::design(FilterType::BandPass, SR as f64, 600.0, 2.0, 0.0);
+        for (semis, after) in [(-12.0, 0), (24.0, 240)] {
+            for at in [9_600, 9_697, 9_794, 9_891] {
+                let mut p = shifter(0.0, 0.0);
+                assert!(p.set_param("formant_follow", 1.0));
+                p.reset();
+                let mut y = vowel(200.0, 600.0, 1_500.0, SR as f64, at + after + n);
+                p.process(&mut [&mut y[..at]]);
+                assert!(p.set_param("semitones", semis));
+                p.process(&mut [&mut y[at..]]);
+                Biquad::new().process(&formant, &mut y);
+                let level = db(rms(&y[at + after..]) / rms(&y[at - n..at]));
+                assert!(level.abs() < 0.5, "{semis:+} st at sample {at}: the formant at 600 Hz changed by {level:.1} dB");
+            }
+        }
+    }
+
+    /// The formant shifter with shift changes part way, and the pitch shifter with Keep Formants
     /// switched on and off part way, give the same output however the stream is cut into blocks.
     #[test]
     fn formant_output_does_not_depend_on_how_the_stream_is_cut() {
         let n = 40_000;
         let x = vowel(130.0, 700.0, 1800.0, SR as f64, n);
-        let changes: [(usize, &str, f32); 3] = [(9_001, "semitones", 3.0), (17_321, "formant_follow", 1.0), (29_999, "formant_follow", 0.0)];
+        let changes: [(usize, &str, f32); 4] =
+            [(9_001, "semitones", 3.0), (17_321, "formant_follow", 1.0), (23_456, "semitones", 7.0), (29_999, "formant_follow", 0.0)];
         let run_cut = |make: &dyn Fn() -> Box<dyn AudioEffect>, sizes: &mut dyn FnMut() -> usize| {
             let mut fx = make();
             let mut y = x.clone();
@@ -1302,16 +1619,19 @@ mod tests {
         assert!(out[0] == out[1], "leaving a silent channel out changed the tracked pitch");
     }
 
-    /// The tracker finds a voice's period down to 70 Hz and reports nothing for silence.
+    /// The tracker finds a voice's period down to 70 Hz, also with an upper partial 12 dB below the
+    /// fundamental, and reports nothing for silence.
     #[test]
     fn the_tracker_reaches_70_hz() {
-        for f in [72.0, 110.0, 440.0, 950.0] {
+        for (f, partial) in [(72.0, 0), (110.0, 0), (440.0, 0), (950.0, 0), (250.0, 12), (220.0, 10), (180.0, 14), (140.0, 17)] {
             let mut t = Tracker::new(SR, 1);
-            for v in sine(f, 0.3, SR as f64, SR as usize / 4, 0.0) {
-                t.push(v, v);
+            let upper = sine(f * f64::from(partial), 0.075, SR as f64, SR as usize / 4, 0.0);
+            for (v, u) in sine(f, 0.3, SR as f64, upper.len(), 0.0).into_iter().zip(upper) {
+                t.push(v + u, v + u);
             }
             let period = t.period.unwrap_or(0.0);
-            assert!((SR as f64 / period / f - 1.0).abs() < 0.005, "{f} Hz read as {} Hz", SR as f64 / period);
+            let read = SR as f64 / period;
+            assert!((read / f - 1.0).abs() < 0.005, "{f} Hz with partial {partial} read as {read} Hz");
         }
         let mut t = Tracker::new(SR, 1);
         (0..SR as usize / 4).for_each(|_| t.push(0.0, 0.0));
