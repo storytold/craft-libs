@@ -39,7 +39,8 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
     })
 }
 
-/// A new slice is rounded by its style: Fixed Ratio keeps the ratio on whole pixels and a click makes none; Fixed Size
+/// A new slice is rounded by its style: Fixed Ratio is the ratio's largest rectangle inside the drag on whole pixels
+/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size
 /// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
 /// and no taller than two pixels is a click that selects.
 /// A style case: its name, constraint, drag start, drag delta and the slice it draws.
@@ -48,8 +49,29 @@ type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>
 #[trial]
 fn a_slice_is_drawn_by_its_style() {
     // Starts have a fractional part so that float noise in the pointer's position cannot move a pixel edge.
-    let cases: [StyleCase; 6] = [
-        ("Fixed Ratio 2:1 from a 20.8 px drag", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (20.8, 0.0), Some(Rect::new(50.0, 50.0, 71.0, 61.0))),
+    let cases: [StyleCase; 9] = [
+        (
+            "Fixed Ratio 3:1 inside a tall drag",
+            Constraint::Ratio(3.0, 1.0),
+            (100.5, 100.5),
+            (60.0, 100.0),
+            Some(Rect::new(100.0, 100.0, 160.0, 120.0)),
+        ),
+        (
+            "Fixed Ratio 3:1 inside a wide drag",
+            Constraint::Ratio(3.0, 1.0),
+            (300.5, 100.5),
+            (200.0, 50.0),
+            Some(Rect::new(300.0, 100.0, 450.0, 150.0)),
+        ),
+        (
+            "Fixed Ratio 3:1 drawn up and left",
+            Constraint::Ratio(3.0, 1.0),
+            (160.5, 120.5),
+            (-60.0, -100.0),
+            Some(Rect::new(101.0, 101.0, 161.0, 121.0)),
+        ),
+        ("Fixed Ratio 2:1 from a 20.8 px flat drag", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (20.8, 0.0), Some(Rect::new(50.0, 50.0, 71.0, 61.0))),
         ("Fixed Ratio click", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (0.0, 0.0), None),
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
@@ -68,11 +90,32 @@ fn a_slice_is_drawn_by_its_style() {
         }
         let events = fixture.tool_mut().take_events();
         assert_eq!(drawn(&events), expected, "{name}: {events:?}");
+        let mut outlines = events.iter().filter_map(|event| match event {
+            SliceEvent::Draw(EditEvent::Update { value, .. }) => Some(*value),
+            _ => None,
+        });
+        assert_eq!(outlines.next_back(), expected, "{name}: the outline of the drag's end is the slice it makes: {events:?}");
         if expected.is_none() {
             assert!(events.iter().all(|event| !matches!(event, SliceEvent::Draw(_))), "{name}: a click draws nothing: {events:?}");
             assert!(events.iter().any(|event| matches!(event, SliceEvent::Select { .. })), "{name}: a click selects: {events:?}");
         }
     }
+}
+
+/// A long Fixed Ratio drag draws its slice even when the slice is no larger than a click's slop: the slop is
+/// measured on the drag. The pointer goes to the end in one move, so no earlier, larger outline begins the slice.
+#[trial]
+fn a_long_fixed_ratio_drag_draws_a_slice_no_larger_than_the_click_slop() {
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Ratio(1.0, 1.0)));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let (from, to) = (at(&mut fixture, 50.5, 50.5), at(&mut fixture, 250.5, 52.0));
+    fixture.press_at(from).move_to(to).release_at(to);
+    let events = fixture.tool_mut().take_events();
+    let slice = drawn(&events).unwrap_or_else(|| panic!("the drag draws a slice: {events:?}"));
+    assert_eq!((slice.x0, slice.y0), (50.0, 50.0), "the slice is on the press's pixel: {events:?}");
+    assert!(slice.width() == slice.height() && slice.height() <= 2.0, "the slice is the square inside the thin drag: {events:?}");
+    assert!(events.iter().all(|event| !matches!(event, SliceEvent::Select { .. })), "the drag is not a click: {events:?}");
 }
 
 /// The values the frame painted that end in the pixel unit: the readout's rows, as the canvas paints no other text.
