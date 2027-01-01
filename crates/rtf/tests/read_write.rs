@@ -164,6 +164,9 @@ fn code_pages() {
 fn an_ansi_font_reads_in_the_document_code_page() {
     let rtf = br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Arial;}}\'e9 \f1\'e9 \plain\'e9}";
     assert_eq!(text(rtf), "й é й");
+    // The document page is taken where the font is selected, not where its entry was read.
+    let rtf = br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0 Arial;}}\f0\'e9\ansicpg1251\'e9}";
+    assert_eq!(text(rtf), "éй");
     let doc = read(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Caf\'e9 Sans;}}\f1 caf\'e9}").unwrap();
     let Some(Block::Para(p)) = doc.blocks.first() else { panic!("{doc:?}") };
     assert_eq!(p.text(), "café");

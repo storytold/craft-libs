@@ -17,9 +17,11 @@ impl Reader {
         {
             self.fonts.insert(self.font_cur, name);
             // A font that named a charset or page reads at that page; the ANSI charset
-            // (`\fcharset0`) names none of its own, so it takes the document's. A font that
-            // named neither keeps no entry and falls back to the default font's page.
-            let named = self.font_cp_cur.take().or_else(|| self.font_cp_named.then_some(if self.ansicpg == 0 { 1252 } else { self.ansicpg }));
+            // (`\fcharset0`) names none of its own, so it takes the document's page wherever
+            // it is selected (kept as 0, no real page, and resolved when read: a later
+            // `\ansicpg` still applies). A font that named neither keeps no entry and falls
+            // back to the default font's page.
+            let named = self.font_cp_cur.take().or_else(|| self.font_cp_named.then_some(0));
             if let Some(cp) = named {
                 self.font_cps.insert(self.font_cur, cp);
             }
@@ -34,7 +36,8 @@ impl Reader {
         if self.st.dest == Dest::FontTbl && self.font_cp_named {
             return self.font_cp_cur.filter(|&cp| cp != crate::codepage::SYMBOL_CODE_PAGE).unwrap_or(document);
         }
-        self.st.cp.or_else(|| self.font_cps.get(&self.deff).copied()).unwrap_or(document)
+        let resolve = |cp: u16| if cp == 0 { document } else { cp };
+        self.st.cp.map(resolve).or_else(|| self.font_cps.get(&self.deff).copied().map(resolve)).unwrap_or(document)
     }
 
     /// A byte of 8-bit text (`\'hh` or raw): a single-byte code page decodes it at once; a

@@ -21,7 +21,9 @@ pub(super) struct Reader {
     pub(super) fonts: HashMap<i32, Arc<str>>,
     pub(super) font_cur: i32,
     pub(super) font_name: String,
-    /// Code pages of the fonts whose charset names one (`\fcharset204` → 1251).
+    /// Code pages of the fonts whose charset names one (`\fcharset204` → 1251); 0 for one
+    /// that named a charset with no page of its own (the ANSI charset), meaning the
+    /// document's page wherever it is selected.
     pub(super) font_cps: HashMap<i32, u16>,
     pub(super) font_cp_cur: Option<u16>,
     /// This font entry has a valid explicit `\cpg` that takes precedence over `\fcharset`.

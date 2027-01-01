@@ -759,6 +759,10 @@ fn an_ansi_font_reads_in_the_document_code_page() {
     // The default font's page still applies before any `\f`, and after `\plain`.
     let f = parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Arial;}}\'e9 \f1\'e9 \plain\'e9\par}").unwrap();
     assert_eq!(texts(&f), ["Normal:й é й"]);
+    // The document page is taken where the font is selected, not where its entry was read: a
+    // later `\ansicpg` change applies to the selected ANSI font too.
+    let f = parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0 Arial;}}\f0\'e9\ansicpg1251\'e9\par}").unwrap();
+    assert_eq!(texts(&f), ["Normal:éй"]);
     let f =
         parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0\cpg1251 A;}{\f1\cpg1251\fcharset0 B;}{\f2\fcharset204\cpg1253 C;}{\f3\cpg1253\fcharset204 D;}}\f0 \'c4 \f1 \'c4 \f2 \'c4 \f3 \'c4\par}")
             .unwrap();
