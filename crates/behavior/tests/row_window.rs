@@ -795,6 +795,11 @@ fn a_face_that_does_not_come_is_waited_for_once() {
     rows.loading_other.set(true);
     assert!(waited(&mut rows, 525, 3.0 * LATER).is_some_and(|frames| (50..=61).contains(&frames)), "it lacks another one too");
     assert_eq!(waited(&mut rows, 560, 4.0 * LATER), Some(0));
+    // Nor does one in view that is written again.
+    rows.paints_earlier = true;
+    rows.write(560);
+    painted_with(&mut window, &rows, 1, 5.0 * LATER);
+    assert!(!window.shows_earlier(&560));
 }
 
 /// What a row waited for, or how it was painted, counts while it is in view only: one that comes back later waits anew, and
@@ -863,7 +868,7 @@ fn what_the_person_opens_has_its_room_while_it_waits_for_a_face() {
         } else {
             rows.write(key);
         }
-        for at in 1..30 {
+        for at in 1..54 {
             let now = LATER + f64::from(at) * FRAME;
             let shown = painted_with(&mut window, &rows, 1, now);
             let there = seen(&shown, &rows);
@@ -877,10 +882,36 @@ fn what_the_person_opens_has_its_room_while_it_waits_for_a_face() {
             assert!(shows(&shown, &rows, 100_000).is_none());
         }
         rows.loading.set(false);
-        let there = painted_with(&mut window, &rows, 2, LATER + 30.0 * FRAME);
+        let there = painted_with(&mut window, &rows, 2, LATER + 54.0 * FRAME);
         let written = if comes_after { 100_000 } else { key };
         assert_eq!(shows(&there, &rows, written), Some(rows.height(written, 400.0) + 2.0));
         assert!(there.opened.is_empty() && seen(&there, &rows).iter().any(|row| (row.0, row.1) == (key, top)));
+    }
+}
+
+/// The person closes a row whose shorter text waits for a face, until long after the press: nothing of it is seen to change
+/// before, and then it closes under the pointer, though another row covers more of the view.
+#[test]
+fn what_the_person_closes_stays_in_place_however_long_its_face_takes() {
+    let mut rows = Rows::new(500).in_frame();
+    rows.paints_earlier = true;
+    rows.write(200);
+    (0..9).for_each(|_| rows.write(201));
+    let mut window = window();
+    painted_with(&mut window, &rows, 1, 0.0);
+    window.list_mut().reveal(&199, craft_behavior::RevealAlign::Start);
+    let before = painted_with(&mut window, &rows, 1, LATER);
+    let (_, top, height) = *seen(&before, &rows).iter().find(|row| row.0 == 200).unwrap();
+    window.act_on(&200, LATER);
+    rows.loading.set(true);
+    for at in 1..110 {
+        if at == 54 {
+            rows.edits.borrow_mut().remove(&200);
+        }
+        rows.loading.set(at < 108);
+        let shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
+        let row = *seen(&shown, &rows).iter().find(|row| row.0 == 200).unwrap();
+        assert_eq!((row.1, row.2 < height), (top, at >= 108), "frame {at}");
     }
 }
 

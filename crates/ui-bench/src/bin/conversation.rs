@@ -39,6 +39,8 @@ const ARABIC: &str = "تقاس الصفوف بعيدا عن النافذة لذ�
 const CODE: &str = "let total: f32 = rows.iter().map(|row| row.extent).sum();\n";
 /// Scripts that no other message is written in.
 const NEW: [&str; 4] = ["ข้อความใหม่ในภาษาที่ยังไม่มีแบบอักษร ", "नई लिपि में लिखा गया एक संदेश ", "አዲስ መልእክት በሌላ ፊደል ", "အက္ခရာအသစ်ဖြင့် ရေးထားသော စာ "];
+/// Two more, whose fonts are never read.
+const HUNG: [&str; 2] = ["ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ ᠦᠨ ᠰᠢᠨ᠎ᠡ ᠵᠠᠬᠢᠳᠠᠯ ", "བོད་ཡིག་གི་འཕྲིན་ཐུང་གསར་པ། "];
 
 /// Messages of 100 to 2,500 characters, made when they are asked for. Their keys follow each other from `first` on.
 struct Messages {
@@ -166,6 +168,8 @@ impl ExtentBytes for Bytes {
 struct Found {
     is_there: AtomicBool,
     wakes: Mutex<Vec<Wake>>,
+    /// Held for as long as no font can be read.
+    reads: Mutex<()>,
 }
 
 impl Found {
@@ -177,6 +181,7 @@ impl Found {
 
 impl FontCandidates for Found {
     fn files(&self, script: &str, han: Option<Han>) -> Vec<PathBuf> {
+        let _reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_there.load(Ordering::Relaxed) { SystemCandidates.files(script, han) } else { Vec::new() }
     }
 
@@ -205,6 +210,8 @@ enum Moves {
     Together,
     /// The height of this message, and the place of those on one side of it.
     Of(i64),
+    /// The height of this message, and the place of those on either side of it, by one distance each.
+    Around(i64),
     /// The width, so all heights: one message in view keeps its place.
     Width,
 }
@@ -261,6 +268,11 @@ fn is_wrong(before: &Shown, now: &Shown, moves: Moves, height: f32) -> bool {
             !changed_rows(&rows(before), &rows(now), 0.0..f64::from(height)).is_empty()
         }
         Moves::Together => both.iter().any(resized) || both.windows(2).any(|pair| (by(&pair[0]) - by(&pair[1])).abs() > 0.05),
+        Moves::Around(key) => {
+            let apart = |pair: &[_]| (by(&pair[0]) - by(&pair[1])).abs() > 0.05;
+            both.iter().any(|row| row.0.0 != key && resized(row))
+                || both.split(|row| row.0.0 == key).any(|side| side.windows(2).any(apart))
+        }
         Moves::Of(key) => {
             let other: Vec<_> = both.iter().filter(|(was, _)| was.0 != key).collect();
             other.iter().any(|row| resized(row)) || (!other.is_empty() && other.iter().all(|row| by(row).abs() > 0.05))
@@ -287,6 +299,8 @@ struct App {
     size: Vec2,
     start: Instant,
     shown: Shown,
+    /// The last message on screen.
+    last_shown: Option<i64>,
     found: Arc<Found>,
 }
 
@@ -297,7 +311,7 @@ impl App {
         if let Err(error) = install(&ctx, InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows))) {
             panic!("the runtime did not install: {error:?}");
         }
-        let found = Arc::new(Found { is_there: AtomicBool::new(has_fonts), wakes: Mutex::default() });
+        let found = Arc::new(Found { is_there: AtomicBool::new(has_fonts), wakes: Mutex::default(), reads: Mutex::default() });
         let shelf = OnDemandFaces::new(Arc::clone(&found) as Arc<dyn FontCandidates>);
         let own = |name: &str| deflated_default_definitions().font_data.get(name).map(|data| (**data).clone());
         let mut fonts = UiFonts::new(&I18nScripts);
@@ -312,7 +326,7 @@ impl App {
             state = state.store(store.clone());
         }
         let rows = Messages { first: 0, count, step: 1, written: HashMap::new(), plans: RefCell::default(), made: Arc::default() };
-        (App { ctx, rows, state, root: RootEnv::default(), size: WINDOW, start, shown: Vec::new(), found }, store)
+        (App { ctx, rows, state, root: RootEnv::default(), size: WINDOW, start, shown: Vec::new(), last_shown: None, found }, store)
     }
 
     fn frame(&mut self, events: Vec<Event>, moves: Moves, frames: &mut Frames) {
@@ -343,6 +357,7 @@ impl App {
         // What is on screen: the rows by their marks, each as high as the way to the next.
         let mut tops: Vec<(i64, f32)> = marks.borrow().iter().map(|(key, top)| (*key, *top)).collect();
         tops.sort_by_key(|row| row.0);
+        self.last_shown = tops.iter().rev().find(|(_, top)| *top < self.size.y).map(|row| row.0);
         let shown: Shown = tops
             .windows(2)
             .filter(|pair| pair[1].0 == pair[0].0 + self.rows.step && pair[1].1 > 0.0 && pair[0].1 < self.size.y)
@@ -442,6 +457,7 @@ fn run(count: usize) -> usize {
     let more = format!("all exact after {}, {} laid out by jobs, {} KB saved", seconds(all), app.rows.made.load(Ordering::Relaxed), size / 1024);
     done(&frames, "warm open", &more);
     writes(&mut app, &mut done);
+    goes_on(&mut app, &mut done);
 
     let (mut app, _) = App::new(count, 4, None, true);
     let mut frames = Frames::default();
@@ -561,6 +577,55 @@ fn writes(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
         }
     }
     done(&frames, "every other message is filtered out and comes back, 5 times", "");
+}
+
+/// The scenarios of an answer that is written while something else goes on.
+fn goes_on(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
+    let text = |words: usize| LATIN.split_inclusive(' ').cycle().take(words).collect::<String>();
+    app.state.follow_end();
+    app.rows.count += 1;
+    let answer = app.rows.last();
+    app.rows.write(answer, text(1));
+    app.finish(&mut Frames::default());
+
+    // A press on another message, as on a button that copies it.
+    let (mut frames, mut left) = (Frames::default(), 0);
+    for words in 1..300 {
+        app.rows.write(answer, text(words));
+        let at = Pos2::new(300.0, 200.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let events = match words % 30 {
+            10 => vec![Event::PointerMoved(at), button(true)],
+            12 => vec![button(false)],
+            _ => Vec::new(),
+        };
+        app.frame(events, Moves::Together, &mut frames);
+        left += usize::from(!app.state.follows_end());
+    }
+    done(&frames, "another message is pressed, 10 times, while the last one is written", &format!("the end left in {left} frames"));
+
+    let found = Arc::clone(&app.found);
+    let reads = found.reads.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut frames, mut longest, mut came) = (Frames::default(), Vec::new(), Vec::new());
+    for step in 0..600 {
+        if step % 45 == 0 {
+            app.rows.count += 1;
+            app.rows.write(app.rows.last(), HUNG[step / 45 % 2].repeat(3));
+            came.push((app.rows.last(), step));
+        }
+        app.rows.write(answer, text(300 + step / 3));
+        app.frame(Vec::new(), Moves::Around(answer), &mut frames);
+        came.retain(|(key, since)| {
+            let is_there = app.last_shown >= Some(*key);
+            if is_there {
+                longest.push(step - since);
+            }
+            !is_there
+        });
+    }
+    drop(reads);
+    let more = format!("there after {longest:?} frames, {} not", came.len());
+    done(&frames, "a message in a script whose font hangs comes every 45 frames, while another is written", &more);
 }
 
 fn main() -> std::process::ExitCode {
