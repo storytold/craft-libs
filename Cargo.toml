@@ -263,6 +263,7 @@ craft-psd = { path = "crates/psd" }
 craft-pst = { path = "crates/pst" }
 craft-qmp = { path = "crates/qmp" }
 craft-qcow2 = { path = "crates/qcow2" }
+craft-spdx = { path = "crates/spdx" }
 craft-quit = { path = "crates/quit" }
 craft-rtf = { path = "crates/rtf" }
 craft-runner = { path = "crates/runner" }

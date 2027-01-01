@@ -475,6 +475,8 @@ pub use craft_snappy as snappy;
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]
 pub use craft_sourcemap as sourcemap;
+#[cfg(feature = "spdx")]
+pub use craft_spdx as spdx;
 #[cfg(feature = "sqlite")]
 pub use craft_sqlite as sqlite;
 #[cfg(feature = "ssip")]
