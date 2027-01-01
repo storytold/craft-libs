@@ -6,7 +6,7 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::apply_preset;
+use super::options::{apply_preset, switch_format};
 use super::{
     BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
@@ -562,6 +562,17 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            "format" => {
+                let format: WebFormat = parsed(field, &value)?;
+                let landed = switch_format(&mut self.options, &self.presets, format);
+                self.options.clamp_exact_size(self.size);
+                self.restore_if_reduced(before);
+                if let Some(name) = landed {
+                    self.inputs.push(WebInput::Preset(Some(name.clone())));
+                    self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+                }
+                Ok(())
+            }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
@@ -661,10 +672,11 @@ impl StackDialog for HostedSaveForWeb {
     }
 
     /// Sets every field or none. The default undoes a refused batch by writing the old fields back one by one, which
-    /// does not give the old state here: a matte colour written back makes the entry Other, an entry the list does not
-    /// offer now (one the host's settings came with) is refused, a width written back turns a percentage into an exact
-    /// size, and the path takes no value for "no path". So this puts the typed state back instead. What the batch
-    /// queued for the dialog's next pass and for the host (inputs, table edits, a press of Output Settings…) is
+    /// does not give the old state here: replaying the old format can apply a preset, a matte colour written back
+    /// makes the entry Other, an entry the list does not offer now (one the host's settings came with) is refused, a
+    /// width written back turns a percentage into an exact size, and the path takes no value for "no path". So this
+    /// puts the typed state back instead. What the batch queued for the dialog's next pass and for the host (inputs,
+    /// table edits, a press of Output Settings…), which [`json_fields`](StackDialog::json_fields) does not list, is
     /// dropped, so a refused batch starts nothing; what was queued before the batch stays.
     ///
     /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is

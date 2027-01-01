@@ -232,8 +232,18 @@ pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.
 pub enum ColorTableEdit {
     /// Locks the colours.
     Lock,
+    /// Unlocks the colours.
+    Unlock,
+    /// Unlocks every colour.
+    UnlockAll,
     /// Makes the colours transparent.
     Transparent,
+    /// Makes the transparent colours opaque again.
+    Unmap,
+    /// Makes every transparent colour opaque again.
+    UnmapAll,
+    /// Adds a colour to the table; the host picks it. `colors` are the selected colours.
+    New,
     /// Shifts the colours to their web-safe colours.
     WebShift,
     /// Shifts the colours to the colour `to`, the colour the palette answered with.
@@ -284,8 +294,10 @@ pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
     /// The selected colors, so the host skips those the shown table no longer has.
-    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
-    /// whole table.
+    /// Empty for the edits that apply to the whole table, not to a selection: [`ColorTableEdit::UnlockAll`],
+    /// [`ColorTableEdit::UnmapAll`], [`ColorTableEdit::UnshiftAll`], [`ColorTableEdit::Sort`],
+    /// [`ColorTableEdit::Restore`], [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`].
+    /// The host applies the All edits to every colour that carries the mark.
     pub colors: Vec<[u8; 3]>,
 }
 
@@ -302,6 +314,9 @@ pub struct TableMarks {
     /// Web-shifted colours, identified by the same RGB entries the host supplies in the palette.
     /// `None` keeps separate Shift and Unshift controls for a host that does not report this state.
     pub web_shifted: Option<Vec<[u8; 3]>>,
+    /// The order the table is sorted in, which the table menu marks. `None` marks no order, for a host that does not
+    /// report it.
+    pub order: Option<TableOrder>,
 }
 
 /// What the dialog is for: a raster document or a vector one.
@@ -771,12 +786,24 @@ pub struct WebPreset {
     pub options: SaveForWebOptions,
     /// A built-in preset is not renamed or deleted.
     pub built_in: bool,
+    /// Switching the Format list from one of these formats to the preset's own format applies the preset, as picking
+    /// it does. When several presets name the same switch, the first of the host's list applies.
+    pub switched_from: Vec<WebFormat>,
 }
 
 impl WebPreset {
     /// A preset named `name`.
     pub fn new(name: impl Into<String>, options: SaveForWebOptions) -> Self {
-        WebPreset { name: name.into(), options, built_in: false }
+        WebPreset { name: name.into(), options, built_in: false, switched_from: Vec::new() }
+    }
+
+    /// Switching the Format list from one of `formats` to the preset's own format applies the preset; a switch from
+    /// any other format changes only the format. When several presets name the same switch, the first of the host's
+    /// list applies.
+    #[must_use]
+    pub fn switched_from(mut self, formats: impl IntoIterator<Item = WebFormat>) -> Self {
+        self.switched_from = formats.into_iter().collect();
+        self
     }
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the

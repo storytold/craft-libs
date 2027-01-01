@@ -933,7 +933,7 @@ impl StackDialog for HostedPropertiesDialog {
 }
 
 fn rows_can_confirm(rows: Option<&ParamRowsOutput>) -> bool {
-    rows.is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
+    rows.is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none() && rows.invalid_entry.is_none())
 }
 
 impl HoldsOk for HostedPropertiesDialog {

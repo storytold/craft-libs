@@ -11,7 +11,7 @@ fn ffmpeg() -> Option<PathBuf> {
     // The APV demuxer is new in ffmpeg 8.0; older toolchains are found but cannot read the
     // fixtures, so they skip like a missing tool (a failure when oracles are required).
     let ff = craft_media_testkit::ffmpeg_or_skip("apv oracle")?;
-    let formats = Command::new(&ff).args(["-hide_banner", "-formats"]).output().ok()?;
+    let formats = Command::new(&ff).args(["-hide_banner", "-formats"]).output().expect("run ffmpeg");
     let has_apv = String::from_utf8_lossy(&formats.stdout).lines().any(|l| l.split_whitespace().nth(1) == Some("apv"));
     if has_apv { Some(ff) } else { craft_media_testkit::skip("apv oracle: this ffmpeg cannot read apv (needs 8.0+)") }
 }
