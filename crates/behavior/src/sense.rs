@@ -75,7 +75,8 @@ bitflags! {
         /// control. A drag that crosses it still measures its full travel from the press.
         const DESKTOP_DRAG = 4194304;
         /// A middle press on this shape is not the shape's: it goes to the next shape under it without this bit. For a
-        /// control that covers a canvas and drags with the primary button only, so a middle drag still pans the view.
+        /// control that covers a canvas and drags with the primary button only, so a middle drag still pans the view, and
+        /// for a button in an item of a collection that senses `MIDDLE_CLICK` (the close button of a tab).
         const PASSES_MIDDLE = 8388608;
         /// With `CLICK | DRAG`: a primary press held past `press::MAX_CLICK_TIME` starts the drag within slop, as soon as
         /// the pointer is off the press point, so a slow movement smaller than slop still moves the value. The release

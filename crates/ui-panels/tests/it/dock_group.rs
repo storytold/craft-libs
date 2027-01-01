@@ -1761,7 +1761,7 @@ fn dock_tab_titles_keep_their_room_until_the_drag_band_is_at_its_least() {
 
 // Closable panel tabs stay panel tabs: in a group too narrow for their whole names every tab keeps its place in the
 // strip, the shown one its whole name, and each shows a close button. A middle click closes an inactive tab without
-// showing it first.
+// showing it first, on its name and on its close button.
 #[trial]
 fn closable_panel_tabs_shrink_and_close_on_a_middle_click() {
     let (picked, closed) = (Rc::new(Cell::new(None::<PanelKey>)), Rc::new(Cell::new(None::<PanelKey>)));
@@ -1788,12 +1788,15 @@ fn closable_panel_tabs_shrink_and_close_on_a_middle_click() {
     // Paragraph's name is as long as Character's: shrunk beside the shown tab, which keeps its whole name.
     assert!(tabs[1].rect.width() < tabs[0].rect.width() - 0.5, "the other tabs shrink and the shown tab keeps its whole name");
     assert!(fixture.by_label("More tabs").is_none(), "no tab goes to the overflow menu while its first letters fit");
-    let at = tabs[2].center();
-    fixture.frame(vec![pointer::moved(at)]);
-    fixture.frame(vec![pointer::middle(at, true)]);
-    fixture.frame(vec![pointer::middle(at, false)]).settle();
-    assert_eq!(closed.get(), Some(keys[2]), "the middle click closes the tab");
-    assert_eq!(picked.get(), None, "the middle click does not show the tab first");
+    let button = fixture.by_label("Close Paragraph").expect("the Paragraph tab shows a close button");
+    for (at, key) in [(tabs[2].center(), keys[2]), (button.center(), keys[1])] {
+        closed.set(None);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::middle(at, true)]);
+        fixture.frame(vec![pointer::middle(at, false)]).settle();
+        assert_eq!(closed.get(), Some(key), "a middle click at {at:?} closes the tab there");
+        assert_eq!(picked.get(), None, "a middle click at {at:?} does not show the tab first");
+    }
 }
 
 // Closable panel tabs keep their first letters before any goes to the overflow menu: in ThemeCraft's 280 pt column

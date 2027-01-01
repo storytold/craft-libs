@@ -451,14 +451,13 @@ pub fn solve_t_for_y(c: CubicBez, y: f64) -> f64 {
         return 1.0;
     }
 
-    // The coefficients below, and the derivative and sums that polycool forms from them, reach
-    // about 28 times the largest height. Above `f64::MAX / 32` they can overflow to infinity,
-    // and polycool's critical point search then recurses until the stack overflows. Dividing
-    // every height by 32 is exact and does not move the root.
+    // The coefficients below, and the sums that `rising_root` forms from them, reach up to 54
+    // times the largest height. Above `f64::MAX / 64` they can overflow to infinity. Dividing
+    // every height by 64 is exact and does not move the root.
     let heights = [c.p0.y, c.p1.y, c.p2.y, c.p3.y, y];
     let max_height = heights.iter().fold(0.0f64, |m, h| m.max(h.abs()));
-    let scale = if max_height > f64::MAX / 32.0 {
-        1.0 / 32.0
+    let scale = if max_height > f64::MAX / 64.0 {
+        1.0 / 64.0
     } else {
         1.0
     };
@@ -468,34 +467,68 @@ pub fn solve_t_for_y(c: CubicBez, y: f64) -> f64 {
     let c2 = 3.0 * (p2 - 2.0 * p1 + p0);
     let c1 = 3.0 * (p1 - p0);
     let c0 = p0 - target;
-    let cubic = Cubic::new([c0, c1, c2, c3]);
+    #[cfg(test)]
+    HEIGHTS_SOLVED.with(|n| n.set(n.get() + 1));
+    rising_root([c0, c1, c2, c3], -c0 / (p3 - p0))
+}
 
-    // Craft patch (near-parallel t tolerance): the package asked for `t` to
-    // within 1e-12. A `t` that is off by `dt` moves x by `|dx/dt| * dt`,
-    // which grows with the coordinates while the comparison tolerance does
-    // not, so near 3e7 the pieces that `y_subsegment` cuts moved by tens of
-    // tolerances and `intersect_cubics_rec` split near-parallel curves into
-    // y intervals shorter than the tolerance. With an `x_error` of zero the
-    // root finder stops when its step is zero or its bracket reaches
-    // adjacent floats.
-    let eps = 0.0;
-    let roots = cubic.roots_between(0.0, 1.0, eps);
-    if !roots.is_empty() {
-        return roots[0];
-    }
-
-    // There are situations (discovered by fuzzing) where because of rounding
-    // the cubic doesn't actually change signs. (Mathematically, it does change
-    // signs because it's `c.p0.y - y` at zero and `c.p3.y - y` at one, and we
-    // checked that those have opposite signs.)
-    //
-    // In this situation, it must be that the cubic was very close to zero
-    // at some endpoint, but after rounding the sign flipped.
-    debug_assert_eq!(cubic.eval(0.0).signum(), cubic.eval(1.0).signum());
-    if (y - c.p0.y).abs() <= (y - c.p3.y).abs() {
+// Craft patch (height solver): the package calls `polycool::Cubic::roots_between`, which looks
+// for the critical points first, starts in the middle and finds the other two roots as well. A
+// curve that rises all the way has one root, which is near its share of the height. The package
+// asks for a `t` to within 1e-12. That moves x by more the larger the coordinates are, while the
+// comparison tolerance stays the same: near 3e7 the pieces that `y_subsegment` cuts move by tens
+// of tolerances, and `intersect_cubics_rec` splits near-parallel curves into y intervals shorter
+// than the tolerance.
+/// The parameter in `0.0..=1.0` at which a cubic, given by its coefficients from the constant
+/// one up, is zero. The cubic must rise from below zero at 0 to above zero at 1. The search
+/// starts at `start`.
+///
+/// Each step follows the tangent, or goes to the middle of the range that holds the root when
+/// the tangent leads out of it or a step would be more than half as long as the last but one.
+/// The search ends when the cubic evaluates to zero or NaN, or when the step to `next` is at
+/// most `f64::EPSILON * (1024.0 * next).min(1.0)`. The limit scales with small parameters and
+/// includes steps that round to zero. Where the cubic is nearly level, rounding its value moves
+/// the root by more than this limit, whatever the steps are.
+///
+/// Because of rounding, the cubic may have the same sign everywhere when its root is next to 0
+/// or 1. The search then ends next to that end.
+fn rising_root([c0, c1, c2, c3]: [f64; 4], start: f64) -> f64 {
+    let (mut lower, mut upper) = (0.0f64, 1.0f64);
+    // The lengths of the last step but one and of the last one.
+    let mut steps = [1.0f64; 2];
+    let mut t = if start.is_nan() {
         0.0
     } else {
-        1.0
+        start.clamp(0.0, 1.0)
+    };
+    let tolerance = |next: f64| f64::EPSILON * (1024.0 * next).min(1.0);
+    loop {
+        #[cfg(test)]
+        HEIGHT_STEPS.with(|n| n.set(n.get() + 1));
+        let value = c0 + t * (c1 + t * (c2 + t * c3));
+        if value == 0.0 || value.is_nan() {
+            return t;
+        }
+        if value < 0.0 {
+            lower = t;
+        } else {
+            upper = t;
+        }
+        let step = value / (c1 + t * (2.0 * c2 + t * (3.0 * c3)));
+        let along = t - step;
+        let shrinks = step.abs() <= steps[0] / 2.0;
+        // A short step can leave the bracket, so check its length after rounding too.
+        let short = step.abs().max((along - t).abs()) <= tolerance(along);
+        let next = if short || (shrinks && lower < along && along < upper) {
+            along
+        } else {
+            lower.midpoint(upper)
+        };
+        steps = [steps[1], (next - t).abs()];
+        if steps[1] <= tolerance(next) {
+            return next.clamp(0.0, 1.0);
+        }
+        t = next;
     }
 }
 
@@ -520,12 +553,35 @@ pub fn solve_x_for_y(c: CubicBez, y: f64) -> f64 {
 pub fn y_subsegment(c: CubicBez, y0: f64, y1: f64) -> CubicBez {
     debug_assert!(y0 < y1);
     debug_assert!(c.p0.y <= y0 && y1 <= c.p3.y);
-    let t0 = solve_t_for_y(c, y0);
-    let t1 = solve_t_for_y(c, y1);
+    cut_subsegment(c, [(solve_t_for_y(c, y0), y0), (solve_t_for_y(c, y1), y1)])
+}
+
+/// The part of `c` between two of its points, each given by its parameter and its height.
+fn cut_subsegment(c: CubicBez, [(t0, y0), (t1, y1)]: [(f64, f64); 2]) -> CubicBez {
     let mut ret = c.subsegment(t0..t1);
     ret.p0.y = y0;
     ret.p3.y = y1;
     ret
+}
+
+// Craft patch (shared cuts): a range that `intersect_cubics_rec` splits off gets the ends it shares
+// with the range around it or with the one beside it, so that their heights are solved only once.
+/// A height, and the parameters at which the two curves of a comparison cross it.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    y: f64,
+    t0: f64,
+    t1: f64,
+}
+
+impl Cut {
+    fn new(cubic0: &CubicParams, cubic1: &CubicParams, y: f64) -> Self {
+        Self {
+            y,
+            t0: solve_t_for_y(cubic0.c, y),
+            t1: solve_t_for_y(cubic1.c, y),
+        }
+    }
 }
 
 /// Specifies the roots of a quadratic, along with the signs taken before, after, and between the roots.
@@ -1505,6 +1561,11 @@ thread_local! {
     static SKIP_CONTROL_POINT_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Counts `CurveOrder::push` calls on this thread, with or without the `metrics` feature.
     static CURVE_ORDER_PUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Count the heights that `solve_t_for_y` has searched for on this thread, and the steps it took.
+    pub(crate) static HEIGHTS_SOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HEIGHT_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Counts the ranges that `intersect_cubics_rec` was called for on this thread.
+    static RANGES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(not(test))]
@@ -1529,16 +1590,20 @@ fn intersect_cubics_rec(
     cubic0: &CubicParams,
     cubic1: &CubicParams,
     use_precomputed_approx: bool,
-    y0: f64,
-    y1: f64,
+    from: Cut,
+    to: Cut,
     sure_tolerance: f64,
     ish_tolerance: f64,
     out: &mut CurveOrder,
     status: MetricsStatus,
 ) {
+    #[cfg(test)]
+    RANGES_COMPARED.with(|n| n.set(n.get() + 1));
+    let (y0, y1) = (from.y, to.y);
+    debug_assert!(y0 < y1);
     // eprintln!("recursing to {y0}..{y1}");
-    let mut c0 = y_subsegment(cubic0.c, y0, y1);
-    let mut c1 = y_subsegment(cubic1.c, y0, y1);
+    let mut c0 = cut_subsegment(cubic0.c, [(from.t0, y0), (to.t0, y1)]);
+    let mut c1 = cut_subsegment(cubic1.c, [(from.t1, y0), (to.t1, y1)]);
     // dbg!(c0, orig_c0);
     // dbg!(c1, orig_c1);
 
@@ -1651,6 +1716,15 @@ fn intersect_cubics_rec(
         }
     }
 
+    let cut = |y: f64| {
+        if y == y0 {
+            from
+        } else if y == y1 {
+            to
+        } else {
+            Cut::new(cubic0, cubic1, y)
+        }
+    };
     for (new_y0, new_y1, order) in signs.iter(y0) {
         // It's possible to end up with empty intervals: even though they're non-empty
         // when we construct them, scaling and rounding can make them empty. This case
@@ -1696,8 +1770,8 @@ fn intersect_cubics_rec(
                     cubic0,
                     cubic1,
                     false,
-                    new_y0,
-                    new_y1,
+                    cut(new_y0),
+                    cut(new_y1),
                     sure_tolerance,
                     ish_tolerance,
                     out,
@@ -1709,11 +1783,12 @@ fn intersect_cubics_rec(
                 //     dep.dmax - dep.dmin, scratch,
                 //     (c0.p3.x - c0.p0.x) / (y1 - y0)
                 // );
+                let mid = cut(mid);
                 intersect_cubics_rec(
                     cubic0,
                     cubic1,
                     false,
-                    new_y0,
+                    cut(new_y0),
                     mid,
                     sure_tolerance,
                     ish_tolerance,
@@ -1725,7 +1800,7 @@ fn intersect_cubics_rec(
                     cubic1,
                     false,
                     mid,
-                    new_y1,
+                    cut(new_y1),
                     sure_tolerance,
                     ish_tolerance,
                     out,
@@ -2068,8 +2143,8 @@ fn intersect_decompositions(
                         c0,
                         c1,
                         true,
-                        y0,
-                        y1,
+                        Cut::new(c0, c1, y0),
+                        Cut::new(c0, c1, y1),
                         sure_tolerance,
                         ish_tolerance,
                         &mut ret,
@@ -2252,6 +2327,87 @@ mod test {
             let got = solve_t_for_y(c, a + b * fraction);
             assert!((got - t).abs() < 1e-9, "t = {got}, expected {t}, from {a} to {}", a + b);
         }
+    }
+
+    // Craft patch (height solver) test: the root of a curve that rises all the way is near its
+    // share of the height, so a few steps find it at any size.
+    #[test]
+    fn heights_are_found_in_a_few_steps() {
+        // A line, a curve that ends level, and one that is level at both ends.
+        for (rise, most) in [
+            ([1.0 / 3.0, 2.0 / 3.0], 2),
+            ([0.55, 1.0], 7),
+            ([0.0, 1.0], 7),
+        ] {
+            for size in [1e-3, 1.0, 1e6] {
+                let c = CubicBez::new(
+                    (0.0, 0.0),
+                    (size, rise[0] * size),
+                    (2.0 * size, rise[1] * size),
+                    (3.0 * size, size),
+                );
+                HEIGHT_STEPS.with(|n| n.set(0));
+                let heights = 99;
+                for i in 1..=heights {
+                    let y = size * f64::from(i) / f64::from(heights + 1);
+                    let off = (c.eval(solve_t_for_y(c, y)).y - y).abs();
+                    assert!(off <= 8.0 * f64::EPSILON * size, "{off} from {y}");
+                }
+                let steps = HEIGHT_STEPS.with(std::cell::Cell::get);
+                assert!(
+                    steps <= most * heights as usize,
+                    "{steps} steps for {heights} heights of {c:?}"
+                );
+            }
+        }
+    }
+
+    // Craft patch (height solver) test: `(t - r)^3` is level where it crosses zero, so a step along
+    // the tangent covers only a third of the way left.
+    #[test]
+    fn a_level_crossing_ends_the_search_too() {
+        for r in [0.1, 0.25, 0.5, 0.9] {
+            for start in [0.0, 1.0, f64::NAN] {
+                HEIGHT_STEPS.with(|n| n.set(0));
+                let t = rising_root([-r * r * r, 3.0 * r * r, -3.0 * r, 1.0], start);
+                assert!((t - r).abs() < 1e-5, "{t} for {r} from {start}");
+                let steps = HEIGHT_STEPS.with(std::cell::Cell::get);
+                assert!(steps < 100, "{steps} steps to {r} from {start}");
+            }
+        }
+    }
+
+    // Craft patch (height solver) test: a root next to 0 is found to its own digits.
+    #[test]
+    fn small_roots_keep_relative_precision() {
+        for y in [1e-30f64, 1e-48, 1e-60] {
+            HEIGHT_STEPS.with(|n| n.set(0));
+            let expected = y.cbrt();
+            let t = rising_root([-y, 0.0, 0.0, 1.0], y);
+            assert!((t - expected).abs() <= 1e-12 * expected, "{t} for {y}");
+            let steps = HEIGHT_STEPS.with(std::cell::Cell::get);
+            assert!(steps <= 128, "{steps} steps for {y}");
+        }
+    }
+
+    // Craft patch (shared cuts) test: a comparison of two S-shaped curves that lie close together and
+    // cross is split into ranges that share their ends, and each end is solved once for both curves.
+    // When every range solves its own ends, each takes four heights.
+    #[test]
+    fn ranges_that_are_split_share_their_ends() {
+        let c0 = CubicBez::new((0.0, 0.0), (100.0, 33.0), (-100.0, 66.0), (0.0, 100.0));
+        let mut c1 = c0;
+        c1.p0.x -= 1e-3;
+        c1.p3.x += 1e-3;
+        HEIGHTS_SOLVED.with(|n| n.set(0));
+        RANGES_COMPARED.with(|n| n.set(0));
+        let order = intersect_cubics(c0, c1, 0.5e-6, 1e-6);
+        let ends = [order.iter().next(), order.iter().last()].map(|e| e.unwrap().2);
+        assert_eq!(ends, [Order::Right, Order::Left]);
+        let heights = HEIGHTS_SOLVED.with(std::cell::Cell::get);
+        let ranges = RANGES_COMPARED.with(std::cell::Cell::get);
+        assert!(ranges > 10, "{ranges} ranges");
+        assert!(heights <= 2 * ranges, "{heights} heights for {ranges} ranges");
     }
 
     #[test]

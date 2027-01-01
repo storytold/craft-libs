@@ -560,9 +560,12 @@ pub fn with_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Inte
 }
 
 /// Offers window intents to a canvas while the canvas or one of its controls has focus, or nothing has focus.
-/// Other focused controls get the opportunity to use their Escape before the window reads it.
+/// Other focused controls get the opportunity to use their Escape before the window reads it. A canvas under a modal
+/// layer is offered none: Enter and Escape are the dialog's, whose default button and dismissal read them in the same
+/// pass. A canvas inside the modal layer is offered them.
 pub fn with_canvas_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents) -> bool) -> bool {
-    if focus::focused_rec(ctx).is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, &rec)) {
+    let elsewhere = focus::focused_rec(ctx).is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, &rec));
+    if elsewhere || crate::runtime::overlay::covered_by_modal(ctx) {
         return false;
     }
     offer_window_intents(ctx, rtl, take)
@@ -672,14 +675,15 @@ pub(crate) struct Lent {
 }
 
 /// Lends `to`, an arena member that holds the arena's session, the Submit, Cancel and nudge routed to its arena root
-/// `arena` and, while nothing in the window has focus, the window's. The member reads them through `intents_of`;
-/// `give_back` returns what it leaves, so the arena's tool and the scopes around it still see those keys.
+/// `arena` and, while nothing in the window has focus and no modal layer covers the arena, the window's. The member
+/// reads them through `intents_of`; `give_back` returns what it leaves, so the arena's tool and the scopes around it
+/// still see those keys.
 pub(crate) fn lend(ctx: &Context, arena: Id, to: Id) -> Lent {
     let mut lent = Lent::default();
     if crate::runtime::measure::active(ctx) {
         return lent;
     }
-    let window = focus::focused_rec(ctx).is_none();
+    let window = focus::focused_rec(ctx).is_none() && !crate::runtime::overlay::covered_by_modal(ctx);
     // A layer on top that takes the window's Escape (`UnfocusedEscape::Layer`) keeps it from the session too.
     let keeps_cancel = window && crate::runtime::overlay::top_takes_unfocused_escape(ctx);
     current(ctx, |stage| {
