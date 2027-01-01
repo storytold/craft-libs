@@ -10,6 +10,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
 - Git keeps the line endings of the files in `vendor` as committed on every system.
 
+### craft-draw: artboard Size preset groups and the stored preset
+
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board. Both report a committed pick only (a click, Enter, Tab, or
+  the end of a wheel run over the closed field):
+  `ArtboardPropertiesOutput::preset` also reported a preset the keys or the wheel previewed, which Escape may still
+  cancel. The previewed size still arrives in `size` and `rect`.
+- While a Size pick runs, Size shows the previewed entry (a preset, or Custom) as long as the shown size is the one the
+  pick began at or the previewed preset's. An app that resizes on the preview no longer ends a Tab or wheel pick of the
+  second preset of a size before it is reported, and an app that resizes only on a commit no longer has a pick of a
+  preset of another size (or Custom) cancelled under it. A preview made before the app changed the target's stored
+  preset is dropped, so a pick begun on one board does not name another.
+- Escape on a previewed preset now reaches `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` as a
+  `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
+  applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
+  (`Unchanged`); it reported no event before.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
