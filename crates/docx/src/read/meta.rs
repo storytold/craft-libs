@@ -68,6 +68,11 @@ impl Reader<'_> {
                         if k.name == "w:drawingGridHorizontalSpacing" { s.grid_h = v } else { s.grid_v = v }
                     }
                 }
+                "w:characterSpacingControl" => {
+                    if let Some(v) = k.attr("w:val").and_then(craft_wordmodel::CharSpacing::from_ooxml) {
+                        s.char_spacing = v;
+                    }
+                }
                 "m:mathPr" => s.math = Some(math::read_math_pr(k)),
                 "w:mirrorMargins" => s.mirror_margins = on_off(k),
                 "w:gutterAtTop" => s.gutter_at_top = on_off(k),

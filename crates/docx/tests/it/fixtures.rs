@@ -1329,6 +1329,19 @@ fn table_contextual_spacing_compatibility_flag_is_read() {
 }
 
 #[test]
+fn character_spacing_control_is_read() {
+    use craft_wordmodel::CharSpacing;
+    let read = |val: &str| with_settings(Some(&format!(r#"<w:characterSpacingControl w:val="{val}"/>"#))).settings.char_spacing;
+    assert_eq!(read("doNotCompress"), CharSpacing::DoNotCompress);
+    assert_eq!(read("compressPunctuation"), CharSpacing::CompressPunctuation);
+    assert_eq!(read("compressPunctuationAndJapaneseKana"), CharSpacing::CompressPunctuationAndJapaneseKana);
+    // An unknown value or an absent element: ECMA-376's default.
+    assert_eq!(read("compressAll"), CharSpacing::DoNotCompress);
+    assert_eq!(with_settings(None).settings.char_spacing, CharSpacing::DoNotCompress);
+    assert_eq!(with_settings(Some("<w:characterSpacingControl/>")).settings.char_spacing, CharSpacing::DoNotCompress);
+}
+
+#[test]
 fn compatibility_mode_is_read_and_defaults_to_word_2007() {
     let compat = |v: &str| {
         format!(r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{v}"/></w:compat>"#)
