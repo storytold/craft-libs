@@ -114,6 +114,9 @@ struct Root {
     alias: PathBuf,
     /// The root with its links resolved. Every containment check compares against this.
     path: PathBuf,
+    /// Link targets passed while resolving the root. A link on the same chain may use these spellings.
+    #[cfg(any(unix, windows))]
+    spellings: Vec<PathBuf>,
     /// The root's descriptor. Opens are made beneath it, so the root can't be swapped under them.
     #[cfg(unix)]
     dir: std::os::fd::OwnedFd,
@@ -137,25 +140,27 @@ impl Root {
     fn contains_link(&self, link: &Path) -> bool {
         #[cfg(unix)]
         {
-            link.starts_with(&self.path) || link.starts_with(&self.alias)
+            link.starts_with(&self.path) || link.starts_with(&self.alias) || self.spellings.iter().any(|spelling| link.starts_with(spelling))
         }
         #[cfg(windows)]
         {
-            windows::within_disk_path(link, &self.path) || windows::within_disk_path(link, &self.alias)
+            windows::within_disk_path(link, &self.path)
+                || windows::within_disk_path(link, &self.alias)
+                || self.spellings.iter().any(|spelling| windows::within_disk_path(link, spelling))
         }
     }
 
     /// Resolves and holds a Unix directory.
     #[cfg(unix)]
     fn open_local(path: &Path) -> Result<Self, RootError> {
-        let (canonical, dir) = resolve::resolve_root(path).map_err(|reason| match reason {
+        let (canonical, dir, spellings) = resolve::resolve_root(path).map_err(|reason| match reason {
             Reason::NotRegularFile => RootError::NotADirectory(path.into()),
             Reason::Io(source) => root_io(path, source),
             reason => RootError::Refused { path: path.into(), reason },
         })?;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         open::check_available(&dir).map_err(|reason| RootError::Refused { path: path.into(), reason })?;
-        Ok(Self { path: canonical, alias: path.into(), dir })
+        Ok(Self { path: canonical, alias: path.into(), spellings, dir })
     }
 
     /// Refuses configuration on an unsupported operating system.
@@ -167,13 +172,13 @@ impl Root {
     /// Resolves and holds a local Windows directory.
     #[cfg(windows)]
     fn open_local(path: &Path) -> Result<Self, RootError> {
-        let resolved = windows::resolve_root(path).map_err(|reason| RootError::Refused { path: path.into(), reason })?;
+        let (resolved, spellings) = windows::resolve_root(path).map_err(|reason| RootError::Refused { path: path.into(), reason })?;
         let dir = resolved.file.ok_or_else(|| RootError::Missing(path.into()))?;
         let info = craft_win32::confine::entry_info(&dir).map_err(|source| root_io(path, source))?;
         if !info.directory {
             return Err(RootError::NotADirectory(path.into()));
         }
-        Ok(Self { path: resolved.path, alias: path.into(), dir })
+        Ok(Self { path: resolved.path, alias: path.into(), spellings, dir })
     }
 }
 

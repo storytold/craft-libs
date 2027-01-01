@@ -25,9 +25,14 @@ pub(crate) fn resolve(path: &Path, directory: bool, link_allowed: &dyn Fn(&Path)
     resolve_path(path, directory, link_allowed).map(|resolved| resolved.path)
 }
 
-/// Resolves a configured root and keeps the directory open.
-pub(crate) fn resolve_root(path: &Path) -> Result<Resolved, Reason> {
-    resolve_path(path, true, &|_| true)
+/// Resolves a configured root and keeps the directory open, and returns every link target the walk passed through.
+pub(crate) fn resolve_root(path: &Path) -> Result<(Resolved, Vec<PathBuf>), Reason> {
+    let hops = std::cell::RefCell::new(Vec::new());
+    let resolved = resolve_path(path, true, &|hop| {
+        hops.borrow_mut().push(hop.to_path_buf());
+        true
+    })?;
+    Ok((resolved, hops.into_inner()))
 }
 
 /// Resolves each link only after the caller has accepted its target.

@@ -46,15 +46,20 @@ mod unix {
         resolve_path(path, directory, link_allowed).map(|(path, _)| path)
     }
 
-    /// Resolves a root and returns its held directory descriptor.
-    pub(crate) fn resolve_root(path: &Path) -> Result<(PathBuf, OwnedFd), Reason> {
+    /// Resolves a root and returns its held directory descriptor, and every link target the walk passed
+    /// through. Those spellings are the only prefixes accepted later for links on the root's own chain.
+    pub(crate) fn resolve_root(path: &Path) -> Result<(PathBuf, OwnedFd, Vec<PathBuf>), Reason> {
         // Collapsing `..` before the walk can widen a root past a link: `/r/alias/..` with `alias` pointing at
         // `/r/narrow/deep` would name `/r`, not `/r/narrow`. A root with a parent step is refused.
         if path.components().any(|part| part == Component::ParentDir) {
             return Err(Reason::OutsideRoots);
         }
-        let (path, dir) = resolve_path(path, true, &|_| true)?;
-        Ok((path, dir.ok_or_else(|| Reason::Io(std::io::ErrorKind::NotFound.into()))?))
+        let hops = std::cell::RefCell::new(Vec::new());
+        let (path, dir) = resolve_path(path, true, &|hop| {
+            hops.borrow_mut().push(hop.to_path_buf());
+            true
+        })?;
+        Ok((path, dir.ok_or_else(|| Reason::Io(std::io::ErrorKind::NotFound.into()))?, hops.into_inner()))
     }
 
     /// Resolves at most 40 links, refusing cycles and excessive chains.

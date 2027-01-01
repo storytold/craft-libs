@@ -215,3 +215,21 @@ fn other_unix_platforms_refuse_every_confined_open_as_unsupported() {
     assert_eq!(fs::read_to_string(layout.read.join("note.txt")).expect("read file"), "keep");
     assert_eq!(fs::read_to_string(layout.write.join("note.txt")).expect("write file"), "keep");
 }
+
+/// A root reached through two chained links accepts absolute paths under its configured spelling.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn a_root_reached_through_two_chained_links_accepts_its_configured_spelling() {
+    let layout = Layout::new();
+    let real = layout.dir.path().join("real");
+    fs::create_dir_all(real.join("project")).expect("real project folder");
+    fs::write(real.join("project").join("f.txt"), "kept").expect("file");
+    symlink(&real, layout.dir.path().join("l2")).expect("second link");
+    symlink(layout.dir.path().join("l2"), layout.dir.path().join("l1")).expect("first link");
+    let root = layout.dir.path().join("l1").join("project");
+    let confinement = craft_confine::Confinement::new(std::slice::from_ref(&root), &[]).expect("root behind two links");
+    let mut file = confinement.open_read(root.join("f.txt")).expect("absolute path under the configured spelling");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut file, &mut text).expect("read");
+    assert_eq!(text, "kept");
+}
