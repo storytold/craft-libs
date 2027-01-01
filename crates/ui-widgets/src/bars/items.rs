@@ -74,6 +74,9 @@ pub struct BarItem {
     /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
     /// and accessible name.
     pub painted: Option<Label>,
+    /// The item's tooltip in place of the one its display implies: an item that shows its label whole has none of
+    /// its own.
+    pub tooltip: Option<Label>,
 }
 
 impl BarItem {
@@ -101,6 +104,7 @@ impl BarItem {
             automation_key: None,
             enabled: true,
             painted: None,
+            tooltip: None,
         }
     }
 
@@ -143,6 +147,15 @@ impl BarItem {
     #[must_use]
     pub fn painted(mut self, text: impl Into<Label>) -> Self {
         self.painted = Some(text.into());
+        self
+    }
+
+    /// Shows `text` as the item's tooltip, with the command's chord after it, on any display: what the command does
+    /// in other words than its label ("Create slices from guides" on "Slices From Guides"). The label stays the
+    /// accessible name. The item's row in the More menu shows the same tooltip.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 }
@@ -537,9 +550,10 @@ impl Component for BarItems {
             } else {
                 sense
             };
-            let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
+            let own = present[index].item.tooltip.as_ref();
+            let tooltip = if own.is_some() || display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
-                let label = cx.env.resolve(&item_label(&present[index]));
+                let label = cx.env.resolve(&own.cloned().unwrap_or_else(|| item_label(&present[index])));
                 Some(match &*resolved.chords {
                     [] => label,
                     chords => Label::from(crate::contract::tooltip::with_chords(label.as_str(), chords, os)),
@@ -668,6 +682,9 @@ impl Component for BarItems {
                     }
                     if let Some(icon) = &item.icon {
                         row = row.icon(IconSpec::svg(icon.clone()));
+                    }
+                    if let Some(tooltip) = &item.tooltip {
+                        row = row.tooltip(crate::contract::TooltipSpec::new(tooltip.clone()));
                     }
                     row.show(ui);
                     previous = Some(item.section);

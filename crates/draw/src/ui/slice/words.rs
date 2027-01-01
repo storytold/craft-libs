@@ -45,6 +45,8 @@ craft_ui::words! {
         options_tip: "slice.optionsTip" = "Set the options of the selected slice";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The tooltip of Slices From Guides.
+        from_guides_tip: "slice.fromGuidesTip" = "Create slices from guides";
         /// The name of the bar's stacking order strip.
         stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
