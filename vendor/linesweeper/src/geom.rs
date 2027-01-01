@@ -630,6 +630,13 @@ impl Segment {
         self.local_bbox(y, eps).max_x() + eps
     }
 
+    // Craft patch (bounds at the sweep line): both bounds are taken from one piece of the curve.
+    /// Returns [`Segment::lower`] and [`Segment::upper`].
+    pub(crate) fn lower_and_upper(&self, y: f64, eps: f64) -> (f64, f64) {
+        let bbox = self.local_bbox(y, eps);
+        (bbox.min_x() - eps, bbox.max_x() + eps)
+    }
+
     /// Returns true if this segment is exactly horizontal.
     pub fn is_horizontal(&self) -> bool {
         match self.inner {

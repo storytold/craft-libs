@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
-    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMatte, WebMetadata, WebPixel,
+    WebPixels, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -293,15 +293,25 @@ impl OptimizeRows {
         OptimizeRequest { desired_k: self.desired_k(), start: self.start, scope: self.scope, options: options.clone() }
     }
 
-    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its reason.
-    fn answered(&mut self, answer: &Result<OptimizeAnswer, Label>, options: &mut SaveForWebOptions) {
+    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its
+    /// reason. The matte of found options is settled for the host's `foreground` and `background`, so the result line
+    /// compares what the settings hold.
+    fn answered(
+        &mut self,
+        answer: &Result<OptimizeAnswer, Label>,
+        options: &mut SaveForWebOptions,
+        foreground: Option<[u8; 3]>,
+        background: Option<[u8; 3]>,
+    ) {
         match answer {
             Ok(found) => {
                 self.close();
-                if let Some(taken) = &found.options {
+                let mut found = found.clone();
+                if let Some(taken) = &mut found.options {
+                    taken.settle_matte(foreground, background);
                     *options = taken.clone();
                 }
-                self.answer = Some(found.clone());
+                self.answer = Some(found);
             }
             Err(reason) => self.refused = Some(reason.clone()),
         }
@@ -317,9 +327,17 @@ impl OptimizeRows {
     }
 
     /// What the host handed in this pass: its answer, its opening size, and whether to forget the last answer.
-    fn hosted(&mut self, answer: Option<&Result<OptimizeAnswer, Label>>, start: Option<u64>, forget: bool, options: &mut SaveForWebOptions) {
+    fn hosted(
+        &mut self,
+        answer: Option<&Result<OptimizeAnswer, Label>>,
+        start: Option<u64>,
+        forget: bool,
+        options: &mut SaveForWebOptions,
+        foreground: Option<[u8; 3]>,
+        background: Option<[u8; 3]>,
+    ) {
         if let Some(answer) = answer {
-            self.answered(answer, options);
+            self.answered(answer, options, foreground, background);
         }
         if let Some(bytes) = start {
             self.started(bytes);
@@ -347,6 +365,8 @@ enum WebInput {
     Tool(panes::WebTool),
     /// Whether the slice outlines and numbers show.
     SlicesVisible(bool),
+    /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
+    QualitySet,
     /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
     Preset(Option<String>),
 }
@@ -390,6 +410,10 @@ struct Live {
     eyedropper: [u8; 3],
     /// Toggle Slices Visibility hid the slice outlines and numbers.
     slices_hidden: bool,
+    /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
+    /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
+    /// drops it, whatever the quality.
+    quality_before: Option<(u8, u8)>,
     /// The name Save Settings… is asking for, while its rows are open.
     save_settings: Option<options::SettingsDraft>,
     /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
@@ -437,6 +461,7 @@ impl Default for Live {
             tool: panes::WebTool::default(),
             eyedropper: [0, 0, 0],
             slices_hidden: false,
+            quality_before: None,
             save_settings: None,
             repopulate: false,
         }
@@ -510,6 +535,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::QualitySet => self.quality_before = None,
                 WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
         }
@@ -735,6 +761,10 @@ pub struct SaveForWebDialog<'a> {
     /// host opens its own settings.
     #[prop(flag)]
     output_settings: bool,
+    /// Shows the Blur field under the JPEG quality. Off by default: the field only sets [`SaveForWebOptions::blur`], so
+    /// an app turns it on once its encoder applies that blur to the preview and the saved file.
+    #[prop(flag)]
+    blur: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -750,6 +780,14 @@ pub struct SaveForWebDialog<'a> {
     /// The label of the confirming button; Save… unless the host names another.
     #[prop]
     ok_label: Option<Label>,
+    /// The host's foreground colour, for the Matte list's Foreground Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
+    #[prop]
+    foreground: Option<[u8; 3]>,
+    /// The host's background colour, for the Matte list's Background Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
+    #[prop]
+    background: Option<[u8; 3]>,
     /// What automation sets on the dialog's own state, applied once.
     inputs: Vec<WebInput>,
 }
@@ -780,11 +818,14 @@ impl<'a> SaveForWebDialog<'a> {
             table_files: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
             optimize_forget: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             inputs: Vec::new(),
         }
     }
@@ -818,11 +859,14 @@ impl<'a> SaveForWebDialog<'a> {
             table_files,
             profile_unavailable,
             output_settings,
+            blur,
             browser_preview,
             optimize_start,
             optimize_answer,
             optimize_forget,
             ok_label,
+            foreground,
+            background,
             inputs,
         } = self;
         let mut view_held = view.map(Held::new);
@@ -890,6 +934,7 @@ impl<'a> SaveForWebDialog<'a> {
                     HostAnswer::Color { key, color } if key == MATTE_COLOR_KEY => {
                         let Rgba([r, g, b, _]) = color.to_rgba();
                         options.matte = [r, g, b];
+                        options.matte_kind = WebMatte::Other;
                     }
                     HostAnswer::Color { key, color } if key == PALETTE_COLOR_KEY => {
                         if let Some(from) = live.editing.take() {
@@ -919,7 +964,7 @@ impl<'a> SaveForWebDialog<'a> {
             live.advance(&**cx, animation);
             let view_before = live.view;
 
-            live.optimize.hosted(optimize_answer.as_ref(), optimize_start, optimize_forget, options);
+            live.optimize.hosted(optimize_answer.as_ref(), optimize_start, optimize_forget, options, foreground, background);
             let palette = palette_of(&pictures, live.selected);
             live.apply(&inputs, palette, options, &mut asked);
 
@@ -1000,7 +1045,10 @@ impl<'a> SaveForWebDialog<'a> {
                         table_files,
                         profile_unavailable,
                         output_settings,
+                        blur,
                         has_slices: !slices.is_empty(),
+                        foreground,
+                        background,
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });

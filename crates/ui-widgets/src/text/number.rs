@@ -508,6 +508,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     format: Option<NumberFormat<'a>>,
     #[style_key]
     status_zoom: bool,
+    /// The unit the host draws after the field for it ([`Self::host_draws_unit`]).
+    host_unit: Option<Label>,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
     /// end and an Enter that leaves the edit (as a hot number does); `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
     #[style_key]
@@ -921,6 +923,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             desktop_scrub: false,
             format: None,
             status_zoom: false,
+            host_unit: None,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
@@ -1129,6 +1132,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// The host draws the field's unit after the field, outside its box (`SliderField::unit_beside`): the field draws
+    /// none, as with `UnitPlacement::After`, and still reports the unit with its value to assistive technology. `drawn`
+    /// is the text the host writes: the field reports it when it has no unit of its own.
+    #[must_use]
+    pub(crate) fn host_draws_unit(mut self, drawn: Label) -> Self {
+        self.host_unit = Some(drawn);
+        self.unit_placement(UnitPlacement::After)
+    }
+
     /// Keeps the entire zoom percentage together in an unframed well in the status bar.
     #[must_use]
     pub(super) fn status_zoom(mut self) -> Self {
@@ -1262,7 +1274,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
     /// draws it after the field, or when the caller's format writes the whole shown text.
     fn unit_label(&self, units: &Units) -> Option<Label> {
-        if !self.unit_inside() || self.format.is_some() {
+        if self.unit_inside() { self.own_unit(units) } else { None }
+    }
+
+    /// The unit of the field's number wherever it is drawn: the field's own, else the symbol of its unit kind; none
+    /// when the caller's format writes the whole shown text.
+    fn own_unit(&self, units: &Units) -> Option<Label> {
+        if self.format.is_some() {
             return None;
         }
         self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))
@@ -1435,6 +1453,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// selection does not have.
     fn painted_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
         self.shown_unit(units, value).filter(|_| value.is_some() && !non_finite(value))
+    }
+
+    /// The unit the node reports with its value: the painted one, or the one the host draws after the field for it
+    /// ([`Self::host_draws_unit`]) in every look, beside a number that is not a derived value: the field's own unit,
+    /// else the text the host writes.
+    fn access_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
+        let Some(drawn) = &self.host_unit else {
+            return self.painted_unit(&cx.env.units(), cx.value());
+        };
+        let shown = !self.derives(cx.value()) && cx.value().is_some_and(|value| !non_finite(Some(value)));
+        if shown { self.own_unit(&cx.env.units()).or_else(|| Some(drawn.clone())) } else { None }
     }
 
     /// `stored` in the shown unit.
@@ -2718,7 +2747,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         };
         let access_step = self.scalar_access_step;
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
-        if let Some(unit) = self.painted_unit(&cx.env.units(), cx.value()) {
+        if let Some(unit) = self.access_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {

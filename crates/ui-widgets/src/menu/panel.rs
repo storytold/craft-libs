@@ -59,8 +59,12 @@ pub enum PanelRow {
     Alternated(CommandRef, super::Alternate),
     /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
     /// command and shows the key of another that does the same, such as a dialog row showing the key of the command
-    /// it stands for.
+    /// it stands for. The text binds no key, and a context menu whose shortcuts the app hides does not draw it.
     Shortcut(CommandRef, Label),
+    /// A command row under its own label that shows the caller's shortcut text in place of its command's chord: the
+    /// label, the command, then the shortcut text. Check and enabled state still come from the command. The text binds
+    /// no key, and a context menu whose shortcuts the app hides does not draw it.
+    LabelledShortcut(Label, CommandRef, Label),
     /// A separator.
     Separator,
     /// A row keyed `<menu key>.<part>` under the key of the menu that shows it ([`PanelRow::keyed`]).
@@ -276,6 +280,13 @@ impl PanelMenu {
             }
             PanelRow::Shortcut(command, keys) => {
                 let mut item = with_tint(MenuItem::command(command.clone()).shortcut(keys.clone()), tint);
+                if let Some(key) = key {
+                    item = item.automation_key(key);
+                }
+                item.show(ui);
+            }
+            PanelRow::LabelledShortcut(label, command, keys) => {
+                let mut item = with_tint(MenuItem::command(command.clone()).label(label.clone()).shortcut(keys.clone()), tint);
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
