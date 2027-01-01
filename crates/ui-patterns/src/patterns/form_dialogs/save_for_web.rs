@@ -11,19 +11,19 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 
 use crate::display::Text;
-use crate::layout_components::{Grid, Stack};
+use crate::layout_components::{Row, Stack};
 use crate::style::TypeRole;
 
 use crate::runtime::env::{Env, Label};
 
-use crate::runtime::memory::{Remember as _, SaveKey};
+use crate::runtime::memory::{Remember as _, SaveKey, with_shown};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
-use craft_behavior::{ColumnWidth, PixelSize, Selection};
+use craft_behavior::{PixelSize, Selection};
 use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::{Rgba, variant::Tone};
@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -101,11 +101,12 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 /// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
 const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 
-/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+/// The least size the user can resize the dialog to, in points; a smaller window makes the dialog smaller.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
 
-/// Give the image comparison most of the room while honoring the export controls' minimum widths.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
+/// The least width of the dialog's body with the settings column beside the panes, in widths of a medium field
+/// (`size.length.field.md`), which most settings rows are made of. In a narrower body the settings go below the panes.
+const BESIDE_LEAST: f32 = 3.75;
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -170,6 +171,7 @@ craft_ui::words! {
         anti_alias_art: "saveForWeb.antiAliasArt" = "Art Optimized";
         anti_alias_type: "saveForWeb.antiAliasType" = "Type Optimized";
         clip_to_artboard: "saveForWeb.clipToArtboard" = "Clip to Artboard";
+        include_artboard_fill: "saveForWeb.includeArtboardFill" = "Include Artboard Fill";
         artboard: "saveForWeb.artboard" = "Artboard";
         output: "saveForWeb.output" = "Output";
         output_images: "saveForWeb.outputImages" = "Images";
@@ -323,6 +325,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
+    Preset(Option<String>),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -338,6 +342,8 @@ struct Live {
     clock: f64,
     revision: u64,
     reported: u64,
+    preview_options: Option<SaveForWebOptions>,
+    pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
     /// The Shift and Unshift focus targets from the table's last frame.
@@ -350,7 +356,26 @@ struct Live {
     speed: f64,
     /// The Preset row's picker.
     preset: PresetState<String>,
+    /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
+    /// same settings and another color table. `None` once a `Restore` event drops its table.
+    picked_preset: Option<String>,
+    /// The new name of the picked preset after a Rename, until the host lists the preset under it.
+    renamed_preset: Option<String>,
     optimize: OptimizeRows,
+}
+
+#[derive(Clone)]
+struct PendingVariant {
+    index: usize,
+    revision: u64,
+    deadline: f64,
+    select_optimized: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FinishAction {
+    Save,
+    Done,
 }
 
 impl Default for Live {
@@ -366,12 +391,16 @@ impl Default for Live {
             clock: 0.0,
             revision: 1,
             reported: 0,
+            preview_options: None,
+            pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
             recover_table_focus: false,
             editing: None,
             speed: OPENING_SPEED,
             preset: PresetState::new(),
+            picked_preset: None,
+            renamed_preset: None,
             optimize: OptimizeRows::default(),
         }
     }
@@ -427,7 +456,26 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
+        }
+    }
+
+    /// Tracks the pick and clears any pending variant selection. A pick requests new encodes for its table.
+    fn pick_preset(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.revision += 1;
+        }
+        self.picked_preset = name;
+        self.renamed_preset = None;
+        self.pending_variant = None;
+    }
+
+    /// Keeps the pick on a listed preset: a renamed one goes on under its new name once `names` lists it in place of the
+    /// old one, and a pick that is not listed is dropped.
+    fn follow_pick(&mut self, names: &[String]) {
+        if self.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
+            self.picked_preset = self.renamed_preset.take().filter(|name| names.contains(name));
         }
     }
 
@@ -447,8 +495,8 @@ pub struct SaveForWebOutput {
     /// How the dialog closed in this pass; `None` while it stays open. A path answer closes the dialog as
     /// `CloseReason::Activated`.
     pub closed: Option<CloseReason>,
-    /// The answer, in the pass the host answered the save request with a path or the user pressed Done (`path` is then
-    /// `None`; the owner closes the dialog).
+    /// The completed Save or Done action (`path` is `None` for Done). While a variant selection is pending, the
+    /// owner keeps showing the dialog and consumes the result after the selection resolves.
     pub result: Option<SaveForWebResult>,
     /// The panes to encode, when the settings, the size, the view or the frame changed: every pane the view shows,
     /// with the revision to answer with.
@@ -465,14 +513,17 @@ pub struct SaveForWebOutput {
     pub size: PixelSize,
     /// The frame the panes show; the app encodes this frame.
     pub frame: u32,
-    /// The pane last clicked.
+    /// The active preview pane. Adopting an alternative makes Optimized current unless a newer pane click selected another.
     pub selected: WebPane,
+    pub(super) variant_pending: bool,
     /// This pass's colour table edits.
     pub table: Vec<ColorTableEvent>,
     /// This pass's preset row events.
     pub preset_events: Vec<WebPresetEvent>,
     /// Preview in Browser was pressed in this pass.
     pub browser_preview: bool,
+    /// Output Settings… was pressed in this pass.
+    pub output_settings: bool,
     /// The Optimize rows opened in this pass: the host answers the opening size.
     pub optimize_open: bool,
     /// The search the Optimize rows filed in this pass.
@@ -527,24 +578,25 @@ impl WebPictures {
 }
 
 /// The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the
-/// animation row, and the settings column. It is a [`FormDialog`] over [`SaveForWebOptions`].
+/// animation row, and the settings. The settings sit below the previews in a narrow body and beside them in a wide
+/// body. It is a [`FormDialog`] over [`SaveForWebOptions`].
 ///
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
 ///   settings. While the Optimize rows are open Save… cannot be accepted, so Enter is the rows' OK.
-/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, a double click fits, a click selects
-///   the pane. The zoom row steps through the preview's zoom levels, has Fit and 100%, the Download speed of the
-///   captions and, when the host offers it, Preview in Browser. A click on a slice of the document selects it, and
-///   Shift adds it to or removes it from the selection.
+/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
+///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
+///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
+///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
 ///   ([`HostedSaveForWeb::set_variant`]).
-/// - Save… files a path request in [`SaveForWebOutput::requests`] (keyed [`SAVE_PATH_KEY`]); the dialog stays open
+/// - Save… and Done wait for a pending variant selection. Save… then files a path request in [`SaveForWebOutput::requests`] (keyed [`SAVE_PATH_KEY`]); the dialog stays open
 ///   while the host's file dialog is up (`saving` disables Save…). The host's path answer, given through `answers`,
 ///   closes the dialog as `CloseReason::Activated` and makes `result` the answer. Done makes `result` the settings with
 ///   no path.
@@ -606,6 +658,14 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
+    /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
+    /// host opens its own settings.
+    #[prop(flag)]
+    output_settings: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -649,6 +709,8 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
+            output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -660,6 +722,10 @@ impl<'a> SaveForWebDialog<'a> {
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> SaveForWebOutput {
+        self.show_with_bound_restore(ui, true)
+    }
+
+    fn show_with_bound_restore(self, ui: &mut Ui, restore_bound_reduction: bool) -> SaveForWebOutput {
         let SaveForWebDialog {
             name,
             size,
@@ -681,6 +747,8 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
+            output_settings,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -703,7 +771,8 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
-            // The previews and the settings each scroll on their own, so the body does not.
+            // The content supplies scrolling: the shared body scrolls in a narrow layout, and the previews and
+            // settings scroll separately in a wide layout.
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
@@ -732,6 +801,8 @@ impl<'a> SaveForWebDialog<'a> {
                     restored = true;
                 }
             }
+            let before = (options.clone(), live.link.pixels(), live.view, live.frame);
+            let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
             if let Some(held) = view_held.as_mut()
@@ -764,7 +835,6 @@ impl<'a> SaveForWebDialog<'a> {
                     _ => {}
                 }
             }
-            let before = (options.clone(), live.link.pixels(), live.view, live.frame);
             options.apply_size(&mut live.link);
             // A frame the host set is a change from the one the last pass showed: the panes are encoded again.
             if let Some(bound) = frame_held.as_mut().and_then(|held| held.read(&mut **cx)) {
@@ -787,9 +857,17 @@ impl<'a> SaveForWebDialog<'a> {
             live.apply(&inputs, palette, options, &mut asked);
 
             let mut slice_click = None;
+            let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
-            Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
-                Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
+            let below = ui.available_width() < BESIDE_LEAST * Env::of(ui).tokens.size.length.field.md;
+            // Beside each other the panes and the settings each fill the height and scroll on their own. One below the
+            // other they take their own heights and the body around them scrolls. Both arrangements have the same
+            // containers, so a control keeps its id, and with it the focus, when the dialog's width changes.
+            let (preview_sizing, settings_sizing) = if below { (Sizing::FillWidth, Sizing::FillWidth) } else { (Sizing::Fill, Sizing::FillHeight) };
+            let height = ui.available_height();
+            let mut columns = |ui: &mut Ui| {
+                let mut variant_click = None;
+                Stack::new().sizing(preview_sizing).gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -803,13 +881,56 @@ impl<'a> SaveForWebDialog<'a> {
                         chosen: options.slices.selected(),
                         browser: &browser_preview,
                         speed: live.speed,
+                        sizing: preview_sizing,
                     };
-                    panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
+                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                Stack::new().fill().scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
+                // The ready panes were encoded before this pass. A host answer can change the settings
+                // before a click is handled, and a later pass can invalidate a queued click.
+                if bound_changed
+                    || saving
+                    || (&*options, live.link.pixels(), live.view, live.frame) != (&before.0, before.1, before.2, before.3)
+                    || live.view != WebView::FourUp
+                {
+                    live.pending_variant = None;
+                } else if !measuring && let Some(choice) = variant_click {
+                    let delay = if choice.wait_for_refit { craft_behavior::press::MULTI_CLICK_TIME } else { 0.0 };
+                    live.pending_variant =
+                        Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
+                }
+                let variant = if !measuring {
+                    live.pending_variant.take().and_then(|pending| {
+                        let ready = pictures.variants[pending.index]
+                            .as_ref()
+                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+                        if pending.revision != live.revision || !ready {
+                            return None;
+                        }
+                        if cx.now() >= pending.deadline {
+                            return Some(pending);
+                        }
+                        cx.wake_at(pending.deadline);
+                        live.pending_variant = Some(pending);
+                        None
+                    })
+                } else {
+                    None
+                };
+                if let Some(variant) = variant {
+                    let [half, quarter] = four_up_variants(options);
+                    let selected = if variant.index == 1 { half } else { quarter };
+                    if variant.select_optimized {
+                        live.selected = WebPane::Encoded(0);
+                    }
+                    if selected != *options {
+                        *options = selected;
+                        adopted_variant = true;
+                    }
+                }
+                Stack::new().sizing(settings_sizing).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
@@ -823,20 +944,39 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
+                        output_settings,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });
+            };
+            Stack::new().fill().scroll(Scroll::vertical()).id_salt("body").show(ui, |ui, _| {
+                // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest. In a row
+                // that wraps, each is a line of its own.
+                let row = Row::new().fill_width().gap(Gap::Section);
+                let row = if below { row.wrap(true).wrap_width(WrapWidth::Room) } else { row.room_height(height) };
+                row.id_salt("columns").show(ui, |ui, _| columns(ui));
             });
             if let Some(panes::SliceClick { number, add }) = slice_click {
                 options.slices.select(number, add);
             }
 
-            // A change of the palette's reduction drops the host's edits of the generated table.
-            if options.reduction() != before.0.reduction() {
+            // Choosing another encode or changing the reduction drops the host's edits of the generated table.
+            let reduction = options.reduction();
+            let bound_reduction_changed =
+                restore_bound_reduction && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
+            if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
-            if (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+                live.picked_preset = None;
+            }
+            if let Some(name) = asked.picked_preset.take() {
+                live.pick_preset(Some(name.clone()));
+                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+            }
+            if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
             }
             if live.frame != frame_before
@@ -859,7 +999,10 @@ impl<'a> SaveForWebDialog<'a> {
                 cx.requests().request_color(request);
             }
             wanted = Self::wanted(&live, options);
-            live.reported = live.revision;
+            if live.reported != live.revision {
+                live.preview_options = Some(options.clone());
+                live.reported = live.revision;
+            }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
             after = live;
@@ -871,12 +1014,41 @@ impl<'a> SaveForWebDialog<'a> {
         let live = after;
         let pixels = live.link.pixels();
         let mut requests = shown.requests;
-        if shown.picked == Some(0) {
+        let picked = match shown.picked {
+            Some(0) => Some(FinishAction::Save),
+            Some(DONE_BUTTON) => Some(FinishAction::Done),
+            _ => None,
+        };
+        let action = if crate::runtime::measure::active(ui.ctx()) {
+            None
+        } else {
+            // The footer reports its pick after the body has returned, so remember the pick under the dialog.
+            let owner = shown.response.id;
+            with_shown(ui.ctx(), owner, owner.with("save-for-web-finish"), |deferred: &mut Option<FinishAction>| {
+                if shown.closed.is_some() {
+                    *deferred = None;
+                    return None;
+                }
+                if let Some(picked) = picked {
+                    deferred.get_or_insert(picked);
+                }
+                if live.pending_variant.is_some() {
+                    return None;
+                }
+                deferred.take().filter(|action| {
+                    if matches!(action, FinishAction::Save) && live.optimize.open {
+                        crate::runtime::frame::refuse(ui.ctx());
+                    }
+                    !matches!(action, FinishAction::Save) || (!saving && !live.optimize.open)
+                })
+            })
+        };
+        if matches!(action, Some(FinishAction::Save)) {
             requests.request_path(save_request(&name, finished.format));
         }
         let finish = if let (Some(accepted), Some(path)) = (shown.accepted, chosen) {
             Some((accepted, Some(path)))
-        } else if shown.picked == Some(DONE_BUTTON) {
+        } else if matches!(action, Some(FinishAction::Done)) {
             Some((finished.clone(), None))
         } else {
             None
@@ -893,9 +1065,11 @@ impl<'a> SaveForWebDialog<'a> {
             size: pixels,
             frame: live.frame,
             selected: live.selected,
+            variant_pending: live.pending_variant.is_some(),
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,
+            output_settings: reported.output_settings,
             optimize_open: reported.optimize_open,
             optimize_request: reported.optimize_request,
             optimize_state: live.optimize.open.then(|| (live.optimize.desired_k(), live.optimize.start, live.optimize.scope)),
@@ -914,6 +1088,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         path,
         width: size.width,
         height: size.height,
+        table_events: Vec::new(),
         remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
     }
 }
@@ -995,9 +1170,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG and lossy WebP at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {
@@ -1006,10 +1188,12 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
             }
             WebFormat::Gif | WebFormat::Png8 => {
                 variant.colors = (f64::from(settings.colors) / f64::from(divisor)).round().max(2.0) as u16;
+                variant.auto_colors = false;
             }
             _ => {
                 variant.format = if divisor == 2 { WebFormat::Png8 } else { WebFormat::Gif };
                 variant.colors = 256 / divisor;
+                variant.auto_colors = false;
             }
         }
         variant

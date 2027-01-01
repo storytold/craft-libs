@@ -75,18 +75,21 @@ fn filled_subpaths<'a>(paths: &'a [(&PathData, FillRule)]) -> impl Iterator<Item
     paths.iter().flat_map(|(p, _)| &p.subpaths).filter(|sp| sp.anchors.len() >= 2)
 }
 
-/// The start and end anchor of each segment in the fills of `paths`, every subpath of two or more
-/// anchors closed, as [`fill_bezpath`](crate::boolean::fill_bezpath) builds them.
-fn fill_segments<'a>(paths: &'a [(&PathData, FillRule)]) -> impl Iterator<Item = (&'a Anchor, &'a Anchor)> + 'a {
+/// The start and end anchor of each segment in the fills of `paths`, and whether it is the straight
+/// line that closes an open subpath, every subpath of two or more anchors closed, as
+/// [`fill_bezpath`](crate::boolean::fill_bezpath) builds them.
+fn fill_segments<'a>(paths: &'a [(&PathData, FillRule)]) -> impl Iterator<Item = (&'a Anchor, &'a Anchor, bool)> + 'a {
     filled_subpaths(paths).flat_map(|sp| {
         let n = sp.anchors.len();
-        sp.anchors.iter().enumerate().map(move |(i, a)| (a, &sp.anchors[(i + 1) % n]))
+        sp.anchors.iter().enumerate().map(move |(i, a)| (a, &sp.anchors[(i + 1) % n], !sp.closed && i + 1 == n))
     })
 }
 
-/// The box of the control points of the fill segment from `a` to `b`.
-fn fill_segment_box((a, b): (&Anchor, &Anchor)) -> Rect {
-    Rect::from_points(a.p, b.p).union_pt(a.h_out).union_pt(b.h_in)
+/// The box of the control points of the fill segment from `a` to `b`. The handles do not count
+/// when it `closes` an open subpath.
+fn fill_segment_box((a, b, closes): (&Anchor, &Anchor, bool)) -> Rect {
+    let ends = Rect::from_points(a.p, b.p);
+    if closes { ends } else { ends.union_pt(a.h_out).union_pt(b.h_in) }
 }
 
 /// Is the sweep over the `count` `segments`, each with the box `bbox` gives it, clearly cheaper

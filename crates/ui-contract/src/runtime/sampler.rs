@@ -2,13 +2,13 @@
 //!
 //! A modal dialog that shows a canvas keeps it usable, as Photoshop's Color Picker, Levels and Curves do. A control
 //! of the dialog registers the canvas every pass with its reach: the view navigation always passes (the wheel that
-//! scrolls and zooms, the middle press that pans, and the primary press while Space is held over the canvas, for the
-//! pan), and so do the gestures the dialog names ([`CanvasGesture`]: an eyedropper's press, a shadow drag, Curves'
-//! ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays blocked. Focus,
-//! keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one pass add
-//! up), for the root frame it is made in and the next, and only while the modal layer that made it is the top modal: a
-//! modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both leave
-//! the canvas clear.
+//! scrolls and zooms, pinches and rotations, the middle press that pans, and the primary press while Space is held over
+//! the canvas, for the pan), and so do the gestures the dialog names ([`CanvasGesture`]: an eyedropper's press, a shadow
+//! drag, Curves' ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays
+//! blocked. Focus, keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one
+//! pass add up), for the root frame it is made in and the next, and only while the modal layer that made it is the top
+//! modal: a modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both
+//! leave the canvas clear.
 //!
 //! One test answers a pointer input (`Hole::answers`): the point lies in the canvas and no layer lies over the
 //! canvas's own layer there (the dialog, a popup above it, a floating panel). The input hook keeps the events the
@@ -147,13 +147,13 @@ impl Hole {
         reached && self.answers(at)
     }
 
-    /// Whether the modal lets `event` through: a press its reach admits and the wheel, each where the canvas answers.
-    /// `pointer` is where the pointer stood before the event.
+    /// Whether the modal lets `event`, one of the canvas's own viewport, through: a press its reach admits, and the wheel
+    /// with its pinches and rotations, each where the canvas answers. `pointer` is where the pointer stood before the
+    /// event.
     pub(crate) fn admits(&self, event: &Event, pointer: Option<Pos2>) -> bool {
         match event {
             Event::PointerButton { pos, button, pressed: true, modifiers } => self.admits_press(*button, modifiers, *pos),
-            Event::MouseWheel { .. } => pointer.is_some_and(|at| self.answers(at)),
-            _ => false,
+            event => raw_input::turns_wheel(event) && pointer.is_some_and(|at| self.answers(at)),
         }
     }
 }
@@ -275,8 +275,8 @@ pub fn take_window_pick(ctx: &Context) -> Option<(ViewportId, Pos2)> {
 }
 
 /// Keeps the first primary press of `events`, which the modal blocking `viewport` drops, for an armed window pick; the
-/// pick is used up.
-pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) {
+/// pick is used up. Returns whether it kept one.
+pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) -> bool {
     // A press the modal admits through a kept canvas (`Hole`) is that canvas's, not a pick.
     let Some(at) = events.iter().find_map(|arrived| match arrived.event {
         Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
@@ -286,14 +286,16 @@ pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Ar
         }
         _ => None,
     }) else {
-        return;
+        return false;
     };
     let now = pass::root_frame_nr(ctx);
     Service::<Registry>::run(ctx, |registry| {
-        if registry.window_pick.take().is_some_and(|made| made + 1 >= now) {
+        let armed = registry.window_pick.take().is_some_and(|made| made + 1 >= now);
+        if armed {
             registry.picked = Some((viewport, at));
         }
-    });
+        armed
+    })
 }
 
 /// The body part made in this root frame or the last (one per app, the latest wins), with the host's gestures for the
@@ -335,6 +337,8 @@ struct Seen {
     /// The pass the snapshot was taken in.
     pass: Option<u64>,
     hole: Option<Hole>,
+    /// The covers over the kept canvas as the last pass left them, for the input hook before the next pass.
+    ended: Vec<Rect>,
 }
 
 impl Stored for Seen {}
@@ -349,9 +353,7 @@ pub(crate) fn hole_of_pass(ctx: &Context) -> Option<Hole> {
         return hole;
     }
     let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport).map(|mut hole| {
-        let scrims: SmallVec<[Layer; 2]> =
-            armed(ctx).map_or_else(SmallVec::new, |armed| clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect());
-        hole.covers = areas::rects_over(ctx, hole.layer, &scrims);
+        hole.covers = covers(ctx, viewport, hole.layer);
         hole
     });
     PerViewport::<Seen>::with(ctx, viewport, |seen| {
@@ -359,6 +361,23 @@ pub(crate) fn hole_of_pass(ctx: &Context) -> Option<Hole> {
         seen.hole = hole.clone();
     });
     hole
+}
+
+/// The rects of the layers over the kept canvas on `layer` in the running viewport `viewport`, without the scrims of
+/// the modals that leave it clear.
+fn covers(ctx: &Context, viewport: ViewportId, layer: Layer) -> Vec<Rect> {
+    let scrims: SmallVec<[Layer; 2]> =
+        armed(ctx).map_or_else(SmallVec::new, |armed| clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect());
+    areas::rects_over(ctx, layer, &scrims)
+}
+
+/// The end of the running viewport's pass, once its layers are ordered: notes the covers over the kept canvas as the
+/// pass leaves them. The snapshot `hole_of_pass` takes at the start of a pass predates a dialog that first shows in it,
+/// so with it the next input would take a press on that dialog over the canvas for a press on the canvas.
+pub(crate) fn end_pass(ctx: &Context) {
+    let viewport = pass::current_viewport(ctx);
+    let ended = open_hole(ctx).filter(|hole| hole.viewport == viewport).map(|hole| covers(ctx, viewport, hole.layer)).unwrap_or_default();
+    PerViewport::<Seen>::with(ctx, viewport, |seen| seen.ended = ended);
 }
 
 /// The canvas's layer where the canvas answers the running viewport's pointer at `at`.
@@ -417,11 +436,12 @@ pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect,
 }
 
 /// The input hook's step for the canvas a modal keeps open, on the events of any viewport. It follows where the
-/// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the canvas's momentary command)
-/// (the primary press then pans), and, when the modal is in the canvas's own viewport, removes the presses on the
-/// canvas that the reach does not admit: egui's modal gate leaves such a canvas with no press target, which would let
-/// any press through that the scrim's clear rect uncovers. Returns the hole as the hook sees it and whether it
-/// removed an event.
+/// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the
+/// canvas's momentary command, and the primary press then pans), and, when the modal is in the canvas's own viewport,
+/// removes the presses on the canvas that the reach does not admit: egui's modal gate leaves such a canvas with no press
+/// target, which would let any press through that the scrim's clear rect uncovers. Returns the hole as the hook sees it,
+/// and whether it removed an event. It returns the hole for any viewport, as Space over the canvas is the canvas's in the
+/// window that has the keys too: whoever asks the hole about a place first checks that the place is in `Hole::viewport`.
 pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (Option<Hole>, bool) {
     let Some(mut hole) = open_hole(ctx) else {
         Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (false, false));
@@ -429,7 +449,7 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
     };
     let here = hole.viewport == input.viewport_id;
     if here {
-        hole.covers = PerViewport::<Seen>::with(ctx, hole.viewport, |seen| seen.hole.as_ref().map(|seen| seen.covers.clone()).unwrap_or_default());
+        hole.covers = PerViewport::<Seen>::with(ctx, hole.viewport, |seen| seen.ended.clone());
     }
     let external_modal = crate::runtime::frame::external_modal_open(ctx);
     let barred = here && overlay::top_modal_in(ctx, hole.viewport).is_some();

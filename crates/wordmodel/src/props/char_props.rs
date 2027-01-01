@@ -15,6 +15,8 @@ pub enum Underline {
     Thick,
     Dotted,
     Dash,
+    /// A heavy dash (`w:u w:val="dashedHeavy"`, ODF `dash` at a bold width).
+    DashHeavy,
     DotDash,
     DotDotDash,
     Wave,
@@ -22,7 +24,7 @@ pub enum Underline {
 }
 
 impl Underline {
-    pub const ALL: [Underline; 11] = [
+    pub const ALL: [Underline; 12] = [
         Underline::None,
         Underline::Single,
         Underline::Words,
@@ -30,6 +32,7 @@ impl Underline {
         Underline::Thick,
         Underline::Dotted,
         Underline::Dash,
+        Underline::DashHeavy,
         Underline::DotDash,
         Underline::DotDotDash,
         Underline::Wave,
@@ -45,6 +48,7 @@ impl Underline {
             Underline::Thick => "thick",
             Underline::Dotted => "dotted",
             Underline::Dash => "dash",
+            Underline::DashHeavy => "dashedHeavy",
             Underline::DotDash => "dotDash",
             Underline::DotDotDash => "dotDotDash",
             Underline::Wave => "wave",
@@ -57,7 +61,7 @@ impl Underline {
             // underline simple type normally uses `none`. Honor an explicit disable rather
             // than treating an unrecognized value as the default single underline.
             "off" | "false" | "0" => Underline::None,
-            "thickDash" | "dashLong" | "dashedHeavy" | "dashLongHeavy" => Underline::Dash,
+            "thickDash" | "dashLong" | "dashLongHeavy" => Underline::Dash,
             "dottedHeavy" => Underline::Dotted,
             "wavyHeavy" => Underline::Wave,
             "dashDotHeavy" => Underline::DotDash,
@@ -299,6 +303,39 @@ impl Highlight {
     }
 }
 
+/// The floating objects a text-wrapping line break clears (`w:br/@w:clear`, ECMA-376
+/// §17.18.3 ST_BrClear): the line after the break starts below those on this side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakClear {
+    None,
+    Left,
+    Right,
+    All,
+}
+
+impl BreakClear {
+    /// The `w:clear` value, or `None` for an unknown one.
+    pub fn from_ooxml(value: &str) -> Option<Self> {
+        match value.trim() {
+            "none" => Some(Self::None),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn ooxml(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::All => "all",
+        }
+    }
+}
+
 /// The text size, in points, of a run whose size no style or default sets.
 pub const DEFAULT_FONT_SIZE: f32 = 11.0;
 
@@ -306,6 +343,10 @@ pub const DEFAULT_FONT_SIZE: f32 = 11.0;
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CharProps {
+    /// The floats a text-wrapping line break in this run clears ([`BreakClear`]); read on line
+    /// breaks only, and not formatting: Clear Formatting keeps it, styles never set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub break_clear: Option<BreakClear>,
     /// Character style id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -444,6 +485,9 @@ pub struct CharProps {
     /// Hyperlink target: a URL, or `#bookmark` for an internal link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Destination location in the hyperlink's target document (`w:docLocation`), kept for round trip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_location: Option<String>,
     /// Optional ScreenTip for the hyperlink. Runs from one link can share its text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_tooltip: Option<Arc<str>>,
@@ -581,13 +625,17 @@ pub struct NumChange {
 
 impl CharProps {
     /// The same formatting outside a hyperlink: no link target, and no "Hyperlink" character
-    /// style that came with it. What a paragraph mark or text typed next to a link gets.
+    /// style that came with it, and no break clearing (a mark of the run it sits on, not of what
+    /// is typed after it). What a paragraph mark or text typed next to a link or a clearing
+    /// break gets.
     pub fn unlinked(&self) -> CharProps {
         let mut c = self.clone();
+        c.break_clear = None;
         if c.link.take().is_some() && c.style.as_deref() == Some("Hyperlink") {
             c.style = None;
         }
         c.link_tooltip = None;
+        c.link_location = None;
         c.link_history = None;
         c
     }
@@ -649,12 +697,17 @@ impl CharProps {
     }
 
     fn minus_document_marks(&mut self, base: &CharProps) {
-        if self.link == base.link && self.link_tooltip == base.link_tooltip && self.link_history == base.link_history {
+        if self.link == base.link
+            && self.link_tooltip == base.link_tooltip
+            && self.link_location == base.link_location
+            && self.link_history == base.link_history
+        {
             self.link = None;
             self.link_tooltip = None;
+            self.link_location = None;
             self.link_history = None;
         }
-        drop_same_fields!(self, base; ins, del, ligatures);
+        drop_same_fields!(self, base; ins, del, ligatures, break_clear);
     }
 
     /// Apply every `Some` field of `patch` on top of `self`.
@@ -707,9 +760,10 @@ impl CharProps {
         if let Some(link) = &patch.link {
             self.link = Some(link.clone());
             self.link_tooltip = patch.link_tooltip.clone();
+            self.link_location = patch.link_location.clone();
             self.link_history = patch.link_history;
         }
-        overlay_fields!(self, patch; ins, del, fmt_change, ligatures);
+        overlay_fields!(self, patch; ins, del, fmt_change, ligatures, break_clear);
     }
     pub fn overlaid(mut self, patch: &CharProps) -> CharProps {
         self.overlay(patch);
@@ -734,18 +788,31 @@ impl CharProps {
     pub fn cleared(&self) -> CharProps {
         CharProps {
             link: self.link.clone(),
+            link_location: self.link_location.clone(),
             link_tooltip: self.link_tooltip.clone(),
             link_history: self.link_history,
             ins: self.ins,
             del: self.del,
             fmt_change: self.fmt_change.clone(),
-            // A symbol stays the symbol it is.
+            // A symbol stays the symbol it is, and a break clears what it cleared.
             sym_font: self.sym_font.clone(),
+            break_clear: self.break_clear,
             ..Default::default()
         }
     }
-    /// Just the formatting: without the link, revision marks and tracked formatting change.
+    /// Just the formatting: without the link, revision marks, tracked formatting change and
+    /// break clearing.
     pub fn formatting(&self) -> CharProps {
-        CharProps { link: None, link_tooltip: None, link_history: None, ins: None, del: None, fmt_change: None, ..self.clone() }
+        CharProps {
+            break_clear: None,
+            link: None,
+            link_location: None,
+            link_tooltip: None,
+            link_history: None,
+            ins: None,
+            del: None,
+            fmt_change: None,
+            ..self.clone()
+        }
     }
 }

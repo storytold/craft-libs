@@ -38,7 +38,8 @@ impl Matrix {
             Matrix::Bt2020Ncl => (0.2627, 0.0593),
         }
     }
-    /// From an ISO/IEC 23091-2 `matrix_coefficients` code.
+    /// From an ISO/IEC 23091-2 `matrix_coefficients` code, exactly. A decoder reads a picture's
+    /// code with [`Matrix::nearest_from_code`], which also takes the codes this crate approximates.
     pub fn from_code(c: u8) -> Option<Matrix> {
         match c {
             1 => Some(Matrix::Bt709),
@@ -46,6 +47,19 @@ impl Matrix {
             // H.273 table 4: code 10 is constant luminance, not this matrix.
             9 => Some(Matrix::Bt2020Ncl),
             _ => None,
+        }
+    }
+    /// The matrix to decode a picture tagged with an ISO/IEC 23091-2 `matrix_coefficients` code
+    /// with, and whether it only approximates the code. Every reader takes this one reading, so a
+    /// file decodes alike whichever reader opens it.
+    ///
+    /// The codes [`Matrix::from_code`] reads are exact. Code 10, BT.2020 constant luminance, is
+    /// [`Matrix::Bt2020Ncl`], approximated: it has the same Kr and Kb, but its luma is formed from
+    /// linear light, which no matrix here does. Every other code is `None`.
+    pub fn nearest_from_code(c: u8) -> Option<(Matrix, bool)> {
+        match c {
+            10 => Some((Matrix::Bt2020Ncl, true)),
+            _ => Matrix::from_code(c).map(|m| (m, false)),
         }
     }
     /// The ISO/IEC 23091-2 `matrix_coefficients` code to write for this matrix.
@@ -111,7 +125,8 @@ pub enum Primaries {
 }
 
 impl Primaries {
-    /// From an ISO/IEC 23091-2 `colour_primaries` code.
+    /// From an ISO/IEC 23091-2 `colour_primaries` code, exactly. A decoder reads a picture's code
+    /// with [`Primaries::nearest_from_code`], which also takes the codes this crate approximates.
     pub fn from_code(c: u8) -> Option<Primaries> {
         match c {
             1 => Some(Primaries::Bt709),
@@ -122,6 +137,19 @@ impl Primaries {
             // H.273 table 2: code 11 is DCI-P3 with its own white point, not D65.
             12 => Some(Primaries::P3D65),
             _ => None,
+        }
+    }
+    /// The primaries to read a picture tagged with an ISO/IEC 23091-2 `colour_primaries` code as,
+    /// and whether they only approximate the code. Every reader takes this one reading, so a file
+    /// gets the same primaries whichever reader opens it.
+    ///
+    /// The codes [`Primaries::from_code`] reads are exact. Code 11, DCI-P3, is
+    /// [`Primaries::P3D65`], approximated: its red, green and blue are the same, and only the
+    /// white point differs. Every other code is `None`.
+    pub fn nearest_from_code(c: u8) -> Option<(Primaries, bool)> {
+        match c {
+            11 => Some((Primaries::P3D65, true)),
+            _ => Primaries::from_code(c).map(|p| (p, false)),
         }
     }
     /// The ISO/IEC 23091-2 `colour_primaries` code to write for these primaries.
@@ -895,6 +923,39 @@ mod tests {
         assert_eq!(Primaries::from_code(12), Some(Primaries::P3D65));
         for c in [0, 2, 3, 4, 8, 10, 11, 13, 22, 255] {
             assert_eq!(Primaries::from_code(c), None, "{c}");
+        }
+    }
+
+    /// H.273 table 4: only BT.2020 constant luminance is read as a matrix it is not.
+    #[test]
+    fn every_matrix_code_reads_as_its_nearest_matrix() {
+        for c in 0..=u8::MAX {
+            let want = match c {
+                1 => Some((Matrix::Bt709, false)),
+                5 | 6 => Some((Matrix::Bt601, false)),
+                9 => Some((Matrix::Bt2020Ncl, false)),
+                10 => Some((Matrix::Bt2020Ncl, true)),
+                _ => None,
+            };
+            assert_eq!(Matrix::nearest_from_code(c), want, "matrix code {c}");
+        }
+    }
+
+    /// H.273 table 2: only DCI-P3 is read as primaries it is not. SMPTE 240M (7) has the same
+    /// primaries as SMPTE 170M (6).
+    #[test]
+    fn every_primaries_code_reads_as_its_nearest_primaries() {
+        for c in 0..=u8::MAX {
+            let want = match c {
+                1 => Some((Primaries::Bt709, false)),
+                5 => Some((Primaries::Bt601_625, false)),
+                6 | 7 => Some((Primaries::Bt601_525, false)),
+                9 => Some((Primaries::Bt2020, false)),
+                11 => Some((Primaries::P3D65, true)),
+                12 => Some((Primaries::P3D65, false)),
+                _ => None,
+            };
+            assert_eq!(Primaries::nearest_from_code(c), want, "primaries code {c}");
         }
     }
 

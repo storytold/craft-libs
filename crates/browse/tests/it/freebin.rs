@@ -1,15 +1,18 @@
 //! The free bin: the flow of unplaced cards.
 
-use craft_behavior::{DisplayOrder, GesturePhase, ItemSource, Selection};
+use craft_behavior::{DisplayOrder, EditEvent, GesturePhase, ItemSource, Selection};
 use craft_browse::ui::freebin::{FreeBin, FreeBinMove, FreePlacement, FreeformCard};
-use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, request_rename};
 use craft_ui::list::ThumbAspect;
-use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::runtime::env::{Direction, Overrides, with_env};
+use craft_ui::style::Adjust;
+use craft_ui::testing::focus::take_submit;
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, input, pointer, trial};
-use craft_ui::tile_grid::Tile;
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use craft_ui::testing::{Fixture, Frames, input, pointer, trial};
+use craft_ui::tile_grid::{CaptionPlace, Tile, TileStyle};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
 const VIEW: Vec2 = offset(700.0, 400.0);
@@ -274,4 +277,54 @@ fn grid_lines_follow_the_cards_through_scrolling_and_right_to_left() {
         assert!(upright.iter().any(|x| (x - start).abs() <= 1.0), "rtl={rtl}: a line along the card's start edge {start}: {upright:?}");
         assert!(level.iter().any(|y| (y - card.top()).abs() <= 1.0), "rtl={rtl}: a line along the card's top {}: {level:?}", card.top());
     }
+}
+
+/// Every Enter in the field that renames a card is the rename's, also with Shift, which leaves the field open. The default
+/// button of a dialog around the bin takes none of them.
+#[trial]
+fn no_enter_in_a_cards_rename_reaches_the_default_button() {
+    let id = Id::unique("bin");
+    let (names, defaults) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(0_u32)));
+    let (held, pressed) = (Rc::clone(&names), Rc::clone(&defaults));
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, bin_region(), |ui| {
+            let out = FreeBin::new("Clips", &[]).id(id).show_items(ui, &Count(2), &mut |key, _| card(*key));
+            for event in out.response.events {
+                if let CollectionEvent::Rename(EditEvent::Commit { after, .. }) = event {
+                    held.borrow_mut().push(after.name);
+                }
+            }
+        });
+        pressed.set(pressed.get() + u32::from(take_submit(ui.ctx())));
+    });
+    fixture.settle();
+    request_rename(fixture.ctx(), id, &0_usize);
+    fixture.settle();
+    for (name, modifiers, committed) in [("First", Modifiers::SHIFT, 1), ("Second", Modifiers::NONE, 2)] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).key(Key::Enter, modifiers).settle();
+        assert_eq!(*names.borrow(), ["First", "Second"][..committed], "after Enter on {name}");
+        assert_eq!(defaults.get(), 0, "the Enter on {name} presses no default button");
+    }
+}
+
+static BIG_DETAIL: Adjust<TileStyle> = Adjust::new("test.big-detail", |style, _| style.detail.scale = 4.0);
+
+/// The bin keeps room for a detail an app enlarged where it stands beside the name: the next card lies further down.
+#[trial]
+fn a_card_grows_with_an_enlarged_detail_beside_the_name() {
+    let pitch = |change: fn(&mut Overrides)| {
+        let mut fixture = Fixture::new(move |ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, offset(230.0, 900.0)), |ui| {
+                with_env(ui, change, |ui| {
+                    let bin = FreeBin::new("Clips", &[]).caption(CaptionPlace::BelowInline);
+                    drop(bin.show_items(ui, &Count(2), &mut |key, _| Tile::new(format!("Name {key}")).detail("Detail")));
+                });
+            });
+        });
+        fixture.settle();
+        let top = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the name is painted").rect.center().y;
+        top("Name 1") - top("Name 0")
+    };
+    let (plain, grown) = (pitch(|_| {}), pitch(|scope| _ = scope.adjust(&BIG_DETAIL)));
+    assert!(grown > plain + 10.0, "{grown} with a detail four times as large, {plain} without");
 }

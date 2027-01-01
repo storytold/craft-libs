@@ -61,6 +61,8 @@ pub(super) fn keys(keys: &KeyUse) -> String {
         KeepKeys::Tab => Some("keeps Tab"),
         KeepKeys::InlineArrows => Some("keeps Left and Right"),
         KeepKeys::BlockArrows => Some("keeps all four arrows"),
+        KeepKeys::TabAndBlockArrows => Some("keeps Tab and all four arrows"),
+        KeepKeys::VerticalArrows => Some("keeps Up and Down"),
         _ => Some("keeps other keys"),
     };
     let flags = [(keys.value, "arrows step a value"), (keys.moves, "takes arrow moves"), (keys.nudge, "arrows nudge its content")];

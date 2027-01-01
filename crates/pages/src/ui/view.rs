@@ -16,8 +16,10 @@ pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options};
+pub use self::pictures::PageMetricsStyle;
+use self::pictures::{PageMetrics, PagePictures, detail_needed, page_clip_band, page_stores, picture_options};
 use super::access::AccessDescriber;
+use super::view_rulers::nearest_beside;
 use crate::layout::{
     Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
 };
@@ -271,8 +273,13 @@ pub struct PlacedPage {
     pub rect: Rect,
     /// Screen points per page point.
     pub scale: f64,
-    /// The part of the page's height that shows (screen points from its top).
+    /// The part of the page's height that shows (screen points from its top): the whole height
+    /// (`(0.0, rect.height())`) when untrimmed, or the cut offsets with Hide White Space.
     pub band: (f32, f32),
+    /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
+    /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
+    /// own. The rulers read a spread's spine from it, which a scroll that leaves the other page out of view must not move.
+    pub partner: Option<Box<PlacedPage>>,
     /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback.
     pub picture: TextureState,
     /// The source's document and page revision when `picture` is ready; `None` for a stand-in or an unknown stamp.
@@ -283,13 +290,20 @@ impl PlacedPage {
     /// Page `page` at `rect` on screen, `scale` screen points to a page point, with `band` the visible part of its height in
     /// screen points; its picture `Missing` until [`showing`](Self::showing) says what it shows.
     pub const fn new(page: usize, rect: Rect, scale: f64, band: (f32, f32)) -> Self {
-        PlacedPage { page, rect, scale, band, picture: TextureState::Missing, picture_revision: None }
+        PlacedPage { page, rect, scale, band, partner: None, picture: TextureState::Missing, picture_revision: None }
     }
 
     /// The page with `picture` as what its picture shows this pass.
     #[must_use]
     pub fn showing(mut self, picture: TextureState) -> Self {
         self.picture = picture;
+        self
+    }
+
+    /// The page with `partner` as the page beside it in its row ([`partner`](Self::partner)).
+    #[must_use]
+    pub fn beside(mut self, partner: PlacedPage) -> Self {
+        self.partner = Some(Box::new(partner));
         self
     }
 
@@ -585,7 +599,8 @@ impl<'a> PageView<'a> {
         self
     }
 
-    /// The user's navigation options: how the wheel and a pinch move the view.
+    /// The user's navigation options: how the wheel and a pinch move the view. The pages never turn, whatever
+    /// `trackpad_rotate` says.
     #[must_use]
     pub fn navigation(mut self, navigation: NavigationOptions) -> Self {
         self.navigation = navigation;
@@ -774,6 +789,8 @@ impl<'a> PageView<'a> {
         // The canvas keeps the view inside the shown row, as the pass does, so a wheel share that cannot pan a row at its
         // edge leaves the gesture unmoved and a page turn can follow it.
         navigation.overscroll = false;
+        // The pages stay upright, and a turn about the pointer also moves the view's centre, which would scroll them.
+        navigation.trackpad_rotate = false;
         // The app's page geometry, in page points, placed where its page shows in this pass's layout.
         let regions: Vec<ToolRegion> = tool_regions.iter().filter_map(|region| placed_region(region, &geo, &frame)).collect();
         let mut canvas = Canvas::new(label.clone())
@@ -1163,7 +1180,13 @@ fn run_pass(
         // As the canvas places a given view: in its own rect (inside the rulers), about the same centre.
         view.rect = target.rect;
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
-        (Arc::clone(&geo), frame, view)
+        // The space the pasteboard paints through must show this view too: left unset, its page
+        // frames keep the previous zoom while the pictures already use the new one, and the
+        // paper shows as a white strip along the trailing edges until the zoom settles. The
+        // returned view is the space's own on-screen view (set_view pixel-aligns it), so the
+        // frames and the pictures cannot diverge when alignment applies.
+        space.set_view(view);
+        (Arc::clone(&geo), frame, space.view)
     } else {
         (drawn, drawn_frame, shown)
     };
@@ -1207,7 +1230,7 @@ fn run_pass(
             }
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let ratio = shown.zoom / drawn_frame.zoom;
-            let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
+            let band = placed_band(&drawn.layout, page, ratio, rect);
             Some(PlacedPage::new(page, rect, drawn.scale * ratio, band))
         })
         .collect();
@@ -1256,20 +1279,33 @@ fn run_pass(
         let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
         thumbs.hold(pointer_zoom);
         let ppp = ctx.pixels_per_point();
-        // At the page's exact size in pixels, so `PagePictures` can show the picture texel for texel.
+        // At the page's exact size in pixels, so `PagePictures` covers it at its own texel size,
+        // on the placed rect's pixel bounds.
         let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
+        // A page as the view places it this pass, with no picture and no partner.
+        let place = |page: usize| {
+            let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
+            let band = placed_band(&drawn.layout, page, ratio, rect);
+            PlacedPage::new(page, rect, drawn.scale * ratio, band)
+        };
+        // The page beside `placed` in its row, though it is out of view: a spread keeps its spine while one of its pages shows.
+        let columns = drawn.layout.columns.max(1);
+        let partner_of = |placed: &PlacedPage| -> Option<Box<PlacedPage>> {
+            let near = placed.page.saturating_sub(columns - 1)..(placed.page + columns).min(drawn.layout.rects.len());
+            let others: Vec<PlacedPage> = near.filter(|&p| p != placed.page && drawn.row.contains(&p)).map(place).collect();
+            nearest_beside(placed, &others).cloned().map(Box::new)
+        };
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {
-                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
-                let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
                 // The side from the page's unsnapped size: gapless pages snap both edges, so their size in pixels
                 // changes by one as the view scrolls, and each change would ask for a new picture.
                 let unsnapped = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, None, state.page_gaps).size();
                 let picture = ask(page, unsnapped.x.max(unsnapped.y), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
-                let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
+                let mut placed = place(page).showing(picture);
                 placed.picture_revision = picture_revision;
+                placed.partner = partner_of(&placed);
                 placed
             })
             .collect();
@@ -1280,8 +1316,25 @@ fn run_pass(
             ask(page, size.width.max(size.height) as f32, Priority::NEAR);
         }
 
-        let frames: Vec<PageFrame> =
-            rows.iter().map(|&p| PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p))).fill(paper)).collect();
+        let frames: Vec<PageFrame> = rows
+            .iter()
+            .zip(&pages)
+            .map(|(&p, placed)| {
+                let frame = PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p)));
+                // A ready picture (or a stand-in) paints the paper under itself in the same pass
+                // and transform as the picture. A fill on the frame paints through the canvas
+                // space instead, which can lag the pictures by a pass while the view moves,
+                // showing as a white strip along the trailing edge. States that paint no
+                // picture (Empty, or a placeholder without a stand-in) keep the frame's paper:
+                // their placeholder covers only its rounded rect, which can fall short of a
+                // fractional placed edge by up to half a pixel a side.
+                let placeholder = matches!(
+                    placed.picture,
+                    TextureState::Empty | TextureState::Missing | TextureState::Failed { .. } | TextureState::Loading { stand_in: None, .. }
+                );
+                if placeholder { frame.fill(paper) } else { frame }
+            })
+            .collect();
         let border = if state.page_gaps { border } else { PageBorder::None };
         let pasteboard = Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect);
         // The scroll bars read their drag before the pictures show, so a drag holds the part in view in its own pass; they
@@ -1365,10 +1418,13 @@ fn run_pass(
         let bar_shapes = slot.take_after(&ctx);
 
         // The part in view waits while the view zooms or moves.
+        // Hide White Space's seam is narrower than the gapless clips' outward growth, so with it the
+        // clips stay inside the bands, as with page gaps.
+        let clips_inside = state.page_gaps || (build.bodies.is_some() && state.hide_white_space);
         let pictures = PagePictures::new(source, &pages, cx.id, paper)
             .label(words.text.clone())
             .hold_detail(pointer_zoom || travel != 0.0 || bar_drag)
-            .gapless(!state.page_gaps);
+            .gaps(clips_inside);
         match describer {
             Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
             None => pictures.show_at(ui, cx.rect),
@@ -1393,9 +1449,7 @@ fn run_pass(
         let detail_pages: Vec<usize> = pages
             .iter()
             .filter_map(|placed| {
-                let (top, bottom) = placed.band;
-                let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
-                    .intersect(cx.rect.intersect(ui.clip_rect()));
+                let band = page_clip_band(placed, &pages, clips_inside, ppp, cx.rect.intersect(ui.clip_rect()));
                 detail_needed(placed.rect, band, side, ppp).then_some(placed.page)
             })
             .collect();
@@ -2001,6 +2055,19 @@ impl Geometry<'_> {
     }
 }
 
+/// The visible band of `page` on screen for the placed `rect`: the layout band scaled to this
+/// pass's `ratio`. An untrimmed side takes the placed rect's own edge (snapped in gapless
+/// pixel-aligned pages), while any cut keeps its offset, even one within a device pixel of the
+/// page's bottom.
+fn placed_band(layout: &PagedLayout, page: usize, ratio: f64, rect: Rect) -> (f32, f32) {
+    let (top, bottom) = layout.bands[page];
+    let height = layout.rects[page].height();
+    let ratio = ratio as f32;
+    let top = if top == 0.0 { 0.0 } else { top as f32 * ratio };
+    let bottom = if bottom == height { rect.height() } else { bottom as f32 * ratio };
+    (top, bottom)
+}
+
 /// The part of page `page` that shows, content coordinates.
 fn band_rect(layout: &PagedLayout, page: usize) -> DocRect {
     let r = layout.rects[page];
@@ -2147,8 +2214,11 @@ fn near_pages(placed: &Placed, continuous: bool, visible: &Range<usize>, count: 
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::clamp_between;
+    use super::{clamp_between, placed_band};
+    use crate::layout::PagedLayout;
+    use craft_behavior::kurbo::{Point, Rect as PageRect, Size as PageSize};
     use craft_ui::testing::trial;
+    use egui::{Rect, pos2};
 
     #[trial]
     fn bounds_crossed_by_a_rounding_error_keep_the_value_between_them() {
@@ -2157,5 +2227,24 @@ pub(crate) mod tests {
         assert_eq!(clamp_between(-5.0, 1.136_868_377_216_160_3e-13, 0.0), 0.0);
         assert_eq!(clamp_between(3.0, 0.0, 10.0), 3.0);
         assert_eq!(clamp_between(f64::NAN, 0.0, 10.0), 0.0);
+    }
+
+    #[trial]
+    fn placed_band_snaps_untrimmed_sides_and_keeps_near_bottom_cuts() {
+        let laid = |bands: Vec<(f64, f64)>| PagedLayout {
+            rects: vec![PageRect::from_origin_size(Point::ZERO, PageSize::new(100.0, 100.0))],
+            size: PageSize::new(100.0, 100.0),
+            columns: 1,
+            bands,
+        };
+        let snapped = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 120.3));
+        // Untrimmed bottom takes the placed rect's snapped height, not the unsnapped layout height.
+        assert_eq!(placed_band(&laid(vec![(0.0, 100.0)]), 0, 1.0, snapped), (0.0, snapped.height()));
+        // A cut within a third of a point of the bottom is still a cut, not an untrimmed edge.
+        assert_eq!(placed_band(&laid(vec![(0.0, 99.7)]), 0, 1.0, snapped), (0.0_f32, 99.7_f32));
+        // An untrimmed bottom stays the placed rect while a top cut keeps its offset.
+        assert_eq!(placed_band(&laid(vec![(10.0, 100.0)]), 0, 1.0, snapped), (10.0_f32, snapped.height()));
+        // Zoom scaling applies to trimmed offsets only.
+        assert_eq!(placed_band(&laid(vec![(10.0, 90.0)]), 0, 0.5, snapped), (5.0_f32, 45.0_f32));
     }
 }

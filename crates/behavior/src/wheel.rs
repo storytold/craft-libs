@@ -64,21 +64,31 @@ pub struct Wheel {
     /// read it before it turned them into the taker's points; zero for points and pages. A value control steps once
     /// per whole line ([`wheel_step`](crate::nav::wheel_step)).
     pub lines: Vec2,
+    /// A raw scroll event was finer than a whole line before the pass was summed. Travels only with scroll shares.
+    pub scroll_fine: bool,
     /// Zoom factor; 1 for none.
     pub zoom: f32,
+    /// This pass included a nonneutral explicit pinch zoom, separately from a zoom-modifier wheel's factor.
+    /// The input layer's legacy touchpad-pinch emulation counts too. Travels only with the zoom share.
+    pub pinch_zoom: bool,
     /// The wheel motion that reached the share as `zoom` instead of `scroll`, in wheel lines: wheel events under the
     /// zoom modifier, and the Ctrl+wheel steps the service reads as a touchpad's pinch on Windows and Linux. A line
     /// event counts its lines (notches) as the device sent them, a point or page event its points over egui's line
     /// scroll speed. It travels with the zoom share, so a taker can count the notches or lines of a Ctrl+wheel that
     /// zooms without the zoom speed; zero for a native pinch and for a wheel without the modifier.
     pub zoom_lines: Vec2,
+    /// `zoom_lines` in points: each line at the line scroll speed the scroll share uses, so a taker that turns a
+    /// Ctrl+wheel into a size reads the same rate on every target, and a point event (a trackpad) as the points it
+    /// sent. It travels with the zoom share; zero where `zoom_lines` is.
+    pub zoom_points: Vec2,
     /// A zoom-modifier wheel event in this share was finer than a whole line, or was folded into a pinch before
     /// the pass's events were summed. It travels with the zoom share; summed shares keep it if either had it.
     pub zoom_fine: bool,
     /// The running gesture's `zoom_lines` gathered so far, this share included, for the taker that owns the gesture;
     /// another taker's share gathers only itself, as with `gathered`.
     pub zoom_gathered: Vec2,
-    /// The modifiers held.
+    /// The modifiers the share counts with: those held at a wheel's notch, and for a finger scroll and its momentum
+    /// those it began with ([`WheelMods`]). `held` has the keys pressed since.
     pub mods: Mods,
     /// The unit the device reported.
     pub unit: WheelUnit,
@@ -100,7 +110,13 @@ pub struct Wheel {
     pub touch_rotation: f32,
     /// Two fingers' movement this pass, in points.
     pub touch_pan: Vec2,
-    /// The running gesture's scroll gathered so far, this share included, in its owner's points.
+    /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
+    pub touch_fingers: u8,
+    /// The middle of a touch's fingers, after `touch_pan`: a twist turns about this point. `None` without a touch. In
+    /// the same space as `at`.
+    pub touch_center: Option<Pos2>,
+    /// The running gesture's scroll gathered so far, this share included, in its owner's points. The zero-scroll `End`
+    /// share the service hands a value control when its gesture closes carries the closed gesture's total.
     pub gathered: Vec2,
     /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
     pub moved: bool,
@@ -254,8 +270,11 @@ impl Wheel {
         Wheel {
             scroll,
             lines: Vec2::ZERO,
+            scroll_fine: false,
             zoom: 1.0,
+            pinch_zoom: false,
             zoom_lines: Vec2::ZERO,
+            zoom_points: Vec2::ZERO,
             zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
             mods,
@@ -268,6 +287,8 @@ impl Wheel {
             rotation: 0.0,
             touch_rotation: 0.0,
             touch_pan: Vec2::ZERO,
+            touch_fingers: 0,
+            touch_center: None,
             gathered: Vec2::ZERO,
             moved: false,
             held: mods,
@@ -279,9 +300,30 @@ impl Wheel {
         }
     }
 
+    /// The same gesture with `n` touch fingers (`Wheel::touch_fingers`).
+    #[must_use]
+    pub const fn touch_fingers(mut self, n: u8) -> Self {
+        self.touch_fingers = n;
+        self
+    }
+
+    /// The same gesture with the middle of its touch fingers at `center` (`Wheel::touch_center`).
+    #[must_use]
+    pub const fn touch_center(mut self, center: Option<Pos2>) -> Self {
+        self.touch_center = center;
+        self
+    }
+
     /// The same gesture with zoom factor `zoom`.
     pub const fn zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom;
+        self
+    }
+
+    /// Whether the pass included an explicit pinch zoom, independently of a zoom-modifier wheel factor.
+    #[must_use]
+    pub const fn pinch_zoom(mut self, pinch: bool) -> Self {
+        self.pinch_zoom = pinch;
         self
     }
 
@@ -289,6 +331,20 @@ impl Wheel {
     #[must_use]
     pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
         self.zoom_lines = lines;
+        self
+    }
+
+    /// The same gesture with `points` of motion that zoom (`Wheel::zoom_points`).
+    #[must_use]
+    pub const fn zoom_points(mut self, points: Vec2) -> Self {
+        self.zoom_points = points;
+        self
+    }
+
+    /// The same gesture with the raw-scroll resolution recorded before summing events.
+    #[must_use]
+    pub const fn scroll_fine(mut self, fine: bool) -> Self {
+        self.scroll_fine = fine;
         self
     }
 
@@ -381,6 +437,69 @@ impl<O: Copy> WheelGesture<O> {
     }
 }
 
+/// The modifiers each wheel event counts with, so a key pressed or let go while a finger scroll runs neither turns
+/// the scroll into a zoom nor the zoom into a scroll. The input reads it once per event, before anything reads the
+/// event's modifiers.
+///
+/// - A finger scroll, a point-unit `Start` from no wheel, keeps the modifiers of that first event through its `Move`s
+///   to its `End` or `Cancel`. A trackpad's `Move` with no scroll running begins one too: its start was missed.
+/// - Fingers that rest for [`GESTURE_GAP`] seconds and move on begin the scroll anew, with the modifiers held then. A
+///   frame that takes that long while they move reads as a rest too.
+/// - A momentum run ([`WheelSource::Momentum`]) goes on with the scroll before it, however late a slow frame reads it.
+///   One with no scroll before it counts with no modifiers: a momentum run never starts a zoom.
+/// - A wheel reports no phases: each notch (a line or page unit, or [`WheelSource::Wheel`]) counts with its own
+///   modifiers, as does any event outside a finger scroll. A notch also ends a scroll that never reported its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelMods<M> {
+    /// The modifiers the latest finger scroll began with, while it runs or its momentum may still follow.
+    kept: Option<M>,
+    /// The scroll runs: from its `Start` to its `End` or `Cancel`, and again while its momentum runs.
+    running: bool,
+    /// The time of the scroll's last event, in seconds.
+    last: f64,
+}
+
+impl<M> Default for WheelMods<M> {
+    fn default() -> Self {
+        WheelMods { kept: None, running: false, last: f64::NEG_INFINITY }
+    }
+}
+
+impl<M: Copy + Default> WheelMods<M> {
+    /// The modifiers a wheel event in `phase` from `source`, in `unit`, at `now` seconds counts with; `held` are the
+    /// modifiers the event reports.
+    pub fn read(&mut self, phase: WheelPhase, source: WheelSource, unit: WheelUnit, held: M, now: f64) -> M {
+        if source == WheelSource::Momentum {
+            let Some(kept) = self.kept else { return M::default() };
+            self.running = !matches!(phase, WheelPhase::End | WheelPhase::Cancel);
+            self.last = now;
+            return kept;
+        }
+        if source == WheelSource::Wheel || unit != WheelUnit::Point {
+            *self = WheelMods::default();
+            return held;
+        }
+        let running = self.kept.filter(|_| self.running);
+        // A clock that breaks (a NaN gap) counts as a rest.
+        let gap = now - self.last;
+        let rested = gap.is_nan() || gap >= GESTURE_GAP;
+        let begins = match phase {
+            WheelPhase::Start => true,
+            WheelPhase::Move if running.is_some() => rested,
+            WheelPhase::Move => source == WheelSource::Trackpad,
+            WheelPhase::End | WheelPhase::Cancel => false,
+        };
+        if begins {
+            *self = WheelMods { kept: Some(held), running: true, last: now };
+            return held;
+        }
+        let Some(kept) = running else { return held };
+        self.running = phase == WheelPhase::Move;
+        self.last = now;
+        kept
+    }
+}
+
 /// A component that takes wheel input, as registered last pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -424,6 +543,17 @@ pub struct WheelTaker<O> {
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
+    /// A modifier-gated taker: with `Some`, it takes only the wheel shares whose modifiers are exactly these; every
+    /// other share goes on to the next taker as if this one were absent.
+    pub mods: Option<Mods>,
+    /// The wheel shares `mods` gates (`Sense::WHEEL_Y`, `Sense::WHEEL_ZOOM`, ...); empty gates every share the taker
+    /// senses. A share outside it is taken as if no gate were set.
+    pub gated_shares: Sense,
+    /// It takes the wheel only while its press is captured (`WheelFocus::captured`), never by position.
+    pub held_only: bool,
+    /// It lies over what registered before it on its layer (a dock over a canvas): inside its rect those takers get no
+    /// wheel by position, whatever their size and also where nothing over it takes the share. It takes no axis for that.
+    pub covers: bool,
 }
 
 /// The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
@@ -503,7 +633,18 @@ impl<O> WheelTaker<O> {
             field: false,
             field_area: None,
             value: false,
+            mods: None,
+            gated_shares: Sense::empty(),
+            held_only: false,
+            covers: false,
         }
+    }
+
+    /// Whether it takes the wheel only while its press is captured (`WheelTaker::held_only`).
+    #[must_use]
+    pub const fn held_only(mut self, on: bool) -> Self {
+        self.held_only = on;
+        self
     }
 
     /// The taker a shape with `sense` registers, `None` when `sense` has no wheel bit: `WHEEL` takes both scroll
@@ -514,6 +655,7 @@ impl<O> WheelTaker<O> {
     pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self> {
         let all = sense.contains(Sense::WHEEL);
         let focused = sense.contains(Sense::WHEEL_Y_FOCUSED);
+        let held = sense.contains(Sense::WHEEL_HELD);
         let sideways = if sense.contains(Sense::WHEEL_SIDEWAYS) {
             Some(SidewaysWheel::Plain)
         } else if sense.contains(Sense::WHEEL_SIDEWAYS_CMD) {
@@ -522,9 +664,10 @@ impl<O> WheelTaker<O> {
             None
         };
         let taker = WheelTaker::new(owner, rect)
-            .horizontal(all || sense.contains(Sense::WHEEL_X))
-            .vertical(all || focused || sense.contains(Sense::WHEEL_Y))
-            .zoom(all || sense.contains(Sense::WHEEL_ZOOM))
+            .horizontal(all || held || sense.contains(Sense::WHEEL_X))
+            .vertical(all || held || focused || sense.contains(Sense::WHEEL_Y))
+            .zoom(all || held || sense.contains(Sense::WHEEL_ZOOM))
+            .held_only(held)
             .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW))
             .gated(focused)
             .sideways(sideways);
@@ -557,6 +700,59 @@ impl<O> WheelTaker<O> {
     pub const fn field_area(mut self, area: Option<Rect>) -> Self {
         self.field_area = area;
         self
+    }
+
+    /// Whether it covers the takers registered before it (`WheelTaker::covers`).
+    #[must_use]
+    pub const fn covers(mut self, covers: bool) -> Self {
+        self.covers = covers;
+        self
+    }
+
+    /// Gates the taker on modifiers (`WheelTaker::mods`): it takes only the wheel shares whose modifiers are exactly
+    /// `mods` ([`for_mods`](Self::for_mods) says how Shift counts).
+    #[must_use]
+    pub fn only_with(mut self, mods: Mods) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = Sense::empty();
+        self
+    }
+
+    /// Gates only the `shares` of the taker on modifiers: those shares are taken only with exactly `mods` held, every
+    /// other share it senses as before (L-95; the piano roll's zoom share with Alt beside its plain vertical scroll).
+    /// Empty `shares` gate the whole taker, as [`only_with`](Self::only_with).
+    #[must_use]
+    pub fn only_with_on(mut self, mods: Mods, shares: Sense) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = shares;
+        self
+    }
+
+    /// The taker as the split sees it for a wheel turned with `held`: unchanged without a gate; `None` when its gate
+    /// covers every share and `held` is not its modifiers, so the wheel goes on as if it were absent; without the gated
+    /// axes when only some shares are gated and `held` is not its modifiers (`None` when no axis is left). A taker
+    /// gated as a whole whose modifiers are held opens without focus or arming: holding them is the user's choice of
+    /// it, as focus is a value control's. The modifiers match exactly, except that Shift, unless the gate names it,
+    /// stays the taker's own modifier (a row's Alt+Shift turn applies to every row), as Shift stays a value control's.
+    pub fn for_mods(self, held: Mods) -> Option<Self> {
+        let Some(gate) = self.mods else { return Some(self) };
+        let held = if gate.shift { held } else { Mods { shift: false, ..held } };
+        let whole = self.gated_shares.is_empty();
+        if held == gate {
+            return Some(if whole { self.gated(false) } else { self });
+        }
+        if whole {
+            return None;
+        }
+        let shares = self.gated_shares;
+        let all = shares.contains(Sense::WHEEL);
+        let horizontal = self.horizontal && !(all || shares.contains(Sense::WHEEL_X));
+        let vertical = self.vertical && !(all || shares.intersects(Sense::WHEEL_Y | Sense::WHEEL_Y_FOCUSED));
+        let zoom = self.zoom && !(all || shares.contains(Sense::WHEEL_ZOOM));
+        let zooms_view = self.zooms_view && !shares.contains(Sense::WHEEL_ZOOMS_VIEW);
+        let sideways = self.sideways.filter(|_| !shares.intersects(Sense::WHEEL_SIDEWAYS | Sense::WHEEL_SIDEWAYS_CMD));
+        let open = horizontal || vertical || zoom || zooms_view || sideways.is_some();
+        open.then(|| self.horizontal(horizontal).vertical(vertical).zoom(zoom).zooms_view(zooms_view).sideways(sideways))
     }
 
     /// Whether it is a value control (`WheelTaker::value`).
@@ -649,12 +845,22 @@ pub struct WheelFocus<O> {
     /// above the field's layer, or the canvas a modal dialog around the field keeps open below it. The field takes no
     /// share, and the wheel goes by position.
     pub by_position: bool,
+    /// The component whose primary press is captured: while it is a taker, the wheel is its own wherever the pointer
+    /// is.
+    pub captured: Option<O>,
 }
 
 impl<O> WheelFocus<O> {
     /// Focus on `taker`, or on nothing that takes the wheel.
     pub const fn new(taker: Option<O>) -> Self {
-        WheelFocus { taker, app_field: false, by_position: false }
+        WheelFocus { taker, app_field: false, by_position: false, captured: None }
+    }
+
+    /// The same focus, with a primary press captured by `owner` ([`captured`](Self::captured)).
+    #[must_use]
+    pub fn captured(mut self, owner: Option<O>) -> Self {
+        self.captured = owner;
+        self
     }
 
     /// The same focus, in a text field the app drew itself when `on`.
@@ -697,21 +903,28 @@ fn pinches(wheel: &Wheel) -> bool {
 const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
+        pinch_zoom: false,
         zoom_lines: Vec2::ZERO,
+        zoom_points: Vec2::ZERO,
         zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
         touch_zoom: 1.0,
         rotation: 0.0,
         touch_rotation: 0.0,
         touch_pan: Vec2::ZERO,
+        touch_fingers: 0,
+        touch_center: None,
         zooms: false,
         ..wheel
     }
 }
 
-/// The split rule. A focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
-/// the field's share of the scroll wherever the pointer is (a field with a `field_area`: only with the pointer inside
-/// it; outside, the share goes to no taker), except over another layer that goes by position (a popup
+/// The split rule. A taker whose primary press is captured (`WheelFocus::captured`) takes the whole wheel wherever the
+/// pointer is, by the axes it takes, and no one else gets a share; a `WheelTaker::held_only` taker gets a share in no
+/// other way, and its gesture ends with its press. Otherwise, a focused field (a `WheelTaker::field` taker that holds
+/// `focus`, or an app's own text field) takes the field's share of the scroll wherever the pointer is (a field with a
+/// `field_area`: only with the pointer inside it; outside, the share goes to no taker), except over another layer that
+/// goes by position (a popup
 /// opened above it, the canvas its modal dialog keeps open: `WheelFocus::by_position`): a vertical or Shift wheel without Alt or Cmd/Ctrl; an app's field reads it itself, so
 /// no taker gets it. A running `gesture` (an event at `now` less than [`GESTURE_GAP`] after
 /// its last one, inside its device phase) keeps the taker it started on: each scroll axis that taker takes goes to it
@@ -740,10 +953,18 @@ pub fn split<O: Copy + PartialEq>(
     gesture: &mut WheelGesture<O>,
     now: f64,
 ) -> Vec<(O, Wheel)> {
-    let running = gesture.runs(now);
+    let captured = focus
+        .captured
+        .and_then(|owner| takers.iter().find(|taker| taker.owner == owner && (taker.horizontal || taker.vertical || taker.zoom)))
+        .copied();
+    let is_captured = |owner: O| captured.is_some_and(|held| held.owner == owner);
+    let released = gesture.owner.is_some_and(|owner| !is_captured(owner) && takers.iter().any(|taker| taker.owner == owner && taker.held_only));
+    let running = gesture.runs(now) && !released;
     if !running {
         *gesture = WheelGesture::default();
     }
+    let open_takers: Vec<WheelTaker<O>> = takers.iter().copied().filter(|taker| !taker.held_only || is_captured(taker.owner)).collect();
+    let takers: &[WheelTaker<O>] = &open_takers;
     let focused_field =
         focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
     // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
@@ -756,13 +977,17 @@ pub fn split<O: Copy + PartialEq>(
     // commits and coming back in the same gesture does not step it again.
     let left = gesture
         .owner
-        .filter(|owner| running && field != Some(*owner))
+        .filter(|owner| running && captured.is_none() && field != Some(*owner))
         .filter(|owner| takers.iter().any(|taker| taker.owner == *owner && taker.value && !taker.rect.contains(at)));
     if left.is_some() {
         gesture.owner = None;
     }
     let latch = running.then_some(gesture.owner);
-    let mut shares = if (field.is_some() || app_field) && wheel.scroll != Vec2::ZERO && for_field(&wheel) {
+    let mut shares = if let Some(held) = captured {
+        gesture.owner = Some(held.owner);
+        // Split among the captured taker alone, as if the pointer were over it: its axes and Shift rule still apply.
+        split_at(&[held], held.rect.center(), wheel, focus.taker, Some(held.owner), None)
+    } else if (field.is_some() || app_field) && wheel.scroll != Vec2::ZERO && for_field(&wheel) {
         let mut shares =
             if pinches(&wheel) { split_at(takers, at, Wheel { scroll: Vec2::ZERO, ..wheel }, focus.taker, armed, latch) } else { Vec::new() };
         if let Some(owner) = field {
@@ -795,6 +1020,17 @@ pub fn split<O: Copy + PartialEq>(
     shares
 }
 
+/// The takers under the pointer `at`, the last registered first. What a covering taker ([`WheelTaker::covers`]) lies over
+/// is out of its reach, but for `running`, the owner of a gesture that began beside the cover and goes on.
+pub fn under_pointer<O: Copy + PartialEq>(takers: &[WheelTaker<O>], at: Pos2, running: Option<O>) -> Vec<&WheelTaker<O>> {
+    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
+    if let Some(cover) = under.iter().position(|taker| taker.covers) {
+        let covered = under.split_off(cover + 1);
+        under.extend(covered.into_iter().filter(|taker| running == Some(taker.owner)));
+    }
+    under
+}
+
 /// The split of the scroll and zoom shares. `latch` is `None` for a new gesture, which splits by position, and the
 /// running gesture's owner otherwise.
 fn split_at<O: Copy + PartialEq>(
@@ -806,7 +1042,7 @@ fn split_at<O: Copy + PartialEq>(
     latch: Option<Option<O>>,
 ) -> Vec<(O, Wheel)> {
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
-    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
+    let mut under = under_pointer(takers, at, latch.flatten());
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
     // Read intent without changing anyone's input: a running panel gesture can cross a
     // directional control without that control becoming an eligible recipient.
@@ -893,7 +1129,7 @@ fn split_at<O: Copy + PartialEq>(
     let parts = [
         (vertical, Wheel { scroll: Vec2::new(0.0, wheel.scroll.y), zooms: zone_view.is_some(), ..scroll }),
         (horizontal, Wheel { scroll: Vec2::new(wheel.scroll.x, 0.0), ..scroll }),
-        (zoom, Wheel { scroll: Vec2::ZERO, zooms: false, ..wheel }),
+        (zoom, Wheel { scroll: Vec2::ZERO, scroll_fine: false, zooms: false, ..wheel }),
     ];
     let mut shares: Vec<(O, Wheel)> = Vec::new();
     for (owner, part) in parts {
@@ -901,13 +1137,18 @@ fn split_at<O: Copy + PartialEq>(
         match shares.iter_mut().find(|(o, _)| *o == owner) {
             Some((_, share)) => {
                 share.scroll += part.scroll;
+                share.scroll_fine |= part.scroll_fine;
                 share.zoom *= part.zoom;
+                share.pinch_zoom |= part.pinch_zoom;
                 share.zoom_lines += part.zoom_lines;
+                share.zoom_points += part.zoom_points;
                 share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
                 share.rotation += part.rotation;
                 share.touch_rotation += part.touch_rotation;
                 share.touch_pan += part.touch_pan;
+                share.touch_fingers = share.touch_fingers.max(part.touch_fingers);
+                share.touch_center = share.touch_center.or(part.touch_center);
                 share.zooms |= part.zooms;
             }
             None => shares.push((owner, part)),
@@ -940,6 +1181,65 @@ mod tests {
 
     fn rect(size: f32) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(size))
+    }
+
+    #[test]
+    fn explicit_pinch_provenance_follows_only_the_zoom_share_and_survives_merging() {
+        assert!(!wheel(0.0, 1.0).pinch_zoom);
+        let mixed = wheel(2.0, 3.0).zoom(1.25).pinch_zoom(true);
+        let scroll = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let zoom = WheelTaker::new(2u8, rect(200.0)).zoom(true);
+        let at = pos2(10.0, 10.0);
+        let parts = split(&[scroll, zoom], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(parts.len(), 2);
+        assert!(!parts.iter().find(|(id, _)| *id == 1).unwrap().1.pinch_zoom);
+        assert!(parts.iter().find(|(id, _)| *id == 2).unwrap().1.pinch_zoom);
+        let canvas = scroll.zoom(true);
+        let combined = split(&[canvas], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(combined.len(), 1);
+        assert!(combined[0].1.pinch_zoom);
+        assert_eq!(combined[0].1.scroll, mixed.scroll);
+    }
+
+    /// photocraft#32065: a dock over a canvas keeps the wheel from it, from a smaller canvas too, while what shows in
+    /// the dock scrolls and a gesture the canvas began goes on.
+    #[test]
+    fn a_covering_taker_keeps_the_wheel_from_what_lies_under_it() {
+        let canvas = WheelTaker::new(1u8, rect(100.0)).horizontal(true).vertical(true).zoom(true);
+        let dock = WheelTaker::new(2u8, rect(200.0)).covers(true);
+        let list = WheelTaker::new(3u8, rect(50.0)).vertical(true).scrolls(true);
+        let takers = [canvas, dock, list];
+        let owners = |at: Pos2, gesture: &mut WheelGesture<u8>| -> Vec<u8> {
+            let turn = wheel(0.0, 3.0).zoom(1.25);
+            split(&takers, at, turn, WheelFocus::new(None), None, gesture, 0.0).into_iter().map(|(owner, _)| owner).collect()
+        };
+        assert!(owners(pos2(80.0, 80.0), &mut WheelGesture::default()).is_empty(), "the dock's empty body");
+        assert_eq!(owners(pos2(10.0, 10.0), &mut WheelGesture::default()), [3], "the list in the dock scrolls and nothing zooms");
+        let mut begun = WheelGesture::default();
+        split(&[canvas], pos2(80.0, 80.0), wheel(0.0, 3.0), WheelFocus::new(None), None, &mut begun, 0.0);
+        assert_eq!(owners(pos2(80.0, 80.0), &mut begun), [1], "the canvas keeps the gesture it began");
+        let pinch = wheel(0.0, 0.0).zoom(1.25);
+        let mut pinched = WheelGesture::default();
+        split(&[canvas], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        // A smaller view under the dock does not take the pinch over.
+        let covered = WheelTaker::new(4u8, rect(90.0)).zoom(true);
+        let goes_on = split(&[canvas, covered, dock], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        assert!(matches!(goes_on[..], [(1, share)] if share.zoom > 1.0), "its pinch too: {goes_on:?}");
+    }
+
+    #[test]
+    fn raw_scroll_fineness_follows_scroll_shares_and_survives_merging() {
+        assert!(!wheel(0.0, 1.0).scroll_fine);
+        let mixed = wheel(2.0, 3.0).zoom(1.25).scroll_fine(true);
+        let scroll = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let zoom = WheelTaker::new(2u8, rect(200.0)).zoom(true);
+        let at = pos2(10.0, 10.0);
+        let parts = split(&[scroll, zoom], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert!(parts.iter().find(|(id, _)| *id == 1).unwrap().1.scroll_fine);
+        assert!(!parts.iter().find(|(id, _)| *id == 2).unwrap().1.scroll_fine);
+        let combined = split(&[scroll.zoom(true)], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(combined.len(), 1);
+        assert!(combined[0].1.scroll_fine);
     }
 
     #[test]
@@ -1143,5 +1443,139 @@ mod tests {
         // another owner holds the gesture, so the untouched panel must retain BOTH scroll axes.
         let crossing = split(&[panel, directional], pos2(10.0, 10.0), wheel(12.0, -3.0), WheelFocus::new(None), None, &mut gesture, 0.001);
         assert_eq!((crossing[0].0, crossing[0].1.scroll), (1, Vec2::new(12.0, -3.0)));
+    }
+
+    #[test]
+    fn each_wheel_event_counts_with_the_modifiers_its_scroll_began_with() {
+        use WheelPhase::{Cancel, End, Move, Start};
+        use WheelSource::{Momentum, Trackpad, Unknown};
+        // The modifiers as a number: none, or the zoom key.
+        const NONE: u8 = 0;
+        const KEY: u8 = 1;
+        const REST: f64 = GESTURE_GAP + 0.1;
+        let point = WheelUnit::Point;
+        // Each step: the seconds since the last, the event, the modifiers held at it and those it counts with.
+        type Step = (f64, WheelPhase, WheelSource, WheelUnit, u8, u8);
+        let cases: [(&str, Vec<Step>); 18] = [
+            (
+                "a key pressed in the scroll or its coast joins neither",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (0.01, Move, Trackpad, point, KEY, NONE),
+                    (0.01, End, Trackpad, point, KEY, NONE),
+                    (0.01, Start, Momentum, point, KEY, NONE),
+                    (0.01, Move, Momentum, point, KEY, NONE),
+                    (0.01, End, Momentum, point, KEY, NONE),
+                    (0.01, Start, Trackpad, point, KEY, KEY),
+                ],
+            ),
+            ("a momentum run with no scroll before it starts no zoom", vec![(0.0, Move, Momentum, point, KEY, NONE)]),
+            (
+                "a zoom whose fingers rest and flick on coasts as a zoom",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (REST, Move, Trackpad, point, KEY, KEY),
+                    (0.01, End, Trackpad, point, KEY, KEY),
+                    (0.01, Start, Momentum, point, KEY, KEY),
+                    (0.01, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "a key pressed while the fingers rest joins the scroll that goes on, and its coast",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (REST, Move, Trackpad, point, KEY, KEY),
+                    (0.01, Move, Trackpad, point, NONE, KEY),
+                    (0.01, End, Trackpad, point, NONE, KEY),
+                    (0.01, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "a key let go while the fingers rest leaves the scroll that goes on",
+                vec![(0.0, Start, Unknown, point, KEY, KEY), (REST, Move, Unknown, point, NONE, NONE), (0.01, Move, Unknown, point, KEY, NONE)],
+            ),
+            (
+                "slow frames at the lift and in the coast leave a zoom a zoom",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (REST, End, Trackpad, point, NONE, KEY),
+                    (REST, Start, Momentum, point, NONE, KEY),
+                    (REST, Move, Momentum, point, NONE, KEY),
+                ],
+            ),
+            (
+                "slow frames at the lift and in the coast leave a scroll a scroll",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (REST, End, Trackpad, point, KEY, NONE),
+                    (REST, Start, Momentum, point, KEY, NONE),
+                    (REST, Move, Momentum, point, KEY, NONE),
+                ],
+            ),
+            (
+                "a trackpad scroll whose start was missed keeps the keys of its first event",
+                vec![(0.0, Move, Trackpad, point, KEY, KEY), (0.01, End, Trackpad, point, NONE, KEY), (0.01, Start, Momentum, point, NONE, KEY)],
+            ),
+            (
+                "a notch counts with its own keys and ends a scroll that never reported its end",
+                vec![
+                    (0.0, Start, Unknown, point, NONE, NONE),
+                    (0.01, Move, WheelSource::Wheel, WheelUnit::Line, KEY, KEY),
+                    (0.01, Move, Unknown, point, KEY, KEY),
+                    (0.01, Move, Momentum, point, KEY, NONE),
+                ],
+            ),
+            (
+                "a wheel in points with no phases never keeps a key",
+                vec![(0.0, Move, Unknown, point, KEY, KEY), (0.01, Move, Unknown, point, NONE, NONE), (0.01, Move, Unknown, point, KEY, KEY)],
+            ),
+            (
+                "a cancel is the scroll's last event",
+                vec![(0.0, Start, Unknown, point, NONE, NONE), (0.01, Cancel, Unknown, point, KEY, NONE), (0.01, Move, Unknown, point, KEY, KEY)],
+            ),
+            (
+                "a cancelled zoom coasts as a zoom",
+                vec![(0.0, Start, Trackpad, point, KEY, KEY), (0.01, Cancel, Trackpad, point, NONE, KEY), (0.01, Move, Momentum, point, NONE, KEY)],
+            ),
+            (
+                "a wheel in points ends a zoom's hold on its keys",
+                vec![
+                    (0.0, Start, Trackpad, point, KEY, KEY),
+                    (0.01, Move, WheelSource::Wheel, point, NONE, NONE),
+                    (0.01, Move, Unknown, point, NONE, NONE),
+                ],
+            ),
+            (
+                "a notch from an unknown device ends a zoom's hold on its keys",
+                vec![
+                    (0.0, Start, Unknown, point, KEY, KEY),
+                    (0.01, Move, Unknown, WheelUnit::Line, NONE, NONE),
+                    (0.01, Move, Unknown, point, NONE, NONE),
+                ],
+            ),
+            (
+                "fingers laid down before they move count with the keys held as they move",
+                vec![(0.0, Start, Trackpad, point, KEY, KEY), (0.01, Start, Trackpad, point, NONE, NONE), (0.01, Move, Trackpad, point, KEY, NONE)],
+            ),
+            (
+                "a long scroll is no rest",
+                vec![
+                    (0.0, Start, Trackpad, point, NONE, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                    (0.2, Move, Trackpad, point, KEY, NONE),
+                ],
+            ),
+            ("a pause of exactly the gap is a rest", vec![(0.0, Start, Unknown, point, NONE, NONE), (GESTURE_GAP, Move, Unknown, point, KEY, KEY)]),
+            ("a clock that breaks is a rest", vec![(0.0, Start, Unknown, point, NONE, NONE), (f64::NAN, Move, Unknown, point, KEY, KEY)]),
+        ];
+        for (name, steps) in cases {
+            let mut mods = WheelMods::<u8>::default();
+            let mut now = 0.0;
+            for (at, (wait, phase, source, unit, held, counts)) in steps.into_iter().enumerate() {
+                now += wait;
+                assert_eq!(mods.read(phase, source, unit, held, now), counts, "{name}: event {at}, {source:?} {phase:?}");
+            }
+        }
     }
 }

@@ -1,10 +1,10 @@
-//! The component set: the app states it, the user's own choice for the app overrides it, and the suite's choice never
-//! carries it.
+//! An app's own choice over the suite's: its fields win, the rest follow the suite, and the component set is always
+//! the app's.
 
-use craft_theme::{AppChoice, AppDefaults, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair};
+use craft_theme::{AppDefaults, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair};
 
 #[test]
-fn the_component_set_is_the_apps_unless_the_user_chose_one_for_it_and_never_the_suites() {
+fn an_apps_own_fields_win_the_rest_follow_the_suite_and_the_set_stays_the_apps() {
     let defaults = AppDefaults {
         theme: ThemePair::same(ThemeId::suite_default()),
         mode: ModeChoice::Light,
@@ -12,14 +12,13 @@ fn the_component_set_is_the_apps_unless_the_user_chose_one_for_it_and_never_the_
         sizes: Default::default(),
         set: ComponentSet::Productivity,
     };
-    let suite = SuiteChoice::default().with_defaults(&defaults);
-    assert_eq!(suite.set, ComponentSet::Productivity, "a fresh install shows the app's set");
-    let follows = AppChoice::new(None, None, None).apply(&suite);
-    assert_eq!(follows.set, ComponentSet::Productivity, "an app choice without a set keeps the app's");
-    let own = AppChoice::new(None, None, None).with_set(ComponentSet::Creative).apply(&suite);
-    assert_eq!(own.set, ComponentSet::Creative, "the user's set for the app wins");
-    let stored: AppChoice = serde_json::from_str(r#"{"theme":null,"mode":null,"size":null}"#).expect("a stored choice without a set reads");
-    assert_eq!(stored.apply(&suite).set, ComponentSet::Productivity);
-    let shared = SuiteChoice::from(own);
-    assert_eq!(shared.with_defaults(&defaults).set, ComponentSet::Productivity, "the suite's choice carries no set to other apps");
+    let graphite = ThemeId::parse("craft.graphite").expect("id");
+    let studio = ThemeId::parse("craft.studio").expect("id");
+    let suite =
+        SuiteChoice { theme_light: Some(graphite.clone()), theme_dark: Some(graphite.clone()), size: Some(Size::Compact), ..SuiteChoice::default() };
+    assert_eq!(suite.with_app(&SuiteChoice::default()), suite, "an app with nothing chosen shows the suite's choice");
+    let own = SuiteChoice { theme_dark: Some(studio.clone()), mode: Some(ModeChoice::Dark), ..SuiteChoice::default() };
+    let shown = suite.with_app(&own).with_defaults(&defaults);
+    assert_eq!((shown.theme.light, shown.theme.dark, shown.mode, shown.size), (graphite, studio, ModeChoice::Dark, Size::Compact));
+    assert_eq!(shown.set, ComponentSet::Productivity, "no stored choice carries a component set");
 }

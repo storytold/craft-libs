@@ -16,7 +16,11 @@ const USAGE: &str = "usage:
                                                               clippy.toml or CLIPPY_CONF_DIR shadows it
   craft-design-lint time-bounds [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
                                                               wall-clock bounds in test code under crates/, against
-                                                              design/time-bounds.toml; fails when a file's count rises";
+                                                              design/time-bounds.toml; fails when a file's count rises;
+                                                              without options it also runs test-lint
+  craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
+                                                              tests under crates/ that pass on one system or by luck of
+                                                              timing, or check nothing, against design/test-lint.toml";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,7 +55,16 @@ fn run(args: &[String]) -> Result<ExitCode, Error> {
         return craft_design_lint::run_structure(rest);
     }
     if command == "time-bounds" {
-        return craft_design_lint::run_time_bounds(rest);
+        let bounds = craft_design_lint::run_time_bounds(rest)?;
+        if !rest.is_empty() {
+            return Ok(bounds);
+        }
+        // Without options, as CI runs it, the command also checks the other rules for test code.
+        let tests = craft_design_lint::run_test_lint(&[])?;
+        return Ok(if bounds == ExitCode::SUCCESS { tests } else { bounds });
+    }
+    if command == "test-lint" {
+        return craft_design_lint::run_test_lint(rest);
     }
     let mut write = false;
     let mut clippy_toml = PathBuf::from("clippy.toml");

@@ -59,6 +59,7 @@ where
         let mut order: Vec<usize> = (0..shown.keys.len()).collect();
         order.sort_by_key(|at| stack_led_by(cards, &shown.keys[*at]).is_some());
         shown = Cards {
+            model,
             keys: order.iter().map(|at| shown.keys[*at].clone()).collect(),
             names: order.iter().map(|at| shown.names[*at].clone()).collect(),
         };
@@ -145,7 +146,19 @@ where
     let moving = out.moving;
     if !out.moved.is_empty() {
         let (keys, to): (Vec<K>, Vec<egui::Vec2>) = out.moved.into_iter().unzip();
-        events.push(BinEvent::FreeformMoved { keys, to });
+        // A local drag moves its cards with the pointer. Look through those cards
+        // to the stationary folder underneath, using the release before snapping.
+        let target = out
+            .move_release
+            .filter(|pos| out.response.response.interact_rect.contains(*pos))
+            .and_then(|pos| out.response.shown.iter().rev().find(|row| row.rect.contains(pos) && !keys.contains(&row.key)));
+        if let Some(row) = target.filter(|row| model.is_bin(&row.key)) {
+            if let Some(items) = drop_items(model, Some(&row.key), &keys) {
+                events.push(BinEvent::Drop { items, into: Some(row.key.clone()) });
+            }
+        } else {
+            events.push(BinEvent::FreeformMoved { keys, to });
+        }
     }
     if let Some(drag) = out.dropped_on_background
         && let Some(items) = drop_items(model, state.shown.as_ref(), &drag.keys)

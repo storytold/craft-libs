@@ -5,7 +5,8 @@
 //! figure) filled with a solid brush or stroked with a geometric pen; brushes and pens are made
 //! when the colour or pen changes and deleted when replaced. Clips are path clips inside a saved
 //! DC; images are StretchDIBits (opaque) or AlphaBlend (with transparency) under a world transform
-//! that places their pixels.
+//! that places their pixels. An inverted path is filled under the R2_NOT mix mode, and the mode goes
+//! back to R2_COPYPEN after it.
 
 use kurbo::{Affine, BezPath, PathEl, Point, Rect};
 
@@ -19,6 +20,7 @@ pub(crate) const POLYLINETO: u32 = 6;
 pub(crate) const EOF: u32 = 14;
 pub(crate) const SETBKMODE: u32 = 18;
 pub(crate) const SETPOLYFILLMODE: u32 = 19;
+pub(crate) const SETROP2: u32 = 20;
 pub(crate) const MOVETOEX: u32 = 27;
 pub(crate) const SAVEDC: u32 = 33;
 pub(crate) const RESTOREDC: u32 = 34;
@@ -55,6 +57,12 @@ pub(crate) const PS_JOIN_BEVEL: u32 = 0x1000;
 pub(crate) const PS_JOIN_MITER: u32 = 0x2000;
 /// Raster operation: copy the source.
 pub(crate) const SRCCOPY: u32 = 0x00CC_0020;
+/// Mix modes (SETROP2): the inverse of what is below, and the brush's or pen's colour.
+pub(crate) const R2_NOT: u16 = 6;
+pub(crate) const R2_COPYPEN: u16 = 13;
+/// The brush of an inverted path: R2_NOT does not read it, and a reader that plays no mix modes
+/// paints it.
+pub(crate) const INVERT_BRUSH: [u8; 3] = [255; 3];
 
 /// Device units (0.01 mm) per point.
 pub(crate) const UNITS_PER_PT: f64 = 2540.0 / 72.0;
@@ -230,6 +238,16 @@ impl Writer {
                 if let Some(b) = self.path(path) {
                     self.grow(b);
                     self.record(FILLPATH, |o| b.iter().for_each(|v| o.i32(*v)));
+                }
+            }
+            Op::Invert { path, even_odd } => {
+                self.fill_mode(*even_odd);
+                self.brush(INVERT_BRUSH);
+                if let Some(b) = self.path(path) {
+                    self.grow(b);
+                    self.record(SETROP2, |o| o.u32(u32::from(R2_NOT)));
+                    self.record(FILLPATH, |o| b.iter().for_each(|v| o.i32(*v)));
+                    self.record(SETROP2, |o| o.u32(u32::from(R2_COPYPEN)));
                 }
             }
             Op::Stroke { path, pen } => {

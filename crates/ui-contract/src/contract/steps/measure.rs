@@ -56,7 +56,7 @@ pub(crate) fn whole(style: &dyn StyleView, content: Vec2, extent: Vec2, resolved
 }
 
 /// `content` plus the padding of the style and the props.
-fn padded(style: &dyn StyleView, content: Vec2, resolved: &Resolved<'_>) -> Vec2 {
+pub(crate) fn padded(style: &dyn StyleView, content: Vec2, resolved: &Resolved<'_>) -> Vec2 {
     let padding = padding(style.metrics().padding, resolved.pad);
     content + Vec2::new(padding.start + padding.end, padding.top + padding.bottom)
 }

@@ -9,7 +9,8 @@ pub(crate) const PAPER_TOLERANCE: u32 = 250;
 pub struct WindowsPaperCatalog {
     /// The option key of the queue's default paper, if the driver returned one.
     pub default_key: Option<String>,
-    /// Finite sheets reported by the driver.
+    /// Finite sheets reported by the driver, with the standard size when it gives only one side
+    /// of a standard paper.
     pub papers: Vec<WindowsPaper>,
 }
 
@@ -21,12 +22,36 @@ pub struct WindowsPaper {
     /// The driver's display name, or the option key if the display name is absent.
     pub name: String,
     /// Sheet width in micrometres, in the driver's orientation.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
     pub width: u32,
     /// Sheet height in micrometres, in the driver's orientation.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
     pub height: u32,
     /// Unprintable margins in millimetres, ordered left, bottom, right, top.
     /// `None` if the printable area could not be read for this paper.
     pub margins: Option<[f64; 4]>,
+}
+
+/// One paper size a Windows driver lists ([`windows_paper_sizes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WindowsPaperSize {
+    /// The local part of the Print Schema option name (for example `ISOA4`), at most 256
+    /// characters; empty when the driver names no option.
+    pub key: String,
+    /// The driver's display name, else the key, else the size in points; at most 256 characters.
+    pub name: String,
+    /// Sheet width in micrometres, in the driver's orientation.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
+    pub width: u32,
+    /// Sheet height in micrometres, in the driver's orientation.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
+    pub height: u32,
+    /// Whether this is a custom size of the driver's, whose sides are settings. It has the size of
+    /// the paper in the user's default settings (Printing Preferences, or the printer's defaults
+    /// when Windows gives none for the user): the size set there for this paper, or the size of
+    /// another paper when the settings choose that one.
+    pub custom: bool,
 }
 
 impl WindowsPaper {
@@ -147,6 +172,32 @@ pub fn windows_paper_catalog(printer: &str) -> Option<WindowsPaperCatalog> {
     #[cfg(windows)]
     {
         crate::windows::paper_catalog(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
+/// List the paper sizes of one Windows queue's driver, in the driver's order and with repeats:
+/// sides under 1 inch are included, and no margins are read. A custom size
+/// ([`WindowsPaperSize::custom`]) has the size the user's default settings give, so it takes a
+/// second query of the driver; it is left out when the driver gives no usable size for those
+/// settings. A roll, which fixes one side, is left out when the settings' paper does not have that
+/// side. A standard paper (a Print Schema keyword such as `ISOA4`) the driver gives only one side
+/// of, the other being missing or zero, has its standard size when a job on that size prints on it:
+/// the known side is within 0.25 mm of the standard side before and after rounding the standard side
+/// to the nearest hundredth of a point, the driver's name, if given, agrees, and no other option
+/// of the driver fits it as well. Left out are other papers with a side that is missing or zero,
+/// papers with one that is negative or over 200 inches, and papers past the first 1024.
+/// This is synchronous. Call it off the UI thread, since a driver can hold the query.
+/// Returns `None` on other platforms or when the queue or its capabilities are unavailable, and an
+/// empty list when the driver lists no paper or every one is left out.
+pub fn windows_paper_sizes(printer: &str) -> Option<Vec<WindowsPaperSize>> {
+    #[cfg(windows)]
+    {
+        crate::windows::paper_sizes(printer)
     }
     #[cfg(not(windows))]
     {

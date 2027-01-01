@@ -1,6 +1,6 @@
 //! The shortcut summary behind Summarize…: every command that has a shortcut, grouped as in the
-//! dialog's All Commands view, as an HTML page and as plain text. Apps can also call these for a
-//! cheat sheet outside the dialog.
+//! dialog's All Commands view, as an HTML page and as plain text. A command in a submenu is named with it, as in
+//! `Arrange › Bring to Front` under Object. Apps can also call these for a cheat sheet outside the dialog.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -10,13 +10,13 @@ use craft_host::Host;
 use craft_keymap::{Binding, Keymap, Scope};
 use egui::Ui;
 
-use super::rows::{AreaId, group};
+use super::rows::{AreaId, PATH_SEPARATOR, group, main_path, submenus_below};
 use super::words::Say;
 
 struct Group {
     rank: u8,
     name: String,
-    /// (label, shortcuts as shown)
+    /// (label after the submenus above it, shortcuts as shown)
     rows: Vec<(String, Vec<String>)>,
 }
 
@@ -24,7 +24,7 @@ fn binding_text(km: &Keymap, text: &Say, b: &Binding, home: &Scope) -> String {
     let chord = text.trigger(&b.trigger, km.platform());
     match &b.scope {
         Some(s) if s != home => {
-            let scope = if s.is_app() { text.words().application.as_str().to_owned() } else { text.segment(s.as_str()).into_owned() };
+            let scope = text.scope_name(km.scopes(), s);
             text.words().chord_scope.fill(&[("chord", &chord), ("scope", &scope)])
         }
         _ => chord,
@@ -40,9 +40,11 @@ fn groups(km: &Keymap, text: &Say) -> Vec<Group> {
             continue;
         }
         let keys = bindings.iter().map(|x| binding_text(km, text, x, &b.scope)).collect();
-        let (rank, name, _) = group(&AreaId::All, b, false, text, km.scopes());
+        let (rank, name, depth) = group(&AreaId::All, b, false, text, km.scopes());
         let name = name.unwrap_or_default();
-        let row = (text.command(b), keys);
+        let mut label = submenus_below(&main_path(b), depth, text);
+        label.push(text.command(b));
+        let row = (label.join(PATH_SEPARATOR), keys);
         match out.iter_mut().find(|g| g.rank == rank && g.name == name) {
             Some(g) => g.rows.push(row),
             None => out.push(Group { rank, name, rows: vec![row] }),

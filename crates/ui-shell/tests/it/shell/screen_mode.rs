@@ -2,13 +2,14 @@
 //! its keys reach it with nothing focused and give way to a held key's scope. Focus shows the screen bar and a
 //! drop-down slot, and the F key cycles within the shell's mode set.
 
-use craft_host::target::{Os, ShellInfo};
+use craft_host::target::{Backend, Os, ShellInfo};
 use craft_ui::contract::{Bind, CommandSet, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::CommandScope;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::shell::{AppShell, PageKind, ScreenMode, ScreenModeSet, Slot};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
@@ -16,9 +17,12 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
+use std::time::Duration;
 
 const WINDOW: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(800.0, 600.0) };
 const SETTLED_FRAMES: usize = 3;
+/// Longer than the shell waits for a window to return to full screen.
+const LATER_FRAMES: usize = 120;
 
 fn root(fullscreen: bool, maximized: bool) -> ViewportInfo {
     ViewportInfo {
@@ -30,6 +34,11 @@ fn root(fullscreen: bool, maximized: bool) -> ViewportInfo {
         maximized: Some(maximized),
         ..ViewportInfo::default()
     }
+}
+
+/// The root's facts where the window system tells no window position, as on Wayland.
+fn unplaced(fullscreen: bool) -> ViewportInfo {
+    ViewportInfo { inner_rect: None, outer_rect: None, ..root(fullscreen, false) }
 }
 
 /// One frame of a shell whose screen mode is bound to `mode`.
@@ -81,6 +90,279 @@ fn an_os_exit_from_full_screen_writes_standard() {
     assert!(!sent.contains(&ViewportCommand::Fullscreen(true)), "the shell does not send the window back: {sent:?}");
 }
 
+/// The window system takes a window that reports no position, as on Wayland, out of full screen: the shell follows it as
+/// it does a window with a position. The bound mode becomes Standard, and a presentation's hold is released without
+/// writing the binding.
+#[trial]
+fn an_os_exit_from_full_screen_is_followed_without_a_window_position() {
+    for (presenting, bound) in [(false, ScreenMode::FullScreen), (true, ScreenMode::Standard)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), Arc::new(FakeSystem::new())));
+        windows.root_info(unplaced(false));
+        let mut mode = ScreenMode::Standard;
+        for _ in 0..SETTLED_FRAMES {
+            presentation_frame(&windows, &mut mode, false, false);
+        }
+        mode = bound;
+        // The window system answers later than the pass that asks, so the window is not in full screen yet.
+        let mut sent = Vec::new();
+        for _ in 0..SETTLED_FRAMES {
+            sent.extend(screen_commands(&presentation_frame(&windows, &mut mode, presenting, false)));
+        }
+        assert_eq!(sent, [ViewportCommand::Fullscreen(true)], "full screen is asked for once, presenting {presenting}");
+        assert_eq!(mode, bound, "a window that is not in full screen yet has not left it, presenting {presenting}");
+        windows.root_info(unplaced(true));
+        for _ in 0..SETTLED_FRAMES {
+            presentation_frame(&windows, &mut mode, presenting, false);
+        }
+        assert_eq!(mode, bound, "the mode stays in full screen, presenting {presenting}");
+        windows.root_info(unplaced(false));
+        let mut sent = Vec::new();
+        for _ in 0..SETTLED_FRAMES {
+            sent.extend(screen_commands(&presentation_frame(&windows, &mut mode, presenting, false)));
+        }
+        assert_eq!(mode, ScreenMode::Standard, "the bound mode after the exit, presenting {presenting}");
+        assert!(!sent.contains(&ViewportCommand::Fullscreen(true)), "the shell does not send the window back: {sent:?}");
+        // The next full screen reaches the window: the shell knows that it left.
+        mode = ScreenMode::FullScreen;
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, false, false));
+        assert_eq!(sent, [ViewportCommand::Fullscreen(true)], "full screen again after the exit, presenting {presenting}");
+    }
+}
+
+/// A shell on Wayland in full screen, whose window has reported it.
+fn in_full_screen_on_wayland() -> (Windows, ScreenMode) {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), Arc::new(FakeSystem::new())));
+    windows.root_info(unplaced(true));
+    let mut mode = ScreenMode::FullScreen;
+    settle(&windows, &mut mode);
+    (windows, mode)
+}
+
+/// Leaves full screen and chooses it again, with no report from the window between.
+fn toggle(windows: &Windows, mode: &mut ScreenMode) {
+    for (chosen, sent) in [(ScreenMode::Standard, false), (ScreenMode::FullScreen, true)] {
+        *mode = chosen;
+        assert_eq!(screen_commands(&frame(windows, mode)), [ViewportCommand::Fullscreen(sent)]);
+    }
+}
+
+/// Full screen left and chosen again before the window system reports the exit, once or twice, as on Wayland: the late
+/// reports are the shell's own exits and change nothing. The window system's own exit after them writes Standard.
+#[trial]
+fn a_late_report_of_the_shells_own_exit_keeps_full_screen() {
+    for toggles in [1, 2] {
+        let (windows, mut mode) = in_full_screen_on_wayland();
+        for _ in 0..toggles {
+            toggle(&windows, &mut mode);
+        }
+        for _ in 0..toggles {
+            for fullscreen in [false, true] {
+                windows.root_info(unplaced(fullscreen));
+                assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "a late report sends nothing, after {toggles}");
+                assert_eq!(mode, ScreenMode::FullScreen, "the mode chosen last stays, after {toggles}");
+            }
+        }
+        windows.root_info(unplaced(false));
+        frame(&windows, &mut mode);
+        assert_eq!(mode, ScreenMode::Standard, "the window system's own exit, after {toggles}");
+    }
+}
+
+/// Full screen left and chosen again at once, and the window system never reports the shell's exit. The exit it does
+/// report is its own: the window does not return, so after a wait the mode becomes Standard and the window is sent out
+/// of full screen, in case it still answers. The shell asks for the pass that ends the wait.
+#[trial]
+fn an_os_exit_after_an_unreported_exit_of_the_shell_is_followed_after_a_wait() {
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    let settled = frame(&windows, &mut mode).root_repaint;
+    toggle(&windows, &mut mode);
+    settle(&windows, &mut mode);
+    windows.root_info(unplaced(false));
+    let waiting = frame(&windows, &mut mode);
+    assert_eq!((mode, screen_commands(&waiting)), (ScreenMode::FullScreen, vec![]), "the window may be on its way back");
+    assert!(waiting.root_repaint < settled, "an idle window wakes to end the wait: {:?}", waiting.root_repaint);
+    let mut sent = Vec::new();
+    for _ in 0..LATER_FRAMES {
+        sent.extend(screen_commands(&frame(&windows, &mut mode)));
+        if mode == ScreenMode::Standard {
+            break;
+        }
+    }
+    assert_eq!(mode, ScreenMode::Standard, "the window did not return");
+    assert_eq!(sent, [ViewportCommand::Fullscreen(false)], "a late answer does not leave the window in full screen");
+    mode = ScreenMode::FullScreen;
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(true)], "full screen again");
+    // The window answers late: the request before the wait ended, the exit sent then, and the last request.
+    for fullscreen in [true, false, true] {
+        windows.root_info(unplaced(fullscreen));
+        assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "a late answer sends nothing");
+        assert_eq!(mode, ScreenMode::FullScreen, "the mode chosen last stays");
+    }
+}
+
+/// A window that stayed in full screen longer than the wait does not report the shell's exit any more, so the window
+/// system's own exit is followed at once. An idle window is woken when the wait ends, and rests after it. The exit may
+/// still be the shell's, reported very late with a return to full screen after it, so the window is sent out of full
+/// screen too.
+#[trial]
+fn an_unreported_exit_of_the_shell_is_forgotten_in_full_screen() {
+    let wait = Duration::from_secs(1);
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    let settled = frame(&windows, &mut mode).root_repaint;
+    assert!(settled > wait, "the window is idle before: {settled:?}");
+    toggle(&windows, &mut mode);
+    settle(&windows, &mut mode);
+    let pending = frame(&windows, &mut mode).root_repaint;
+    assert!(pending > wait / 2 && pending < wait, "an idle window wakes when the wait ends: {pending:?}");
+    for _ in 0..LATER_FRAMES {
+        frame(&windows, &mut mode);
+    }
+    let after = frame(&windows, &mut mode).root_repaint;
+    assert!(after > wait, "nothing is left to wait for: {after:?}");
+    windows.root_info(unplaced(false));
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert_eq!(mode, ScreenMode::Standard);
+    assert_eq!(sent, [ViewportCommand::Fullscreen(false)], "a very late report does not leave the window in full screen");
+    // The window returns, then answers the exit sent above. Full screen chosen between the two stays.
+    windows.root_info(unplaced(true));
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "the exit is already sent");
+    assert_eq!(mode, ScreenMode::Standard);
+    mode = ScreenMode::FullScreen;
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(true)], "full screen again");
+    for fullscreen in [false, true] {
+        windows.root_info(unplaced(fullscreen));
+        assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "a late answer sends nothing");
+        assert_eq!(mode, ScreenMode::FullScreen, "the mode chosen last stays");
+    }
+}
+
+/// Full screen left and chosen again, forgotten by the shell, and left and chosen again: the window then reports both
+/// exits. The second may be followed by a return to full screen, so the window is sent out of it.
+#[trial]
+fn a_forgotten_exit_reported_with_a_later_one_does_not_leave_the_window_in_full_screen() {
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    toggle(&windows, &mut mode);
+    for _ in 0..LATER_FRAMES {
+        frame(&windows, &mut mode);
+    }
+    toggle(&windows, &mut mode);
+    for fullscreen in [false, true] {
+        windows.root_info(unplaced(fullscreen));
+        assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "one exit is expected");
+        assert_eq!(mode, ScreenMode::FullScreen);
+    }
+    windows.root_info(unplaced(false));
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert_eq!((mode, sent), (ScreenMode::Standard, vec![ViewportCommand::Fullscreen(false)]));
+}
+
+/// Full screen left and chosen again twice, and both exits forgotten: each late report may be followed by a return, so
+/// each one that is not expected sends the window out of full screen.
+#[trial]
+fn every_forgotten_exit_sends_the_window_out_of_full_screen() {
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    for _ in 0..2 {
+        toggle(&windows, &mut mode);
+    }
+    for _ in 0..LATER_FRAMES {
+        frame(&windows, &mut mode);
+    }
+    windows.root_info(unplaced(false));
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false)], "the first report");
+    mode = ScreenMode::FullScreen;
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(true)]);
+    for fullscreen in [true, false, true] {
+        windows.root_info(unplaced(fullscreen));
+        assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "one exit is expected");
+    }
+    windows.root_info(unplaced(false));
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert_eq!((mode, sent), (ScreenMode::Standard, vec![ViewportCommand::Fullscreen(false)]), "the last report");
+}
+
+/// Full screen left and chosen again twice. The time to report the exits ends after the window reported the first one
+/// and before it returned: the second one, reported after the return, still sends the window out of full screen.
+#[trial]
+fn an_exit_forgotten_while_the_window_is_on_its_way_back_is_remembered() {
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    for _ in 0..2 {
+        toggle(&windows, &mut mode);
+    }
+    // Half of the time passes before the first report, and three quarters after it.
+    for _ in 0..LATER_FRAMES / 4 {
+        frame(&windows, &mut mode);
+    }
+    windows.root_info(unplaced(false));
+    for _ in 0..LATER_FRAMES * 3 / 8 {
+        assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "the window may be on its way back");
+    }
+    windows.root_info(unplaced(true));
+    settle(&windows, &mut mode);
+    assert_eq!(mode, ScreenMode::FullScreen, "the window returned in time");
+    windows.root_info(unplaced(false));
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert_eq!((mode, sent), (ScreenMode::Standard, vec![ViewportCommand::Fullscreen(false)]));
+}
+
+/// The exit sent after a forgotten one is not reported by a window that is already out. The shell stops expecting it
+/// while the window is out, so the next full screen starts clean and an exit from it is followed with nothing sent.
+#[trial]
+fn an_exit_sent_to_a_window_that_is_out_is_not_expected_later() {
+    let (windows, mut mode) = in_full_screen_on_wayland();
+    toggle(&windows, &mut mode);
+    for _ in 0..LATER_FRAMES {
+        frame(&windows, &mut mode);
+    }
+    windows.root_info(unplaced(false));
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false)]);
+    for _ in 0..LATER_FRAMES {
+        frame(&windows, &mut mode);
+    }
+    mode = ScreenMode::FullScreen;
+    frame(&windows, &mut mode);
+    windows.root_info(unplaced(true));
+    settle(&windows, &mut mode);
+    windows.root_info(unplaced(false));
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert_eq!((mode, sent), (ScreenMode::Standard, vec![]));
+}
+
+/// A mode chosen or a presentation opened while the shell waits for the window to return is sent to the window, and the
+/// end of the wait does not cancel it.
+#[trial]
+fn full_screen_chosen_during_the_wait_reaches_the_window() {
+    for (chosen, presenting) in [(ScreenMode::FullScreenWithMenuBar, false), (ScreenMode::FullScreen, true)] {
+        let (windows, mut mode) = in_full_screen_on_wayland();
+        toggle(&windows, &mut mode);
+        windows.root_info(unplaced(false));
+        assert_eq!(screen_commands(&presentation_frame(&windows, &mut mode, false, false)), [], "the shell waits");
+        mode = chosen;
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, presenting, false));
+        assert_eq!(sent, [ViewportCommand::Fullscreen(true)], "{chosen:?}, presenting {presenting}");
+        for _ in 0..LATER_FRAMES {
+            assert_eq!(screen_commands(&presentation_frame(&windows, &mut mode, presenting, false)), [], "the choice stays");
+        }
+        assert_eq!(mode, chosen, "presenting {presenting}");
+    }
+}
+
+/// The app writes Standard in the pass that first sees the OS exit. The window has no exit left to report, so the next
+/// OS exit is followed at once.
+#[trial]
+fn standard_written_with_an_os_exit_leaves_no_exit_to_wait_for() {
+    let (windows, _) = in_full_screen_on_wayland();
+    windows.root_info(unplaced(false));
+    let mut mode = ScreenMode::Standard;
+    settle(&windows, &mut mode);
+    mode = ScreenMode::FullScreen;
+    frame(&windows, &mut mode);
+    windows.root_info(unplaced(true));
+    settle(&windows, &mut mode);
+    windows.root_info(unplaced(false));
+    frame(&windows, &mut mode);
+    assert_eq!(mode, ScreenMode::Standard);
+}
+
 #[trial]
 fn on_windows_a_maximized_window_leaves_maximized_before_full_screen_and_returns_to_it() {
     let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
@@ -97,6 +379,61 @@ fn on_windows_a_maximized_window_leaves_maximized_before_full_screen_and_returns
     settle(&windows, &mut mode);
     mode = ScreenMode::Standard;
     assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]);
+}
+
+/// The app writes Standard in the pass that first reports the window out of full screen.
+#[trial]
+fn on_windows_standard_written_as_the_os_leaves_full_screen_still_maximizes_the_window() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    windows.root_info(root(false, true));
+    let mut mode = ScreenMode::Standard;
+    settle(&windows, &mut mode);
+    mode = ScreenMode::FullScreen;
+    frame(&windows, &mut mode);
+    windows.root_info(root(true, false));
+    settle(&windows, &mut mode);
+    windows.root_info(root(false, false));
+    mode = ScreenMode::Standard;
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert!(sent.contains(&ViewportCommand::Maximized(true)), "it was maximized before full screen: {sent:?}");
+}
+
+/// A root window over the desktop goes to no full screen, and a mode chosen meanwhile reaches it once it is a window
+/// again. Focus blackens what is behind the body of a window, never the desktop.
+#[trial]
+fn a_root_over_the_desktop_goes_to_full_screen_once_it_is_a_window_again() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+    windows.root_info(root(false, false));
+    let fills_window = |out: &Out| {
+        let shapes = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let filled =
+            |shape: &egui::Shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(WINDOW));
+        shapes.into_iter().any(filled)
+    };
+    let mut mode = ScreenMode::Standard;
+    settle(&windows, &mut mode);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    mode = ScreenMode::Focus;
+    for _ in 0..SETTLED_FRAMES {
+        let out = frame(&windows, &mut mode);
+        assert_eq!(screen_commands(&out), [], "a window over the desktop stays where the app put it");
+        assert!(!fills_window(&out), "nothing covers the desktop");
+    }
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    let out = frame(&windows, &mut mode);
+    assert_eq!(screen_commands(&out), [ViewportCommand::Fullscreen(true)]);
+    assert!(fills_window(&out), "a window's Focus mode covers what is behind it");
+    windows.root_info(root(true, false));
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "it is sent once");
+    // The app takes the window out of full screen itself, writes Standard and goes over the desktop again.
+    windows.root_info(root(false, false));
+    mode = ScreenMode::Standard;
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    settle(&windows, &mut mode);
+    mode = ScreenMode::Focus;
+    settle(&windows, &mut mode);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(true)], "the window had left full screen");
 }
 
 /// A presentation page uses the shell's real hold path; rerunning the frame must not repeat its window actions.
@@ -121,6 +458,57 @@ fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rer
             ui.ctx().request_discard("the trial reruns the presentation pass");
         }
     })
+}
+
+/// The app takes a window in full screen out of it and puts it over the desktop. A mode chosen in the pass that first
+/// sees the exit reaches the window once it is a window again; the mode that was on before the exit ends with it.
+#[trial]
+fn a_mode_chosen_as_the_root_leaves_full_screen_for_the_desktop_waits_for_the_window() {
+    for (chosen, kept) in [(ScreenMode::Focus, ScreenMode::Focus), (ScreenMode::FullScreen, ScreenMode::Standard)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        settle(&windows, &mut mode);
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        mode = chosen;
+        for _ in 0..SETTLED_FRAMES {
+            assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "nothing is sent over the desktop");
+            assert_eq!(mode, kept, "the bound mode after {chosen:?}");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&frame(&windows, &mut mode));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, kept.is_full_screen(), "a window again after {chosen:?}: {sent:?}");
+    }
+}
+
+/// A presentation that opens in the pass that first sees the root out of full screen, over the desktop, was not the one
+/// in full screen: it holds full screen once the root is a window again. One that was already open is released, and one
+/// that closes in that pass leaves the bound mode as it is.
+#[trial]
+fn a_presentation_opened_as_the_root_leaves_full_screen_for_the_desktop_keeps_its_hold() {
+    for (before, after, full) in [(false, true, true), (true, true, false), (true, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        for _ in 0..SETTLED_FRAMES {
+            presentation_frame(&windows, &mut mode, before, false);
+        }
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        for _ in 0..SETTLED_FRAMES {
+            let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+            assert_eq!(sent, [], "nothing is sent over the desktop");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, full, "a window again, with the presentation open {before} and then {after}: {sent:?}");
+        assert_eq!(mode, ScreenMode::FullScreen, "a hold does not write the bound mode");
+    }
 }
 
 /// A page holds full screen without changing the user's mode, restores maximization when hidden, and respects an

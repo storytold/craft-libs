@@ -557,6 +557,16 @@ mod tests {
     use craft_gpu::WorkerKind;
     use craft_texture::{Kind, filters::Precision};
 
+    /// [`WgpuContext::gray_filters`]. Where no adapter runs them, the test is skipped, or fails when
+    /// `CRAFT_REQUIRE_FILTER_GPU` is `1`.
+    fn filters_or_skip(ctx: &WgpuContext, resident_budget: u64, working_budget: u64) -> Option<GrayFilters> {
+        let filters = ctx.gray_filters(resident_budget, working_budget);
+        if filters.is_none() {
+            craft_testkit::skip::skip("no adapter runs the filters", "CRAFT_REQUIRE_FILTER_GPU");
+        }
+        filters
+    }
+
     #[test]
     fn cpu_routing_stops_inside_a_gray_pass_and_inside_a_terminal_normal() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -587,10 +597,7 @@ mod tests {
     #[test]
     fn warps_follow_map_grids_across_scratch_reuse_and_upload_each_source_once() {
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(mut worker) = ctx.gray_filters(32 << 20, 64 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
-            return;
-        };
+        let Some(mut worker) = filters_or_skip(&ctx, 32 << 20, 64 << 20) else { return };
         let limits = Limits::default();
         let plane =
             |w, h, seed: u8| Image::from_unorm8(w, h, Kind::Gray, (0..w * h).map(|i| (i as u8).wrapping_mul(seed)).collect(), &limits).unwrap();
@@ -632,10 +639,7 @@ mod tests {
         let bg = plane(9041);
         let inputs = [&fg, &bg];
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(mut worker) = ctx.gray_filters(8 << 20, 16 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
-            return;
-        };
+        let Some(mut worker) = filters_or_skip(&ctx, 8 << 20, 16 << 20) else { return };
         // Cancel while the optional probe is waiting. The next fractional filter can still measure the device.
         let checks = std::sync::atomic::AtomicUsize::new(0);
         let cancelled = || checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
@@ -663,10 +667,7 @@ mod tests {
     #[test]
     fn fractional_blends_fall_back_on_gles_and_endpoint_blends_still_dispatch() {
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(mut worker) = ctx.gray_filters(8 << 20, 16 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
-            return;
-        };
+        let Some(mut worker) = filters_or_skip(&ctx, 8 << 20, 16 << 20) else { return };
         let limits = Limits::default();
         let plane = |code| Image::from_unorm16(8, 8, Kind::Gray, vec![code; 64], &limits).unwrap();
         let (foreground, background) = (plane(34755), plane(23345));
@@ -696,10 +697,7 @@ mod tests {
     #[test]
     fn narrow_packed_planes_and_mixed_normal_precision_match_the_cpu() {
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(mut worker) = ctx.gray_filters(2 << 20, 8 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
-            return;
-        };
+        let Some(mut worker) = filters_or_skip(&ctx, 2 << 20, 8 << 20) else { return };
         let limits = Limits::default();
         for (w, h) in [(1, 1), (1, 32), (2, 16), (128, 64)] {
             let a = Image::from_unorm8(w, h, Kind::Gray, (0..w * h).map(|i| (i * 171) as u8).collect(), &limits).unwrap();
@@ -724,10 +722,7 @@ mod tests {
     #[test]
     fn rejected_mapped_upload_returns_control_to_the_filter_caller() {
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(worker) = ctx.gray_filters(8 << 20, 16 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
-            return;
-        };
+        let Some(worker) = filters_or_skip(&ctx, 8 << 20, 16 << 20) else { return };
         let device = &worker.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let failed = initialized_buffer(device, "Rejected filter settings", Usage::empty(), &[0; 16]);
@@ -753,10 +748,7 @@ mod tests {
     #[test]
     fn filter_group_routes_fanout_and_reuses_sources_after_cancel_and_fallback() {
         let ctx = WgpuContext::new(WorkerKind::Main);
-        let Some(mut device) = ctx.gray_filters(8 << 20, 16 << 20) else {
-            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none(), "an executing adapter was required");
-            return;
-        };
+        let Some(mut device) = filters_or_skip(&ctx, 8 << 20, 16 << 20) else { return };
         let l = Limits::default();
         let image = |w: u32, seed: u32| {
             Image::from_unorm16(w, 32, Kind::Gray, (0..w * 32).map(|i| i.wrapping_mul(16771 + seed) as u16).collect(), &l).unwrap()

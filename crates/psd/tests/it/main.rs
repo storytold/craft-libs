@@ -4,6 +4,7 @@ mod animation;
 mod atn_contract;
 mod atn_v12;
 mod builder;
+mod caller_limits;
 mod corpus;
 mod corpus_atn;
 mod layer_block_order;

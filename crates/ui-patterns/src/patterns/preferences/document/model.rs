@@ -4,7 +4,7 @@ use super::draft::{SettingsDraft, insert, lookup};
 use super::rules::RuleKind;
 use super::texts::OPEN_RANGE;
 use super::{CustomSettings, SettingsDocument, table_of};
-use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel};
+use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, SettingSpec};
 use craft_theme::Rgba;
 use egui::Ui;
 use serde::Serialize;
@@ -46,15 +46,18 @@ pub(super) fn changed_keys(from: &toml::Table, to: &toml::Table) -> Vec<(String,
 
 impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSettings<T>> PreferencesModel for SettingsDocument<T, C> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        self.texts()
+        let texts = self.texts();
+        texts
             .pages
             .iter()
             .map(|page| {
                 if page.custom {
-                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords);
+                    let settings = texts.settings.iter().filter(|setting| setting.page == page.id);
+                    let settings = settings.map(|setting| SettingSpec::new(&setting.key, &setting.label, setting.description.as_deref())).collect();
+                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords).settings(settings);
                 }
                 let mut groups: Vec<GroupSpec<'_>> = std::iter::once(None)
-                    .chain(page.groups.iter().map(|title| Some(title.as_str())))
+                    .chain(page.groups.iter().map(|(title, untitled)| (!untitled).then_some(title.as_str())))
                     .map(|title| GroupSpec::new(title, Vec::new()))
                     .collect();
                 for row in &page.rows {
@@ -93,7 +96,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             (PrefValue::Float(x), Value::Integer(_)) if x.is_finite() => Value::Integer(clamp_int(x.round() as i64)),
             (PrefValue::Text(text), Value::String(_)) if matches!(kind, None | Some(RuleKind::Custom | RuleKind::CustomRows)) => Value::String(text),
             (PrefValue::Choice(id), Value::String(_) | Value::Integer(_)) => match kind {
-                Some(RuleKind::Choice(options)) if options.iter().any(|(option, _)| *option == id) => match id.parse::<i64>() {
+                Some(RuleKind::Choice(options)) if !id.is_empty() && options.iter().any(|(option, _)| *option == id) => match id.parse::<i64>() {
                     Ok(n) if self.rules.get(key).is_some_and(|rule| rule.integer) => Value::Integer(n),
                     _ if matches!(current, Value::Integer(_)) => return,
                     _ => Value::String(id),

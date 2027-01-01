@@ -1,10 +1,13 @@
 //! The history panel applies the host's delete rule on both paths a row can be deleted by, a press on a row's source
-//! cell sets the source without moving the document's history, and a row marked italic draws its label that way.
+//! cell sets the source without moving the document's history, a click on the current row selects it, a double click on
+//! a snapshot's name renames it, and a row marked italic draws its label that way.
 
-use craft_ui::patterns::panels::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryRow};
+use craft_ui::patterns::panels::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryRow, PanelWords};
+use craft_ui::runtime::env::{Word, WordTemplate, Words, WordsOverride, with_env};
 use craft_ui::testing::{Fixture, trial};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 type Seen = Rc<RefCell<Vec<HistoryEvent>>>;
 
@@ -28,6 +31,15 @@ fn rig(source: Option<HistoryKey>, with_source: bool) -> (Fixture, Seen) {
 
 fn deletes(seen: &Seen) -> Vec<HistoryEvent> {
     seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Delete(_))).cloned().collect()
+}
+
+fn selects(seen: &Seen) -> Vec<HistoryEvent> {
+    seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Select(_))).cloned().collect()
+}
+
+/// The accessible name of the source cell on the row labelled `row`.
+fn source_cell(row: &str) -> String {
+    WordTemplate::new(PanelWords::default().history_source_cell.as_str()).fill(&[("row", row)])
 }
 
 #[trial]
@@ -54,7 +66,7 @@ fn history_rows_drop_on_delete_by_the_hosts_rule() {
 fn history_source_cell_sets_the_source_without_selecting() {
     let (mut fixture, seen) = rig(Some(HistoryKey::State(2)), true);
     fixture.settle();
-    let cell = fixture.by_label("Set Fill as History Brush Source").expect("Fill's source cell");
+    let cell = fixture.by_label(&source_cell("Fill")).expect("Fill's source cell");
     fixture.click(&cell).settle();
     {
         let events = seen.borrow();
@@ -62,10 +74,123 @@ fn history_source_cell_sets_the_source_without_selecting() {
         assert!(!events.iter().any(|event| matches!(event, HistoryEvent::Select(_))), "the source press must not select: {events:?}");
     }
 
+    // Brush is the current row and the marked source: the exclusive mark cannot be pressed off.
+    seen.borrow_mut().clear();
+    let marked = fixture.by_label(&source_cell("Brush")).expect("Brush's source cell");
+    fixture.click(&marked).settle();
+    assert_eq!(*seen.borrow(), Vec::<HistoryEvent>::new(), "a press on the marked source leaves it and selects nothing");
+
+    // The current row again, with the mark elsewhere, so its cell can set the source.
+    let (mut unmarked, unmarked_seen) = rig(Some(HistoryKey::State(3)), true);
+    unmarked.settle();
+    let current = unmarked.by_label(&source_cell("Brush")).expect("Brush's source cell");
+    unmarked.click(&current).settle();
+    {
+        let events = unmarked_seen.borrow();
+        assert!(events.contains(&HistoryEvent::SetSource(HistoryKey::State(2))), "{events:?}");
+        assert!(
+            !events.iter().any(|event| matches!(event, HistoryEvent::Select(_))),
+            "a source press on the current row must not select it: {events:?}"
+        );
+    }
+
     seen.borrow_mut().clear();
     let label = fixture.by_label("Fill").expect("the Fill row");
     fixture.click(&label).settle();
     assert!(seen.borrow().contains(&HistoryEvent::Select(HistoryKey::State(3))), "{:?}", seen.borrow());
+}
+
+/// Going to the current state is reported: the collection selects nothing new there, so only `Picked` carries the
+/// click.
+#[trial]
+fn a_click_on_the_current_row_still_selects_it() {
+    let (mut fixture, seen) = rig(None, false);
+    fixture.settle();
+    let brush = fixture.by_label("Brush").expect("the Brush row");
+    fixture.click(&brush).settle();
+    assert_eq!(selects(&seen), vec![HistoryEvent::Select(HistoryKey::State(2))], "a click on the current row goes to it once");
+
+    seen.borrow_mut().clear();
+    let fill = fixture.by_label("Fill").expect("the Fill row");
+    fixture.click(&fill).settle();
+    assert_eq!(selects(&seen), vec![HistoryEvent::Select(HistoryKey::State(3))], "a click on another row goes to it once");
+}
+
+/// The renames reported after a double click at `x` points from the right end of the painted name `name`, then End, a
+/// typed " copy" and Enter; and the number of picks of `key` before the typing.
+fn renames_after_double_click(with_source: bool, (key, name): (HistoryKey, &str), x: f32) -> (Vec<HistoryEvent>, usize) {
+    let (mut fixture, seen) = rig(None, with_source);
+    fixture.record_paint().settle();
+    let text = fixture.texts().iter().find(|run| run.text == name).expect("the name is painted").rect;
+    let row = fixture.by_label(name).expect("the row is shown").rect;
+    let at = egui::pos2(text.right() + x, row.center().y);
+    assert!(row.contains(at), "the point lies on the row");
+    fixture.click_at(at).click_at(at).settle();
+    let picks = selects(&seen).iter().filter(|event| **event == HistoryEvent::Select(key)).count();
+    fixture.key(egui::Key::End, egui::Modifiers::NONE).type_text(" copy").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    let renames = seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Rename { .. })).cloned().collect();
+    (renames, picks)
+}
+
+/// A double click on a snapshot's name opens a field that holds the name, with and without the source column. On a
+/// state, or in the blank space after a snapshot's name, it only picks the row.
+#[trial]
+fn a_double_click_on_a_snapshots_name_renames_it() {
+    let snapshot = (HistoryKey::Snapshot(7), "Snapshot 1");
+    for with_source in [false, true] {
+        let (renames, picks) = renames_after_double_click(with_source, snapshot, -4.0);
+        assert_eq!(renames, vec![HistoryEvent::rename(7, "Snapshot 1 copy")], "with_source={with_source}: on the name");
+        assert!(picks > 0, "with_source={with_source}: the click picks the snapshot too");
+
+        for (row, x, place) in [(snapshot, 12.0, "after the snapshot's name"), ((HistoryKey::State(3), "Fill"), -4.0, "on a state's name")] {
+            let (renames, picks) = renames_after_double_click(with_source, row, x);
+            assert_eq!(renames, Vec::<HistoryEvent>::new(), "with_source={with_source}: {place}");
+            assert!(picks > 0, "with_source={with_source}: a double click {place} picks the row");
+        }
+    }
+}
+
+/// The rename field of a snapshot with a translated name holds the translation the row shows: an edit of it is reported,
+/// and one that only adds spaces around the name reports nothing.
+#[trial]
+fn a_rename_starts_with_the_translated_name() {
+    for (typed, expected) in [(" copie", vec![HistoryEvent::rename(7, "Instantané copie")]), ("  ", Vec::new())] {
+        let seen: Seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        let rows = vec![HistoryRow::snapshot(7, Word::keyed("trial.snapshot", "Snapshot"))];
+        let words = Arc::new(Words::new(|word| (word.english == "Snapshot").then(|| "Instantané".to_owned())));
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = with_env(
+                ui,
+                |scope| scope.words = Some(WordsOverride::Replace(words.clone())),
+                |ui| HistoryPanel::new(&rows, Some(HistoryKey::Snapshot(7))).show(ui),
+            );
+            sink.borrow_mut().extend(shown.events);
+        });
+        fixture.record_paint().settle();
+        let name = fixture.texts().iter().find(|run| run.text == "Instantané").expect("the translated name is painted").rect;
+        fixture.click_at(name.center()).click_at(name.center()).settle();
+        fixture.key(egui::Key::End, egui::Modifiers::NONE).type_text(typed).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        let renames: Vec<HistoryEvent> = seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Rename { .. })).cloned().collect();
+        assert_eq!(renames, expected, "typed {typed:?}");
+    }
+}
+
+/// Enter in the rename field of a snapshot whose name has spaces around it renames nothing while nothing was typed.
+#[trial]
+fn an_unedited_name_with_spaces_around_it_is_not_a_rename() {
+    for (typed, expected) in [("", Vec::new()), ("2", vec![HistoryEvent::rename(7, "Draft2")])] {
+        let seen: Seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        let rows = vec![HistoryRow::snapshot(7, " Draft")];
+        let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(HistoryPanel::new(&rows, Some(HistoryKey::Snapshot(7))).show(ui).events));
+        fixture.record_paint().settle();
+        let name = fixture.texts().iter().find(|run| run.text.trim() == "Draft").expect("the name is painted").rect;
+        fixture.click_at(name.center()).click_at(name.center()).settle();
+        fixture.key(egui::Key::End, egui::Modifiers::NONE).type_text(typed).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        let renames: Vec<HistoryEvent> = seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Rename { .. })).cloned().collect();
+        assert_eq!(renames, expected, "typed {typed:?}");
+    }
 }
 
 /// The format the panel painted the label `label` in: the style of the one run its galley holds. A label that came

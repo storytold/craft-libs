@@ -223,12 +223,16 @@ fn pixels(image: &SignatureImage) -> ColorImage {
 #[non_exhaustive]
 pub struct DrawPadStyle {
     #[style(metrics)]
+    #[style(closed = "a signature's strokes are recorded in this aspect; a `TokenAdjust` of `size.plot.width` resizes the pad and keeps it")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    ink: StyleColor,
-    /// How far a shown signature sits in from the paper's edge.
-    inset: f32,
+    pub focus: FocusLook,
+    /// The drawn or typed signature: `text.normal`.
+    pub ink: StyleColor,
+    /// How far a typed signature or a picked image sits in from the paper's edge. Drawn strokes stand where they were
+    /// drawn.
+    pub inset: f32,
 }
 
 const PAD: PartKey = PartKey::new("pad");

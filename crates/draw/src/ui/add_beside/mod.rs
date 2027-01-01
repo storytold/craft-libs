@@ -66,22 +66,24 @@ impl AddSide {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AddBesideStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// From the object's edge to a button's centre, screen points.
-    offset: f32,
+    pub offset: f32,
     /// A button's radius.
-    radius: f32,
+    pub radius: f32,
     /// The plus and the ring.
-    accent: StyleColor,
+    pub accent: StyleColor,
     /// The disc.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// A hovered or focused disc.
-    hot_fill: StyleColor,
+    pub hot_fill: StyleColor,
     /// The plus on a hovered or focused disc.
-    hot_plus: StyleColor,
+    pub hot_plus: StyleColor,
 }
 
 /// The screen centres of the four buttons around `object` (document units) in [`AddSide::ALL`] order: each on the
@@ -207,10 +209,10 @@ impl Component for AddBesideHandles<'_> {
             focus: cx.focus_look(),
             offset: tokens.space.gap.section,
             radius: tokens.shape.radius.surface,
-            accent: cx.color(tokens.color.accent.solid),
+            accent: cx.color(tokens.color.accent.indicator),
             fill: cx.color(tokens.color.surface.raised),
-            hot_fill: cx.color(tokens.color.accent.solid),
-            hot_plus: cx.color(tokens.color.text.on_strong),
+            hot_fill: cx.color(tokens.color.accent.fill),
+            hot_plus: cx.color(tokens.color.text.on_accent_fill),
         }
     }
 

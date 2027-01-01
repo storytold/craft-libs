@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::chord::foreign::{Flavor, ForeignError, ReadNote, read_foreign};
-use crate::chord::{Chord, PressKind, Trigger};
+use crate::chord::{Chord, Trigger};
 use crate::command::CommandRef;
 use crate::keymap::{Binding, CommandDef, CommandKind, Keymap, MAX_BINDINGS, Policy};
 use crate::scope::Scope;
@@ -904,7 +904,7 @@ impl ImportPlan {
             let shortcut = || pb.binding.text(&home_of(&p.command));
             let skip =
                 |reason| Skipped { command: p.command.clone(), item: pb.item.clone(), line: pb.line, shortcut: shortcut(), kept_by: None, reason };
-            if keymap.is_reserved(&pb.binding.trigger.chord) {
+            if keymap.reserves(&pb.binding.trigger) {
                 report.skipped.push(skip(SkipReason::Reserved));
                 continue;
             }
@@ -1002,7 +1002,7 @@ fn key_codes(k: &ForeignKey) -> Vec<(String, bool)> {
 /// The first unscoped single-press default of command `i` as (modifiers text, key text), the forms codes decode to.
 fn default_parts(keymap: &Keymap, i: usize) -> Option<(String, String)> {
     let command = &keymap.catalog().get(i)?.command;
-    let chord = keymap.default_bindings(command).into_iter().find(|b| b.scope.is_none() && b.trigger.press == PressKind::Single)?.trigger.chord;
+    let chord = keymap.default_bindings(command).into_iter().find_map(|b| if b.scope.is_none() { b.trigger.single_chord() } else { None })?;
     let (key, full) = (chord.key.name(), chord.to_string());
     let mods = full.strip_suffix(key).unwrap_or_default().trim_end_matches('+');
     Some((mods.to_string(), key.to_string()))

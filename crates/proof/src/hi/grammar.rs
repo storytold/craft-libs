@@ -1,10 +1,12 @@
 //! Generic repeated-word and spacing checks, shared with the other languages proofed by their
-//! script, with Hindi messages. No Hindi-specific grammar or agreement rules are inferred.
+//! script, with Hindi messages, and vowel letters typed in parts (`अ` + `ा` for `आ`). No
+//! Hindi-specific grammar or agreement rules are inferred.
 
 use crate::script_checks::Rules;
 use crate::{Issue, ProofLang};
 
-/// Checks `text` for repeated words and spacing problems, with Hindi messages.
+/// Checks `text` for repeated words, spacing problems and vowel letters typed in parts
+/// (`अ` + `ा` for `आ`), with Hindi messages.
 pub fn check(text: &str) -> Vec<Issue> {
     crate::script_checks::check(text, &RULES)
 }
@@ -12,7 +14,9 @@ pub fn check(text: &str) -> Vec<Issue> {
 const RULES: Rules = Rules {
     lang: ProofLang::Hi,
     script: &crate::devanagari::SCRIPT,
-    in_parts: None,
+    in_parts: Some(&crate::vowel_letters::InParts {
+        sequences: crate::vowel_letters::DEVANAGARI, message: "भागों में लिखा गया स्वर"
+    }),
     repeated_word: "दोहराया गया शब्द",
     space_before_punctuation: "विराम चिह्न से पहले रिक्त स्थान",
     double_space: "दोहरा रिक्त स्थान",

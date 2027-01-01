@@ -40,6 +40,13 @@ fn harmony_panel_host_cells(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// The None, Black and White swatches at the end of the rule's row.
+#[story(HarmonyPanel<'static>, covers = [], drive = Drive::Never, title = "None, Black and White")]
+fn harmony_panel_plain_colors(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((state, state_at), (picked, picked_at)) = data.pair_at(("guide", triad()), ("picked", HarmonyPicked::default()));
+    HarmonyPanel::new(state_at.bind(state), picked_at.bind(picked), BASE).plain_colors().show(ui).into()
+}
+
 #[story(HarmonyWheel<'static>, covers = [], drive = Drive::Never, title = "Segmented")]
 fn harmony_wheel_segmented(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let colors = Harmony::Triad.apply(BASE);

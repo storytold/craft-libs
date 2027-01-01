@@ -842,7 +842,7 @@ fn nested_sequence_chain_is_bounded_and_reimported_at_a_shallower_depth() {
     assert!(nested.is_some_and(|seq| seq.video_tracks.first().is_some_and(|track| track.items.len() == 1)));
 }
 
-#[test]
+#[trial]
 fn optional_report_limit_bounds_distinct_fcp7_diagnostics() {
     let clips = (0..10).map(|i| format!("<clipitem id=\"c{i}\"><name>A{i}</name><start>{i}</start><end>{}</end><in>0</in><out>1</out><file id=\"f{i}\"><name>missing{i}</name></file></clipitem>", i + 1)).collect::<String>();
     let doc = format!("<xmeml><sequence id=\"s\"><name>S</name><media><video><track>{clips}</track></video></media></sequence></xmeml>");
@@ -1032,4 +1032,22 @@ fn a_clip_skipped_at_the_track_limit_leaves_no_dangling_link() {
     assert!(rep.has_warnings(), "{rep}");
     assert_eq!(seq.tracks(TrackKind::Video).iter().map(|t| t.items.len()).sum::<usize>(), 1, "clip-2 is skipped");
     assert_eq!(seq.tracks(TrackKind::Audio)[0].items[0].link, None);
+}
+
+/// A clip whose transitions define its start after its end has no length: it is skipped and the
+/// import report says so, naming the clip.
+#[trial]
+fn a_clip_whose_transitions_leave_no_length_is_reported_as_skipped() {
+    let track = [
+        take(1, (0, 240), (0, 240), TAKES_FILE),
+        dissolve(246),
+        take(2, (-1, -1), (100, 140), TAKES_REF),
+        dissolve(240),
+        take(3, (400, 500), (0, 100), TAKES_REF),
+    ]
+    .concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert!(s.video_tracks[0].items.iter().all(|c| c.name != "take 2"), "{rep}");
+    assert!(rep.warnings().any(|e| e.message.contains("take 2") && e.message.to_ascii_lowercase().contains("skipped")), "{rep}");
 }

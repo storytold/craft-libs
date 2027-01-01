@@ -6,6 +6,7 @@
 
 use crate::bytes::{Rd, u32_at};
 use crate::geometry;
+use crate::input::Bytes;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
 use crate::model::{Cap, Drawing, Flags, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Shape};
@@ -58,23 +59,24 @@ const CURVE: u8 = 2;
 const TEXT: u8 = 3;
 
 /// Where the settings start, and where the records start and end, when `b` has a `WL` header
-/// whose offsets fit the file.
-fn header(b: &[u8]) -> Option<(usize, usize, usize)> {
+/// whose offsets fit a file of `len` bytes.
+fn header(b: &[u8], len: usize) -> Option<(usize, usize, usize)> {
     if b.get(..2)? != b"WL" || !MARKERS.contains(b.get(2)?) || *b.get(3)? != 0 {
         return None;
     }
     let (settings, start, end) = (u32_at(b, 4)? as usize, u32_at(b, 8)? as usize, u32_at(b, 12)? as usize);
-    (settings >= HEADER && settings <= start && start <= end && end <= b.len()).then_some((settings, start, end))
+    (settings >= HEADER && settings <= start && start <= end && end <= len).then_some((settings, start, end))
 }
 
 /// Does `b` start like a drawing of version 1 or 2? The two letters alone are not enough: the
 /// marker byte, the zero after it and the record offsets must fit too.
-pub(crate) fn is_wl(b: &[u8]) -> bool {
-    header(b).is_some()
+pub(crate) fn is_wl<'a>(b: impl Into<Bytes<'a>>) -> bool {
+    let b = b.into();
+    header(&b.head(HEADER), b.len()).is_some()
 }
 
 pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    let (settings, start, end) = header(b).ok_or(Error::NotCdr)?;
+    let (settings, start, end) = header(b, b.len()).ok_or(Error::NotCdr)?;
     let marker = b.get(2).copied().ok_or(Error::NotCdr)?;
     let fields = Fields::of(marker);
     // Lengths are i16 in 1/1000 inch, as in version 3 (R5).
@@ -129,7 +131,8 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let version = if marker == b'e' { 100 } else { 200 };
     let layer = Layer { name: String::new(), kind: LayerKind::Drawing, flags: Flags::default(), objects, guides: Vec::new() };
     let pages = vec![Page { size: None, layers: vec![layer] }];
-    Ok(Drawing { version, page_size: page_box(b, settings, &p), pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
+    let page_size = page_box(b, settings, &p);
+    Ok(Drawing { version, page_size, open_curves_filled: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// The page's size from its box (R41): left, top, right and bottom around the page's centre.
