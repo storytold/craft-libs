@@ -351,6 +351,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     row: Option<Box<dyn RowChange<T::Id> + 'a>>,
     effects_parts: bool,
     eye_alt: EyeAlt,
+    eye_tooltip: Option<Label>,
     rename_on: RenameOn,
     drag_scope: DragScope,
     drag_copies: bool,
@@ -476,6 +477,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row: None,
             effects_parts: true,
             eye_alt: EyeAlt::default(),
+            eye_tooltip: None,
             rename_on: RenameOn::default(),
             drag_scope: DragScope::default(),
             drag_copies: true,
@@ -728,6 +730,16 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Sets the host's tooltip text for layer eyes. Use it to explain the clicks that [`EyeAlt::Host`] sends to the host.
+    /// Without this text, the eye keeps its name-based hint. Its accessible name does not change.
+    /// This option does not change the hints on effect, filter, or mask-effect rows.
+    /// With a [`visibility_key`](Self::visibility_key), the first line shows the visibility action and its chord.
+    /// The host text starts on the next line.
+    pub fn eye_tooltip(mut self, tooltip: impl Into<Label>) -> Self {
+        self.eye_tooltip = Some(tooltip.into());
+        self
+    }
+
     /// Which click renames a row: a double click on its painted name, the default, one anywhere on its name column, or a
     /// slow second click on its name or the free space after it.
     pub fn rename_on(mut self, on: RenameOn) -> Self {
@@ -963,6 +975,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row,
             effects_parts,
             eye_alt,
+            eye_tooltip,
             rename_on,
             drag_scope,
             drag_copies,
@@ -994,6 +1007,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let env = Env::of(ui);
         let words = env.words::<LayersPanelWords>();
         let list_words = env.words::<ListWords>();
+        // Resolve the host text once before the rows add their visibility action.
+        let eye_tooltip = eye_tooltip.map(|tooltip| env.view().resolve(&tooltip));
         let fallback = LayersSettings::default();
         let settings = settings.unwrap_or(&fallback);
         let sized = thumbnail_size.map(|thumbnail_size| LayersOptions { thumbnail_size, ..settings.options.clone() });
@@ -1019,6 +1034,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row: row.as_deref(),
             effects_parts,
             eye_alt,
+            eye_tooltip: eye_tooltip.as_ref(),
             rename_on,
             drag_scope,
             drag_copies,

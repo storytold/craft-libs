@@ -7,7 +7,7 @@ use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::Tracked;
+use craft_ui::contract::{Role, Tracked};
 use craft_ui::list::ToggleCell;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
@@ -244,6 +244,59 @@ fn cell_clicks(events: &[LayersEvent<u32>]) -> Vec<(bool, bool)> {
 /// Whether `events` switch an eye or show one layer only.
 fn toggles(events: &[LayersEvent<u32>]) -> bool {
     events.iter().any(|event| matches!(event, LayersEvent::Toggle(_) | LayersEvent::ShowOnly(_)))
+}
+
+const EYE_TIP: &str = "Alt+click: show only this layer";
+
+fn eye_tooltip_text(row: &str, tooltip: Option<&'static str>, key: Option<Chord>) -> String {
+    let mut tree = FakeLayers::default();
+    let layer_name = if row == "Stroke" { "Shown" } else { row };
+    let mut info = LayerInfo::new(layer_name, LayerKind::Pixel);
+    info.has_effects = true;
+    let layer = tree.add(None, info, false);
+    tree.layer_mut(layer).effects = Some(effects(&["Stroke"]));
+    tree.layer_mut(layer).effects_open = true;
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = LayersPanel::new(&tree).eye_alt(EyeAlt::Host);
+        if let Some(tooltip) = tooltip {
+            panel = panel.eye_tooltip(tooltip);
+        }
+        if let Some(key) = key {
+            panel = panel.visibility_key(key);
+        }
+        let _ = panel.show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 560.0)).settle();
+    let name = format!("Visibility {}", row.lines().collect::<Vec<_>>().join(" "));
+    let eye = fixture.by_label(&name).expect("the eye cell");
+    let state = fixture.tree().toggled_of(eye.node);
+    fixture.frame(vec![pointer::moved(eye.center())]).idle(1);
+    fixture.advance(1.0).idle(2);
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(eye.node), Some(name.as_str()));
+    assert_eq!(tree.toggled_of(eye.node), state);
+    let tips = tree.with_role(Role::TOOLTIP);
+    assert_eq!(tips.len(), 1, "the tooltip must be a separate node");
+    tree.name_of(tips[0]).expect("the tooltip text").to_owned()
+}
+
+#[trial]
+fn an_eye_shows_the_hosts_tooltip_on_hover() {
+    assert_eq!(eye_tooltip_text("Shown", Some(EYE_TIP), None), EYE_TIP);
+    assert_eq!(eye_tooltip_text("Shown", None, None), "Visibility Shown");
+    assert_eq!(eye_tooltip_text("Stroke", Some(EYE_TIP), None), "Visibility Stroke");
+}
+
+#[trial]
+fn an_eye_tooltip_keeps_the_visibility_key_apart_from_the_hosts_hint() {
+    let key = Chord::new(Mods::CMD, craft_keymap::Key::Comma);
+    let action = eye_tooltip_text("Shown", None, Some(key));
+    assert!(action.starts_with("Visibility Shown (") && action.ends_with(')'), "the eye's action and chord: {action:?}");
+    // The access tree reads a line break in a name as one space.
+    assert_eq!(eye_tooltip_text("Shown", Some(EYE_TIP), Some(key)), format!("{action} {EYE_TIP}"));
+    let action = eye_tooltip_text("First Second", None, Some(key));
+    assert_eq!(eye_tooltip_text("First\nSecond", Some(EYE_TIP), Some(key)), format!("{action} {EYE_TIP}"));
 }
 
 /// With `EyeAlt::Host`, Alt and Alt+Shift on an eye report a cell click with the modifiers held and switch no eye; with

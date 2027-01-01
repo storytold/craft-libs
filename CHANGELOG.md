@@ -7146,6 +7146,24 @@ default, and without them everything is drawn as before.
   opens its picker for both reads both fields. Neither reports a press that moved past that tolerance and ended on its
   own well, or one that dragged the well's payload.
 
+### craft-layers: a tooltip for layer eyes
+
+- `LayersPanel::eye_tooltip(text)` sets the host text for layer eyes. Use it to explain what clicks do with `EyeAlt::Host`.
+  Without host text, the eye keeps its name-based hint. Effect, filter, and mask-effect eyes keep their own hints.
+  The option does not change the accessible name or the click action.
+- With `visibility_key`, the first line shows the visibility action and its chord. The host text starts on the next line.
+
+### craft-ui-widgets: a toggle cell's chord joins the first line of its tooltip
+
+- With `ToggleColumn::key`, a cell puts its chord on the first line of a custom tooltip. Later lines keep their text.
+  Single-line tooltips and hints that use the cell name keep their format.
+
+### craft-ui-contract: hover for a tooltip-only arena member
+
+- An enabled display leaf in an arena such as a `RadioGroup` can request hover for rich tooltip content or a label it does
+  not paint. This applies to a leaf with no other sense and no parts. It does not add a click action or a focus stop.
+  The existing rule for explicit tooltips on passive leaves does not change.
+
 ### craft-scraft-format: a basic folder track kind
 
 - `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).

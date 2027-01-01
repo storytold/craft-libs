@@ -3,6 +3,7 @@
 use craft_ui::contract::{DragScope, DropAt, DropKind, DropPlace, Show};
 use craft_ui::list::{LabelLeast, List, ListRow, ListWords, TreeLeaves};
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
+use craft_ui::runtime::env::Label;
 use egui::Id;
 
 use craft_theme::LabelColor;
@@ -156,6 +157,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) effects_parts: bool,
     /// What Alt and Alt+Shift on an eye do.
     pub(super) eye_alt: EyeAlt,
+    /// The resolved host text for layer eyes.
+    pub(super) eye_tooltip: Option<&'a Label>,
     /// Which click renames a row.
     pub(super) rename_on: RenameOn,
     /// Which of the selected rows a drag carries.

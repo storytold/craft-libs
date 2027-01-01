@@ -418,6 +418,25 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     if info.soloed {
         eye = eye.on_tone(Tone::Warn);
     }
+    if let Some(tooltip) = cx.eye_tooltip {
+        // Keep the visibility shortcut on the action it performs.
+        let tooltip = match cx.visibility_key {
+            Some(_) => {
+                let action = named(&words.visibility, &info.name);
+                let text = action.as_str();
+                let line;
+                let text = if text.contains(['\r', '\n']) {
+                    line = text.split(['\r', '\n']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+                    line.as_str()
+                } else {
+                    text
+                };
+                Label::from(format!("{text}\n{}", tooltip.as_str()))
+            }
+            None => tooltip.clone(),
+        };
+        eye = eye.tooltip(tooltip);
+    }
     let mut row = row.toggle(eye);
     if cx.lock_column {
         let face = ToggleFace::icons(lock_icon(info), IconId::new("lock_open"));

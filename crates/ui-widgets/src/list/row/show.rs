@@ -1424,7 +1424,12 @@ impl ListRow<'_> {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx())))
+                    // Later lines of a custom hint can describe a different action.
+                    let end = if tip.is_some() { base.find(['\r', '\n']).unwrap_or(base.len()) } else { base.len() };
+                    let (action, rest) = base.split_at(end);
+                    let mut text = crate::contract::tooltip::with_chord(action, &chord, crate::runtime::windows::os_of(cx.ui.ctx()));
+                    text.push_str(rest);
+                    Label::from(text)
                 }
                 // Without the host's words the cell says what it switches, its name (L-196: every cell is hinted).
                 (None, None) => Label::from(named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label)),

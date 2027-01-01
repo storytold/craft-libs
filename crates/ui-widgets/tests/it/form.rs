@@ -980,3 +980,103 @@ fn a_whole_only_slider_field_with_stored_offsets_scrubs_its_number_by_whole_numb
     fixture.drag_at(field, egui::Vec2::new(400.0, 0.0)).settle();
     assert_eq!(model.get(), 100.4, "a scrub past the fractional end holds the end");
 }
+
+/// The tooltip of the info icon at a check box row's end.
+const ROW_TIP: &str = "Splits every face with more than three corners into triangles";
+
+const ICON_LABEL: &str = "About Apply triangulation";
+
+fn row_icon_tip_shows(in_group: bool, tip: Option<&'static str>) -> bool {
+    use craft_behavior::IconId;
+    use craft_ui::choice::{Checkbox, Radio, RadioGroup};
+    use craft_ui::contract::FieldLayout;
+    use craft_ui::display::Icon;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |ui: &mut egui::Ui| {
+            Field::new("Apply triangulation")
+                .layout(FieldLayout::After)
+                .trailing(|ui, _| {
+                    let icon = Icon::new(IconSpec::svg(IconId::new("info"))).label(ICON_LABEL);
+                    let icon = match tip {
+                        Some(text) => icon.tooltip(TooltipSpec::new(text)),
+                        None => icon,
+                    };
+                    icon.show(ui);
+                })
+                .show(ui, |ui, _| {
+                    Checkbox::new(Bind::given(true)).show(ui);
+                });
+        };
+        if in_group {
+            RadioGroup::new("Mode", Bind::given(1_u8)).show(ui, |ui, _| {
+                Radio::new(1_u8).label("Without").show(ui);
+                row(ui);
+                Radio::new(2_u8).label("With").show(ui);
+            });
+        } else {
+            row(ui);
+        }
+    });
+    fixture.settle();
+    let icon = fixture.by_label(ICON_LABEL).expect("the info icon");
+    let focus = fixture.tree().focused_key();
+    fixture.frame(vec![pointer::moved(icon.center())]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    let tree = fixture.tree();
+    assert_eq!(tree.focused_key(), focus, "hover does not move focus");
+    assert_eq!(tree.name_of(icon.node), Some(ICON_LABEL));
+    tree.with_role(Role::TOOLTIP).into_iter().any(|node| tree.name_of(node) == Some(tip.unwrap_or(ICON_LABEL)))
+}
+
+/// The info icon at the end of an option row explains it on hover, also where the row stands among a group's radios
+/// (texturecraft#1326: Mesh Export Options' info icons showed nothing).
+#[trial]
+fn an_info_icon_in_a_radio_groups_body_shows_its_tooltip() {
+    assert!(row_icon_tip_shows(false, Some(ROW_TIP)), "on its own");
+    assert!(row_icon_tip_shows(true, Some(ROW_TIP)), "among a group's radios");
+    assert!(row_icon_tip_shows(true, None), "the unpainted label is the tooltip");
+}
+
+/// The rich tooltip content of the text among a group's radios.
+const RICH_TIP: &str = "Every face becomes triangles before export";
+
+/// Whether resting on a text that shows rich tooltip content (`show_with_tip`) and no tooltip of its own shows that
+/// content, with the text among the radios of a group (`in_group`) or on its own.
+fn rich_tip_shows(in_group: bool) -> bool {
+    use craft_ui::choice::{Radio, RadioGroup};
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(move |ui| {
+        let text = |ui: &mut egui::Ui| {
+            Text::new("Triangulated").show_with_tip(ui, |ui| {
+                ui.label(RICH_TIP);
+            });
+        };
+        if in_group {
+            RadioGroup::new("Mode", Bind::given(1_u8)).show(ui, |ui, _| {
+                Radio::new(1_u8).label("Without").show(ui);
+                text(ui);
+                Radio::new(2_u8).label("With").show(ui);
+            });
+        } else {
+            text(ui);
+        }
+    });
+    fixture.settle();
+    let text = fixture.by_label("Triangulated").unwrap_or_else(|| panic!("the text")).rect.center();
+    fixture.frame(vec![pointer::moved(text)]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    fixture.texts().iter().any(|run| run.text == RICH_TIP)
+}
+
+/// Rich tooltip content shows on hover also where its component stands among a group's radios and senses nothing else.
+#[trial]
+fn rich_tooltip_content_in_a_radio_groups_body_shows() {
+    assert!(rich_tip_shows(false), "on its own");
+    assert!(rich_tip_shows(true), "among a group's radios");
+}

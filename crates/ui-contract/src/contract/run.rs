@@ -1433,7 +1433,20 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
             sense: Sense::empty(),
         }
     } else {
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena, facts.canvas_control)
+        // Add a hit target for the tooltip without changing the sense used to report actions.
+        let hit_sense = if enabled
+            && member.is_some()
+            && own.is_empty()
+            && decls.is_empty()
+            && e.shape() == ShapeKind::Leaf
+            && !facts.canvas_control
+            && (p.tip.is_some() || (!resolved.label.is_empty() && !e.shows_label()))
+        {
+            Sense::HOVER
+        } else {
+            own
+        };
+        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: hit_sense, own: decls, enabled }, arena, facts.canvas_control)
     };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
     if label.is_some() {
