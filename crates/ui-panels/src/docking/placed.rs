@@ -56,7 +56,8 @@ pub fn with_area_rules<P, R>(sizes: &DockSizes, spec: &dyn Fn(&P) -> PanelSpec, 
     let limits = |panel: &P| spec(panel).limits;
     let dock_width = |columns: &[Column<P>]| sizes.natural(columns, spec).iter().map(|(width, _)| *width).sum::<f32>();
     let canvas = |panel: &P| spec(panel).canvas;
-    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&canvas).canvas(&canvas).dock_gap(sizes.dock_gap))
+    let rail_heights = |panel: &P| spec(panel).rail_heights(sizes);
+    f(FrameRules::new(&limits).rail_heights(&rail_heights).dock_width(&dock_width).stripless(&canvas).canvas(&canvas).dock_gap(sizes.dock_gap))
 }
 
 /// The rect the panels `moved` take in `layout`, the layout after a drop, laid out in `room` (the room the dock

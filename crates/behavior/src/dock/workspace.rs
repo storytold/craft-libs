@@ -698,6 +698,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     /// workspace is replaced by `default`. Panels not registered now (plug-ins, on-demand or
     /// numbered panels) move to `hidden` with their location, so they come back once registered.
     /// Registered panels in `default` that are neither shown nor hidden go to their default place, or to `hidden` when that place cannot be rebuilt.
+    /// They go behind the tab that is selected there, unless they cannot close. In a group where every tab is new, the
+    /// tab that `default` selects is selected.
     /// A registered panel that `permissions` says cannot close, such as a protected canvas, is
     /// always shown: at its recorded or default place, else at the outer edge of the docked
     /// area. A layout that breaks the column rights is repaired: a collapsed column holding a panel that does not
@@ -746,7 +748,14 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         // Anchors may themselves be missing: place what fits, then retry the rest.
         while !missing.is_empty() {
             let before = missing.len();
-            missing.retain(|(panel, location)| self.layout.restore(panel.clone(), location).is_err());
+            missing.retain(|(panel, location)| {
+                // A tab that the loaded layout selects stays selected. Among new tabs the default selects, and a panel
+                // that cannot close always shows.
+                let beside = location.anchor.as_ref().and_then(|anchor| self.layout.selected_beside(anchor));
+                let selects = beside.is_none_or(|tab| !known.contains(tab)) && default.layout.selected_beside(panel) == Some(panel);
+                let place = if selects || !permissions(panel).closable { Layout::restore } else { Layout::restore_behind };
+                place(&mut self.layout, panel.clone(), location).is_err()
+            });
             if missing.len() == before {
                 break;
             }
