@@ -111,8 +111,7 @@ fn raw_menu_dismissal_consumes_one_press_and_rearms_after_close() {
         egui::Event::PointerButton { pos: egui::Pos2::ZERO, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
     let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let movement = egui::Event::PointerMoved(egui::Pos2::ZERO);
-    let mut input = egui::RawInput::default();
-    input.events = vec![press.clone(), escape.clone(), movement.clone()];
+    let mut input = egui::RawInput { events: vec![press.clone(), escape.clone(), movement.clone()], ..Default::default() };
     menu.poll_raw_events(&mut input);
     assert_eq!(input.events, vec![movement]);
     assert_eq!(canceled.get(), 1);
