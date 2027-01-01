@@ -4,7 +4,7 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
@@ -412,9 +412,11 @@ impl HostedSaveForWeb {
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field changes the palette's reduction.
+    /// Drops the edits of the generated table when the field changes the palette's reduction and clears the preset pick.
+    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
-        if self.options.reduction() != before {
+        if reduction_drops_edits(before, self.options.reduction()) {
+            self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
@@ -698,6 +700,10 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
