@@ -16,7 +16,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A request whose input had run when the rest was cancelled gets its own reply and not `input cancelled`. Input withdrawn
   from one window no longer cancels such a request that waits in another.
 - An injected key or text held for the next frame, behind a real pointer press, no longer arrives after it was
-  cancelled, and a cancelled Alt+digit is not part of the next Alt code.
+  cancelled or the window lost the focus, and a cancelled Alt+digit is not part of the next Alt code.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 

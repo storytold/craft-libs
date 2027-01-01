@@ -599,6 +599,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
     let tree = changed.then(|| super::access::kept_tree(ctx, viewport)).flatten();
     let mut wake = None;
     let mut discard_held_pointer = None;
+    let mut discard_held_keys = None;
     let mut appended = None;
     let follow = Service::<Injected>::run(ctx, |injected| {
         let rerun = injected.hooked.get(&viewport).is_some_and(|&(hooked, passes)| hooked == frame && passes < pass_nr);
@@ -609,13 +610,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
             let unrun = injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.pass >= pass_nr);
             if unrun {
                 withdraw_flight(injected, viewport, &mut input.events);
-            } else if let Some(lane) = injected.lanes.remove(&viewport).filter(|lane| !lane.queue.is_empty()) {
-                injected.withdrawn = true;
-                // A step whose rest the focus loss cuts short, or whose events are still held, is not done either.
+            } else if let Some(lane) = injected.lanes.remove(&viewport) {
+                // A step whose rest the focus loss cuts short, or whose events are still held, is not done either. Held
+                // keys and text go with the queue; held pointer records still arrive, as after a cancel.
                 let unfinished =
                     |flight: &&Flight| flight.until.is_some_and(|until| input.time.is_none_or(|now| now < until)) || flight.step.held_back(&held);
                 let cut = lane.flight.as_ref().filter(unfinished).map(|flight| &flight.step);
-                injected.withdrawn_requests.extend(cut.into_iter().chain(&lane.queue).map(|step| step.request));
+                discard_held_keys = cut.filter(|step| !step.has_pointer()).map(Step::id);
+                if cut.is_some() || !lane.queue.is_empty() {
+                    injected.withdrawn = true;
+                    injected.withdrawn_requests.extend(cut.into_iter().chain(&lane.queue).map(|step| step.request));
+                }
             }
             injected.held.remove(&viewport);
             return false;
@@ -704,6 +709,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
     });
     if let Some(step) = discard_held_pointer {
         crate::runtime::frame::discard_held_injected_step(ctx, viewport, step);
+    }
+    if let Some(step) = discard_held_keys {
+        crate::runtime::frame::take_held_step(ctx, viewport, step);
     }
     if let Some(seconds) = wake {
         repaint::request_after(ctx, viewport, seconds);

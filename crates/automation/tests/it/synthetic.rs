@@ -1231,12 +1231,12 @@ fn a_rest_that_ends_in_the_withdrawal_s_pass_keeps_its_reply() {
     assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
 }
 
-/// A focus loss that drops a queued request also cancels the move whose rest it cuts short; a rest that had passed by
-/// then keeps its reply.
+/// A focus loss cancels the move whose rest it cuts short, with or without another request queued behind it; a rest that
+/// had passed by then keeps its reply.
 #[trial]
 fn a_rest_cut_short_by_a_focus_loss_is_cancelled() {
     use craft_automation::control::{ControlChannel, ControlRequest, Reply};
-    for passed in [false, true] {
+    for (passed, behind) in [(false, false), (false, true), (true, false), (true, true)] {
         let (_transport, requests) = std::sync::mpsc::channel();
         let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
         let (mut rig, _) = refusing_rig(&channel, &[]);
@@ -1246,15 +1246,46 @@ fn a_rest_cut_short_by_a_focus_loss_is_cancelled() {
         input_method("ui.move", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
         let (req, rested) = ControlRequest::new("ui.move", params);
         channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
-        let dropped = queue_key(&rig, &channel, "A");
+        let dropped = behind.then(|| queue_key(&rig, &channel, "A"));
         rig.fx.frame(Vec::new());
         assert!(rested.try_recv().is_err(), "the reply waits for the rest");
         if passed {
             rig.fx.advance(1.0);
         }
         rig.fx.frame(vec![Event::WindowFocused(false)]);
-        assert_eq!(rested.try_recv().expect("the move is answered")["ok"], passed, "the rest passed: {passed}");
-        assert_eq!(dropped.try_recv().expect("the key is answered")["ok"], false);
+        assert_eq!(rested.try_recv().expect("the move is answered")["ok"], passed, "the rest passed: {passed}, a key behind it: {behind}");
+        if let Some(dropped) = dropped {
+            assert_eq!(dropped.try_recv().expect("the key is answered")["ok"], false);
+        }
+    }
+}
+
+/// A key still held behind a real press when the window loses the focus is cancelled and never arrives, with or without
+/// another request queued behind it: the next request's reply does not carry its refusal.
+#[trial]
+fn a_key_held_at_a_focus_loss_is_cancelled_and_never_arrives() {
+    use craft_automation::control::ControlChannel;
+    for behind in [false, true] {
+        let (_transport, requests) = std::sync::mpsc::channel();
+        let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+        let (mut rig, _) = refusing_rig(&channel, &[Key::B]);
+        rig.fx.settle();
+        let held = queue_held_key(&rig, &channel, "B");
+        let queued = behind.then(|| queue_key(&rig, &channel, "A"));
+        let at = pos2(20.0, 20.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        // One press arrives in each frame, so the key behind the second is still held after the next frame.
+        rig.fx.frame(vec![Event::PointerMoved(at), button(true), button(false), button(true)]);
+        assert!(held.try_recv().is_err(), "B's key waits behind the presses");
+        rig.fx.frame(vec![Event::WindowFocused(false)]);
+        let answer = held.try_recv().expect("B is answered");
+        assert!(answer["error"].as_str().is_some_and(|error| error.contains("input cancelled")), "a key behind it: {behind}: {answer}");
+        if let Some(queued) = queued {
+            assert_eq!(queued.try_recv().expect("A is answered")["ok"], false);
+        }
+        let next = queue_key(&rig, &channel, "C");
+        rig.fx.idle(4);
+        assert_eq!(next.try_recv().expect("C is answered"), json!({"ok": true, "result": null}), "a key behind B: {behind}");
     }
 }
 
