@@ -339,6 +339,9 @@ impl OpenMenu {
 ///   a submenu of None, Red, Orange, Yellow, Green, Blue, Violet and Gray with the current one
 ///   marked.
 /// - On a set: New Action…, New Set…, Duplicate Set and Delete Set; Set Options…; Save Set….
+///
+/// A menu that closes is forgotten: a right-click that moved past the click slop asks for no menu, and must not bring
+/// back the menu of the row asked for before (photocraft#23505).
 pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session: &mut Session) -> Vec<ActionsEvent> {
     let Body { list, host, words, list_words, .. } = *body;
     let recording = host.is_some_and(|host| host.recording().is_some());
@@ -348,11 +351,11 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
     // The row menus open on sets and actions only, which Delete never takes while recording.
     let deletable = |row: &ActionSelection| delete_event(row, recording, false).filter(|_| !playing);
     let mut events = Vec::new();
-    match session.menu.as_mut() {
-        None => {}
+    let closed = match session.menu.as_mut() {
+        None => false,
         Some(OpenMenu::Set(name)) => {
             let set = ActionSelection::Set(name.clone());
-            Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
+            let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
                 let events = &mut events;
                 event_row(ui, events, &words.menu_new_action, (hosted && idle).then_some(ActionsEvent::NewAction));
                 event_row(ui, events, &words.menu_new_set, idle.then_some(ActionsEvent::NewSet));
@@ -363,11 +366,12 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
                 Divider::horizontal().show(ui);
                 event_row(ui, events, &words.save_set, Some(ActionsEvent::save(Some(name.clone()))));
             });
+            shown.output.closed.is_some()
         }
         Some(OpenMenu::Action { index, shortcut }) => {
             let (action, current) = (*index, list.action(*index).map(|held| held.color).unwrap_or_default());
             let selection = ActionSelection::Action(action);
-            Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
+            let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
                 event_row(ui, &mut events, &words.menu_play, (hosted && idle).then(|| ActionsEvent::play(action, 0)));
                 event_row(ui, &mut events, &words.menu_record, (hosted && idle).then(|| ActionsEvent::begin_recording(Some(action))));
                 Divider::horizontal().show(ui);
@@ -408,7 +412,11 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
                     }
                 });
             });
+            shown.output.closed.is_some()
         }
+    };
+    if closed {
+        session.menu = None;
     }
     events
 }

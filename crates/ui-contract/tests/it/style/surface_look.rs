@@ -1,8 +1,8 @@
 //! What a surface look shows in each state: its kind, its edges and its fill.
 
-use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceKind, SurfaceLook};
-use craft_ui::testing::style::{tokens, with_cx};
+use craft_theme::{Contrast, ControlSize, Edge, Mode, Rgba, States, Variant};
+use craft_ui::style::{BevelRing, Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceEdge, SurfaceKind, SurfaceLook};
+use craft_ui::testing::style::{tokens, tokens_named, with_cx};
 use craft_ui::testing::trial;
 use egui::Color32;
 
@@ -91,35 +91,27 @@ fn a_quiet_field_keeps_its_own_edge_where_the_quiet_one_would_not_show() {
     }
 }
 
+/// Text on a colour the user chose (a label chip, an avatar) reads on it, and the theme does not change it: a light
+/// yellow carries the same dark ink in light and dark mode, standard and high contrast.
 #[trial]
-fn icon_ink_on_reaches_non_text_contrast_minimum_under_standard_and_high_contrast() {
+fn ink_on_a_user_colour_reads_and_does_not_follow_the_theme() {
     let ctx = egui::Context::default();
-    let white_paper = craft_ui::style::DataColor::new(Color32::WHITE);
-    let dark_paper = craft_ui::style::DataColor::new(Color32::from_rgb(0x18, 0x18, 0x1b));
-
-    // Standard contrast: at least 3.0:1
-    let standard_tokens = tokens(Mode::Light, Contrast::Standard);
-    with_cx(&ctx, &standard_tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let ink_white = cx.icon_ink_on(white_paper);
-        let ratio_white = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_white.egui()), craft_theme::Rgba::from(white_paper.0));
-        assert!(ratio_white >= 3.0, "standard contrast icon ink on white paper reaches 3:1: {ratio_white}");
-
-        let ink_dark = cx.icon_ink_on(dark_paper);
-        let ratio_dark = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_dark.egui()), craft_theme::Rgba::from(dark_paper.0));
-        assert!(ratio_dark >= 3.0, "standard contrast icon ink on dark paper reaches 3:1: {ratio_dark}");
-    });
-
-    // High contrast: at least 4.5:1
-    let high_tokens = tokens(Mode::Light, Contrast::High);
-    with_cx(&ctx, &high_tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let ink_white = cx.icon_ink_on(white_paper);
-        let ratio_white = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_white.egui()), craft_theme::Rgba::from(white_paper.0));
-        assert!(ratio_white >= 4.5, "high contrast icon ink on white paper reaches 4.5:1: {ratio_white}");
-
-        let ink_dark = cx.icon_ink_on(dark_paper);
-        let ratio_dark = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_dark.egui()), craft_theme::Rgba::from(dark_paper.0));
-        assert!(ratio_dark >= 4.5, "high contrast icon ink on dark paper reaches 4.5:1: {ratio_dark}");
-    });
+    let mut inks = Vec::new();
+    for paper in [Color32::from_rgb(0xff, 0xe0, 0x66), Color32::from_rgb(0x18, 0x18, 0x1b), Color32::from_rgb(0x2f, 0x6b, 0xdf)] {
+        let fill = craft_ui::style::DataColor::new(paper);
+        for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
+            let tokens = tokens(mode, contrast);
+            with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+                let ink = Rgba::from(cx.ink_on(fill).egui());
+                let ratio = craft_theme::contrast_ratio(ink, Rgba::from(paper));
+                assert!(ratio >= 4.5, "{mode:?} {contrast:?}: ink on {paper:?} reads: {ratio:.2}:1");
+                inks.push((paper, ink));
+            });
+        }
+    }
+    for pair in inks.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
+        assert_eq!(pair[0].1, pair[1].1, "the ink on {:?} is the same in every mode and contrast", pair[0].0);
+    }
 }
 
 /// A small tool palette keeps its square corners and a shorter shadow than a floating window.
@@ -135,4 +127,77 @@ fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
         assert!(matches!((palette.shadow, window.shadow), (Some(p), Some(w)) if p.blur < w.blur && p.offset[1] < w.offset[1]));
         assert_eq!(palette.fill, window.fill);
     });
+}
+
+/// The surfaces a window draws: popups, dialogs, floating windows, tool palettes and frames.
+const WINDOW_KINDS: [SurfaceKind; 5] = [SurfaceKind::Popup, SurfaceKind::Dialog, SurfaceKind::Floating, SurfaceKind::ToolPalette, SurfaceKind::Frame];
+
+/// Under a bevel theme (Classic) each bevelled kind draws Windows' two rings in its four tones (Windows 2000's
+/// #ffffff, #d4d0c8, #808080 and #404040), outer ring then inner, each top-left / bottom-right: a raised control,
+/// a window with its brightest ring one in, a sunken well, a pressed control, and an etched frame. Under a flat theme
+/// (Graphite) each window surface keeps the line a raised control has.
+#[trial]
+fn bevelled_kinds_draw_windows_two_rings_and_flat_window_surfaces_keep_their_line() {
+    let ctx = egui::Context::default();
+    let classic = tokens_named("classic", Mode::Light, Contrast::Standard);
+    let Edge::Bevel { light: h, midlight: l, shadow: s, dark: d, width: theme_width } = classic.shape.edge else { panic!("Classic bevels") };
+    let windows = [0xffffff, 0xd4d0c8, 0x808080, 0x404040].map(|hex: u32| Rgba::rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
+    assert_eq!([h, l, s, d], windows, "Classic's bevel tones are Windows 2000's");
+    with_cx(&ctx, &classic, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let ring = |top_left: Rgba, bottom_right: Rgba| BevelRing::new(cx.color(top_left).egui(), cx.color(bottom_right).egui());
+        let (raised, window, sunken) = ((ring(h, d), ring(l, s)), (ring(l, d), ring(h, s)), (ring(s, h), ring(d, l)));
+        let cases = [
+            (SurfaceKind::Raised, raised),
+            (SurfaceKind::Knob, raised),
+            (SurfaceKind::Popup, window),
+            (SurfaceKind::Dialog, window),
+            (SurfaceKind::Floating, window),
+            (SurfaceKind::ToolPalette, window),
+            (SurfaceKind::Sunken, sunken),
+            (SurfaceKind::Well, sunken),
+            (SurfaceKind::Pressed, (ring(d, h), ring(s, l))),
+            (SurfaceKind::Frame, (ring(s, h), ring(h, s))),
+        ];
+        for (kind, (outer, inner)) in cases {
+            let edge = cx.surface(kind).edge;
+            let SurfaceEdge::Bevel { outer: drawn, inner: drawn_inner, width, .. } = edge else { panic!("{kind:?} bevels under Classic: {edge:?}") };
+            assert_eq!((drawn, drawn_inner), (outer, Some(inner)), "{kind:?}: outer and inner rings");
+            assert_eq!(width, theme_width, "{kind:?}: each ring is the theme's width");
+            assert_eq!(edge.thickness(1.0), 2.0 * theme_width, "{kind:?}: content starts inside both rings");
+        }
+    });
+    let graphite = tokens_named("graphite", Mode::Light, Contrast::Standard);
+    assert_eq!(graphite.shape.edge, Edge::Flat, "Graphite is flat");
+    with_cx(&ctx, &graphite, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let line = cx.surface(SurfaceKind::Raised).edge;
+        assert!(
+            matches!(line, SurfaceEdge::Border(stroke) if stroke.color == cx.color(cx.tokens.color.line.border).egui()),
+            "a raised control's line: {line:?}"
+        );
+        for kind in WINDOW_KINDS {
+            assert_eq!(cx.surface(kind).edge, line, "{kind:?} keeps the line under a flat theme");
+        }
+    });
+}
+
+/// A component's edge over a surface kind keeps the component's line on a flat theme, and on a bevelled one is clear at
+/// rest and while on, so the kind's bevel shows; a flag look draws over the bevel too.
+#[trial]
+fn a_kind_edge_keeps_the_line_on_a_flat_theme_and_gives_way_to_a_bevel() {
+    let ctx = egui::Context::default();
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    let on = StateSet::new(State::Rest, Flags::CHECKED, StateMix::new(0.0, 0.0, 1.0));
+    for (name, flat) in [("graphite", true), ("classic", false)] {
+        let tokens = tokens_named(name, Mode::Light, Contrast::Standard);
+        with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+            let colors = &cx.tokens.color;
+            let (line, lit, accent, clear) =
+                (cx.color(colors.line.control_edge), cx.color(colors.text.normal), cx.color(colors.state.selected), cx.color(Rgba::TRANSPARENT));
+            let edge = cx.kind_edge(SurfaceKind::Raised, Stateful::new(line).on(States::new(lit, lit, lit, lit))).when(Flags::FOCUSED, accent);
+            let focused = StateSet::new(State::Rest, Flags::FOCUSED, StateMix::REST);
+            assert_eq!(rest.resolve(&edge), if flat { line } else { clear }, "{name}: the edge at rest");
+            assert_eq!(on.resolve(&edge), if flat { lit } else { clear }, "{name}: the edge while on");
+            assert_eq!(focused.resolve(&edge), accent, "{name}: a flag look draws in any edge style");
+        });
+    }
 }

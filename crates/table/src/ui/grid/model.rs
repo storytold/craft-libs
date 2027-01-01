@@ -15,7 +15,8 @@ pub trait GridModel {
     /// Column widths in points at 100 %, with hidden columns at 0.
     fn columns(&self) -> &LineIndex;
 
-    /// The number of frozen rows and columns; `(0, 0)` by default.
+    /// The number of frozen rows and columns; `(0, 0)` by default. A count greater than the number of rows or columns
+    /// freezes every line on that axis.
     fn frozen(&self) -> (u32, u32) {
         (0, 0)
     }
@@ -70,7 +71,8 @@ pub trait GridModel {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GridState {
-    /// The selected cells.
+    /// The selected cells. The grid moves cells past the model's last row or column into the sheet, and keeps them as
+    /// they are while the model has no rows or no columns.
     pub selection: CellSelection<u32>,
     /// The zoom, within `SHEET_ZOOM`; 1.0 for a new sheet.
     pub zoom: f32,

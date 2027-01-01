@@ -44,8 +44,8 @@ pub trait Sampler: sealed::Host {
 
     /// Keeps the view of `canvas` (the canvas component's id) usable under the modal layer: the wheel scrolls and
     /// zooms it, and a middle press pans it, as in Photoshop's Color Picker and Levels dialogs; Space held over the
-    /// canvas adds the primary press for the pan. Its other input stays blocked. A dialog body calls it in every pass
-    /// while the dialog is open.
+    /// canvas adds the primary press for the pan. Pinches and rotations reach it as the wheel does. Its other input stays
+    /// blocked. A dialog body calls it in every pass while the dialog is open.
     fn keep_view_open(&mut self, canvas: Id) {
         sampler::register(self.egui(), canvas, Reach::view());
     }

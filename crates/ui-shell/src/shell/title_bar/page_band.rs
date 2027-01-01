@@ -38,6 +38,7 @@ fn taken(end: &End) -> f32 {
 
 /// The style of the page band: the page shows through it.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted move band over the page; its caption buttons have their own style")]
 #[non_exhaustive]
 pub(crate) struct PageBandStyle {
     #[style(metrics)]
@@ -83,7 +84,7 @@ impl PageBand {
     /// Shows one end of the band; its Close asks the window it acts on to close, through the close guard of a root
     /// window (`WindowAction::Close`), since the band has no output to report it through.
     fn end_of(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, facts: &Window) {
-        if show_end(ui, cx, end, facts) == Some(Caption::Close) && facts.acts {
+        if show_end(ui, cx, end, facts, Pad::Regular) == Some(Caption::Close) && facts.acts {
             let ctx = cx.memory.ctx().clone();
             WindowHost::of(&ctx).act(pass::current_viewport(&ctx), WindowAction::Close);
         }

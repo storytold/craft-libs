@@ -558,12 +558,89 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
     assert!(plain.rect.top() - third.bottom() < plain.rect.height(), "the title {:?} sits directly under the body {third:?}", plain.rect);
     let launcher = fixture.by_label("Launched settings").expect("the launcher").rect;
     assert!((launcher.center().y - launched.rect.center().y).abs() <= 1.0, "the launcher {launcher:?} is on the title's line {:?}", launched.rect);
-    assert!(launcher.left() >= launched.rect.right() - 0.5, "the launcher {launcher:?} is after the title {:?}", launched.rect);
+    assert!(launcher.contains_rect(launched.rect), "the launcher {launcher:?} covers the full caption row containing {:?}", launched.rect);
+    // The ribbon's row is a group too: the title's own group is the narrowest one around it.
+    let launched_group = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .filter(|group| group.rect.contains(launched.rect.center()))
+        .min_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .expect("the launched group");
+    assert!(
+        launcher.left() <= launched_group.rect.left() + 0.5,
+        "the launcher {launcher:?} reaches the reading start of its group {launched_group:?}"
+    );
+    assert!(launcher.right() <= launched_group.rect.right(), "the launcher {launcher:?} stays in its group {launched_group:?}");
     let foot = plain.rect.bottom().max(launcher.bottom());
     for group in
         fixture.by_role(Role::GROUP).iter().filter(|group| group.rect.contains(plain.rect.center()) || group.rect.contains(launched.rect.center()))
     {
         assert!(group.rect.bottom() <= foot + 2.0, "the group {:?} ends with its title (at {foot}), not further down the room", group.rect);
+    }
+}
+
+/// A titled group's launcher covers the caption row from edge to edge of the group's content, whichever of the body and
+/// the title is wider, in both reading directions and in a row that scrolls, whether or not its groups fit: a press on
+/// the title or on the empty start of the row runs its command once. Its icon keeps clear of a title as wide as the
+/// group.
+#[trial]
+fn a_press_anywhere_on_a_caption_row_runs_the_groups_launcher() {
+    use craft_ui::runtime::frame::take_output;
+
+    const WIDE_BODY: &str = "A control much wider than the title";
+    const LONG_TITLE: &str = "A title much wider than its body";
+    const NARROW: f32 = 300.0;
+    let scrolls = RibbonLook::default().fit(RibbonFit::Scroll);
+    let looks = [(RibbonLook::default(), 900.0), (scrolls, 900.0), (scrolls, NARROW)];
+    for (direction, (look, room)) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| looks.map(|look| (direction, look))) {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                row.group(RibbonGroup::new("body", "Body", IconId::new("list").into()).launcher(CommandRef::new("body.dialog")), |ui| {
+                    Button::new(WIDE_BODY).show(ui);
+                });
+                row.group(RibbonGroup::new("title", LONG_TITLE, IconId::new("list").into()).launcher(CommandRef::new("title.dialog")), |ui| {
+                    Button::new("One").show(ui);
+                });
+            });
+        });
+        fixture.direction(direction).room(vec2(room, 400.0)).motion(MotionMode::Reduced).settle();
+        let shapes = fixture.frame_shapes();
+        let mut groups = vec![("Body", "body.dialog"), (LONG_TITLE, "title.dialog")];
+        if room == NARROW {
+            groups.truncate(1);
+            let past = fixture.by_label(&format!("{LONG_TITLE} settings")).expect("its launcher").rect;
+            assert!(past.left() < 0.0 || past.right() > room, "the row overflows its {room} points: {past:?}");
+        }
+        for (title, command) in groups {
+            let caption = fixture.texts().iter().find(|run| run.text == title).expect("the title shows").rect;
+            let launcher = fixture.by_label(&format!("{title} settings")).expect("the launcher").rect;
+            if title == LONG_TITLE {
+                assert!(launcher.width() >= caption.width() + 2.0 * launcher.height() - 0.5, "{launcher:?} keeps its icon's room beside {caption:?}");
+            } else {
+                let body = fixture.by_label(WIDE_BODY).expect("the body").rect;
+                assert!(
+                    (launcher.left() - body.left()).abs() <= 0.5 && (launcher.right() - body.right()).abs() <= 0.5,
+                    "the launcher {launcher:?} spans the content {body:?}"
+                );
+            }
+            let icon = shapes
+                .iter()
+                .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+                .map(egui::Shape::visual_bounding_rect)
+                .filter(|rect| rect.is_positive() && launcher.expand(1.0).contains_rect(*rect))
+                .reduce(|all, rect| all.union(rect))
+                .expect("the launcher's icon paints");
+            let clear = if direction.is_rtl() { icon.right() <= caption.left() } else { icon.left() >= caption.right() };
+            assert!(clear, "{direction:?}: the icon {icon:?} is past the reading end of the title {caption:?}");
+            let start = if direction.is_rtl() { launcher.right() - 2.0 } else { launcher.left() + 2.0 };
+            for at in [caption.center(), Pos2::new(start, launcher.center().y)] {
+                let _ = take_output(fixture.ctx());
+                fixture.click_at(at).settle();
+                let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect();
+                assert_eq!(fired, vec![CommandRef::new(command)], "{direction:?}: a press at {at:?} on {title} runs its launcher once");
+            }
+        }
     }
 }
 

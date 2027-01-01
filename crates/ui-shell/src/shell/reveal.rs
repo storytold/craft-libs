@@ -22,8 +22,8 @@ const HIDE_DELAY: f64 = 0.85;
 ///   go, the title and status slots stay, and Tab shows them again. The window does not become body-only.
 /// - `panels_hidden`: the panels are hidden and the tools and bars stay (Shift+Tab).
 /// - `tab`: in body-only mode, Tab shows the slots built to reveal until the next Tab.
-/// - `dock`: in body-only mode, Shift+Tab flipped the end dock against the Tab reveal: it shows alone without the Tab
-///   reveal and hides under it. Tab while it is set shows everything.
+/// - `dock`: in body-only mode, Shift+Tab flipped the docked panels against the Tab reveal: they show without the bars
+///   while it is off, and the end dock hides under it. Tab while it is set shows everything.
 /// - `edges`: in body-only mode the pointer at the top, start or end edge shows the slots of that edge.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Reveal {
@@ -202,8 +202,7 @@ impl Reveal {
         self.tab
     }
 
-    /// Whether Shift+Tab flipped the end dock in body-only mode: it shows alone without the Tab reveal and hides under
-    /// it.
+    /// Whether Shift+Tab flipped the docked panels in body-only mode (`ShellCx::dock_flipped`).
     pub(crate) fn dock_flipped(&self) -> bool {
         self.dock
     }

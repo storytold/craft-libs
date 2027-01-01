@@ -17,13 +17,12 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::ObjectIdentifier;
 use hayro_syntax::object::dict::keys::SUBTYPE;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Dict, Stream};
+use hayro_syntax::object::{Dict, Object};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, Vec2};
 use outline::OutlineFont;
 use skrifa::GlyphId;
-use std::borrow::Cow;
 use std::fmt::Debug;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,6 +48,16 @@ pub(crate) fn stretch_glyph(path: BezPath, expected_width: f32, actual_width: f3
     }
 }
 
+/// Craft patch (unmapped codes): a character code of a shown string. `<41>` and `<0041>` have the
+/// same value and are different codes (ISO 32000-2 §9.7.6.2), so the code keeps its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CharCode {
+    /// The code's bytes as a big-endian number.
+    pub(crate) value: u32,
+    /// How many bytes the code has: 1 to 4.
+    pub(crate) len: u8,
+}
+
 /// A container for the bytes of a PDF file.
 pub type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -65,7 +74,7 @@ pub(crate) fn strip_subset_prefix(name: &str) -> &str {
 }
 
 use crate::util::hash128;
-use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection};
+use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection, MAX_NESTING_DEPTH};
 pub use outline::OutlineFontData;
 pub use standard_font::StandardFont;
 
@@ -120,11 +129,14 @@ impl Glyph<'_> {
 pub struct GlyphIdentifier {
     id: GlyphId,
     font: OutlineFont,
+    /// Craft patch (outline widths): the width given for the character code, `None` for an outline
+    /// that keeps its own.
+    width: Option<f32>,
 }
 
 impl CacheKey for GlyphIdentifier {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.id, self.font.cache_key()))
+        hash128(&(self.id, self.font.cache_key(), self.width.map(f32::to_bits)))
     }
 }
 
@@ -133,7 +145,7 @@ impl CacheKey for GlyphIdentifier {
 pub struct OutlineGlyph {
     pub(crate) id: GlyphId,
     pub(crate) font: OutlineFont,
-    pub(crate) char_code: u32,
+    pub(crate) char_code: CharCode,
 }
 
 impl OutlineGlyph {
@@ -146,11 +158,13 @@ impl OutlineGlyph {
     /// for the glyph.
     ///
     /// Note that the `glyph_transform` attribute is not considered in the cache key of
-    /// the identifier, only the glyph ID and the font.
+    /// the identifier, only the glyph ID, the font and the width given for the character code
+    /// in a non-embedded font. Two codes can show the same glyph with different widths.
     pub fn identifier(&self) -> GlyphIdentifier {
         GlyphIdentifier {
             id: self.id,
             font: self.font.clone(),
+            width: self.font.outline_width(self.char_code),
         }
     }
 
@@ -328,23 +342,23 @@ impl<'a> Font<'a> {
         Some(Self(0, FontType::Type1(Rc::new(font))))
     }
 
-    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         match &self.1 {
             FontType::Type1(f) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                f.map_code(code as u8)
+                f.map_code(code.value as u8)
             }
             FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                t.map_code(code as u8)
+                t.map_code(code.value as u8)
             }
             FontType::Type0(t) => t.map_code(code),
             FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                t.map_code(code as u8)
+                t.map_code(code.value as u8)
             }
         }
     }
@@ -352,7 +366,7 @@ impl<'a> Font<'a> {
     pub(crate) fn get_glyph(
         &self,
         glyph: GlyphId,
-        char_code: u32,
+        char_code: CharCode,
         ctx: &mut Context<'a>,
         resources: &Resources<'a>,
         origin_displacement: Vec2,
@@ -397,7 +411,7 @@ impl<'a> Font<'a> {
                     xref: ctx.xref,
                     settings: ctx.settings.clone(),
                     nesting_depth,
-                    char_code,
+                    char_code: char_code.value,
                     forms_drawing: crate::context::forms_drawing(),
                 };
 
@@ -408,28 +422,28 @@ impl<'a> Font<'a> {
         (glyph, glyph_transform)
     }
 
-    pub(crate) fn code_advance(&self, code: u32) -> Vec2 {
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
         match &self.1 {
             FontType::Type1(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8).unwrap_or(0.0) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8).unwrap_or(0.0) as f64, 0.0)
             }
             FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8) as f64, 0.0)
             }
             FontType::Type0(t) => t.code_advance(code),
             FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8) as f64, 0.0)
             }
         }
     }
 
-    pub(crate) fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
         match &self.1 {
             FontType::Type1(_) => Vec2::default(),
             FontType::TrueType(_) => Vec2::default(),
@@ -438,12 +452,13 @@ impl<'a> Font<'a> {
         }
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
         match &self.1 {
-            FontType::Type1(_) => (bytes[offset] as u32, 1),
-            FontType::TrueType(_) => (bytes[offset] as u32, 1),
             FontType::Type0(t) => t.read_code(bytes, offset),
-            FontType::Type3(_) => (bytes[offset] as u32, 1),
+            FontType::Type1(_) | FontType::TrueType(_) | FontType::Type3(_) => CharCode {
+                value: bytes[offset] as u32,
+                len: 1,
+            },
         }
     }
 
@@ -454,6 +469,11 @@ impl<'a> Font<'a> {
             FontType::Type0(t) => t.is_horizontal(),
             FontType::Type3(_) => true,
         }
+    }
+
+    /// Craft patch (text operators): whether the font's glyphs are content streams.
+    pub(crate) fn is_type3(&self) -> bool {
+        matches!(&self.1, FontType::Type3(_))
     }
 }
 
@@ -873,20 +893,66 @@ pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
         .flatten()
 }
 
+/// Craft patch (used CMaps): the CMap that an `/Encoding` names or holds. An embedded one uses the
+/// CMap that the `/UseCMap` of its stream dictionary names or holds, which can use another one in
+/// the same way (ISO 32000-2 §9.7.5.3). Where that CMap can't be read or is empty, the CMap named
+/// by the `usecmap` operator of the stream takes its place, if the resolver has it.
+pub(crate) fn read_cmap(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
+    read_used_cmap(object, cmap_resolver, &mut Vec::new())
+}
+
+/// [`read_cmap`] for the CMap at the end of the chain `users`, in which each stream uses the next
+/// CMap. The result is `None` past the nesting limit and for a stream that is one of `users`, so a
+/// circle of CMaps ends where it would start again.
+fn read_used_cmap(
+    object: &Object<'_>,
+    cmap_resolver: &CMapResolverFn,
+    users: &mut Vec<ObjectIdentifier>,
+) -> Option<CMap> {
+    let depth = u32::try_from(users.len()).ok()?;
+    if depth >= MAX_NESTING_DEPTH {
+        return None;
+    }
+
+    let resolver = cmap_resolver.clone();
+    match object {
+        Object::Name(name) => match CMapName::from_bytes(name.as_ref()) {
+            CMapName::IdentityH => Some(CMap::identity_h()),
+            CMapName::IdentityV => Some(CMap::identity_v()),
+            name => {
+                CMap::parse_with_base((cmap_resolver)(name)?, None, depth, move |n| (resolver)(n))
+            }
+        },
+        Object::Stream(stream) if !users.contains(&stream.obj_id()) => {
+            users.push(stream.obj_id());
+            let dict = stream.dict();
+            let base = dict
+                .get::<Object<'_>>(USE_CMAP)
+                .and_then(|used| read_used_cmap(&used, cmap_resolver, users))
+                .filter(|used| !used.is_empty());
+            if base.is_none() && dict.contains_key(USE_CMAP) {
+                warn!("unable to use the CMap that the /UseCMap of an embedded CMap gives");
+            }
+
+            CMap::parse_with_base(&stream.decoded().ok()?, base, depth, move |n| (resolver)(n))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    dict.get::<Stream<'_>>(TO_UNICODE)
-        .and_then(|s| s.decoded().ok())
+    match dict.get::<Object<'_>>(TO_UNICODE)? {
         // See PDFJS-11915, where `Identity-H` is used for `ToUnicode`. I don't
         // believe it's valid, but at least mupdf seems to be able to deal with it.
-        .or_else(|| {
-            dict.get::<Name<'_>>(TO_UNICODE)
-                .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
-                .map(|d| Cow::Owned(d.to_vec()))
-        })
-        .and_then(|data| {
-            let cmap_resolver = cmap_resolver.clone();
-            CMap::parse(&data, move |name| (cmap_resolver)(name))
-        })
+        Object::Name(name) => {
+            let resolver = cmap_resolver.clone();
+            let data = (cmap_resolver)(CMapName::from_bytes(name.as_ref()))?;
+            CMap::parse(data, move |n| (resolver)(n))
+        }
+        // Craft patch (used CMaps): `/UseCMap` is the one entry of a CMap stream dictionary that
+        // also counts here (ISO 32000-2 §9.10.3).
+        embedded => read_cmap(&embedded, cmap_resolver),
+    }
 }
 
 // When mapping to glyphs, some fonts might only have a glyph for the "normalized"

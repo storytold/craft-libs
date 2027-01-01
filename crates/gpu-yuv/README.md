@@ -145,4 +145,8 @@ does not need wgpu's 16-bit norm feature.
   pictures with hard edges at the same size and on smooth pictures at five scales, within 2 code
   values at 8 bits and 6 at 10 bits.
 
-A machine without a graphics adapter skips the GPU tests and prints that it did so.
+A machine without a graphics adapter skips the GPU tests and prints that it did so. When
+`WGPU_BACKEND` is set, the GPU tests use only the backends it names, and they fail if none of
+those backends opens a device or if the value has a name that is no backend. The tests share
+one wgpu instance for every backend except OpenGL; each OpenGL device comes from an instance of
+its own.

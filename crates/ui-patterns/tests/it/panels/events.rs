@@ -78,3 +78,20 @@ fn the_level_counts_stand_apart_from_the_next_levels_glyph() {
         assert!(between >= 2.0 * gap.get() + 10.0, "a count stands {between} from the next count, past a glyph between gaps of {}", gap.get());
     }
 }
+
+/// Guards the Success count: the header counts every level an event can have, a success among them.
+#[trial]
+fn the_header_counts_successes() {
+    let events = vec![
+        LogEvent::new(1, EventLevel::Info, "Document", "Opened document", 0),
+        LogEvent::new(2, EventLevel::Success, "Export", "Saved export", 0),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = EventLogState::default();
+        let mut selection = Selection::<u64>::default();
+        let _ = EventsPanel::new("Events", &events, Bind::bound(&mut state), Bind::bound(&mut selection), |_| "now".into()).show(ui);
+    });
+    fixture.room(egui::Vec2::new(600.0, 300.0)).settle();
+    assert!(fixture.by_label("1 success").is_some(), "the success is counted in the header");
+    assert!(fixture.by_label("1 message").is_some(), "beside the message it does not count as");
+}

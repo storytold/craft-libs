@@ -10,6 +10,8 @@
 //! refused; PowerShot bodies without CC0 samples (G2/G3/Pro1/S-series) decode through the same model
 //! unverified. The file carries no colour matrices.
 
+use jiff::tz::Offset;
+
 use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
 
 fn map_err(e: craft_crw::Error) -> RawError {
@@ -74,7 +76,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, caller: &Limits) -> Result<RawIma
 
 /// Whether a TimeStamp record is a capture time: before 1970 or after 2200 is a garbage clock.
 fn plausible_capture_time(t: i64) -> bool {
-    chrono::DateTime::from_timestamp(t, 0).is_some_and(|c| (1970..=2200).contains(&chrono::Datelike::year(&c)))
+    // The record counts seconds on the camera's local clock, so the year is read without a time zone.
+    jiff::Timestamp::from_second(t).is_ok_and(|time| (1970..=2200).contains(&Offset::UTC.to_datetime(time).year()))
 }
 
 #[cfg(test)]
@@ -96,6 +99,11 @@ mod tests {
     }
 
     fn synthetic_crw_with_payload(model: &str, w: usize, h: usize, payload: Vec<u8>) -> Vec<u8> {
+        synthetic_crw_with_time(model, w, h, payload, Some(&[1083410638, 0, 0]))
+    }
+
+    /// `time_stamp` holds the words of the TimeStamp record: the capture time, the time zone and its flags.
+    fn synthetic_crw_with_time(model: &str, w: usize, h: usize, payload: Vec<u8>, time_stamp: Option<&[u32]>) -> Vec<u8> {
         let le16 = |v: u16| v.to_le_bytes();
         let le32 = |v: u32| v.to_le_bytes();
         let heap = |records: &[(u16, Vec<u8>)]| -> Vec<u8> {
@@ -128,14 +136,12 @@ mod tests {
         let mut make_model = b"Canon\0".to_vec();
         make_model.extend_from_slice(model.as_bytes());
         make_model.push(0);
-        let props = heap(&[
-            (0x1031, sensor),
-            (0x1835, dtable),
-            (0x080a, make_model),
-            (0x1810, image_info),
-            (0x180e, [1083410638u32, 0, 0].iter().flat_map(|&v| le32(v)).collect()),
-            (0x10a9, color_balance),
-        ]);
+        let mut props: Vec<(u16, Vec<u8>)> = vec![(0x1031, sensor), (0x1835, dtable), (0x080a, make_model), (0x1810, image_info)];
+        if let Some(words) = time_stamp {
+            props.push((0x180e, words.iter().flat_map(|&v| le32(v)).collect()));
+        }
+        props.push((0x10a9, color_balance));
+        let props = heap(&props);
         let root = heap(&[(0x2005, payload), (0x300a, props)]);
         let mut f = b"II".to_vec();
         f.extend_from_slice(&le32(26));
@@ -224,11 +230,33 @@ mod tests {
 
     #[test]
     fn a_garbage_clock_is_not_a_capture_time() {
-        for t in [0i64, 951867295, 1083410638, 4102444799] {
+        // 7289654399 is 2200-12-31T23:59:59
+        for t in [0i64, 951867295, 1083410638, 4102444799, 7289654399] {
             assert!(plausible_capture_time(t), "{t}");
         }
-        assert!(!plausible_capture_time(-1));
-        assert!(!plausible_capture_time(i64::MAX));
+        // 253402300800 is the first second of the year 10000
+        for t in [i64::MIN, -1, 7289654400, 253402300800, i64::MAX] {
+            assert!(!plausible_capture_time(t), "{t}");
+        }
+    }
+
+    /// The capture time is the record's whole seconds on the camera's local clock: the time zone beside it moves
+    /// nothing, and a file without a complete time has none.
+    #[test]
+    fn the_capture_time_is_the_record_as_written() {
+        let cases: [(Option<&[u32]>, Option<i64>); 6] = [
+            (Some(&[1083410638, 0, 0]), Some(1083410638)),
+            (Some(&[1083410638, 32400, 0x8000_0000]), Some(1083410638)),
+            (Some(&[0, 0, 0]), Some(0)),
+            (Some(&[u32::MAX, 0, 0]), Some(4294967295)),
+            (Some(&[]), None),
+            (None, None),
+        ];
+        for (time_stamp, expected) in cases {
+            let f = synthetic_crw_with_time("Canon EOS D60", W, H, vec![0; 516], time_stamp);
+            let img = decode(&f, Mode::Header, &Limits::default()).expect("header decodes");
+            assert_eq!(img.camera.capture_unix, expected, "{time_stamp:?}");
+        }
     }
 
     /// The caller's sample limit applies when it is lower than craft-crw's own.

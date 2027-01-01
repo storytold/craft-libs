@@ -5,13 +5,13 @@
 pub(crate) mod stories;
 
 use crate::canvas::{CanvasRulers, CanvasSpace, canvas_space};
-use crate::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Role};
-use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, Span, StrokeWidth, TextRun};
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, Span, StrokeWidth, TextRun, dashed};
 use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole};
 use craft_behavior::geometry::{EqualGap, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{Axis, CanvasView, Metrics, Sense};
+use craft_behavior::{Axis, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
@@ -137,39 +137,46 @@ impl Measure {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SmartGuidesStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// Lines, distances and the labels' fill, unless the app gives a colour.
-    smart: StyleColor,
+    pub smart: StyleColor,
     /// The moving object's bounds.
-    bounds: StyleColor,
+    pub bounds: StyleColor,
     /// Label text on a dark fill and on a light one; the one that contrasts more with the fill is used.
-    ink_dark: StyleColor,
-    ink_light: StyleColor,
-    width: f32,
+    pub ink_dark: StyleColor,
+    /// The second label ink `ink_dark` is compared with: `text.normal`.
+    pub ink_light: StyleColor,
+    /// The width of the guide lines, in points: `stroke.thin`.
+    pub width: f32,
     /// An extension's dashes and the gaps between them: the theme's dash pattern, as the guides draw.
-    dash: f32,
-    gap: f32,
+    pub dash: f32,
+    /// The gap between an extension's dashes: `stroke.dash_gap`.
+    pub gap: f32,
     /// The end caps of a distance.
-    cap: f32,
+    pub cap: f32,
     /// The legs of an equal gap's arrowheads, at 45 degrees to the line.
-    head: f32,
+    pub head: f32,
     /// How deep an arrowhead at a distance's end is, and half as wide: its legs at 45 degrees to the line.
-    end_head: f32,
-    /// Around a distance's label text: left of it, right of it, and above and below it.
-    pad_start: f32,
-    pad_end: f32,
-    pad_y: f32,
+    pub end_head: f32,
+    /// Left of a distance's label text, inside its fill.
+    pub pad_start: f32,
+    /// Right of a distance's label text, inside its fill: `size.tag.pad_end`.
+    pub pad_end: f32,
+    /// Above and below a distance's label text, inside its fill: `space.gap.tight`.
+    pub pad_y: f32,
     /// From an equal gap's line to its label.
-    beside: f32,
+    pub beside: f32,
     /// The least height of a distance's label.
-    label_height: f32,
+    pub label_height: f32,
     /// Between the line through a distance's middle and the left edge of its label.
-    label_gap: f32,
+    pub label_gap: f32,
     /// The side of the square left out of each corner of a label, in whole physical pixels.
-    notch: f32,
+    pub notch: f32,
     /// The label's text size as a share of the caption's, so the text is the theme's tag text size.
-    text_scale: f32,
+    pub text_scale: f32,
 }
 
 /// The alignment lines and distances an app shows while something moves (Smart Guides and Alt distances).
@@ -202,23 +209,22 @@ pub struct SmartGuides<'a> {
 }
 
 impl<'a> SmartGuides<'a> {
-    /// Paints the complete control in the supplied canvas space and scoped component style.
+    /// Paints the complete control in the supplied canvas space and style.
     pub(crate) fn paint_in(
         &self,
         painter: &crate::primitives::ContentPainterCx<'_>,
         space: &crate::canvas::CanvasSpace,
-        style: &crate::style::StyleCx<'_>,
+        style: &SmartGuidesStyle,
         env: &Env,
     ) {
-        let style = Self::style(style, self.style_key());
         let view = &space.view;
         painter.with_draw(|draw| {
             if let Some(bounds) = self.bounds {
                 draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
             }
         });
-        paint_lines(painter, view, self.lines, &style, self.color);
-        paint_measures(painter, space, self.measures, &style, self.color, &env.units());
+        paint_lines(painter, space, self.lines, style, self.color);
+        paint_measures(painter, space, self.measures, style, self.color, &env.units());
     }
 
     /// Shows `lines` and `measures`; both are in document coordinates.
@@ -251,7 +257,7 @@ fn label_rect(middle: Pos2, size: Vec2, style: &SmartGuidesStyle, ppp: f32) -> e
 /// lines through it outside a canvas body, where `SmartGuides` paints nothing.
 pub(crate) fn paint_lines(
     painter: &ContentPainterCx<'_>,
-    view: &CanvasView,
+    space: &CanvasSpace,
     lines: &[SmartLine],
     style: &SmartGuidesStyle,
     color: Option<DataColor>,
@@ -260,15 +266,45 @@ pub(crate) fn paint_lines(
     let ppp = painter.pixels_per_point();
     let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
     for smart in lines {
-        let (a, b) = (view.to_screen(smart.a), view.to_screen(smart.b));
+        let (a, b) = (space.view.to_screen(smart.a), space.view.to_screen(smart.b));
         if smart.dotted {
             painter.painter.extend(Rule::dotted(&line, a, b, style.width, ppp));
         } else if smart.extension {
-            painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
-        } else {
+            painter.painter.extend(dashed(&[a, b], Dashes::new(style.dash, style.gap), style.width, fill, painter.painter.clip_rect()));
+        } else if space.whole_pixel_smart_lines() {
             painter.painter.extend(Rule::shapes(&line, a, b, ppp));
+        } else {
+            painter.painter.extend(line_on_edge(&line, a, b, ppp));
         }
     }
+}
+
+/// The solid line from `a` to `b`, centred on its document position: a level or upright line one physical pixel wide is
+/// drawn on the two pixels it reaches into, each as strong as the share of the line on it, so what is under it shows
+/// through. On a pixel boundary, where a layer's edge lies, that is half on each side; on a pixel's middle it is that
+/// one pixel, opaque. [`Rule::shapes`] would put it opaque on one pixel wherever it lies. A slanted line, a wider one
+/// and any other scale than one pixel per point are drawn as [`Rule::shapes`] draws them.
+fn line_on_edge(line: &RuleLook, a: Pos2, b: Pos2, ppp: f32) -> Vec<egui::Shape> {
+    /// How far (points) the ends of a level or upright line may be apart across it: the view's rounding.
+    const STRAIGHT: f32 = 0.01;
+    let one_to_one = (ppp - 1.0).abs() < f32::EPSILON && line.width.pixels(ppp) < 1.5;
+    let (level, upright) = ((a.y - b.y).abs() < STRAIGHT, (a.x - b.x).abs() < STRAIGHT);
+    if !one_to_one || level == upright {
+        return Rule::shapes(line, a, b, ppp);
+    }
+    // The line's near side, the pixel it lies in, and how much of the line reaches into the next one.
+    let near = if level { a.y } else { a.x } - 0.5;
+    let pixel = near.floor();
+    let next = near - pixel;
+    [(pixel + 0.5, 1.0 - next), (pixel + 1.5, next)]
+        .into_iter()
+        // A share too small to show is the view's rounding.
+        .filter(|(_, share)| *share > STRAIGHT)
+        .flat_map(|(middle, share)| {
+            let (from, to) = if level { (Pos2::new(a.x, middle), Pos2::new(b.x, middle)) } else { (Pos2::new(middle, a.y), Pos2::new(middle, b.y)) };
+            Rule::shapes(&RuleLook { color: line.color.gamma_multiply(share), width: line.width }, from, to, ppp)
+        })
+        .collect()
 }
 
 /// `rect` (on whole physical pixels) as square-cornered rects that leave out a square of `notch` physical pixels,
@@ -389,8 +425,8 @@ impl Component for SmartGuides<'_> {
         SmartGuidesStyle {
             metrics: Metrics::new(),
             smart: cx.color(tokens.color.data.magenta),
-            bounds: cx.color(tokens.color.accent.solid),
-            ink_dark: cx.color(tokens.color.text.on_strong),
+            bounds: cx.color(tokens.color.overlay.line),
+            ink_dark: cx.color(tokens.color.text.on_picture),
             ink_light: cx.color(tokens.color.text.normal),
             width: tokens.stroke.thin,
             dash: tokens.stroke.dash,
@@ -420,7 +456,7 @@ impl Component for SmartGuides<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = self.space.or_else(|| canvas_space(&cx.env)) else { return };
         let painter = ui.content_painter(cx);
-        self.paint_in(&painter, &space, &painter.style_cx(), ui.env);
+        self.paint_in(&painter, &space, cx.style, ui.env);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

@@ -7,18 +7,21 @@ use craft_behavior::{Input, Metrics, Sense};
 use craft_ui::contract::{Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, StyleCx};
 use egui::{Rect, Response, Vec2};
 
 /// The style of a curve preview.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CurvePreviewStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
-    look: PlotLook,
+    pub metrics: Metrics,
+    /// The plot: its frame, the diagonal and the curve in its channel's colour, and a contour thumbnail's, which has a
+    /// `pad` of its own. A preview has no histogram and one curve.
+    pub look: PlotLook,
     /// The side of the preview.
-    side: f32,
+    pub side: f32,
 }
 
 /// A curve drawn read-only: the plot, the quarter grid, the diagonal and the curve in its channel colour, without
@@ -44,8 +47,15 @@ pub struct CurvePreview<'a> {
 impl<'a> CurvePreview<'a> {
     /// A preview of `curve` named `label`.
     pub fn new(label: impl Into<Label>, curve: &'a Curve) -> Self {
-        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::Neutral, sampler: None, domain: CurveDomain::Tone }
-            .label(label)
+        CurvePreview {
+            common: Common::new(),
+            curve,
+            levels: 255.0,
+            color: ChannelColor::Channel(DataChannel::Luma),
+            sampler: None,
+            domain: CurveDomain::Tone,
+        }
+        .label(label)
     }
 
     /// The greatest level of the curve.

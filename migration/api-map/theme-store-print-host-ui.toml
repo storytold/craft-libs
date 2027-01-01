@@ -2,7 +2,7 @@
 # Filled in by the family track; the codemods and the app scan read it.
 
 family = "theme-store, print, host UI"
-new_module = "craft_theme_store::ui"
+new_module = "craft_ui::patterns::preferences::appearance"
 
 # One entry per public type: `old` is the path an app calls today, `new` the path after migration.
 # `status` is "pending", "same" (path unchanged), "moved", "replaced" (use `note`) or "removed".
@@ -10,23 +10,30 @@ new_module = "craft_theme_store::ui"
 [[type]]
 name = "AppearancePage"
 old = "craft_theme_store::ui::AppearancePage"
-new = "craft_theme_store::ui::AppearancePage"
-status = "same"
-note = "A pattern on `FieldGroup`: `AppearancePage::new(&client, Bind<SelectionChange>)` with `favorites`, `text_size` and `system_dark` as props; `show(ui) -> AppearancePageOutput`. The rows are `Field`s over `Select`s and two `RadioGroup`s of `ThemeChip`s."
+new = ""
+status = "removed"
+note = "Replaced by `AppearanceGroup`."
+
+[[type]]
+name = "AppearanceGroup"
+old = ""
+new = "craft_ui::patterns::preferences::appearance::AppearanceGroup"
+status = "replaced"
+note = "The shared Appearance group: `AppearanceGroup::new(&SuiteView, Bind<AppearanceDraft>)` with no props; `show(ui) -> AppearanceGroupOutput`. Rows: Apply to, Mode, a theme list (Built-in and Installed, `ThemeThumbnail` per row), Import Theme…, Size, UI Font Size, Contrast, Motion."
 
 [[type]]
 name = "AppearancePageResponse"
 old = "craft_theme_store::ui::AppearancePageResponse"
 new = ""
 status = "removed"
-note = "Replaced by `AppearancePageOutput { response, changed, favorite_toggled }`."
+note = "Replaced by `AppearanceGroupOutput { response, changed, action }`."
 
 [[type]]
-name = "AppearancePageOutput"
+name = "AppearanceGroupOutput"
 old = ""
-new = "craft_theme_store::ui::AppearancePageOutput"
+new = "craft_ui::patterns::preferences::appearance::AppearanceGroupOutput"
 status = "replaced"
-note = "The old response with the page's `response` added."
+note = "The group's response, whether the draft changed, and the `AppearanceAction` (Import, Remove, Favorite) the host runs."
 
 [[type]]
 name = "AppearanceLabels"
@@ -38,37 +45,25 @@ note = "Replaced by `AppearanceWords`. The word ids move from `appearance.*` to 
 [[type]]
 name = "AppearanceWords"
 old = ""
-new = "craft_theme_store::ui::AppearanceWords"
+new = "craft_ui::patterns::preferences::appearance::AppearanceWords"
 status = "replaced"
-note = "The words of the appearance page (`appearancePage.*`), read with `Env::of(ui).words::<AppearanceWords>()`."
+note = "The words of the Appearance group (`appearancePage.*`), read with `Env::of(ui).words::<AppearanceWords>()`."
 
 [[type]]
 name = "ThemeChip"
 old = "craft_theme_store::ui::ThemeChip"
-new = "craft_theme_store::ui::ThemeChip"
-status = "same"
-note = "A leaf component and a member of the `RadioGroup<Option<ThemeId>>` it is shown in; `ThemeChip::new(theme, dark)` with `favorite(bool)`. The group picks it and moves between chips; `selected` is gone."
+new = ""
+status = "removed"
+note = "Replaced by the rows of the Appearance group's theme list, each with a `ThemeThumbnail`."
 
 [[type]]
 name = "ThemeChipResponse"
 old = "craft_theme_store::ui::ThemeChipResponse"
 new = ""
 status = "removed"
-note = "Replaced by `ThemeChipOutput { response, favorite_clicked }`. A context menu hangs from `response` with `Menu::context`."
+note = "Removed with `ThemeChip`."
 
-[[type]]
-name = "ThemeChipOutput"
-old = ""
-new = "craft_theme_store::ui::ThemeChipOutput"
-status = "replaced"
-note = "The chip's response and whether its star was clicked."
 
-[[type]]
-name = "ThemeChipStyle"
-old = ""
-new = "craft_theme_store::ui::ThemeChipStyle"
-status = "replaced"
-note = "The look of the chip, read from the tokens."
 
 [[type]]
 name = "Printer"
@@ -191,20 +186,14 @@ note = "`#[non_exhaustive]` `{ response, refresh, printer_chosen, settings_click
 [[setter]]
 type = "AppearancePage"
 old = "AppearancePage::new(id_salt, client, draft: &mut SelectionChange)"
-new = "AppearancePage::new(client, draft: Bind<SelectionChange>)"
-note = "The draft is a bind; the page writes the picks into it."
+new = "AppearanceGroup::new(&SuiteView, draft: Bind<AppearanceDraft>)"
+note = "The draft is a bind holding the target, Use the Same as All Apps and the change; the host commits it."
 
 [[setter]]
 type = "AppearancePage"
 old = "show(..) read ui.ctx().system_theme()"
-new = "system_dark(bool)"
-note = "The row marked Active when the mode follows the system: the page cannot read the system's mode itself, so the caller passes it."
-
-[[setter]]
-type = "ThemeChip"
-old = "selected(bool)"
 new = ""
-note = "Removed: the radio group marks the chosen chip."
+note = "The group reads the OS's mode from the runtime (`system_appearance`)."
 
 # Calls the codemods rewrite.
 

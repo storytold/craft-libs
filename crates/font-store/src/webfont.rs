@@ -1,4 +1,6 @@
-use std::{borrow::Cow, collections::BTreeMap};
+mod woff2;
+
+use std::collections::BTreeMap;
 
 use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
 use skrifa::raw::{FileRef, TableProvider, tables::compute_checksum};
@@ -104,6 +106,7 @@ pub fn decode_woff(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, WoffDecode
         return Err(InvalidDirectory);
     }
 
+    #[expect(clippy::disallowed_methods, reason = "the tables add up to the font size, which was checked against the limit")]
     let mut font = wuff::decompress_woff1_with_custom_z(bytes, &mut |data, original| {
         let mut decoded = vec![0; original + 1];
         let mut zlib = flate2::Decompress::new(true);
@@ -157,18 +160,72 @@ fn padded_end(bytes: &[u8], end: usize) -> Option<usize> {
 #[error("The WOFF2 file could not be decoded.")]
 pub struct Woff2DecodeError;
 
-/// Decode WOFF2 bytes into an OpenType font or collection.
+/// An error while decoding WOFF2 under a size limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Woff2BoundedDecodeError {
+    #[error("The decoded WOFF2 font exceeds the size limit.")]
+    TooLarge,
+    #[error(transparent)]
+    Invalid(#[from] Woff2DecodeError),
+}
+
+/// Decode WOFF2 bytes into an OpenType font or collection of at most 128 MiB.
+/// Table data that uses Brotli's large-window extension is an error.
 pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2DecodeError> {
+    decode_woff2_with(bytes, MAX_WOFF2_BYTES, false).map_err(|_| Woff2DecodeError)
+}
+
+/// Decode WOFF2 bytes into an OpenType font or collection. The output limit is the smaller of
+/// `max_bytes` and 128 MiB. The limit is checked against the decompressed table data before it
+/// is decompressed, and against the most bytes the rebuilt font can take before it is rebuilt,
+/// so a font whose rebuilt `glyf` table could pass the limit fails with
+/// [`Woff2BoundedDecodeError::TooLarge`] even when its glyphs would rebuild to less.
+/// Table data that uses Brotli's large-window extension is an error.
+pub fn decode_woff2_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, Woff2BoundedDecodeError> {
+    decode_woff2_with(bytes, max_bytes.min(MAX_WOFF2_BYTES), true)
+}
+
+/// The most bytes a decoded WOFF2 font can take.
+const MAX_WOFF2_BYTES: usize = 128 * 1024 * 1024;
+
+fn decode_woff2_with(bytes: &[u8], limit: usize, estimate: bool) -> Result<Vec<u8>, Woff2BoundedDecodeError> {
+    let next = woff2_blocks(bytes)?;
+    let font = woff2::decode(bytes, next, limit, estimate)?;
+    let valid = {
+        let file = FileRef::new(&font).map_err(|_| Woff2DecodeError)?;
+        let mut faces = file.fonts();
+        faces.next().is_some_and(|face| face.is_ok()) && faces.all(|face| face.is_ok())
+    };
+    if !valid {
+        return Err(Woff2DecodeError.into());
+    }
+    Ok(font)
+}
+
+/// Checks the WOFF2 header's lengths and the metadata and private blocks, and returns the offset
+/// of the block after the compressed data.
+fn woff2_blocks(bytes: &[u8]) -> Result<usize, Woff2DecodeError> {
     let (header, payload) = bytes.split_at_checked(48).ok_or(Woff2DecodeError)?;
     let words = header.as_chunks::<4>().0;
     let word = |index| u32::from_be_bytes(words[index]) as usize;
     let compressed_size = word(5);
-    if word(2) != bytes.len() || compressed_size > payload.len() || bytes.len().checked_add(compressed_size).is_none() {
+    if !header.starts_with(b"wOF2") || word(2) != bytes.len() || compressed_size > payload.len() || bytes.len().checked_add(compressed_size).is_none()
+    {
         return Err(Woff2DecodeError);
     }
     let metadata = word(7);
     let private = word(10);
     if (metadata == 0 && (word(8) != 0 || word(9) != 0)) || (private == 0 && word(11) != 0) {
+        return Err(Woff2DecodeError);
+    }
+    // Both blocks start on a four-byte boundary (<https://www.w3.org/TR/WOFF2/#conform-metadata-padalign>,
+    // <https://www.w3.org/TR/WOFF2/#conform-private-padalign>).
+    if !metadata.is_multiple_of(4) || !private.is_multiple_of(4) {
+        return Err(Woff2DecodeError);
+    }
+    // A block that is present starts inside the file.
+    if [metadata, private].iter().any(|&offset| offset != 0 && offset >= bytes.len()) {
         return Err(Woff2DecodeError);
     }
     if metadata != 0 {
@@ -181,48 +238,27 @@ pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2DecodeError> {
     if private != 0 && private.checked_add(word(11)) != Some(bytes.len()) {
         return Err(Woff2DecodeError);
     }
-    let pad_file = metadata == 0 && private == 0 && !bytes.len().is_multiple_of(4);
-    let nominal_size = u32::from_be_bytes(words[4]);
-    let container = if pad_file || nominal_size == 0 {
-        let mut normalized = bytes.to_vec();
-        if pad_file {
-            let length = bytes.len().checked_add(3).ok_or(Woff2DecodeError)? & !3;
-            normalized.resize(length, 0);
-            normalized[8..12].copy_from_slice(&u32::try_from(length).map_err(|_| Woff2DecodeError)?.to_be_bytes());
-        }
-        normalized[16..20].copy_from_slice(&nominal_size.max(1).to_be_bytes());
-        Cow::Owned(normalized)
-    } else {
-        Cow::Borrowed(bytes)
-    };
-    let next = [metadata, private].into_iter().find(|&offset| offset != 0).unwrap_or(bytes.len());
-    let font = wuff::decompress_woff2_with_custom_brotli(&container, &mut |stream, decoded_size| {
-        let end = stream.as_ptr().addr().checked_sub(container.as_ptr().addr()).and_then(|start| start.checked_add(stream.len()));
-        if !end.is_some_and(|end| end == next || padded_end(bytes, end) == Some(next)) {
-            return Err(Woff2DecodeError.into());
-        }
-        decode_brotli(stream, decoded_size).map_err(Into::into)
-    })
-    .map_err(|_| Woff2DecodeError)?;
-    let valid = {
-        let file = FileRef::new(&font).map_err(|_| Woff2DecodeError)?;
-        let mut faces = file.fonts();
-        faces.next().is_some_and(|face| face.is_ok()) && faces.all(|face| face.is_ok())
-    };
-    if !valid {
-        return Err(Woff2DecodeError);
-    }
-    Ok(font)
+    Ok([metadata, private].into_iter().find(|&offset| offset != 0).unwrap_or(bytes.len()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has called `decode_brotli`.
+    static BROTLI_STREAMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Decompresses a stream of exactly `size` bytes, which the caller has checked against its limit.
+#[expect(clippy::disallowed_methods, reason = "the output buffer has the size that the caller checked, and it does not grow")]
 fn decode_brotli(bytes: &[u8], size: usize) -> Result<Vec<u8>, Woff2DecodeError> {
+    #[cfg(test)]
+    BROTLI_STREAMS.set(BROTLI_STREAMS.get() + 1);
     let mut output = vec![0; size];
     let mut input_remaining = bytes.len();
     let mut output_remaining = output.len();
     let mut input_offset = 0;
     let mut output_offset = 0;
     let mut output_total = 0;
-    let mut state = BrotliState::new(StandardAlloc::default(), StandardAlloc::default(), StandardAlloc::default());
+    let mut state = BrotliState::new_strict(StandardAlloc::default(), StandardAlloc::default(), StandardAlloc::default());
     let result = BrotliDecompressStream(
         &mut input_remaining,
         &mut input_offset,
@@ -296,6 +332,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test wrote the 56-byte table it decodes")]
     fn woff_checks_the_font_adjustment() -> Result<(), Box<dyn std::error::Error>> {
         let table = [0; 56];
         let mut wrapped = wrap(&table, &table);
@@ -310,6 +347,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test wrote the 56-byte table it decodes")]
     fn woff_preserves_an_empty_tables_shared_offset() -> Result<(), Box<dyn std::error::Error>> {
         let table = [0; 56];
         let single = wrap(&table, &table);

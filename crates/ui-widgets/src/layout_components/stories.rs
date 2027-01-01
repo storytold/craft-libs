@@ -2,7 +2,7 @@
 
 use super::{Grid, Row, Stack};
 use crate::contract::{Bind, Bracket, Gap, LeastWidth, MostHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
-use crate::display::Text;
+use crate::display::{Elide, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout::{CellAlign, GridFit, empty_cell};
 use crate::story_kit::sample::{outlined, words};
@@ -174,7 +174,7 @@ fn stack_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .pad(Pad::Regular)
             .show(ui, |ui, _| {
                 words(ui, 0..1);
-                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").show(ui);
+                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").elide(Elide::End).show(ui);
             })
             .into()
     })
@@ -228,6 +228,24 @@ fn grid_fixed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 words(ui, 0..3);
                 empty_cell(ui);
                 words(ui, 2..4);
+            })
+            .into()
+    })
+}
+
+const EVEN: [ColumnWidth; 6] = [ColumnWidth::Even; 6];
+
+/// A grid of even columns: a row of parameter captions of different lengths, each column as wide as the longest.
+#[story(Grid, covers = [])]
+fn grid_even(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const CAPTIONS: [&str; 6] = ["Rate", "Feedback", "Mix", "Low cut frequency", "Gain", "Width"];
+    outlined(ui, |ui| {
+        Grid::new(&EVEN)
+            .pad(Pad::Regular)
+            .show(ui, |ui, _| {
+                for caption in CAPTIONS {
+                    Text::new(caption).show(ui);
+                }
             })
             .into()
     })

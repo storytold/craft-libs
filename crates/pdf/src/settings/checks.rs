@@ -157,7 +157,7 @@ impl PdfSettings {
 
     /// The part of [`Self::check`] a preset must pass (without the colour settings' profiles): a
     /// standard with a PDF version it doesn't allow, a standard with editing data, PDF/X-1a or
-    /// PDF/X-3 with PDF layers, or an out-of-range value.
+    /// PDF/X-3 with PDF layers, tags in a PDF 1.3 file, or an out-of-range value.
     pub fn check_values(&self) -> Result<(), SettingsError> {
         self.security.check(self.standard, self.compatibility)?;
         if !self.standard.allows(self.compatibility) {
@@ -172,6 +172,9 @@ impl PdfSettings {
         if self.create_layers && !self.standard.allows_layers() {
             return Err(refuse("standardLayers", format!("{} files can't have PDF layers: turn off createLayers", self.standard.label()))
                 .with("standard", self.standard.label()));
+        }
+        if self.tagged && self.pdf13() {
+            return Err(refuse("taggedVersion", "a tagged PDF needs PDF 1.4 or later: PDF 1.3, PDF/X-1a and PDF/X-3 files have no tags"));
         }
         let c = &self.compression;
         for (name, ppi, above) in
@@ -304,12 +307,14 @@ impl PdfSettings {
                 .with("version", c.label()),
             );
         }
-        if s.protected() && c == Compatibility::Pdf13 {
+        // Revision 2's key is five bytes, with a known-plaintext check value in the file: the password protects
+        // nothing against someone who has the file. It is still written, as other writers do; this says so.
+        if s.protected() && revision(c) == 2 {
             out.push(
                 warn(
                     "weakKey",
                     format!(
-                        "{} encrypts with a 40-bit key, which can be searched in minutes: choose PDF 1.6 or later for stronger protection",
+                        "{} encrypts with 40-bit RC4: anyone with the file can find its key in minutes and open it, or lift its permissions, without a password. Choose PDF 1.6 or later for stronger protection",
                         c.label()
                     ),
                 )

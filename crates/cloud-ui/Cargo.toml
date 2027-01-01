@@ -20,6 +20,12 @@ craft-esign = { workspace = true, optional = true }
 # The control channel's report of the cloud state. One serialiser here
 # rather than one per application. No IO and no vendor.
 serde_json = { workspace = true, optional = true }
+# The random number in the idempotency key of a signature request.
+getrandom = { version = "0.4", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# In the browser the number comes from Web Crypto.
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
 
 [features]
 default = []
@@ -29,7 +35,7 @@ share = ["dep:craft-cloud"]
 # document's overflow menu and the Share split button both open.
 cloud = ["share", "dep:serde_json"]
 # Request-signatures dialog.
-esign = ["dep:craft-cloud", "dep:craft-esign"]
+esign = ["dep:craft-cloud", "dep:craft-esign", "dep:getrandom"]
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

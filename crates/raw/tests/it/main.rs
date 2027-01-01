@@ -11,4 +11,6 @@ mod dng_metadata;
 mod raf_corpus_manifest;
 #[cfg(feature = "dng")]
 mod robust;
+#[cfg(feature = "srw")]
+mod srw_corpus;
 mod vendor_robust;

@@ -9,6 +9,11 @@ layer = 3
 path = "primitives::color_ranges"
 layer = 2
 
+# wrap is a plain enum on std alone, so it sits with runtime::env and runtime::egui's text editor, which read it.
+[[module]]
+path = "primitives::wrap"
+layer = 2
+
 [[module]]
 path = "primitives::textures"
 layer = 3

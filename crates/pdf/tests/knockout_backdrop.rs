@@ -46,7 +46,7 @@ fn stream(dict: &str, content: &str) -> String {
 /// triangle from (90, 90) to (110, 90) and (100, 110).
 /// Returns a lookup of the colour at PDF point (x, y).
 fn render(group: &str, content: &str) -> impl Fn(u32, u32) -> [u8; 3] {
-    let gs = "/ExtGState << /D << /BM /Difference >> /H << /ca 0.5 >> /N << /BM /Normal >> >>";
+    let gs = "/ExtGState << /D << /BM /Difference >> /H << /ca 0.5 >> /N << /BM /Normal >> /Ais << /AIS true >> >>";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
@@ -161,15 +161,20 @@ fn a_knockout_group_inside_an_element_keeps_the_outer_groups_passes() {
     check(&nested, 165, 165, GREEN, "Difference square after the nested groups");
 }
 
-/// A masked image (or, below, a stencil) in another pass than its own replaces what is under
-/// its mask there too: a blue image over a white Difference square stays blue where its mask is
-/// opaque, and leaves the square to blend with the page where it is transparent.
+/// A masked image (or, below, a stencil) replaces an element of another blend mode: a blue image over
+/// a white Difference square stays blue where its soft mask is opaque. The soft mask is opacity, so
+/// where it is transparent the image replaces the square with nothing and the page shows; as shape
+/// (`AIS`) it leaves the square to blend with the page there (ISO 32000-2 §11.6.4.3).
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_masked_image_replaces_what_is_under_its_mask_in_every_pass() {
-    let masked = render(NON_ISOLATED, "/D gs 1 1 1 rg 40 40 120 120 re f /N gs q 120 0 0 120 40 40 cm /Img2 Do Q");
-    check(&masked, 60, 100, [0, 0, 255], "image over the square, mask opaque");
-    check(&masked, 140, 100, GREEN, "square under the transparent half of the mask");
+    for (ais, under_transparent) in [("", [255, 0, 255]), ("/Ais gs", GREEN)] {
+        let content = format!("/D gs 1 1 1 rg 40 40 120 120 re f /N gs {ais} q 120 0 0 120 40 40 cm /Img2 Do Q");
+        let masked = render(NON_ISOLATED, &content);
+        check(&masked, 60, 100, [0, 0, 255], &format!("{ais}: image over the square, mask opaque"));
+        check(&masked, 140, 100, under_transparent, &format!("{ais}: under the transparent half of the mask"));
+        check(&masked, 20, 100, [255, 0, 255], &format!("{ais}: the page"));
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]

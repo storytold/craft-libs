@@ -1,4 +1,4 @@
-//! PhotoCraft #17346: the toolbar names its active filters beneath the icon row, and Clear All removes the summary.
+//! PhotoCraft #17346: the toolbar names its active filters beneath the icon row, and Clear removes the summary.
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::testing::{Fixture, Room, trial};
 
@@ -71,11 +71,11 @@ fn shown(fixture: &Fixture, text: &str) -> bool {
 }
 
 #[trial]
-fn the_rendered_summary_is_below_the_icons_and_clear_all_removes_it() {
+fn the_rendered_summary_is_below_the_icons_and_clear_removes_it() {
     let mut fixture = bar(FontFilters { class: Some(FontClass::Script), variable: true, ..FontFilters::default() }, false, false);
     let summary = fixture.texts().iter().find(|painted| painted.text == "Filtering Script, Variable fonts").map(|painted| painted.rect);
-    let clear = fixture.by_label("Clear All");
-    assert!(summary.is_some() && clear.is_some(), "the summary and Clear All button are visible");
+    let clear = fixture.by_label("Clear");
+    assert!(summary.is_some() && clear.is_some(), "the summary and Clear button are visible");
     let (Some(summary), Some(clear)) = (summary, clear) else { return };
     assert!(summary.top() >= clear.rect.bottom(), "the summary follows the icon row");
     fixture.click(&clear).settle();

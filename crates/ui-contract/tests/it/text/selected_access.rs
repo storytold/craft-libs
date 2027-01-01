@@ -1820,6 +1820,48 @@ fn an_unchanged_ime_commit_preserves_a_selection_inside_the_preedit() {
     }
 }
 
+/// A truncated identical commit preserves selection of the prefix that is still displayed.
+#[trial]
+fn a_truncated_identical_ime_commit_preserves_a_selection_inside_its_retained_prefix() {
+    for (limit, marked, expected) in [(2, "abc", "Yb"), (3, "😀bc", "Yb")] {
+        for (anchor, focus) in [(0, 1), (1, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            value.borrow_mut().clear();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "preedit {marked:?}, selection {anchor}..{focus}");
+        }
+    }
+}
+
+/// A commit may equal the preedit before the budget is applied but remove all or part of it afterwards.
+#[trial]
+fn an_ime_commit_cut_by_the_utf16_budget_maps_the_reported_selection_past_the_preedit() {
+    for (limit, marked, expected) in [(4, "😀", "aYc"), (5, "😀Z", "a😀Yc")] {
+        for backwards in [false, true] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            let at = select(&fixture, id, 1, 1);
+            fixture.frame(at).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let start = 1 + marked.chars().count();
+            let (anchor, focus) = if backwards { (start + 1, start) } else { (start, start + 1) };
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "the reported b stays selected, limit {limit}, backwards {backwards}");
+        }
+    }
+}
+
 #[trial]
 fn a_selection_keeps_out_text_inserted_at_its_end() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
@@ -2660,6 +2702,30 @@ fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
     }
 }
 
+/// The 240-code-unit boundary accepts a whole-character prefix through the actual paste route.
+#[trial]
+fn a_240_unit_paste_preserves_complete_characters_and_the_caret() {
+    for (input, expected) in [
+        ("A".repeat(600), "A".repeat(240)),
+        ("ä".repeat(300), "ä".repeat(240)),
+        ("字".repeat(300), "字".repeat(240)),
+        (format!("{}{}", "😀".repeat(150), "Z".repeat(10)), "😀".repeat(120)),
+    ] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+        value.borrow_mut().clear();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(vec![Event::Paste(input)]).settle();
+        assert_eq!(&*value.borrow(), &expected);
+        fixture.frame(vec![Event::Text("Q".into())]).settle();
+        assert_eq!(&*value.borrow(), &expected, "later input cannot displace the accepted prefix");
+        fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)]).settle();
+        let mut shorter = expected;
+        shorter.pop();
+        assert_eq!(&*value.borrow(), &shorter, "the caret follows the accepted whole characters");
+    }
+}
+
 #[trial]
 fn a_limited_clipboard_paste_keeps_valid_text_after_a_rejected_character() {
     let options = TextOptions { limit: Some(7), ..TextOptions::default() };
@@ -2693,4 +2759,268 @@ fn a_limited_clipboard_paste_keeps_a_suffix_retained_by_the_draft_filter() {
     assert_eq!(&*value.borrow(), "13 m2");
     let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
     assert_eq!(selection, Some((2, 2)), "the caret stays between the inserted digit and the suffix");
+}
+
+#[trial]
+fn a_utf16_budget_preserves_existing_text_and_refuses_a_partial_pair_prefix() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "A".repeat(200);
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 200, 200)).settle();
+    fixture.frame(vec![Event::Paste("B".repeat(200))]).settle();
+    let expected = format!("{}{}", "A".repeat(200), "B".repeat(40));
+    assert_eq!(&*value.borrow(), &expected);
+    fixture.frame(vec![Event::Text("C".repeat(200))]).settle();
+    assert_eq!(&*value.borrow(), &expected);
+
+    *value.borrow_mut() = "A".repeat(239);
+    fixture.settle();
+    fixture.frame(select(&fixture, id, 0, 0)).settle();
+    fixture.frame(vec![Event::Paste("😀Z".into())]).settle();
+    assert_eq!(&*value.borrow(), &"A".repeat(239), "an unfitting first character does not admit a later one");
+}
+
+/// A value can be longer than the budget from before. Text entered over a selection in it is refused as long as the rest
+/// fills the budget, and the selected text is not lost.
+#[trial]
+fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
+    let long = format!("abcde{}", "o".repeat(300));
+    let entered: [fn(&Fixture, Id) -> Vec<Event>; 3] = [
+        |_, _| vec![Event::Text("XY".into())],
+        |_, _| vec![Event::Paste("XY".into())],
+        |_, id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")),
+    ];
+    for enter in entered {
+        for (selected, expected) in [(5, long.clone()), (100, format!("XY{}", &long[100..]))] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+            *value.borrow_mut() = long.clone();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 0, selected)).settle();
+            fixture.frame(enter(&fixture, id)).settle();
+            assert_eq!(&*value.borrow(), &expected, "{selected} characters selected");
+        }
+    }
+}
+
+/// A composition over a selection that a `ReplaceSelectedText` request ends does not delete the characters it was shown
+/// in place of when the request's text is refused: they stay selected. Text that fits replaces them.
+#[trial]
+fn a_refused_replacement_during_a_composition_keeps_the_text_it_started_over() {
+    let long = format!("abcde{}", "o".repeat(300));
+    let composed = Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None });
+    for same_frame in [false, true] {
+        for (selected, expected) in [(5, long.clone()), (100, format!("XY{}", &long[100..]))] {
+            for (anchor, focus) in [(0, selected), (selected, 0)] {
+                let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+                *value.borrow_mut() = long.clone();
+                fixture.settle();
+                fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+                fixture.frame(select(&fixture, id, anchor, focus)).settle();
+                let mut events = vec![composed.clone()];
+                if !same_frame {
+                    fixture.frame(std::mem::take(&mut events)).settle();
+                }
+                events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+                fixture.frame(events).settle();
+                let wanted = format!("{selected} characters, {anchor}..{focus}, same frame {same_frame}");
+                assert_eq!(&*value.borrow(), &expected, "{wanted}");
+                if selected == 5 {
+                    let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+                    assert_eq!(selection, Some((anchor, focus)), "the refused text leaves the selection: {wanted}");
+                }
+            }
+        }
+    }
+}
+
+/// Ctrl+Y is egui's own redo: it puts back a value longer than the budget whole (photocraft#28441).
+#[trial]
+fn redo_with_ctrl_y_does_not_cut_a_value_past_a_utf16_budget() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(4), ..TextOptions::default() }, false);
+    fixture.os(craft_host::target::Os::Linux);
+    *value.borrow_mut() = "abcdefgh".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 8, 8)).settle();
+    fixture.key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Z, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefgh", "undone");
+    fixture.key(egui::Key::Y, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefg", "redone");
+}
+
+/// Text that is refused leaves the selection too, so shorter text entered next still replaces it.
+#[trial]
+fn text_a_utf16_budget_refuses_leaves_the_selection() {
+    let entered: [fn(Id) -> Vec<Event>; 5] = [
+        |_| vec![Event::Text("\u{1F600}".into())],
+        // The second text of the pass goes to the caret egui left after the selection, and is refused there.
+        |_| vec![Event::Text("\u{1F600}".into()), Event::Text("Y".into())],
+        |_| vec![Event::Paste("\u{1F600}".into())],
+        |_| vec![Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()))],
+        |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}")),
+    ];
+    for (way, enter) in entered.into_iter().enumerate() {
+        for (anchor, focus) in [(0, 2), (2, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+            fixture.frame(enter(id)).settle();
+            assert_eq!(&*value.borrow(), "abc", "way {way}, {anchor}..{focus}");
+            let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(selection, Some((anchor, focus)), "way {way}");
+            fixture.frame(vec![Event::Text("Y".into())]).settle();
+            assert_eq!(&*value.borrow(), "Yc", "way {way}, {anchor}..{focus}");
+        }
+    }
+}
+
+/// A value set through assistive technology none of which fits the budget changes nothing; an empty one still clears.
+#[trial]
+fn a_value_a_utf16_budget_takes_nothing_of_changes_nothing() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(1), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text("\u{1F600}"))).settle();
+    assert_eq!(&*value.borrow(), "abc");
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text(""))).settle();
+    assert_eq!(&*value.borrow(), "");
+}
+
+/// Refused text from assistive technology does not end the edit either: the typed draft stays open, and Escape drops it.
+#[trial]
+fn a_replacement_a_utf16_budget_refuses_commits_no_draft() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "a".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    fixture.frame(vec![Event::Text("b".into())]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("c"))).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(&*value.borrow(), "a");
+}
+
+/// A composition over a selection that is refused when it is committed gives the selection back with its direction, and
+/// a selection request in the same frame selects what was reported.
+#[trial]
+fn a_composition_a_utf16_budget_refuses_gives_the_selection_back() {
+    let composed = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
+    for (requested, updates) in [(false, 1), (true, 1), (true, 2)] {
+        for (anchor, focus) in [(0, 2), (2, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+            let mut events: Vec<Event> = ["\u{1F600}\u{1F600}", "\u{1F600}"][2 - updates..].iter().map(|text| composed(text)).collect();
+            events.push(Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into())));
+            if requested {
+                events.extend(select(&fixture, id, anchor, focus));
+            }
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), "abc", "{anchor}..{focus}, requested {requested}, {updates} updates");
+            let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(selection, Some((anchor, focus)), "requested {requested}, {updates} updates");
+        }
+    }
+}
+
+/// Some platforms clear the composing text right before they commit it. A commit refused then gives the selected text back.
+#[trial]
+fn a_refused_commit_after_a_cleared_composition_keeps_the_selected_text() {
+    let composed = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
+    let commit = || Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()));
+    let frames = [vec![vec![composed("\u{1F600}"), composed(""), commit()]], vec![vec![composed("\u{1F600}")], vec![composed(""), commit()]]];
+    for frames in frames {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "abc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 2, 0)).settle();
+        for events in frames {
+            fixture.frame(events).settle();
+        }
+        assert_eq!(&*value.borrow(), "abc");
+        let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        assert_eq!(selection, Some((2, 0)));
+    }
+}
+
+/// A replacement that is refused ends the composition it came in, and the commit the input method still sends for that
+/// composition does not touch the selected text.
+#[trial]
+fn a_late_commit_of_a_composition_a_refused_replacement_ended_changes_nothing() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 2)).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "Y".into(), active_range_chars: None })]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}"))).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("Y".into()))]).settle();
+    assert_eq!(&*value.borrow(), "abc", "the composition had ended");
+}
+
+/// A selection request between a composition and its refused commit already recorded the composing text, which the
+/// refusal then adds to and does not take away.
+#[trial]
+fn a_refused_commit_after_a_selection_request_keeps_the_changes_the_request_recorded() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 2)).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Preedit { text: "\u{1F600}".into(), active_range_chars: None })];
+    events.extend(select(&fixture, id, 0, 2));
+    events.push(Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into())));
+    events.extend(select(&fixture, id, 3, 3));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "abc");
+    let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selection, Some((3, 3)), "the last request is served");
+}
+
+#[trial]
+fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    value.borrow_mut().clear();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let input = "😀".repeat(240);
+    fixture.frame(vec![Event::Paste(input.clone())]).settle();
+    assert_eq!(&*value.borrow(), &input);
+    assert_eq!(value.borrow().encode_utf16().count(), 480);
+}
+
+#[trial]
+fn a_deferred_selection_survives_a_truncated_ime_commit_across_a_same_field_press() {
+    for backwards in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(3), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "bc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 0, 0)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ab".into(), active_range_chars: None })]).settle();
+        let bounds = node(&fixture, id.accesskit_id()).expect("the field").bounds().expect("the field bounds");
+        let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let (anchor, focus) = if backwards { (3, 2) } else { (2, 3) };
+        let mut events = vec![
+            // A press defers later events: commit first, leaving only the access requests to replay.
+            Event::Ime(egui::ImeEvent::Commit("ab".into())),
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ];
+        events.extend(select(&fixture, id, anchor, focus));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events);
+        assert_eq!(&*value.borrow(), "abc", "the commit runs before the deferred requests");
+        fixture.settle();
+        assert_eq!(&*value.borrow(), "aYc", "the original b remains selected, backwards {backwards}");
+    }
 }

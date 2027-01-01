@@ -51,6 +51,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
@@ -69,7 +77,7 @@ jobs:
           - { crate: craft-mime, features: "" }
           - { crate: craft-cfb, features: "" }
           - { crate: craft-mesh, features: "stl obj ply gltf" }
-          - { crate: craft-metafile, features: "write" }
+          - { crate: craft-metafile, features: "write clip-ops" }
           - { crate: craft-dxf, features: "" }
           - { crate: craft-gcode, features: "" }
           - { crate: craft-svg-paths, features: "" }

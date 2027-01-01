@@ -59,7 +59,9 @@ pub(crate) fn dir(u: f32, v: f32) -> V3 {
 
 fn uv(d: V3) -> [f32; 2] {
     let phi = d.z.atan2(d.x);
-    [(phi / TAU).rem_euclid(1.0), d.y.clamp(-1.0, 1.0).acos() / PI]
+    // The remainder of a tiny negative angle rounds to 1, a full turn, which is column 0.
+    let u = (phi / TAU).rem_euclid(1.0);
+    [if u < 1.0 { u } else { 0.0 }, d.y.clamp(-1.0, 1.0).acos() / PI]
 }
 
 /// The direction at the center of pixel `(x, y)` of a `w × h` image.

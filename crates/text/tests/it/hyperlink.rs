@@ -1,9 +1,40 @@
-//! The Place in This Document list: a place answers its index among the places, not its row.
+//! The Place in This Document list: a place answers its index among the places, not its row. A held OK's refusal and a
+//! refused list of fields.
 
 use craft_text::ui::hyperlink::{CurrentLink, Hyperlink, HyperlinkAnswer, HyperlinkDialog, LinkPlace, LinkPlaceGroup, LinkTarget};
+use craft_ui::dialog::{DialogStack, StackDialog};
 use craft_ui::testing::{Fixture, trial};
+use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
+
+/// The app's reason for refusing OK still shows after a refused list, which leaves the values; a taken list ends it.
+#[trial]
+fn a_refused_list_leaves_the_link_and_the_shown_refusal_of_ok() {
+    let current = CurrentLink::One(Hyperlink::new(LinkTarget::Url("https://example.com".to_owned())));
+    let dialog = Rc::new(RefCell::new(HyperlinkDialog::new(current, Some("Example".to_owned())).held_ok()));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StackDialog::show(&mut *shown.borrow_mut(), ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    let ctx = fixture.ctx().clone();
+    assert!(dialog.borrow_mut().confirm(&ctx).is_none(), "a held OK files its answer");
+    assert!(dialog.borrow_mut().take_ok().is_some());
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is shown");
+    let before = dialog.borrow().json_fields();
+    let list = [("url", json!("https://example.org")), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    fixture.idle(4);
+    assert_eq!(dialog.borrow().json_fields(), before);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is still shown");
+    assert_eq!(dialog.borrow_mut().set_json_fields(&ctx, &list[..1]), Ok(()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_none(), "a taken list ends the refusal");
+}
 
 #[trial]
 fn a_grouped_place_answers_its_flat_index() {

@@ -80,6 +80,7 @@ pub struct PresetFooterOptions<'a> {
     slider: bool,
     leading: Option<Leading<'a>>,
     can_delete: bool,
+    can_create: bool,
     new_icon: IconId,
     new_group: bool,
     actions: Vec<FooterAction>,
@@ -94,7 +95,15 @@ impl Default for PresetFooterOptions<'_> {
 impl<'a> PresetFooterOptions<'a> {
     /// The footer with the slider, Delete, New and New Group.
     pub fn new() -> Self {
-        PresetFooterOptions { slider: true, leading: None, can_delete: true, new_icon: IconId::new("plus"), new_group: true, actions: Vec::new() }
+        PresetFooterOptions {
+            slider: true,
+            leading: None,
+            can_delete: true,
+            can_create: true,
+            new_icon: IconId::new("plus"),
+            new_group: true,
+            actions: Vec::new(),
+        }
     }
 
     /// Whether the size slider is shown (default yes).
@@ -113,6 +122,12 @@ impl<'a> PresetFooterOptions<'a> {
     /// Whether Delete can be clicked, which is when something is selected (default yes).
     pub fn can_delete(mut self, can_delete: bool) -> Self {
         self.can_delete = can_delete;
+        self
+    }
+
+    /// Whether New can be clicked, which is when there is something to make a preset of (default yes).
+    pub fn can_create(mut self, can_create: bool) -> Self {
+        self.can_create = can_create;
         self
     }
 
@@ -138,7 +153,7 @@ impl<'a> PresetFooterOptions<'a> {
 /// The footer of a preset panel: the host's own controls, the thumbnail size slider and the count, then the action
 /// buttons Delete, New and New Group and the host's own actions.
 ///
-/// - **Buttons.** From the end edge: Delete (disabled by `can_delete(false)`), New, New Group
+/// - **Buttons.** From the end edge: Delete (disabled by `can_delete(false)`), New (disabled by `can_create(false)`), New Group
 ///   (left out by `new_group(false)`), then the host's [`FooterAction`]s. Their names come from [`PresetWords`].
 /// - **Host actions.** A disabled action takes no click. An action that `accepts_drops` takes presets dragged from
 ///   any preset list and reports [`PresetFooterEvent::CustomDrop`].
@@ -193,14 +208,14 @@ impl<K: Clone + Send + Sync + 'static> PresetFooter<'_, K> {
     /// Shows the footer across the available width and reports what was pressed, in order.
     pub fn show(self, ui: &mut Ui) -> PresetFooterOutput<K> {
         let PresetFooter { mut zoom, range, count, options, .. } = self;
-        let PresetFooterOptions { slider, leading, can_delete, new_icon, new_group, actions } = options;
+        let PresetFooterOptions { slider, leading, can_delete, can_create, new_icon, new_group, actions } = options;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let mut shown = Vec::with_capacity(actions.len() + 3);
         let mut slots = Vec::with_capacity(actions.len() + 3);
         shown.push(FooterAction::new(IconId::new("trash"), words.delete_button.clone()).enabled(can_delete));
         slots.push(Slot::Delete);
-        shown.push(FooterAction::new(new_icon, words.new_preset.clone()));
+        shown.push(FooterAction::new(new_icon, words.new_preset.clone()).enabled(can_create));
         slots.push(Slot::New);
         if new_group {
             shown.push(FooterAction::new(IconId::new("new_folder"), words.new_group.clone()));

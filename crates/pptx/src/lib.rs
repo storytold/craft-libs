@@ -69,8 +69,7 @@ pub type ModelResult<T> = std::result::Result<T, ModelError>;
 
 /// What the caller supplies where a file or a presentation leaves something out. The reader asks
 /// for a master when a file has none it can read, and for the theme of a master that names none;
-/// the writer for a master when the presentation has none, and for the text styles a master or
-/// the presentation leaves empty.
+/// the writer for a master when the presentation has none, and for fallback text styles.
 pub trait Defaults {
     /// A slide master for slides of `size`, with at least one layout. Its ids (master, layouts,
     /// shapes) are above `after`; returns the master and the largest id it used.
@@ -79,7 +78,8 @@ pub trait Defaults {
     fn theme(&self) -> Theme {
         Theme::default()
     }
-    /// The title, body and other text styles written for a master whose own are empty.
+    /// Fallback title and other styles for empty values, plus the body style for a newly authored
+    /// or older master model with no information about its original body style.
     fn master_styles(&self) -> (text::ListStyle, text::ListStyle, text::ListStyle) {
         Default::default()
     }
@@ -162,20 +162,50 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults) -> Result<Vec<u8>, Erro
     export_as(p, defaults, "pptx")
 }
 
+/// [`export`] with a rasterizer: an SVG picture is written the way PowerPoint writes one, a PNG
+/// fallback in `a:blip/@r:embed` and the vector in `asvg:svgBlip`.
+pub fn export_with(p: &Presentation, defaults: &dyn Defaults, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
+    export_with_comments(p, defaults, CommentExport::default(), raster)
+}
+
+/// [`export_with`] with an explicit choice of comment parts.
+pub fn export_with_comments(p: &Presentation, defaults: &dyn Defaults, comments: CommentExport, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
+    write::export_with(p, defaults, write::CT_PRES, comments, Some(raster))
+}
+
 /// Writes a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
 /// the main part's content type.
 pub fn export_as(p: &Presentation, defaults: &dyn Defaults, ext: &str) -> Result<Vec<u8>, Error> {
     export_as_with_comments(p, defaults, ext, CommentExport::default())
 }
 
+/// [`export_as`], with a rasterizer for SVG pictures as [`export_with`].
+pub fn export_as_with(p: &Presentation, defaults: &dyn Defaults, ext: &str, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
+    export_as_with_comments_and_raster(p, defaults, ext, CommentExport::default(), raster)
+}
+
+/// [`export_as_with`] with an explicit choice of comment parts.
+pub fn export_as_with_comments_and_raster(
+    p: &Presentation,
+    defaults: &dyn Defaults,
+    ext: &str,
+    comments: CommentExport,
+    raster: write::Raster<'_>,
+) -> Result<Vec<u8>, Error> {
+    write::export_with(p, defaults, content_type_for(ext), comments, Some(raster))
+}
+
 /// Writes a package as in [`export_as`], with an explicit choice of comment format.
 pub fn export_as_with_comments(p: &Presentation, defaults: &dyn Defaults, ext: &str, comments: CommentExport) -> Result<Vec<u8>, Error> {
-    let ct = match ext {
+    write::export(p, defaults, content_type_for(ext), comments)
+}
+
+fn content_type_for(ext: &str) -> &'static str {
+    match ext {
         "potx" => write::CT_TEMPLATE,
         "ppsx" => write::CT_SHOW,
         _ => write::CT_PRES,
-    };
-    write::export(p, defaults, ct, comments)
+    }
 }
 
 /// Content type for a file name's extension.
@@ -472,6 +502,17 @@ pub enum ShapeKind {
     },
 }
 
+/// The DrawingML aspect-ratio restriction of an imported shape or picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum AspectLock {
+    /// The source picture had no aspect-ratio restriction attribute.
+    Omitted,
+    /// An explicit `noChangeAspect` value on the source object.
+    Explicit(bool),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shape {
@@ -490,6 +531,9 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
+    /// An independent aspect restriction. `None` uses the writer's default for this kind of shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_lock: Option<AspectLock>,
     /// Text box (`txBox="1"`): no fill, autosize, wrap off by default.
     pub text_box: bool,
     /// Alt text.
@@ -525,6 +569,7 @@ impl Default for Shape {
             text: None,
             hidden: false,
             locked: false,
+            aspect_lock: None,
             text_box: false,
             descr: String::new(),
             title: String::new(),
@@ -881,6 +926,10 @@ pub struct Master {
     pub background: Option<Background>,
     pub title_style: text::ListStyle,
     pub body_style: text::ListStyle,
+    /// Whether the imported slide master contained `p:bodyStyle`. An explicit empty style and an
+    /// omitted style behave differently. Authored masters and older models can leave this unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_style_present: Option<bool>,
     pub other_style: text::ListStyle,
     pub layouts: Vec<Layout>,
     /// `bg1`→`lt1` etc. Default mapping when empty.

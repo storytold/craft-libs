@@ -78,7 +78,7 @@ impl Arrangement {
     /// Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a
     /// docked group and of a floating window, so a second window of a document counts again), `groups` docked
     /// document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs
-    /// four document windows and 6-up six, Consolidate All to Tabs and Match Zoom, Location and All work from one
+    /// four document windows and 6-up six, Consolidate All to Tabs and the Match entries work from one
     /// document, Cascade needs a floating document window, Float in Window a docked one. No entry greys because of
     /// how the documents are split up, so `groups` decides nothing: Consolidate All to Tabs is also enabled with a
     /// single tab group.
@@ -96,15 +96,34 @@ impl Arrangement {
             // 6-up from six; three documents plus a second window of one of them enable 4-up only.
             Self::FourUp => windows >= 4,
             Self::SixUp => windows >= 6,
-            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
-            Self::MatchRotation => documents > 1,
-            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
+            // Match Rotation is enabled from one document too, where it changes nothing.
+            Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
 }
 
 pub(super) fn tile_columns(panes: usize) -> usize {
     (panes.max(1) as f32).sqrt().ceil() as usize
+}
+
+/// The first `n` cells of [`arrange_rects`] in the columns they stand in, left to right and each from the top: no
+/// more cells than the arrangement has (2, 3, 4 or 6), so groups past them stand in no column. `None` for an
+/// arrangement without cells.
+pub(super) fn arrange_columns(arrangement: Arrangement, n: usize) -> Option<Vec<Vec<usize>>> {
+    let n = arrangement.group_count(n).map_or(n, |cells| cells.min(n));
+    let grid = |columns: usize| (0..columns.min(n)).map(|column| (column..n).step_by(columns).collect()).collect();
+    Some(match arrangement {
+        Arrangement::TileAllVertically | Arrangement::TwoUpVertical | Arrangement::ThreeUpVertical => (0..n).map(|cell| vec![cell]).collect(),
+        Arrangement::TileAllHorizontally | Arrangement::TwoUpHorizontal | Arrangement::ThreeUpHorizontal => vec![(0..n).collect()],
+        Arrangement::ThreeUpStacked => [0..n.min(1), n.min(1)..n].into_iter().filter(|cells| !cells.is_empty()).map(Iterator::collect).collect(),
+        Arrangement::FourUp => grid(2),
+        Arrangement::SixUp => grid(3),
+        Arrangement::Tile => {
+            let cells: Vec<usize> = (0..n).collect();
+            cells.chunks(n.div_ceil(tile_columns(n)).max(1)).map(<[usize]>::to_vec).collect()
+        }
+        _ => return None,
+    })
 }
 
 /// The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except

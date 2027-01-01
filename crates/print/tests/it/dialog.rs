@@ -217,6 +217,11 @@ fn done_by_automation_and_the_sheet_step() {
     dialog.set_json_field(&ctx, "sheet", serde_json::json!(9)).expect("an index past the end is clamped");
     assert_eq!(dialog.sheet_index(), 2);
     assert!(dialog.set_json_field(&ctx, "sheet", serde_json::json!("two")).is_err());
+    dialog.set_json_field(&ctx, "sheet", serde_json::json!(1.0)).expect("an index written with a zero fraction");
+    assert_eq!(dialog.sheet_index(), 1);
+    dialog.set_json_field(&ctx, "copies", serde_json::json!(3.0)).expect("a count written with a zero fraction");
+    assert_eq!(dialog.json_fields().expect("a listing")["copies"], serde_json::json!(3));
+    assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(2.5)).is_err(), "a fraction is no count");
 
     assert!(dialog.set_json_field(&ctx, "choice", serde_json::json!("print")).is_err(), "only done is a choice");
     let ready = State::default().ready();
@@ -275,6 +280,38 @@ fn the_sections_layout_shows_the_picked_section() {
     fixture.click(&marks).settle();
     assert!(fixture.by_label("Mark weight").is_some(), "the picked section shows");
     assert!(fixture.by_label("Copies").is_none(), "in place of the first");
+}
+
+/// In a narrow window a select stands above the shown section in place of the list, with the preview between them.
+#[trial]
+fn the_sections_layout_shows_a_select_in_a_narrow_window() {
+    use craft_ui::contract::Role;
+    let sections = vec![
+        PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0)]),
+        PrintSection::new("Printing Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+    ];
+    let (mut fixture, _) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
+    assert!(fixture.by_label("Printing Marks").is_some(), "the list shows in a wide window");
+    let room = Vec2::new(340.0, 900.0);
+    fixture.window(room).settle();
+    assert!(fixture.by_label("Printing Marks").is_none(), "the other section waits in the select's menu");
+    let tree = fixture.tree();
+    let select = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(Role::COMBO_BOX))
+        .filter_map(|key| fixture.target(key))
+        .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .expect("the section select");
+    let copies = fixture.by_label("Copies").expect("the shown section").rect;
+    assert!(copies.top() >= select.rect.bottom(), "the section stands under the select: {:?} {copies:?}", select.rect);
+    let next = fixture.by_label("Next").expect("the preview's pager").rect;
+    assert!(next.top() >= select.rect.bottom() && next.bottom() <= copies.top(), "the preview stands between them: {next:?}");
+    assert!(next.left() >= 0.0 && next.right() <= room.x, "the preview is inside the window: {next:?}");
+    fixture.click(&select).settle();
+    let marks = fixture.by_label("Printing Marks").expect("the menu names the other section");
+    fixture.click(&marks).settle();
+    assert!(fixture.by_label("Mark weight").is_some(), "the picked section shows");
 }
 
 /// In the sections layout the preset row, the printer row and the app's header rows share one label column: their
@@ -345,6 +382,35 @@ fn a_section_value_set_through_automation_is_an_edit() {
     dialog.set_json_field(&ctx, "copies", serde_json::json!(2)).expect("copies takes a count");
     assert_eq!(dialog.requests_mut().take_edited(), ["range"]);
     assert_eq!(dialog.fields_mut().number("range"), Some(4.0));
+}
+
+/// A refused list leaves the settings and the rows, and records nothing for the app: no chosen printer, no preset to
+/// apply, no edited row and no Done.
+#[trial]
+fn a_refused_list_leaves_the_print_settings_and_records_nothing() {
+    let ctx = egui::Context::default();
+    let mut state = State::default();
+    state.printers.push(Printer::new("Office"));
+    let rows = PrintSection::new("Pages", Param::parse_list(r#"{"range":1..9=1}"#));
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), vec![rows]);
+    dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+    let before = dialog.json_fields();
+    let list = [
+        ("printer", serde_json::json!("Office")),
+        ("copies", serde_json::json!(3)),
+        ("range", serde_json::json!(4)),
+        ("preset", serde_json::json!("proof")),
+        ("choice", serde_json::json!("done")),
+        ("noSuchField", serde_json::json!(1)),
+    ]
+    .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.json_fields(), before);
+    assert_eq!(dialog.take_printer_chosen(), None, "no printer is chosen");
+    assert_eq!(dialog.take_preset_events(), Vec::new(), "no preset is to be applied");
+    assert_eq!(dialog.requests_mut().take_edited(), Vec::<String>::new(), "no row is edited");
+    assert_ne!(dialog.confirm(&ctx).map(|answer| answer.finish), Some(PrintFinish::Done), "OK does not answer Done");
 }
 
 /// A held print dialog over the printer "Office", in a `DialogHost` run every pass. While `twice` is on, egui runs each

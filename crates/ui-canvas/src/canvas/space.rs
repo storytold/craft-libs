@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::{EaseToken, PasteboardColor};
+use super::{CoveredEdges, EaseToken, PasteboardColor};
 use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -44,12 +44,15 @@ pub struct CanvasSpace {
     follows_pointer: bool,
     keys: BodyKeys,
     document: Option<Rect>,
+    /// The view's edges the canvas's chrome covers ([`ViewTarget::covered`](super::ViewTarget::covered)).
+    covered: CoveredEdges,
     rulers: Option<CanvasRulers>,
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    whole_pixel_smart_lines: bool,
     zoom_scheme: ZoomScheme,
     space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
@@ -74,11 +77,13 @@ impl CanvasSpace {
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
+            covered: CoveredEdges::default(),
             rulers: None,
             background: BackgroundPress::default(),
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            whole_pixel_smart_lines: false,
             zoom_scheme: ZoomScheme::PHOTOSHOP,
             space_held: false,
             picture: None,
@@ -159,6 +164,18 @@ impl CanvasSpace {
         self
     }
 
+    #[must_use]
+    pub(crate) fn with_whole_pixel_smart_lines(mut self, whole: bool) -> Self {
+        self.whole_pixel_smart_lines = whole;
+        self
+    }
+
+    /// Whether smart lines are drawn on whole pixels in place of centred on the edge they mark
+    /// ([`Canvas::whole_pixel_smart_lines`](super::Canvas::whole_pixel_smart_lines)).
+    pub fn whole_pixel_smart_lines(&self) -> bool {
+        self.whole_pixel_smart_lines
+    }
+
     /// Whether pointers over the canvas show their precise cursor (a crosshair) in this pass: Preferences > Cursors >
     /// Other Cursors is Precise ([`Canvas::precise_cursors`](super::Canvas::precise_cursors)), toggled by Caps Lock.
     /// The one source for the canvas's tool (`ToolContext::precise`) and its controls.
@@ -202,6 +219,19 @@ impl CanvasSpace {
         self
     }
 
+    /// This space with the view's edges that the canvas's chrome covers.
+    #[must_use]
+    pub(crate) fn with_covered(mut self, covered: CoveredEdges) -> Self {
+        self.covered = covered;
+        self
+    }
+
+    /// The view's edges the canvas's chrome covers, as the canvas's target gave them: the part of the view a limit that
+    /// keeps the document in sight keeps it in. Nothing covered for a space built with [`new`](Self::new).
+    pub(crate) fn covered(&self) -> CoveredEdges {
+        self.covered
+    }
+
     /// This space with the rulers `rulers` published.
     #[must_use]
     pub fn with_rulers(mut self, rulers: Option<CanvasRulers>) -> Self {
@@ -226,6 +256,18 @@ impl CanvasSpace {
     /// The pasteboard colour set once on the canvas: the pasteboard and the crop shield read it from the space.
     pub fn pasteboard(&self) -> PasteboardColor {
         self.pasteboard
+    }
+
+    /// The colour the canvas's [`Pasteboard`](super::Pasteboard) shows at the screen point `pos`, as drawn: its fill or
+    /// the pattern over it, a page's shadow or border line, and the outline of the picture on it. What lies over the
+    /// canvas (a cursor, a control, a panel) is never in it. Before the canvas's body has painted, a sample reads the
+    /// pass before; a tool that runs after the body reads this pass's. `None` on a page, where the pasteboard is left
+    /// uncovered, outside the canvas and once the pasteboard is no longer shown.
+    pub fn surround_color_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Color32> {
+        if !self.view.rect.contains(pos) {
+            return None;
+        }
+        super::drawn_surround::color_at(ctx, self.canvas?, pos, self.pixels_per_point)
     }
 
     /// Appends `shapes` to the canvas's picture slot, so they paint under every canvas control of the body, in show
@@ -481,7 +523,7 @@ impl Default for CanvasRulers {
 }
 
 /// The presses that reached the canvas background in a pass: ones no canvas control claimed. A middle-button press
-/// pans and is never one.
+/// pans and is never one, unless the canvas leaves the middle button to its tool ([`MiddlePress::Tool`](super::MiddlePress::Tool)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BackgroundPress {
@@ -544,6 +586,8 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 struct InCanvas(Option<CanvasSpace>);
 
 impl EnvValue for InCanvas {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvas(None)
     }

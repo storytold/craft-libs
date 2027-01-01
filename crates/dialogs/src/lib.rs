@@ -19,6 +19,8 @@
 //! dialog is a modal owned by the parent window.
 #![warn(missing_docs)]
 
+#[cfg(windows)]
+mod blocked;
 mod filter;
 #[cfg(any(target_os = "macos", test))]
 mod format_menu;
@@ -99,17 +101,19 @@ pub struct FileDialog {
     pub format_label: Option<String>,
 }
 
-/// How the portal's Save dialog shows a request ([`Dialogs::ask_save`]): in a sandbox, and when the
-/// service asks again for a name the document portal did not grant. The default shows a request as
-/// [`FileDialog`] alone describes it.
+/// How the Windows and portal Save dialogs show a request ([`Dialogs::ask_save`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SaveHint {
-    /// The dialog shows `file_name` with its extension instead of the stem: the document portal
-    /// grants only the exact name the dialog answers.
+    /// The portal dialog shows `file_name` with its extension instead of the stem. The document
+    /// portal grants only the exact name the dialog answers.
     pub keeps_extension: bool,
-    /// The filter the dialog starts on, the one picked in the panel before, instead of the first
-    /// that lists the name's extension.
+    /// The index of the filter the dialog starts on. With no valid index, Windows starts on the
+    /// first offered filter. The portal uses the longest matching suffix with `picked_type`, with
+    /// the first filter winning ties. Without `picked_type`, it uses the first matching filter.
+    /// If none match, it starts on the first offered filter.
     pub filter: Option<usize>,
+    /// The recipient can settle an offered suffix removed from the portal's suggested name.
+    pub picked_type: bool,
 }
 
 /// The English label of the macOS Save panel's file type menu.
@@ -250,18 +254,62 @@ pub enum Answer {
     /// The chosen files or folder.
     Paths(Vec<PathBuf>),
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
-    /// current filter, or the macOS panel's Format menu; rfd reports `None`).
+    /// current filter, the macOS panel's Format menu, or the Windows Save dialog's file type; rfd reports `None`).
     Saved {
-        /// The name as typed.
+        /// The name as typed. The macOS panel keeps only the last part of an extension with a dot in
+        /// it: `backup` saved as a `tar.gz` type is `backup.gz` here, and `backup.tar.gz` from
+        /// [`FilePanels`](crate::service::FilePanels).
         path: PathBuf,
         /// The index of the picked filter, when the panel reports it.
         filter: Option<usize>,
     },
     /// The button a message box was closed with.
     Message(MessageResult),
-    /// No dialog could be shown, or it stopped without an answer; the text says why. Report it as
-    /// an error rather than taking it for Cancel.
+    /// No dialog could be shown, it stopped without an answer, or a macOS Save sheet did not take the
+    /// name of the format chosen in its Format menu; the text says why. Report it as an error rather
+    /// than taking it for Cancel.
     Unavailable(String),
+}
+
+/// A native result with optional name information for the file service. The public answer still
+/// carries the exact path the panel returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DialogAnswer {
+    pub(crate) answer: Answer,
+    /// The name an unchanged portal stem takes under the picked-type policy, or the one an in-app chooser's answer takes
+    /// under the policy it opened with, or the name to save under where a macOS Save sheet changed only the last part of
+    /// an extension (`backup.gz` for `backup.tar.gz`).
+    /// The answered path itself where the sheet returned the type's extension in another spelling (a decomposed `é`).
+    pub(crate) settled_portal_path: Option<PathBuf>,
+    /// The path and the file type (an index into the filters) the user gave a Save panel that opened and then answered
+    /// [`Answer::Unavailable`], for the in-app chooser to start from. The type is the one the panel started on when it
+    /// did not tell the one picked.
+    pub(crate) given: Option<(PathBuf, Option<usize>)>,
+}
+
+impl From<Answer> for DialogAnswer {
+    fn from(answer: Answer) -> Self {
+        Self { answer, settled_portal_path: None, given: None }
+    }
+}
+
+/// A [`DialogAnswer`] as its panel closed.
+pub(crate) struct PanelAnswer {
+    pub(crate) answer: DialogAnswer,
+    /// No file was found at the name a Save panel answered as it closed, so the panel cannot have asked about replacing
+    /// one. A symbolic link that leads to no file counts as none, and so does a name that cannot be looked up.
+    pub(crate) free: bool,
+}
+
+impl From<DialogAnswer> for PanelAnswer {
+    fn from(answer: DialogAnswer) -> Self {
+        let free = match &answer.answer {
+            // The document portal puts a file at the name it answers with. A panel can follow links, so this does too.
+            Answer::Saved { path, .. } => !service::in_document_portal(path) && std::fs::metadata(path).is_err(),
+            _ => false,
+        };
+        Self { answer, free }
+    }
 }
 
 /// The answer of a dialog whose worker ended without answering (it panicked, or couldn't start).
@@ -271,15 +319,16 @@ pub(crate) const STOPPED: &str = "the dialog stopped without an answer";
 /// without an answer (a worker that panicked or never started), it still wakes the app, which then
 /// answers [`Answer::Unavailable`], so a dialog never stays open for good.
 pub(crate) struct Reply {
-    tx: Option<Sender<Answer>>,
+    tx: Option<Sender<PanelAnswer>>,
     wake: Wake,
 }
 
 impl Reply {
-    pub(crate) fn send(mut self, answer: Answer) {
+    pub(crate) fn send(mut self, answer: impl Into<DialogAnswer>) {
         if let Some(tx) = self.tx.take() {
+            let answer: DialogAnswer = answer.into();
             // The app gone meanwhile has no use for the answer.
-            let _ = tx.send(answer);
+            let _ = tx.send(answer.into());
         }
     }
 }
@@ -304,7 +353,7 @@ enum Show {
 /// The dialog on screen.
 struct Open<T> {
     then: T,
-    answer: Receiver<Answer>,
+    answer: Receiver<PanelAnswer>,
     shown: native::Shown,
     /// An Open or Folder dialog, which [`Dialogs::cancel_open_if`] sets aside when nobody waits
     /// for it, since it cannot be closed from outside.
@@ -321,7 +370,7 @@ pub struct Dialogs<T> {
     /// Open or Folder dialogs still on screen that nobody waits for any more; their late answers
     /// still come back from [`Self::take_answers`], for the caller to drop.
     set_aside: Vec<Open<T>>,
-    answers: Vec<(T, Answer)>,
+    answers: Vec<(T, PanelAnswer)>,
     show: Show,
     hook: Option<ShowHook>,
     /// Tests: the hint of each request shown, in order.
@@ -411,7 +460,7 @@ impl<T> Dialogs<T> {
                 Ok(shown) => shown,
                 Err(panic) => {
                     let why = panic_text(panic.as_ref()).unwrap_or(STOPPED);
-                    self.answers.push((then, Answer::Unavailable(format!("the dialog couldn't be shown: {why}"))));
+                    self.answers.push((then, unavailable(format!("the dialog couldn't be shown: {why}"))));
                     continue;
                 }
             };
@@ -422,6 +471,11 @@ impl<T> Dialogs<T> {
 
     /// The answers that came in since the last call, in the order the dialogs were asked.
     pub fn take_answers(&mut self) -> Vec<(T, Answer)> {
+        self.take_panel_answers().into_iter().map(|(then, panel)| (then, panel.answer.answer)).collect()
+    }
+
+    /// Collects the answers together with native name information used by the file service.
+    pub(crate) fn take_panel_answers(&mut self) -> Vec<(T, PanelAnswer)> {
         self.poll();
         std::mem::take(&mut self.answers)
     }
@@ -485,19 +539,24 @@ impl<T> Dialogs<T> {
             match open.answer.try_recv() {
                 Ok(answer) => self.answers.push((open.then, answer)),
                 Err(TryRecvError::Empty) => self.set_aside.push(open),
-                Err(TryRecvError::Disconnected) => self.answers.push((open.then, Answer::Unavailable(STOPPED.into()))),
+                Err(TryRecvError::Disconnected) => self.answers.push((open.then, unavailable(STOPPED.into()))),
             }
         }
         let Some(open) = &self.open else { return };
         let answer = match open.answer.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Answer::Unavailable(STOPPED.into()),
+            Err(TryRecvError::Disconnected) => unavailable(STOPPED.into()),
         };
         if let Some(open) = self.open.take() {
             self.answers.push((open.then, answer));
         }
     }
+}
+
+/// The answer of a dialog that could not be shown or stopped, which says `why`.
+fn unavailable(why: String) -> PanelAnswer {
+    PanelAnswer { answer: Answer::Unavailable(why).into(), free: false }
 }
 
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> Option<&str> {
