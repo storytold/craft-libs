@@ -566,7 +566,9 @@ fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
             rig.press(*key, *modifiers);
         }
         assert_eq!(rig.active(), Some(start), "{keys:?}");
-        assert_eq!(rig.state.borrow().selection.current(), Some(&CellRange::cells(start, end)), "{keys:?}");
+        let first = CellAt::new(start.row.min(end.row), start.column.min(end.column));
+        let last = CellAt::new(start.row.max(end.row), start.column.max(end.column));
+        assert_eq!(rig.state.borrow().selection.current(), Some(&CellRange::cells(first, last)), "{keys:?}");
         assert!(rig.shows(end), "{keys:?}: {end:?} at {:?}", rig.state.borrow().scroll);
     }
 
