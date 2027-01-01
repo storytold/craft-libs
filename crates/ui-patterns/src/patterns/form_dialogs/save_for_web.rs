@@ -394,9 +394,10 @@ struct Editing {
 
 impl Editing {
     /// Records the settings as they are now. A pass reads them after each step that can move the reduction, since a
-    /// later step of the same pass can move it back.
+    /// later step of the same pass can move it back. Any move counts, a switch to Custom too: the request's answer
+    /// must not take the list back from a later pick after a detour through Custom.
     fn sees(&mut self, options: &SaveForWebOptions) {
-        self.superseded |= reduction_drops_edits(self.asked_under, options.reduction());
+        self.superseded |= self.asked_under != options.reduction();
     }
 }
 
@@ -651,7 +652,9 @@ impl WebPictures {
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
 ///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
-///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
+///   event, except a switch to [`ColorTable::Custom`], which is the host's edits and files none. When the host lists
+///   `ColorTable::Custom`, a Transparent, Web Shift, Shift, Unshift, Unshift All or Delete edit of the table's colours
+///   switches the list to Custom; a host that loads a table sets Custom itself. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
