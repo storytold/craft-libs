@@ -265,7 +265,16 @@ fn is_wrong(before: &Shown, now: &Shown, moves: Moves, height: f32) -> bool {
             let other: Vec<_> = both.iter().filter(|(was, _)| was.0 != key).collect();
             other.iter().any(|row| resized(row)) || (!other.is_empty() && other.iter().all(|row| by(row).abs() > 0.05))
         }
-        Moves::Width => !both.is_empty() && both.iter().all(|row| by(row).abs() > 1.0),
+        Moves::Width => {
+            // All are laid out anew around one: its top stays, or where that is above the view the place in it at the view's top
+            // edge; or the end of the list, at which it was.
+            let stays = |(was, is): &(&(i64, f64, f32), &(i64, f64, f32))| {
+                let top = if was.1 >= 0.0 { was.1 } else { was.1 * f64::from(is.2 / was.2) };
+                let (bottom, end) = (was.1 + f64::from(was.2), is.1 + f64::from(is.2));
+                (is.1 - top).abs() <= 0.05 || ((bottom - f64::from(height)).abs() <= 0.05 && (end - bottom).abs() <= 0.05)
+            };
+            !both.is_empty() && !both.iter().any(stays)
+        }
     }
 }
 
