@@ -169,6 +169,9 @@ pub(super) struct Drag {
     pub(super) moved: bool,
     /// The in handle as the last pass left it: ⌥ keeps it there while the out handle of a pulled anchor follows.
     pub(super) in_ctrl: Point,
+    /// Whether the last pass without Space left the handles of a pulled anchor ([`Kind::Pull`]) a pair. Space moves them
+    /// as they are, and ⌥ held with it makes the anchor a corner only while it is held.
+    pub(super) pair: bool,
     /// A close with the Pen ([`PenMode::Pen`]), `None` for every other press: the first anchor as the press found it,
     /// and its out handle as the last pass left it, which ⌥ keeps there. Space moves both with the anchor.
     pub(super) first: Option<(Knot, Point)>,
@@ -186,13 +189,14 @@ struct Run {
 ///
 /// - Pointer, with the Pen ([`PenMode::Pen`]): a click adds a corner anchor (⇧ on the nearest 45° ray from the last
 ///   one); a drag pulls out symmetric handles (⇧ at 45°); ⌥ during the drag breaks the pair, so only the out handle
-///   follows; Space moves the pulled anchor with its handles. A press on the last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles
-///   grabs that handle alone. A press on the first anchor closes the path on release. A click there retracts that
-///   anchor's in handle, so the closing segment has no handle at it, and makes it a corner; a drag pulls the in handle
-///   out opposite the pointer while the out handle keeps its length and turns only on a smooth anchor (the first
-///   segment of a path that starts at a corner keeps its shape); while ⌥ is held the anchor is a corner and the out
-///   handle stays where it is; Space moves the anchor with its handles. A close press interrupted before the drag
-///   passes the click slop leaves the first anchor as it was. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
+///   follows; Space moves the pulled anchor with its handles, and with ⌥ held too the anchor is a corner. A press on the
+///   last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles grabs that handle alone. A
+///   press on the first anchor closes the path on release. A click there retracts that anchor's in handle, so the
+///   closing segment has no handle at it, and makes it a corner; a drag pulls the in handle out opposite the pointer
+///   while the out handle keeps its length and turns only on a smooth anchor (the first segment of a path that starts
+///   at a corner keeps its shape); while ⌥ is held the anchor is a corner and the out handle stays where it is; Space
+///   moves the anchor with its handles. A close press interrupted before the drag passes the click slop leaves the
+///   first anchor as it was. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
 ///   [`PenEvent::Resumed`].
 /// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
@@ -712,7 +716,7 @@ impl PenTool {
             Kind::Close | Kind::Grab { .. } | Kind::Move { .. } => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
-        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
+        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, pair: false, first });
         ToolAction::Claimed
     }
 
@@ -806,6 +810,8 @@ impl PenTool {
                                 start.out_ctrl += by;
                                 *out += by;
                                 k.smooth = start.smooth && !mods.alt;
+                            } else if kind == Kind::Pull {
+                                k.smooth = drag.pair && !mods.alt;
                             }
                         } else if let Some(first) = &mut drag.first {
                             close_pull(k, first, to, mods);
@@ -813,6 +819,7 @@ impl PenTool {
                             // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
                             // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
+                            drag.pair = k.smooth;
                         }
                         self.change(draft);
                     }

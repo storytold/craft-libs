@@ -5,7 +5,7 @@ mod host;
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_model_store::{Download, DownloadError, Model, ModelFile, RESERVE, Store, StoreError, StoreOptions};
 use sha2::{Digest as _, Sha256};
@@ -14,12 +14,13 @@ use tempfile::TempDir;
 use host::{Host, Request};
 
 const FILE: &[u8] = b"0123456789";
+const LARGE_FILE_BYTES: u64 = 4 << 20;
 
 fn plenty(_: &Path) -> Option<u64> {
     Some(RESERVE + 10)
 }
 
-/// A store with one model, which has one file of 10 bytes, and the host of that file.
+/// A store with one model, which has one file, and the host of that file.
 struct Home {
     store: Store,
     host: Host,
@@ -27,10 +28,15 @@ struct Home {
 }
 
 impl Home {
+    /// The model has the file `m.bin` of 10 bytes.
     fn new(free_space: fn(&Path) -> Option<u64>) -> Self {
+        Self::with_size(10, free_space)
+    }
+
+    fn with_size(bytes: u64, free_space: fn(&Path) -> Option<u64>) -> Self {
         let (host, folder) = (Host::start(), tempfile::tempdir().unwrap());
         let sum: String = Sha256::digest(FILE).iter().map(|byte| format!("{byte:02x}")).collect();
-        let model = Model::new("m", vec![ModelFile::new("m.bin", format!("http://{}/m.bin", host.address), 10, sum)]);
+        let model = Model::new("m", vec![ModelFile::new("m.bin", format!("http://{}/m.bin", host.address), bytes, sum)]);
         let mut options = StoreOptions::default();
         options.free_space = free_space;
         let store = Store::open(folder.path(), vec![model], options).unwrap();
@@ -159,21 +165,45 @@ fn nothing_is_asked_of_a_host_when_a_download_cannot_start() {
     assert!(!home.host.has_request());
 }
 
-/// The folder of the download has enough space, and the disk is full when the store looks at it again.
-fn full_later(folder: &Path) -> Option<u64> {
-    Some(if folder.ends_with("m") { RESERVE + 10 } else { RESERVE - 1 })
+/// The worker must still wait for the rest of the file when the store ends it.
+/// A worker that ends by itself at that moment can leave half of a coverage profile.
+#[test]
+fn a_download_ends_and_is_removed_when_the_disk_becomes_full() {
+    let home = Home::with_size(LARGE_FILE_BYTES, full_later);
+    let stop = AtomicBool::new(false);
+    let reports = AtomicUsize::new(0);
+    let error = std::thread::scope(|scope| {
+        let installs = std::thread::Builder::new()
+            .spawn_scoped(scope, || {
+                home.run(false, &stop, |_| {
+                    reports.fetch_add(1, Ordering::Relaxed);
+                })
+            })
+            .unwrap();
+        let mut request = home.host.next("/m.bin");
+        request.send_part(LARGE_FILE_BYTES, &vec![0; 2 << 20]);
+        assert!(request.ends_unanswered(), "the worker must end");
+        installs.join().unwrap().unwrap_err()
+    });
+    assert!(matches!(error, DownloadError::DiskFull), "{error}");
+    assert!(reports.load(Ordering::Relaxed) > 0, "the store must receive progress before the worker ends");
+    assert!(!home.is_installed());
+    assert!(!home.has_part(""));
 }
 
+/// The folder of the download has enough space, and the disk is full when the store looks at it again.
+fn full_later(folder: &Path) -> Option<u64> {
+    Some(if folder.ends_with("m") { RESERVE + LARGE_FILE_BYTES } else { RESERVE - 1 })
+}
+
+/// The worker fails before it reports any progress.
 #[test]
-fn a_download_is_removed_when_the_disk_becomes_full() {
-    // the second download fails before the worker reports any progress
-    for body in [FILE, b""] {
-        let home = Home::new(full_later);
-        let error = home.install(|request| request.send("200 OK\r\nContent-Length: 10", body)).unwrap_err();
-        assert!(matches!(error, DownloadError::DiskFull), "{error}");
-        assert!(!home.is_installed());
-        assert!(!home.has_part(""));
-    }
+fn a_download_that_fails_on_a_full_disk_is_removed() {
+    let home = Home::new(full_later);
+    let error = home.install(|request| request.send("200 OK\r\nContent-Length: 10", b"")).unwrap_err();
+    assert!(matches!(error, DownloadError::DiskFull), "{error}");
+    assert!(!home.is_installed());
+    assert!(!home.has_part(""));
 }
 
 #[test]
