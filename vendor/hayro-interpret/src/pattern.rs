@@ -329,6 +329,7 @@ impl<'a> TilingPattern<'a> {
         if self.nesting_depth > crate::context::MAX_PAINT_NESTING || !crate::context::take_nested_paint(self.nesting_depth) {
             warn!("tiling pattern nesting depth or paint budget exceeded");
             // Craft patch (omission reports): the pattern's cell, and what it holds, isn't drawn.
+            crate::context::note_cut_reported();
             (self.settings.warning_sink)(crate::InterpreterWarning::ContentTruncated);
             return None;
         }

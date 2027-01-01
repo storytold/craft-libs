@@ -14,7 +14,7 @@ use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
-    FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
+    FormXObject, ImageXObject, XObject, collapsed_picture, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
     report_lost_appearance, report_unreadable_do, outside_view,
 };
 use hayro_syntax::content::TypedIter;
@@ -1193,7 +1193,9 @@ fn interpret_window<'a>(
                     // Craft patch (omission reports): an inline image that can't be built, as an
                     // image XObject that can't.
                     Err(lost) => {
-                        if let (true, Some(warning)) = (context.ocg_state.is_visible(), lost.warning()) {
+                        if let (true, false, Some(warning)) =
+                            (context.ocg_state.is_visible(), collapsed_picture(lost, context), lost.warning())
+                        {
                             (context.settings.warning_sink)(warning);
                         }
                     }
@@ -1310,6 +1312,7 @@ pub fn interpret<'a>(
     context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if crate::context::content_was_truncated() {
+        crate::context::note_cut_reported();
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
     // PdfCraft patch (55): and that a colour was painted in a fallback colour.
@@ -1378,6 +1381,7 @@ fn interpret_content<'a>(
     context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if cut || content.truncated() || crate::context::content_was_truncated() {
+        crate::context::note_cut_reported();
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
     // PdfCraft patch (55): and that a colour was painted in a fallback colour.

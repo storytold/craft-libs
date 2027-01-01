@@ -190,13 +190,13 @@ pub(crate) fn reset_page_reports() {
     CUT_REPORTED.with(|reported| reported.set(false));
 }
 
-/// Craft patch (omission reports): the page has reported `ContentTruncated` for a cut of its own,
-/// or its content budget ran out, so another cut adds nothing to say.
+/// Craft patch (omission reports): the page has emitted `ContentTruncated`, so another cut adds
+/// nothing to say. A decode failure that was not reported does not count.
 pub(crate) fn cut_reported() -> bool {
-    CUT_REPORTED.with(core::cell::Cell::get) || content_was_truncated()
+    CUT_REPORTED.with(core::cell::Cell::get)
 }
 
-/// Craft patch (omission reports): note that the page reported `ContentTruncated`.
+/// Craft patch (omission reports): note that the page emitted `ContentTruncated`.
 pub(crate) fn note_cut_reported() {
     CUT_REPORTED.with(|reported| reported.set(true));
 }

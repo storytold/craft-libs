@@ -60,9 +60,15 @@ impl Lost {
 /// Craft patch (omission reports): report `lost` for the XObject `dict`, drawn by `Do` now, when
 /// it would have been seen.
 pub(crate) fn report_lost(lost: Lost, dict: &Dict<'_>, context: &mut Context<'_>) {
-    if let Some(warning) = lost.warning() {
+    if let Some(warning) = lost.warning().filter(|_| !collapsed_picture(lost, context)) {
         report_if_seen(warning, dict, context);
     }
+}
+
+/// Craft patch (omission reports): whether `lost` is a picture placed by the current matrix over
+/// no area, which the renderer does not draw even when it can be read.
+pub(crate) fn collapsed_picture(lost: Lost, context: &Context<'_>) -> bool {
+    lost == Lost::Picture && crate::util::is_flat(&context.get().ctm)
 }
 
 /// Craft patch (omission reports): report `warning` for the object `dict` unless hidden optional
