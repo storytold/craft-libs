@@ -83,10 +83,11 @@ impl Kind {
     fn fractions(&self) -> Vec<Value> {
         let Kind::Number { min, max, whole: true } = self else { return Vec::new() };
         let valid = middle(*min, *max).ceil();
-        // Large numbers have no fraction, so the ends of a long range are tried too.
-        let mut halves = [valid - 0.5, valid + 0.5].into_iter().chain(min.map(|min| min + 0.5)).chain(max.map(|max| max - 0.5));
+        // Large numbers have no fraction, and a short range need not hold a half, so its ends are tried too.
+        let ends = [*min, *max].into_iter().flatten().flat_map(|end| [end + 0.5, end - 0.5, end]);
         let fits = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
-        halves.find(fits).map(|n| json!(n)).into_iter().collect()
+        let fraction = [valid - 0.5, valid + 0.5].into_iter().chain(ends).find(fits);
+        fraction.map(|n| json!(n)).into_iter().collect()
     }
 
     /// Numbers below and above the range.
@@ -289,9 +290,12 @@ impl<A: App> Suite<'_, A> {
     }
 
     /// Runs the call again: when the document has that state already, no step is added, and when the command refuses it,
-    /// nothing changes.
+    /// nothing changes. An undo that failed can have left another document in front, where the call is not repeated.
     fn repeated(&mut self, command: &Command, row: &str, call: &Value) {
         let app = self.app;
+        if !app.in_front(&self.session) {
+            return;
+        }
         let (before, steps) = (app.snapshot(&self.session), app.steps(&self.session));
         self.report.calls += 1;
         match caught(|| app.run(&mut self.session, &command.id, call)) {
@@ -402,6 +406,8 @@ mod tests {
             // The middle is too large for a fraction.
             (Some(0.0), Some(1e300)),
             (Some(-1e300), Some(0.0)),
+            // No half lies in the range.
+            (Some(-0.1), Some(0.1)),
         ] {
             let tried = tried(min, max);
             let inside = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);

@@ -57,7 +57,7 @@ impl Picture {
     fn painted(&self) -> Option<[usize; 4]> {
         let mut found: Option<[usize; 4]> = None;
         for y in 0..self.height {
-            for x in (0..self.width).filter(|x| self.pixel(*x, y).is_some_and(|p| p[3] >= SEEN)) {
+            for x in (0..self.width).filter(|x| self.pixel(*x, y).is_some_and(is_seen)) {
                 let [x0, y0, x1, y1] = found.unwrap_or([x, y, x + 1, y + 1]);
                 found = Some([x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)]);
             }
@@ -187,10 +187,14 @@ fn compared(painted: Area, bounds: Area, room: f64, frame: Option<Area>) -> Vec<
 /// pixels), and in the middle of a picture without any.
 fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Option<[usize; 4]>) -> Option<String> {
     let canvas = app.canvas();
-    let (cut_x, cut_y, area) = match painted {
+    let (cut_x, cut_y, room) = match painted {
         // Not in the middle, where the scene can be symmetrical.
-        Some([x0, y0, x1, y1]) => (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, (x1 - x0) * (y1 - y0)),
-        None => (whole.width / 2, whole.height / 2, 0),
+        Some([x0, y0, x1, y1]) => {
+            let area = to_f64((x1 - x0) * (y1 - y0));
+            (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, 4.0 + area * DIFFERENT)
+        }
+        // A picture without paint has no edges that antialiasing could round.
+        None => (whole.width / 2, whole.height / 2, 0.0),
     };
     let (mut different, mut first) = (0_usize, None);
     for (from_x, to_x) in [(0, cut_x), (cut_x, whole.width)] {
@@ -203,15 +207,20 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
             let part = app.paint(scene, Area::new(left, top, right, bottom));
             for (x, y) in (from_y..to_y).flat_map(|y| (from_x..to_x).map(move |x| (x, y))) {
                 let pair = (whole.pixel(x, y), part.pixel(x - from_x, y - from_y));
-                if !alike(pair) {
+                if !alike(pair) || (painted.is_none() && pair.1.is_some_and(is_seen)) {
                     different += 1;
                     first = first.or(Some((x, y, format!("{pair:?}"))));
                 }
             }
         }
     }
-    let (x, y, pair) = first.filter(|_| to_f64(different) > 4.0 + to_f64(area) * DIFFERENT)?;
+    let (x, y, pair) = first.filter(|_| to_f64(different) > room)?;
     Some(format!("{different} pixels differ, the first at column {x}, row {y}: {pair}, with the parts meeting at column {cut_x}, row {cut_y}"))
+}
+
+/// Whether a pixel counts as paint.
+fn is_seen(pixel: &[u8]) -> bool {
+    pixel[3] >= SEEN
 }
 
 /// Whether two pixels are the same but for rounding.

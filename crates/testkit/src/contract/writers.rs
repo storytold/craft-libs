@@ -166,10 +166,10 @@ fn is_temporary(path: &Path) -> bool {
     })
 }
 
-/// Whether two files are in the same folder and end in the same way. A writer that keeps the files there gives its own
-/// file another name of the same kind.
-fn same_kind(a: &Path, b: &Path) -> bool {
-    a.parent() == b.parent() && a.extension() == b.extension()
+/// What a write made or changed, by the folder before and after it.
+fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, Option<&'t [u8]>)> {
+    let changed = after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes));
+    changed.map(|(path, bytes)| (path.as_path(), bytes.as_deref())).collect()
 }
 
 /// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps. The rows are
@@ -378,9 +378,7 @@ impl<A: WritesFiles> Suite<'_, A> {
     /// Checks the files of a stopped write that changed some: each one is as before or complete. A writer of several
     /// files can have written the first ones.
     fn half_written(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &Tree) {
-        for (path, bytes) in after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes)) {
-            self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole);
-        }
+        self.made(state, (before, after), whole);
         for path in before.keys().filter(|path| !after.contains_key(*path)) {
             self.fail(REFUSED, state, &format!("{} is gone", path.display()));
         }
@@ -388,10 +386,10 @@ impl<A: WritesFiles> Suite<'_, A> {
 
     /// Checks the files after a write with `result`.
     fn compare(&mut self, state: &str, result: &Result<(), String>, (before, after): (&Tree, &Tree), whole: &Tree) {
-        let changed: Vec<&PathBuf> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes)).map(|(path, _)| path).collect();
         let gone: Vec<&PathBuf> = before.keys().filter(|path| !after.contains_key(*path)).collect();
         if let Err(why) = result {
-            let new: Vec<&PathBuf> = changed.iter().copied().filter(|path| !before.contains_key(*path)).collect();
+            let changed: Vec<&Path> = changed(before, after).into_iter().map(|(path, _)| path).collect();
+            let new: Vec<&Path> = changed.iter().copied().filter(|path| !before.contains_key(*path)).collect();
             if !new.is_empty() {
                 self.fail(LEFTOVER, state, &format!("{new:?} stays; refused with: {why}"));
             }
@@ -400,43 +398,58 @@ impl<A: WritesFiles> Suite<'_, A> {
             }
             return;
         }
-        let mut written: Vec<&Path> = Vec::new();
-        for (path, bytes) in changed.iter().filter_map(|path| Some((*path, after.get(*path)?))) {
-            if self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole) {
-                written.push(path);
-            }
+        let missing = self.made(state, (before, after), whole);
+        if !missing.is_empty() {
+            self.fail(COMPLETE, state, &format!("leaves out {missing:?}"));
         }
         if !gone.is_empty() {
             self.fail(OTHERS, state, &format!("{gone:?} gone"));
         }
-        // The names can differ, so the files of each kind are counted.
-        let files: Vec<&Path> = whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| path.as_path()).collect();
-        let count = |list: &[&Path], path: &Path| list.iter().filter(|other| same_kind(other, path)).count();
-        let missing: Vec<&Path> = files.iter().copied().filter(|path| count(&written, path) < count(&files, path)).collect();
-        if !missing.is_empty() {
-            self.fail(COMPLETE, state, &format!("writes {written:?} and not all of {missing:?}"));
-        }
     }
 
-    /// Checks a file that a write made, or changed when it was `there`. Whether it is one of the files that the writer
-    /// makes.
-    fn file(&mut self, state: &str, (path, bytes): (&Path, Option<&[u8]>), there: bool, whole: &Tree) -> bool {
-        let sibling = || whole.iter().find(|(other, _)| same_kind(other, path));
-        let named = self.writer.file.is_none() && !is_temporary(path);
-        let expected = whole.get_key_value(path).or_else(|| if named { sibling() } else { None });
-        match (expected, bytes) {
-            (Some((_, Some(wanted))), Some(written)) => {
-                if !self.app.is_complete(self.writer, wanted, written) {
-                    let what = format!("{} has {} bytes, and a whole file has {}", path.display(), written.len(), wanted.len());
+    /// Checks the files that a write made or changed: each one is complete, and is another one of the files in `whole`.
+    /// Gives the files in `whole` that are not among them.
+    fn made<'t>(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &'t Tree) -> Vec<&'t Path> {
+        let mut files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, bytes)| Some((path.as_path(), bytes.as_deref()?))).collect();
+        let mut changed = changed(before, after);
+        // The pairs that are most alike come first, so that no file is taken for the one that another file is.
+        for unlike in 0..=3 {
+            changed.retain(|(path, bytes)| {
+                let Some(bytes) = bytes else { return true };
+                let Some(at) = files.iter().position(|file| self.unlike(*file, (path, bytes)) == Some(unlike)) else { return true };
+                let (file, wanted) = files.remove(at);
+                if !self.app.is_complete(self.writer, wanted, bytes) {
+                    let what = format!("{} has {} bytes, and a whole {} has {}", path.display(), bytes.len(), file.display(), wanted.len());
                     self.fail(COMPLETE, state, &what);
                 }
-                return true;
-            }
-            (Some((_, None)), None) => {}
-            _ if there => self.fail(OTHERS, state, &format!("{} changed", path.display())),
-            _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
+                false
+            });
         }
-        false
+        for (path, bytes) in changed {
+            match bytes {
+                None if whole.get(path) == Some(&None) => {}
+                _ if before.contains_key(path) => self.fail(OTHERS, state, &format!("{} changed", path.display())),
+                _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
+            }
+        }
+        files.into_iter().map(|(path, _)| path).collect()
+    }
+
+    /// How unlike the file `made` is to `file`, one of those that the writer makes in an empty folder: 0 with its name, 1
+    /// with its bytes, 2 when it is complete, and 3 when it is not. `None` for a file of another kind.
+    fn unlike(&self, (file, wanted): (&Path, &[u8]), (made, bytes): (&Path, &[u8])) -> Option<u8> {
+        if made == file {
+            return Some(0);
+        }
+        // A writer that keeps the files there gives its own ones other names.
+        let renamed = self.writer.file.is_none() && !is_temporary(made);
+        if !renamed || made.parent() != file.parent() || made.extension() != file.extension() {
+            return None;
+        }
+        if bytes == wanted {
+            return Some(1);
+        }
+        Some(if self.app.is_complete(self.writer, wanted, bytes) { 2 } else { 3 })
     }
 }
 

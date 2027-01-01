@@ -767,7 +767,8 @@ fn commands_keep_the_rules_1() {
 - A command that takes a fraction for a whole number breaks the rule `commands::FRACTION`. When its
   description says that it rounds, describe the parameter with `whole: false`.
 - `Writer::file` is the name of one file, without a folder. A writer that gives its files other names when
-  theirs are taken keeps the rules, as long as it writes as many files of each kind as to an empty folder.
+  theirs are taken keeps the rules, as long as it writes each of them once, in the same folder and with the
+  same ending. A file with a hidden name, or one that ends in `.part` or `.tmp`, counts as a temporary one.
 - Put many kinds of objects in one document of `App::fixtures`, with some of them turned, in groups, hidden
   and locked, and leave a step to redo: a command that changes nothing has to keep it.
 - No suite reads a clock, and none compares exact pixels.

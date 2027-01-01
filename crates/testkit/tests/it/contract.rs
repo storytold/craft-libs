@@ -19,6 +19,8 @@ enum Fault {
     InexactUndo,
     InexactRedo,
     UndoKeepsTheStep,
+    /// Undo leaves another document in front.
+    UndoShowsAnother,
     RedoAddsNoStep,
     ChangeBeforeTheCheck,
     /// A call for a state that the document has already changes it and fails.
@@ -45,11 +47,13 @@ enum Fault {
     OwnFileRewritten,
     /// A package leaves out the file that is there already.
     OldFileStays,
-    /// A package with a file that is there already writes its own twice, under other names, and leaves out another one.
+    /// A package writes its own such file twice, under other names, and leaves out the one beside it.
     FileIsMissing,
+    /// A package writes its own such file twice, under other names.
+    FileTwice,
     /// The short file of such a package is empty.
     ShortFileIsEmpty,
-    /// A package gives a file another name when its own is taken. No fault.
+    /// A package gives the files in a folder other names when one is taken. No fault.
     OtherNames,
     /// The files of a package are put in their places one after the other.
     InTurn,
@@ -61,7 +65,7 @@ enum Fault {
     PaintsNothing,
     /// Hidden art, which paints nothing and has no bounds. No fault.
     Hidden,
-    /// Hidden art that a part of the picture shows.
+    /// Hidden art of which a part of the picture shows a faint pixel.
     HiddenOnlyInTheWhole,
 }
 
@@ -166,6 +170,7 @@ impl App for Small {
         if self.0 == Fault::InexactUndo {
             s.sizes.reverse();
         }
+        s.in_front = self.0 != Fault::UndoShowsAnother;
         Ok(())
     }
 
@@ -225,6 +230,7 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::InexactUndo, UNDO),
         (Fault::InexactRedo, REDO),
         (Fault::UndoKeepsTheStep, UNDO),
+        (Fault::UndoShowsAnother, UNDO),
         (Fault::RedoAddsNoStep, REDO),
         (Fault::ChangeBeforeTheCheck, FAILED),
         (Fault::RepeatChangesAndFails, FAILED),
@@ -316,21 +322,23 @@ fn part(file: &Path) -> PathBuf {
 }
 
 impl Small {
-    /// What `writer` writes. A package has a short list of names, and the sizes in a folder of their own.
+    /// What `writer` writes. A package has a short list of names, and a folder with the colors and the sizes.
     fn files(&self, s: &Session, writer: &Writer, to: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         if writer.file.is_some() {
             return vec![(to.to_path_buf(), content(s))];
         }
         let names = (to.join("names.txt"), b"one, two, three".to_vec());
-        let sizes = (to.join("data").join("sizes.txt"), content(s));
-        let taken = sizes.0.exists();
-        let other = |name: &str| (sizes.0.with_file_name(name), content(s));
+        let colors = |name: &str| (to.join("data").join(name), b"red, green".to_vec());
+        let sizes = |name: &str| (to.join("data").join(name), content(s));
+        let (first, second) = (colors("colors.txt"), sizes("sizes.txt"));
+        let taken = first.0.exists();
         match self.0 {
-            Fault::OldFileStays if taken => vec![names],
-            Fault::FileIsMissing if taken => vec![other("sizes 2.txt"), other("sizes 3.txt")],
-            Fault::ShortFileIsEmpty if taken => vec![(names.0, vec![]), sizes],
-            Fault::OtherNames if taken => vec![names, other("sizes 2.txt")],
-            _ => vec![names, sizes],
+            Fault::OldFileStays if taken => vec![names, second],
+            Fault::FileIsMissing if taken => vec![names, colors("colors 2.txt"), colors("colors 3.txt")],
+            Fault::FileTwice if taken => vec![names, colors("colors 2.txt"), colors("colors 3.txt"), second],
+            Fault::ShortFileIsEmpty if taken => vec![(names.0, vec![]), first, second],
+            Fault::OtherNames if taken => vec![names, colors("colors 2.txt"), sizes("sizes 2.txt")],
+            _ => vec![names, first, second],
         }
     }
 
@@ -405,6 +413,7 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::OwnFileRewritten, OTHERS),
         (Fault::OldFileStays, COMPLETE),
         (Fault::FileIsMissing, COMPLETE),
+        (Fault::FileTwice, LEFTOVER),
         (Fault::ShortFileIsEmpty, COMPLETE),
         (Fault::InTurn, LEFTOVER),
     ];
@@ -457,9 +466,14 @@ impl Paints for Small {
         let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
         let whole = columns.len() == 60;
         let shade = if self.0 == Fault::PartsDiffer && !whole { 100 } else { 200 };
-        let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden) || (self.0 == Fault::HiddenOnlyInTheWhole && whole);
+        let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
+        let faint = self.0 == Fault::HiddenOnlyInTheWhole && !whole;
         let paints = |x: i32, y: i32| !blank && (0..20).contains(&x) && (0..20).contains(&y);
-        let pixel = |x, y| if paints(x, y) { [shade, 0, 0, 255] } else { [0; 4] };
+        let pixel = |x, y| match (x, y) {
+            (3, 3) if faint => [0, 0, 0, 16],
+            _ if paints(x, y) => [shade, 0, 0, 255],
+            _ => [0; 4],
+        };
         let rgba = rows.iter().flat_map(|y| columns.iter().flat_map(move |x| pixel(*x, *y))).collect();
         Picture { width: columns.len(), height: rows.len(), rgba }
     }
