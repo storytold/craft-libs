@@ -368,6 +368,8 @@ mod tests {
         assert_eq!(values_in(&Object::Dict(d), 100), Some(36), "a dictionary, its key, the key's text and what the key holds");
         let text = Object::String(PdfString { bytes: vec![b'a'; 3200], hex: false });
         assert_eq!(values_in(&text, 1000), Some(101));
+        assert_eq!(values_in(&Object::name("A"), 100), Some(2), "a short name is an allocation too");
+        assert_eq!(values_in(&Object::name(""), 100), Some(1));
     }
 
     #[test]
@@ -404,6 +406,20 @@ mod tests {
         assert_eq!(allowed(0), (OPENED, LOADED_BYTES));
         assert_eq!(allowed(1000), (OPENED + 128_000, LOADED_BYTES + (16_000 << 10)));
         assert_eq!(allowed(100_000), (MAX_OPENED, LOADED_BYTES + (1 << 30)));
+    }
+
+    #[test]
+    fn a_call_may_load_and_copy_more_for_each_byte_of_the_file() {
+        let file = |padding: usize| {
+            let text = format!("%PDF-1.5\n%{}\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n", "x".repeat(padding));
+            Document::open(text.into_bytes().into()).unwrap()
+        };
+        let allowed = |work: Work| (work.opened.get(), work.store.borrow().left);
+        let (short, long) = (file(0), file(100_000));
+        let (opened, loaded) = allowed(Work::of(&short));
+        assert_eq!(allowed(Work::of(&long)), (opened + 100_000, loaded + 1_600_000));
+        let (_, loaded) = allowed(Work::reading(&short));
+        assert_eq!(allowed(Work::reading(&long)), (0, loaded + 1_600_000));
     }
 
     /// What two equal edits charge in a file of `layers` layers whose `/AS` names one View
