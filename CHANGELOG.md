@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-testkit: suites for every command, writer and scene of an app
+
+- New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
+  and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
+  that is added later is checked without a new test.
+- `commands::check` covers undo steps, undo, redo, failed commands and refused parameters. `writers::check` covers the
+  files at and around the destination of a write, also when the write is canceled or fails. `painting::check` compares
+  the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+
+### craft-behavior: new panels go behind the tab that a saved layout selects
+
+- `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
+  came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
+  selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes

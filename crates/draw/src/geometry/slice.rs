@@ -12,12 +12,16 @@ use kurbo::{Point, Rect, Vec2};
 /// PhotoCraft's slice handles and the artboard handles use this order.
 pub const HANDLES: [[i8; 2]; 8] = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]];
 
-/// The Fixed Ratio slice drawn from `start` to `end` with the ratio `(w, h)`: the longer side of
-/// the ratio follows the drag to within a pixel and the shorter side takes the ratio from it,
-/// rounded to whole pixels (at least 1). A drag shorter than half a pixel along the longer side is
-/// a click: a slice of no size. The slice sits on the pixel the press is in: drawn right or down
-/// it starts at that pixel's top-left edge, drawn left or up at its far edge, so it holds that
-/// pixel either way.
+/// The Fixed Ratio slice drawn from `start` to `end` with the ratio `(w, h)`: the largest rectangle
+/// of the ratio that fits inside the drag, so a 60 × 100 drag at 3 : 1 is 60 × 20 and a 200 × 50
+/// one is 150 × 50. Its longer side is rounded to whole pixels and the shorter side takes the
+/// ratio from it, rounded to whole pixels (at least 1). The slice sits on the pixel the press is
+/// in: drawn right or down it starts at that pixel's top-left edge, drawn left or up at its far
+/// edge, so it holds that pixel either way.
+///
+/// A drag so thin that the fitted rectangle is under one pixel on a side is sized by the drag's
+/// longer reach instead (the ratio's rectangle that covers the drag), and one shorter than half a
+/// pixel along the ratio's longer side that way is a click: a slice of no size.
 ///
 /// `Constraint::Ratio` is not used: rounding each edge of a fractional drag apart turns 2 : 1
 /// into 5 × 3 (PhotoCraft test `fixed_ratio_slices_keep_their_ratio_from_a_fractional_drag`).
@@ -30,7 +34,10 @@ pub fn fixed_ratio_pixels(start: Point, end: Point, ratio: (f64, f64)) -> Rect {
         return pixels(start, end);
     }
     let (dx, dy) = (end.x - start.x, end.y - start.y);
-    let k = (dx.abs() / w).max(dy.abs() / h);
+    let (kx, ky) = (dx.abs() / w, dy.abs() / h);
+    // The ratio's rectangle inside the drag; one under a pixel on a side keeps the covering rule.
+    let fitted = kx.min(ky);
+    let k = if fitted * w.min(h) < 1.0 { kx.max(ky) } else { fitted };
     // A drag shorter than half a pixel along the longer side is a click: no size.
     let follow = |long: f64, short: f64| {
         let l = (k * long).round();

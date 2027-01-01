@@ -11,7 +11,7 @@ use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, Sav
 use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, ResetFooter, ResetPick, set_param_field,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, PreviewView, ResetFooter, ResetPick, set_param_field,
 };
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -614,6 +614,91 @@ fn holding_the_preview_box_compares_and_the_release_toggles_it() {
     assert_eq!(seen.get(), (true, true), "held: the preview stays on and the pane compares");
     fixture.release(&preview).settle();
     assert_eq!(seen.get(), (false, false), "the release turns the preview off");
+}
+
+/// The preview pane's rect and the zoom the zoom row shows before and after a press of its zoom-in button, in a
+/// previewing blur dialog laid out as `layout` that `shape` adds its preview settings to.
+fn preview_pane(layout: ParamLayout, shape: fn(ParamDialog<'_>) -> ParamDialog<'_>) -> (egui::Rect, String, String) {
+    let mut fixture = Fixture::new(move |ui| {
+        let picture = SizedTexture::new(TextureId::default(), vec2(640.0, 480.0));
+        let dialog = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).previews(true).preview(PreviewState::Ready(picture)).layout(layout);
+        shape(dialog).show(ui);
+    });
+    fixture.room(vec2(1200.0, 900.0)).settle();
+    let zoom = |fixture: &Fixture| {
+        let field = fixture.by_label("Zoom").expect("the dialog has a zoom row");
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    let pane = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Preview"))
+        .expect("the dialog has a preview pane")
+        .rect;
+    let opened = zoom(&fixture);
+    let zoom_in = fixture.by_label("Zoom in").expect("the zoom row has a zoom-in button");
+    fixture.click(&zoom_in).settle();
+    (pane, opened, zoom(&fixture))
+}
+
+// A dialog that gives its preview a size has a pane of that size in every layout with a well, whatever the dialog's
+// width; the view it opens the pane with carries the zoom it opens at and the levels the zoom buttons step through.
+#[trial]
+fn a_dialog_fixes_its_preview_size_and_names_the_view_it_opens_with() {
+    let side = 206.0;
+    for layout in [ParamLayout::Below, ParamLayout::Stacked, ParamLayout::Beside] {
+        let (plain, opened, stepped) = preview_pane(layout, |dialog| dialog);
+        let (sized, _, _) = preview_pane(layout, |dialog| dialog.preview_size(vec2(206.0, 206.0)));
+        assert!((sized.width() - side).abs() <= 0.5 && (sized.height() - side).abs() <= 0.5, "{layout:?}: the pane is the size given: {sized:?}");
+        assert!((plain.size() - sized.size()).length() > 1.0, "{layout:?}: without a size the pane takes the dialog's: {plain:?}");
+        let (capped, _, _) = preview_pane(layout, |dialog| dialog.preview_size(vec2(2000.0, 2000.0)));
+        assert!(capped.width() <= 1200.5 && capped.height() <= 900.5, "{layout:?}: a size past the window stops at the window: {capped:?}");
+        assert!(capped.width() > side && capped.height() > side, "{layout:?}: and is still the larger pane: {capped:?}");
+
+        let (_, named_opened, named_stepped) =
+            preview_pane(layout, |dialog| dialog.preview_view(PreviewView::default().zoom_levels([0.67, 1.0, 2.0, 3.0])));
+        assert_eq!(named_opened, opened, "{layout:?}: both open at the same zoom");
+        assert_ne!(named_stepped, stepped, "{layout:?}: the named levels step past the pane's own next level");
+        let (_, at_two, at_three) = preview_pane(layout, |dialog| {
+            dialog.preview_view(PreviewView::default().zoomed_to(2.0).zoom_levels([0.67, 1.0, 2.0, 3.0]).zoom_range(0.67..=3.0))
+        });
+        assert_eq!(at_two, named_stepped, "{layout:?}: the pane opens at the view's zoom, the level after 100 %");
+        assert_ne!(at_three, at_two, "{layout:?}: and steps on from there");
+    }
+}
+
+// A dialog that gets its picture and its view only after it opened with neither opens the pane with that view: the
+// passes without a pane keep no view of their own.
+#[trial]
+fn a_view_given_with_the_first_picture_opens_the_pane() {
+    let zooms = |late: bool| {
+        let ready = Rc::new(Cell::new(!late));
+        let seen = ready.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut dialog = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).previews(true);
+            if seen.get() {
+                let picture = SizedTexture::new(TextureId::default(), vec2(640.0, 480.0));
+                let view = PreviewView::default().zoomed_to(2.0).zoom_levels([0.67, 1.0, 2.0, 3.0]).zoom_range(0.67..=3.0);
+                dialog = dialog.preview(PreviewState::Ready(picture)).preview_view(view);
+            }
+            dialog.show(ui);
+        });
+        fixture.room(vec2(1200.0, 900.0)).settle();
+        ready.set(true);
+        fixture.idle(2);
+        fixture.settle();
+        let zoom = |fixture: &Fixture| {
+            let field = fixture.by_label("Zoom").expect("the dialog has a zoom row");
+            fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+        };
+        let opened = zoom(&fixture);
+        let zoom_in = fixture.by_label("Zoom in").expect("the zoom row has a zoom-in button");
+        fixture.click(&zoom_in).settle();
+        (opened, zoom(&fixture))
+    };
+    let (opened, stepped) = zooms(false);
+    assert_ne!(opened, stepped, "the zoom button steps the view");
+    assert_eq!(zooms(true), (opened, stepped), "a view that arrives with the picture opens the pane as one given from the start");
 }
 
 /// The rects of the radius slider, its number field, the Preview box and OK in a previewing blur dialog laid out as
