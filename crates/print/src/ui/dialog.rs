@@ -2098,11 +2098,11 @@ impl StackDialog for HostedPrint {
         self.reset.can_reset(&self.fields)
     }
 
-    /// Before the first pass the values are the ones the app filled until a set changes one: there is nothing to restore.
+    /// Restores the sections' values. Before the first pass they are the ones the app filled until a set changes one, so
+    /// there is nothing to restore then. The answers that wait for the next pass are dropped in both cases.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        if self.reset.reset(ctx, &mut self.fields) {
-            self.requests.drop_answers();
-        }
+        self.reset.reset(ctx, &mut self.fields);
+        self.requests.drop_answers();
         true
     }
 

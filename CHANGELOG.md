@@ -44,7 +44,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The export and save for web dialogs have no Reset while they ask for a file name: holding Alt leaves Cancel in the
   footer. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
   `preset` from automation too. Before, the file name could have the extension of one format and the result another
-  format.
+  format. When Save or Done comes right after a click on a pane of the 4-Up view, it waits until the dialog has the
+  settings of that pane. The host cannot reset the dialog in that time either.
 - In a dialog that shows in a window of its own, the host's Reset drops the text typed into a field, and `confirm_by_id`
   answers nothing while that text is not valid. Before, the text stayed in the field after a Reset, and `confirm_by_id`
   answered with the last valid value.

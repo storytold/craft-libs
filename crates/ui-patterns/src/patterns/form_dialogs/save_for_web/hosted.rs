@@ -62,6 +62,7 @@ pub struct HostedSaveForWeb {
     /// The host answered the save request and the dialog has not taken the answer yet.
     answering: bool,
     variant_pending: bool,
+    finish_pending: bool,
     confirm_after_variant: Option<FinishAction>,
     accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
     refused_after_variant: Option<Label>,
@@ -273,6 +274,7 @@ impl HostedSaveForWeb {
             saving: false,
             answering: false,
             variant_pending: false,
+            finish_pending: false,
             confirm_after_variant: None,
             accepted_after_variant: None,
             refused_after_variant: None,
@@ -378,6 +380,11 @@ impl HostedSaveForWeb {
     /// Whether the format stays: Save… asked for a file name in it, and the dialog has not taken the answer yet.
     fn format_held(&self) -> bool {
         self.saving || self.answering
+    }
+
+    /// Whether Save or Done waits for the selected variant, or Save waits for a file name.
+    fn finish_held(&self) -> bool {
+        self.format_held() || self.finish_pending || self.confirm_after_variant.is_some()
     }
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
@@ -715,15 +722,15 @@ impl StackDialog for HostedSaveForWeb {
         set
     }
 
-    /// None while the format stays for the file name that Save… asked for.
+    /// Reset is unavailable while Save or Done waits for the selected variant or Save waits for a file name.
     fn can_reset(&self) -> bool {
-        !self.format_held() && self.reset.can_reset(&self.options)
+        !self.finish_held() && self.reset.can_reset(&self.options)
     }
 
     /// Restores the settings. The view, the frame, the download speed and the destination stay. Settings that change the
     /// palette's reduction drop the edits of the generated table, as a field does.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        if self.format_held() {
+        if self.finish_held() {
             return false;
         }
         self.recall(ctx);
@@ -789,6 +796,7 @@ impl StackDialog for HostedSaveForWeb {
         };
         if !measuring {
             self.variant_pending = shown.variant_pending;
+            self.finish_pending = shown.finish_pending;
             self.answering = false;
         }
         if let Some(last) = shown.wanted_variants.first() {

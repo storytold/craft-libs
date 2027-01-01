@@ -893,6 +893,50 @@ fn a_reset_drops_the_pending_variant() {
     assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
 }
 
+#[trial]
+fn a_save_or_done_that_waits_for_a_picked_variant_has_no_reset() {
+    for (choice, footer) in [("save", Some("Save…")), ("done", Some("Done")), ("save", None), ("done", None)] {
+        let source = if footer.is_some() { "footer" } else { "automation" };
+        let case = format!("{choice} through {source}");
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let id = host.borrow().get::<HostedSaveForWeb>().unwrap_or_else(|| panic!("The dialog is open ({case}).")).id();
+        assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, "interlaced", true.into()), Ok(()), "PNG-24 accepts interlacing ({case}).");
+        fixture.settle();
+        encode_panes(&host);
+        fixture.advance(1.0).settle();
+        assert!(host.borrow().can_reset_by_id(id), "The edited setting can be reset ({case}).");
+
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        if let Some(label) = footer {
+            let button = fixture.by_label(label).unwrap_or_else(|| panic!("The footer button is shown ({case})."));
+            fixture.click(&pane).click(&button);
+        } else {
+            fixture.click(&pane);
+            let mut host = host.borrow_mut();
+            assert_eq!(host.set_json_field(fixture.ctx(), id, "choice", choice.into()), Ok(()), "The finish action is set ({case}).");
+            assert!(!host.confirm_by_id(fixture.ctx(), id), "Confirmation waits for the variant ({case}).");
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting), "The host reports a waiting confirmation ({case}).");
+        }
+
+        let before_reset = current(&host);
+        assert!(!host.borrow().can_reset_by_id(id), "Reset is unavailable while the finish action waits ({case}).");
+        assert!(!host.borrow_mut().reset_by_id(fixture.ctx(), id), "The host refuses Reset ({case}).");
+        assert_eq!(current(&host), before_reset, "The refused Reset preserves the settings ({case}).");
+
+        fixture.advance(1.0).settle();
+        let mut host = host.borrow_mut();
+        if choice == "save" {
+            let path = host.get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path);
+            assert_eq!(path.as_ref().and_then(|path| path.file_name.as_deref()), Some("poster.gif"), "Save proposes a GIF file name ({case}).");
+        } else {
+            assert!(host.get::<HostedSaveForWeb>().is_none(), "Done closes the dialog ({case}).");
+            let result = host.take::<HostedSaveForWeb>().and_then(DialogResult::ok).unwrap_or_else(|| panic!("Done returns a result ({case})."));
+            assert_eq!(result.options.format, WebFormat::Gif, "Done uses the selected variant's format ({case}).");
+            assert!(result.path.is_none(), "Done returns no path ({case}).");
+        }
+    }
+}
+
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
 /// before the list existed read as no transparency dither at 100 %.
 #[trial]
@@ -1405,15 +1449,17 @@ fn ready_four_up(format: WebFormat) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
     let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&tab).settle();
-    {
-        let mut host = host.borrow_mut();
-        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-        for variant in web.wanted_variants() {
-            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
-        }
-    }
+    encode_panes(&host);
     fixture.advance(1.0).settle();
     (host, fixture)
+}
+
+fn encode_panes(host: &Rc<RefCell<DialogHost>>) {
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+    for variant in web.wanted_variants() {
+        web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+    }
 }
 
 fn variant_target(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {

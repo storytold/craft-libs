@@ -244,15 +244,30 @@ fn setting_a_print_row_to_its_default_before_the_first_pass_is_nothing_to_reset(
     assert!(!host.borrow().can_reset_by_id(id), "the next passes keep the opening value");
 }
 
+fn with_ink_color() -> HostedPrint {
+    let marks = PrintSection::new("Marks", vec![Param::new("ink", "Ink", ParamKind::color(Some([0.0; 3])))]);
+    HostedPrint::new(State::default(), DialogFields::new(), vec![marks]).layout(PrintLayout::Sections)
+}
+
 #[trial]
 fn a_reset_drops_a_print_section_color_answer() {
-    check_reset_drops_answer(
-        |_| {
-            let marks = PrintSection::new("Marks", vec![Param::new("ink", "Ink", ParamKind::color(Some([0.0; 3])))]);
-            HostedPrint::new(State::default(), DialogFields::new(), vec![marks]).layout(PrintLayout::Sections)
-        },
-        |dialog| dialog.requests_mut().answer_color("ink", Srgba::rgb(1.0, 0.0, 1.0)),
-    );
+    check_reset_drops_answer(|_| with_ink_color(), |dialog| dialog.requests_mut().answer_color("ink", Srgba::rgb(1.0, 0.0, 1.0)));
+}
+
+#[trial]
+fn a_reset_before_the_first_pass_drops_a_print_answer() {
+    let (mut fixture, host) = unshown_print(with_ink_color());
+    let id = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedPrint>().expect("the dialog is open");
+        dialog.requests_mut().answer_color("ink", Srgba::rgb(1.0, 0.0, 1.0));
+        dialog.id()
+    };
+    assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "Reset runs before the first pass.");
+    fixture.idle(4);
+    let ink = host.borrow().get::<HostedPrint>().and_then(|dialog| dialog.fields().color("ink"));
+    assert_eq!(ink, Some([0.0; 3]), "The ink field keeps the row's default color.");
+    assert!(!host.borrow().can_reset_by_id(id), "The dialog has no changes to reset.");
 }
 
 /// Until the first pass the app fills in the values that a Reset restores. It still does after a set that changes none of

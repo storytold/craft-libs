@@ -516,6 +516,8 @@ pub struct SaveForWebOutput {
     /// The active preview pane. Adopting an alternative makes Optimized current unless a newer pane click selected another.
     pub selected: WebPane,
     pub(super) variant_pending: bool,
+    /// A press of Save or Done waits for the pending variant.
+    pub(super) finish_pending: bool,
     /// This pass's colour table edits.
     pub table: Vec<ColorTableEvent>,
     /// This pass's preset row events.
@@ -1032,6 +1034,7 @@ impl<'a> SaveForWebDialog<'a> {
             Some(DONE_BUTTON) => Some(FinishAction::Done),
             _ => None,
         };
+        let mut finish_pending = false;
         let action = if crate::runtime::measure::active(ui.ctx()) {
             None
         } else {
@@ -1046,6 +1049,7 @@ impl<'a> SaveForWebDialog<'a> {
                     deferred.get_or_insert(picked);
                 }
                 if live.pending_variant.is_some() {
+                    finish_pending = deferred.is_some();
                     return None;
                 }
                 deferred.take().filter(|action| {
@@ -1079,6 +1083,7 @@ impl<'a> SaveForWebDialog<'a> {
             frame: live.frame,
             selected: live.selected,
             variant_pending: live.pending_variant.is_some(),
+            finish_pending,
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,
