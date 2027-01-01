@@ -1,13 +1,36 @@
 //! Windows-specific access checks on local NTFS.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::os::windows::fs::{symlink_dir, symlink_file};
 use std::os::windows::process::CommandExt as _;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use craft_confine::Reason;
 
 use super::{Layout, MARKER, is_outside, refusal};
+
+/// Removes the folder link at the stored path when dropped. `remove_dir` removes a junction itself and
+/// never its target, so the outside folder is untouched even when an assertion fails first.
+struct Junction(PathBuf);
+
+impl Drop for Junction {
+    /// Removes the link, not the folder it points at.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+/// Makes a real folder with one inside file. Only call this when `folder` is absent, so the write can
+/// never go through a junction into the outside folder.
+fn make_real_folder(folder: &std::path::Path) {
+    if fs::create_dir(folder).is_ok() {
+        let _ = fs::write(folder.join("inside.txt"), "inside");
+    }
+}
 
 /// Local symlink targets are accessible through their resolved name.
 #[test]
@@ -74,4 +97,67 @@ fn create_requires_the_requested_windows_leaf_to_be_new() {
     assert!(matches!(error.reason(), Reason::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
     assert!(!layout.write.join("missing.txt").exists());
     assert!(fs::symlink_metadata(alias).expect("link remains").is_symlink());
+}
+
+/// Opens and creates under a folder that another thread keeps swapping between a real folder and a
+/// junction to the outside folder. Each attempt must either stay inside the write root or be refused:
+/// no outside bytes are read and no file is created outside. The loops are bounded so CI stays fast.
+#[test]
+fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
+    const ATTEMPTS: usize = 200;
+    const SWAPS: usize = 40;
+
+    let layout = Layout::new();
+    let sub = layout.write.join("sub");
+    make_real_folder(&sub);
+    let _link = Junction(sub.clone());
+    let junctions = AtomicUsize::new(0);
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut junction = false;
+            for _ in 0..SWAPS {
+                if junction {
+                    // Removes the link only. Only a successful removal lets the real folder come back.
+                    if fs::remove_dir(&sub).is_ok() {
+                        junction = false;
+                        make_real_folder(&sub);
+                    }
+                } else {
+                    let _ = fs::remove_file(sub.join("inside.txt"));
+                    if fs::remove_dir(&sub).is_ok() {
+                        let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
+                        if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
+                            junction = true;
+                            junctions.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            make_real_folder(&sub);
+                        }
+                    }
+                }
+            }
+        });
+        scope.spawn(|| {
+            let confinement = layout.confinement();
+            for attempt in 0..ATTEMPTS {
+                if let Ok(opened) = confinement.open_read("sub/secret.txt") {
+                    let mut text = String::new();
+                    let mut file: &File = opened.as_file();
+                    file.read_to_string(&mut text).expect("read an admitted file");
+                    assert_ne!(text, MARKER, "attempt {attempt} read the outside file through a junction");
+                }
+                let _ = confinement.create(format!("sub/new-{attempt}.txt"));
+                assert!(!layout.outside.join(format!("new-{attempt}.txt")).exists(), "attempt {attempt} created outside the root");
+            }
+        });
+    });
+
+    assert!(junctions.load(Ordering::Relaxed) > 0, "the swap never produced a junction, so the race did not run");
+    let mut outside: Vec<String> = fs::read_dir(&layout.outside)
+        .expect("outside folder")
+        .map(|entry| entry.expect("outside entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    outside.sort();
+    assert_eq!(outside, ["secret.txt"], "the outside folder gained or lost a file");
+    assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
 }
