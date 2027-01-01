@@ -247,6 +247,10 @@ runs the cases whose index plus an offset is a multiple of it, with a different 
 so that the inputs together still reach every index. A failing case is found again with the same
 value.
 
+A test whose input has no smaller part asks `hostile::full_run("a table of 1,000,000 cells")`. When
+the divisor is above 1, it prints a `SKIPPED:` line with that text and returns `false`, and the test
+returns.
+
 Changes from `craft-media-testkit`'s `hammer`:
 
 - A case that does not finish fails the test after its limit with the case's label. Before, a case

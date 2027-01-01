@@ -19,6 +19,7 @@ fn regen_or_check_coated_cmyk() {
         let bytes = p.to_bytes();
         std::fs::write(path, &*bytes).unwrap();
         eprintln!("wrote {} bytes in {:?}", bytes.len(), t.elapsed());
+        eprintln!("SKIPPED: CRAFT_CMS_REGEN_PROFILES is set, so the profile was written and not compared");
         return;
     }
     // The shipped AToB (colorimetric) must reproduce the model.

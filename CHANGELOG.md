@@ -484,6 +484,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
 
+### craft-design-lint: `test-lint` finds tests that end early and print nothing, and reads the tests in `proptest!`
+
+- `test/silent-skip` reports a test that returns for what the computer has or lacks, such as a program, a file, a variable
+  or the rights of root, and prints no line about it. The run then says only that the test passed. Print a line with the
+  word "skipped" first, as `craft_testkit::skip::skip(..)` does. A repository that moves to this version gets these
+  findings for its own tests: add the line to each, or count them with
+  `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
+- `test/lost-error` and `test/either-outcome` also read the functions in `proptest!`.
+- A marker above a function in `proptest!` covers that function for every rule for tests. Before, it did so only in a file
+  that draws random values.
+
+### craft-testkit, craft-media-testkit: `hostile::full_run` names a test that waits for the nightly run
+
+- `hostile::full_run("a table of 1,000,000 cells")` is true when `CRAFT_HOSTILE_DIVISOR` is 1 or not set. Otherwise it
+  prints a `SKIPPED:` line with that text and returns `false`. It is for a test whose input has no smaller part.
+
 ### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
 
 - `test/lost-error` reports `assert!(result.is_ok())` when the message does not print the result, so a failure on CI does

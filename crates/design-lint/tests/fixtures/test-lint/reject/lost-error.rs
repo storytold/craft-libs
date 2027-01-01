@@ -26,3 +26,13 @@ fn good_input_is_read() {
     assert!(result.is_ok(), "read: {}", result.is_ok());
     assert!(result.is_ok(), "read: {:?}", result.ok());
 }
+
+proptest! {
+    #[test]
+    fn any_input_is_read(input in any::<Vec<u8>>()) {
+        prop_assert!(parse(&input).is_ok());
+        for part in input.chunks(3) {
+            prop_assert!(!part.is_empty() && parse(part).is_ok(), "{}", part.len());
+        }
+    }
+}
