@@ -655,6 +655,19 @@ impl<C: Component> Cx<'_, C> {
         self.vals().take_proposal(v);
     }
 
+    /// Shows `start` again, the value from before the typing, because the user deleted the typed text. The running
+    /// gesture reports it in an `Update`, also where the typed value was the same one, and then reports the next typed
+    /// value whatever it is: a host with several targets sets each of them to a typed value, and gives each its own value
+    /// back while the text is empty. A second call before the next proposal does nothing.
+    pub(crate) fn put_back(&mut self, start: ValueOf<C>) {
+        if self.gesture_slot().reported.take().is_none() && self.value() == Some(&start) {
+            return;
+        }
+        if self.vals().take_proposal(start) {
+            self.gesture_slot().reported = None;
+        }
+    }
+
     /// [`propose`](Edit::propose)s `v` and sets `note` on the running gesture, for readers outside the pass
     /// ([`gesture_note`](crate::runtime::edit::gesture_note)): what the gesture is doing beyond its value, such as which
     /// guide a guides drag moves. The note replaces the last one and goes when the gesture ends; a proposal the

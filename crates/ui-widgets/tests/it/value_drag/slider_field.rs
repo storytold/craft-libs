@@ -1,4 +1,4 @@
-//! `SliderField`'s typed range, reversed limits, drafts that are no number, and its place in a ribbon.
+//! `SliderField`'s typed range, reversed limits, drafts that are no number, a deleted number, and its place in a ribbon.
 
 use craft_ui::buttons::{ControlPlace, RibbonLook};
 use craft_ui::contract::{Bind, Role, Show as _};
@@ -246,6 +246,44 @@ fn a_slider_field_reports_typed_text_that_is_no_number_before_enter() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25");
     assert!(!invalid.get(), "a number typed again still reports invalid text");
     assert_eq!(value.get(), 0.25, "the corrected draft applies as typed");
+}
+
+/// While the number is deleted, the value is the one from before the typing, and the output says that the field is
+/// empty, also in the pass whose edit puts that value back. A step of the slider in that time is the slider's edit.
+#[trial]
+fn a_slider_field_reports_a_deleted_number() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let value = Rc::new(Cell::new(0.5));
+    let (is_empty, edit_is_empty) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (held, seen, of_edit) = (Rc::clone(&value), Rc::clone(&is_empty), Rc::clone(&edit_is_empty));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = SliderField::new("Strength", Bind::bound(&mut now), 0.0..=1.0).show(ui);
+        seen.set(out.empty_draft);
+        if !out.edit.events.is_empty() {
+            of_edit.set(out.empty_draft);
+        }
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    let type_and_delete = |fixture: &mut Fixture| {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25");
+        assert_eq!((value.get(), is_empty.get()), (0.25, false), "a number applies as typed");
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!((value.get(), is_empty.get(), edit_is_empty.get()), (0.5, true, true), "the number is deleted");
+    };
+    type_and_delete(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((value.get(), is_empty.get()), (0.5, false), "Enter in the empty field keeps the value");
+
+    type_and_delete(&mut fixture);
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+    fixture.access(AccessActionKind::Increment, &slider).settle();
+    assert!(value.get() > 0.5, "the slider steps from the value before the typing: {}", value.get());
+    assert!(!edit_is_empty.get(), "the step is the slider's edit");
 }
 
 /// Limits imported high end first: the field neither panics nor refuses a value typed between them.

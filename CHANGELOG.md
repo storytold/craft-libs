@@ -4,6 +4,35 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-draw, craft-pages, craft-ui-contract, craft-ui-widgets: a number field left empty keeps its value
+
+- `EditEvent::filter_map` and `EditEvents::filter_map` keep a gesture complete. A `Commit` that the function gives no
+  value for ends the gesture as a `Cancel` with `CancelReason::Unchanged`, which restores the value from before the
+  gesture. A start that it gives no value for is mixed. Before, such events were dropped, so the gesture did not end.
+  `filter_map(|number| number)` makes the edit of a `NumberField`, whose text can be empty, the edit of a number.
+- Enter in a number field of a panel, a bar or a dialog whose text is deleted ends the edit as a cancel. Before, many of
+  these fields committed the number that they showed, and an app wrote it to every item of the selection.
+- `empty_draft` of `NumberOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says that the user
+  deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the number from
+  before the typing. An app that writes each `Update` to several items reads the flag and gives each item its own number
+  back.
+- Deleting a typed number reports that `Update` also where the typed number was the one from before the typing, and the
+  next typed number is reported whatever it is.
+- A step, a picked preset or a number that an assistive tool sets in a `NumberField` ends text that is deleted or waits
+  for Enter, also where the number stays the same or the value was mixed. Where the text is deleted, the typing ends in
+  the same pass as a cancel with `CancelReason::Unchanged`, before the new number. Before, the text stayed open, and
+  Enter committed it over that edit.
+- While the text of a field of `LinkedFields` is deleted, every field of the group has its value from before the typing.
+  Before, `LinkMode::Equal` set every field to the value of the empty one.
+- Enter in a blank dash or gap field of `StrokeEditor` whose typed number is deleted ends the edit as a cancel. Before,
+  it committed the unchanged pattern.
+- In the popover of a `StrokeButton` over a mixed style, deleting a typed number makes the value mixed again, and Enter
+  or Escape leaves the popover open. Before, the deleted number gave every item the style that the editor opened from,
+  and Escape closed the popover.
+- Deleting the page typed into From of `PageRangeOptions`, or Escape in that field, puts From and To back. Before, To
+  kept the page that From had raised it to, and Escape put neither back.
+- `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose

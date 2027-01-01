@@ -447,6 +447,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         state.misread = run.draft.as_deref().is_some_and(|draft| typing.codec().misreads(draft, &run.start));
         let mut outcome = TextOutcome::new(rect);
         outcome.draft = run.draft.clone();
+        outcome.blank = run.draft.as_deref().is_some_and(|draft| typing.codec().is_blank(draft)).then(|| run.start.clone());
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
@@ -864,7 +865,7 @@ fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<
             TextEvent::Propose(value) => cx.propose(value),
             // A mixed value cannot be proposed, so the gesture that typed over it is dropped instead.
             TextEvent::PutBack(_) if running && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
-            TextEvent::PutBack(start) if running && cx.value() != Some(&start) => cx.propose(start),
+            TextEvent::PutBack(start) if running => cx.put_back(start),
             TextEvent::PutBack(_) => {}
             TextEvent::Commit(value) => {
                 committed |= cx.value() != Some(&value);

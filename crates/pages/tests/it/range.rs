@@ -2,7 +2,7 @@
 
 use craft_pages::ui::{PageRangeChoices, PageRangeField, PageRangeOptions};
 use craft_pages::{PageRange, PageScope, Subset};
-use craft_ui::contract::{Bind, Entry};
+use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamRows, set_param_field};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -96,6 +96,35 @@ fn editing_to_preserves_from() {
     assert_eq!(range.from, 8, "changing To must preserve From");
     assert_eq!(range.to, Some(5));
     assert_eq!(range.pages(12, 2, &[]), vec![7], "a committed end below From still selects the starting page");
+}
+
+/// A page typed into From that is after To raises To. Deleting the page puts both pages back, and so does Escape. Enter
+/// or Escape in the empty field then changes neither page.
+#[trial]
+fn an_empty_from_field_puts_both_pages_back() {
+    let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
+    for (is_deleted, end) in [(true, Key::Enter), (true, Key::Escape), (false, Key::Escape)] {
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("pages", PageRangeOptions::field_value(&start))])));
+        let shown = values.clone();
+        let rows = page_range_row();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &rows, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        let range = || PageRangeOptions::value(&values.borrow(), "pages").expect("the range");
+        let from = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the From field");
+        fixture.click(&from);
+        for round in 1..=2 {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+            assert_eq!((range().from, range().to), (9, Some(9)), "round {round}: a page after To raises To");
+            if is_deleted {
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(range(), start, "round {round}: an empty From field has the page from before the typing");
+            }
+        }
+        fixture.key(end, Modifiers::NONE).settle();
+        assert_eq!(range(), start, "{end:?}, page deleted: {is_deleted}");
+    }
 }
 
 /// In a document dialog the page range options read as production's: the heading over a column of radio buttons, the

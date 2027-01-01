@@ -93,6 +93,10 @@ pub struct TextOutcome<V> {
     pub caret_visible: bool,
     /// The draft is not a value of the codec.
     pub invalid: bool,
+    /// The value from before the typing, in every pass in which the draft is blank
+    /// ([`Codec::is_blank`](craft_behavior::Codec::is_blank)): the user deleted the text and has not typed another.
+    /// `None` otherwise.
+    pub blank: Option<V>,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
@@ -120,6 +124,7 @@ impl<V> TextOutcome<V> {
             origin: rect.min,
             caret_visible: true,
             invalid: false,
+            blank: None,
             committed: None,
             rejected: false,
             refused: false,

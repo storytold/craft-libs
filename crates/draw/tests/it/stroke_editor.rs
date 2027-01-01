@@ -2,14 +2,16 @@
 //! the pattern there, and the first field never clears. Its Caps row on a solid closed path: disabled by default,
 //! enabled with `caps_on_closed`. Its labeled rows in a host's group: a label column of their own by default, the
 //! host group's with `host_labels`. The tooltips of its dash and gap fields. A change of its edit target: the typed value and the invalid edit it drops.
+//! Its number fields over two strokes: an empty field gives each stroke its own number back.
 
-use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeSections, StrokeStyle, StrokeWords};
+use craft_behavior::EditEvent;
+use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeField, StrokeSections, StrokeStyle, StrokeWords};
 use craft_i18n::WordSet as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -271,4 +273,104 @@ fn changing_the_edit_target_drops_an_invalid_edit() {
     type_into(&mut fixture, "Gap 1", "2");
     let styles = styles.borrow();
     assert_eq!((styles[0].dashes.clone(), styles[1].dashes.clone()), (vec![1.0, 3.0], vec![1.0, 2.0]), "each target keeps its dash");
+}
+
+/// Two strokes that the editor shows as the first one.
+struct Pair {
+    styles: [StrokeStyle; 2],
+    /// The styles that the strokes had when the running edit began.
+    starts: [StrokeStyle; 2],
+    /// The field that the editor named as empty in the last pass.
+    empty: Option<StrokeField>,
+}
+
+/// The number that `field` shows for `style`; `None` for a blank dash or gap field.
+fn number(field: StrokeField, style: &StrokeStyle) -> Option<f32> {
+    match field {
+        StrokeField::MiterLimit => Some(style.miter_limit),
+        StrokeField::Opacity => Some(style.opacity * 100.0),
+        StrokeField::Dash(at) => style.dashes.get(at).copied(),
+        StrokeField::DashOffset => Some(style.dash_offset),
+        other => panic!("{other:?} is not a number field"),
+    }
+}
+
+/// Gives `to` what `field` edits in `from`. A dash or gap field edits the whole pattern.
+fn write(field: StrokeField, from: &StrokeStyle, to: &mut StrokeStyle) {
+    match field {
+        StrokeField::MiterLimit => to.miter_limit = from.miter_limit,
+        StrokeField::Opacity => to.opacity = from.opacity,
+        StrokeField::Dash(_) => to.dashes.clone_from(&from.dashes),
+        StrokeField::DashOffset => to.dash_offset = from.dash_offset,
+        other => panic!("{other:?} is not a number field"),
+    }
+}
+
+/// The panel editor over two strokes. The host writes the edited field to both strokes. It gives each stroke its own
+/// style back when the edit is canceled and while the edited field is empty.
+fn pair_editor(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
+    let pair = Rc::new(RefCell::new(Pair { starts: styles.clone(), styles, empty: None }));
+    let shown = Rc::clone(&pair);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut pair = shown.borrow_mut();
+        let Pair { styles, starts, empty } = &mut *pair;
+        let sections = StrokeSections::PANEL | StrokeSections::OPACITY;
+        let out = StrokeEditor::new("Stroke", Bind::given(styles[0].clone())).sections(sections).show(ui);
+        *empty = out.empty_draft;
+        for event in &out.events {
+            match event {
+                EditEvent::Begin { .. } => starts.clone_from(styles),
+                EditEvent::Cancel { .. } => styles.clone_from(starts),
+                EditEvent::Update { .. } if out.empty_draft == out.field => styles.clone_from(starts),
+                event => {
+                    let (Some(field), Some(style)) = (out.field, event.value()) else { continue };
+                    styles.iter_mut().for_each(|each| write(field, style, each));
+                }
+            }
+        }
+    });
+    fixture.room(vec2(400.0, 600.0)).settle();
+    (fixture, pair)
+}
+
+/// A number typed over two strokes goes to both. While the field is empty each stroke has its own number, and a field
+/// left empty by Enter or Escape changes neither stroke. Enter in an empty gap field that had a length ends the pattern
+/// of both.
+#[trial]
+fn an_empty_number_field_gives_each_stroke_its_own_number_back() {
+    let starts = [
+        StrokeStyle { miter_limit: 4.0, opacity: 0.5, dashes: vec![4.0, 2.0], dash_offset: 1.0, ..StrokeStyle::default() },
+        StrokeStyle { miter_limit: 10.0, opacity: 0.75, dashes: vec![6.0, 3.0], dash_offset: 2.0, ..StrokeStyle::default() },
+    ];
+    let fields = [
+        ("Miter limit", StrokeField::MiterLimit),
+        ("Opacity", StrokeField::Opacity),
+        ("Dash 1", StrokeField::Dash(0)),
+        ("Gap 1", StrokeField::Dash(1)),
+        ("Dash 2", StrokeField::Dash(2)),
+        ("Dash offset", StrokeField::DashOffset),
+    ];
+    for (label, field) in fields {
+        for end in [Key::Enter, Key::Escape] {
+            let (mut fixture, pair) = pair_editor(starts.clone());
+            let target = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+            fixture.click(&target);
+            for round in 1..=2 {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+                let numbers = pair.borrow().styles.each_ref().map(|style| number(field, style));
+                assert_eq!(numbers, [Some(25.0); 2], "{label}, round {round}: both strokes take the typed number");
+                assert_eq!(pair.borrow().empty, None, "{label}, round {round}: the field has a number");
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(pair.borrow().styles, starts, "{label}, round {round}: each stroke has its own number while the field is empty");
+                assert_eq!(pair.borrow().empty, Some(field), "{label}, round {round}: the field is empty");
+            }
+            fixture.key(end, Modifiers::NONE).settle();
+            let mut ended = starts.clone();
+            if (field, end) == (StrokeField::Dash(1), Key::Enter) {
+                ended.iter_mut().for_each(|style| style.dashes = vec![4.0]);
+            }
+            assert_eq!(pair.borrow().styles, ended, "{label}: {end:?} in the empty field");
+            assert_eq!(pair.borrow().empty, None, "{label}: {end:?} ends the edit");
+        }
+    }
 }

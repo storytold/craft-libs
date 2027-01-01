@@ -18,6 +18,7 @@ use crate::contract::{
     Validity, WordSetCx as _, announce,
 };
 use crate::form::slider_field::parts_name;
+use crate::pickers::hover_preview;
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
@@ -27,8 +28,8 @@ use crate::style::{ComponentStyle, Span, StyleColor, StyleCx, SurfaceLook, TextI
 use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
-    Codec, ColumnKey, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
+    CancelReason, Codec, ColumnKey, EditEvent, EditEvents, GestureId, GesturePhase, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics,
+    MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -1807,10 +1808,34 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if drafts {
                 self.put_draft(cx, next);
             } else {
-                cx.set(V::of_number(next));
+                self.set_over_draft(cx, V::of_number(next));
             }
         }
         next.is_some()
+    }
+
+    /// Sets `value` for an edit that is not typing: a step, a picked preset or an accessibility edit. An open draft ends
+    /// with it ([`end_draft`](Self::end_draft)), unless the field or its binding refuses the value.
+    fn set_over_draft(&mut self, cx: &mut Cx<'_, Self>, value: V) {
+        let editable = cx.resolved.enabled && !cx.resolved.read_only;
+        if Self::has_draft(cx) && editable && hover_preview::accepted(&mut self.value, value.clone()).is_some() {
+            Self::end_draft(cx);
+        }
+        cx.set(value);
+    }
+
+    /// Ends an open draft unless the field already has the number typed in it. The field then shows its value, also
+    /// where the edit that follows leaves the value as it is or the value was mixed, and Enter does not commit the draft
+    /// over that edit. Typing whose text was deleted ends as a cancel: a host that edits several values gives each its
+    /// own back before the edit that follows goes to all of them.
+    fn end_draft(cx: &mut Cx<'_, Self>) {
+        let Some(outcome) = cx.text(&text_part::<V>()).filter(|outcome| outcome.draft.is_some()) else { return };
+        if outcome.blank.is_some() {
+            cx.cancel(CancelReason::Unchanged);
+        }
+        if !matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+            cx.set_draft(None);
+        }
     }
 
     /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
@@ -2051,9 +2076,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 let of = if whole_popup { whole_step(of) } else { of };
                 scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / of;
             }
-            if from_typed && invalid {
+            if from_typed && invalid && !empty {
                 // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
-                // dropping the draft below ends the run without putting back the value from before it.
+                // dropping the draft below ends the run without putting back the value from before it. Over empty text
+                // the field has that value again, and the step cancels the edit.
                 cx.commit();
             }
             let adds_ten = self.shift_adds_ten && mods.extend && plain;
@@ -2081,9 +2107,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         cx.set_draft(Some(text));
     }
 
+    /// Whether the text part has a draft: text that is typed and not committed.
+    fn has_draft(cx: &Cx<'_, Self>) -> bool {
+        cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.draft.is_some())
+    }
+
     /// Whether the field applies on commit, has the focus and holds a draft the value does not have yet.
     fn has_pending(&self, cx: &Cx<'_, Self>) -> bool {
-        self.applies_on_commit && cx.is_focused() && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.draft.is_some())
+        self.applies_on_commit && cx.is_focused() && Self::has_draft(cx)
     }
 
     /// The number the pending draft stands for (`has_pending`), in the shown unit: a step's own number while the draft
@@ -2103,6 +2134,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         let read = ruled.parse(&draft, &start).ok()?;
         self.shown_number(Some(&read))
+    }
+
+    /// Whether the text is deleted and the field holds the value from before the typing, as the binding's check leaves
+    /// it. A step, the wheel, the popup slider, a picked preset and an accessibility edit give the field a value in a
+    /// pass in which the text part still has the empty draft, also where that value is the one from before the typing.
+    fn has_empty_draft(&mut self, cx: &Cx<'_, Self>, events: &EditEvents<V>) -> bool {
+        let Some(start) = cx.text(&text_part::<V>()).and_then(|outcome| outcome.blank.as_ref()) else { return false };
+        if self.stepped || self.slid || events.committed().is_some() {
+            return false;
+        }
+        let Some(value) = cx.value() else { return true };
+        self.same_value(value, start)
+            || hover_preview::accepted(&mut self.value, start.clone()).is_some_and(|checked| self.same_value(value, &checked))
     }
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
@@ -2650,7 +2694,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let next = if self.whole_scalar_values { next.round() } else { next };
             let next = self.store_landing(rule.settle(next));
             if let Some(next) = self.write_number(next) {
-                cx.set(V::of_number(next));
+                self.set_over_draft(cx, V::of_number(next));
             }
         }
         // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
@@ -2760,8 +2804,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it
     /// (only a typed commit carries a note, so steps, the wheel and a scrub never report out of range) and whether
     /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
-    /// in the pass it was typed and where no commit followed it, and whether the codec refuses the draft.
-    fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
+    /// in the pass it was typed and where no commit followed it, whether the codec refuses the draft, and whether the
+    /// draft is empty.
+    fn finish(mut self, cx: Cx<'_, Self>) -> NumberOutput<V> {
         let text = cx.text(&text_part::<V>());
         let rejected = text.is_some_and(|outcome| outcome.rejected);
         let invalid = text.is_some_and(|outcome| outcome.invalid);
@@ -2807,6 +2852,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let arrow_dragged = self.arrow_dragged
             || (committed.is_none() && !self.stepped && cx.part_if_declared(SLIDER).is_some_and(|arrow| arrow_moves(arrow.press.phase)));
         NumberOutput {
+            empty_draft: self.has_empty_draft(&cx, &edit.events),
             // The slider's gesture can stay open over passes in which it edits nothing.
             slid: self.slid && !edit.events.is_empty(),
             arrow_dragged: arrow_dragged && !edit.events.is_empty(),

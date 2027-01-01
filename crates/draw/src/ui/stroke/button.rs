@@ -1,6 +1,6 @@
 //! [`StrokeButton`]: the field that shows the stroke's style and opens the editor in a popover.
 
-use craft_behavior::{EditEvent, HitLevel, HitPriority, Mixed, PartKey, Sense};
+use craft_behavior::{CancelReason, EditEvent, HitLevel, HitPriority, Mixed, PartKey, Sense};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Props as _, Role, Show as _, Sizing, WordSetCx as _,
@@ -69,8 +69,9 @@ fn same_but_width(held: Option<&StrokeStyle>, seen: Option<&StrokeStyle>) -> boo
 ///   and when the field is disabled.
 /// - `open` is bound to the popover: the button writes whether it is open, and a change of the bound value opens or
 ///   closes it.
-/// - The editor opens from the value, or from [`StrokeStyle::default`] when the value fails
-///   [`StrokeStyle::validate`]. An edit is the button's edit of the value.
+/// - The editor opens from the value, or from [`StrokeStyle::default`] when the value is mixed or fails
+///   [`StrokeStyle::validate`]. An edit is the button's edit of the value. While the user has deleted the text of a
+///   number field, the value is the one from before the typing, so a mixed value is mixed again.
 ///
 /// ```ignore
 /// let out = StrokeButton::new("Stroke", Bind::bound(&mut style), Bind::bound(&mut open)).closed(true).target(layer).show(ui);
@@ -212,25 +213,13 @@ impl Component for StrokeButton<'_> {
             StrokeEditor::new(words.title.clone(), Bind::given(style.clone())).sections(sections).closed(closed).corners(corners).show(ui)
         });
         let Some(out) = out else { return };
+        let emptied = out.empty_draft.is_some() && out.empty_draft == out.field;
         for event in out.events {
-            // What the editor reports is what the host holds next: recorded, so it does not count as a change from
-            // outside.
-            let reported = match &event {
-                EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } | EditEvent::Commit { after, .. } => Some(Some(after.clone())),
-                EditEvent::Cancel { before: Some(before), .. } => Some(match before {
-                    Mixed::Same(before) => Some(before.clone()),
-                    Mixed::Mixed => None,
-                }),
-                _ => None,
-            };
-            if let Some(value) = reported
-                && let Some(seen) = cx.memory::<Opened>().0.as_mut()
-            {
-                seen.value = value;
-            }
             match event {
                 EditEvent::Set { after, .. } => cx.set(after),
                 EditEvent::Begin { .. } => cx.begin(),
+                // Items that differ have no one style to go back to, so the edit ends and each has its own style again.
+                EditEvent::Update { .. } if emptied && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
                 EditEvent::Update { value, .. } => cx.propose(value),
                 EditEvent::Commit { after, .. } => {
                     cx.propose(after);
@@ -238,6 +227,12 @@ impl Component for StrokeButton<'_> {
                 }
                 EditEvent::Cancel { reason, .. } => cx.cancel(reason),
                 _ => {}
+            }
+            // The value after the editor's edit is what the host holds next: recorded, so it does not count as a change
+            // from outside.
+            let value = cx.value().cloned();
+            if let Some(seen) = cx.memory::<Opened>().0.as_mut() {
+                seen.value = value;
             }
         }
     }

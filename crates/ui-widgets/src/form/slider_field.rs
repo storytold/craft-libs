@@ -360,6 +360,8 @@ pub struct SliderField<'a> {
     invalid_entry: Option<RangeAlert>,
     /// The number field's draft is no value this pass, which `finish` reports.
     invalid: bool,
+    /// The number field's text is deleted this pass, which `finish` reports.
+    empty_draft: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
     emptied: Option<RangeAlert>,
 }
@@ -383,6 +385,11 @@ pub struct SliderFieldOutput {
     /// use this flag to drop a preview of typed numbers. False while no draft is open. See
     /// [`NumberOutput::invalid`](crate::text::NumberOutput::invalid).
     pub invalid: bool,
+    /// The user deleted the number field's text and has not typed a number in its place, so the value is the one from
+    /// before the typing. True in every pass until the user types again, the edit ends, or a step or the slider gives
+    /// the field a value. A host that writes the value to several targets gives each target its own number back while
+    /// it is true. See [`NumberOutput::empty_draft`](crate::text::NumberOutput::empty_draft).
+    pub empty_draft: bool,
     /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
     /// words the field's range, with `typed` and `kept` the value kept.
     pub emptied: Option<RangeAlert>,
@@ -473,6 +480,7 @@ impl<'a> SliderField<'a> {
             out_of_range: None,
             rejected: false,
             invalid: false,
+            empty_draft: false,
             emptied: None,
             invalid_entry: None,
         }
@@ -1113,6 +1121,7 @@ impl Component for SliderField<'_> {
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
         self.invalid = typed.invalid;
+        self.empty_draft = typed.empty_draft && dragged.events.is_empty();
         self.emptied = typed.emptied.clone();
         self.invalid_entry = typed.invalid_entry.clone();
         let start = *self.range.start();
@@ -1139,6 +1148,7 @@ impl Component for SliderField<'_> {
             out_of_range: self.out_of_range,
             rejected: self.rejected,
             invalid: self.invalid,
+            empty_draft: self.empty_draft,
             emptied: self.emptied,
             invalid_entry: self.invalid_entry,
         }
