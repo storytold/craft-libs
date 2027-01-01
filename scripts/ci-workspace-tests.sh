@@ -65,6 +65,9 @@ default_shard=$((plain_legs + 2))
 no_tiff_shard=$((plain_legs + 3))
 plain_filter="($filter) & !($audit_crates)"
 audit_filter="($filter) & ($audit_crates)"
+# Every step runs its tests through this script, which lists those that passed but said that they skip
+# something, and fails when one of them misses what the job provides.
+run_tests=(python scripts/early-tests.py cargo nextest run)
 
 reaches_audit() {
   case "${CRAFT_TESTS:-all}" in
@@ -105,7 +108,7 @@ recorded() {
     return
   fi
   local format=--message-format
-  if [[ "$2" = nextest ]]; then format=--cargo-message-format; fi
+  if [[ " $* " = *" nextest "* ]]; then format=--cargo-message-format; fi
   "$@" "$format" json-render-diagnostics |
     LC_ALL=C awk '/^[{]"reason":/ { print >> ENVIRON["CRAFT_CACHE_UNITS"]; next } { print; fflush() }'
 }
@@ -120,9 +123,9 @@ doctests() {
 # tests check behavior with a feature off.
 rest() {
   doctests
-  recorded cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+  recorded "${run_tests[@]}" "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
-    recorded cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded "${run_tests[@]}" "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   fi
 }
 
@@ -132,8 +135,8 @@ case "${1:-}" in
       echo "No crate changed: no tests to run."
       exit 0
     fi
-    recorded cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
+    recorded "${run_tests[@]}" "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded "${run_tests[@]}" "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
     rest
     ;;
   platform-archive)
@@ -154,7 +157,7 @@ case "${1:-}" in
       # shellcheck disable=SC2016 # $ErrorActionPreference is PowerShell's
       powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
     fi
-    cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn \
+    "${run_tests[@]}" --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn \
       --partition "hash:$GATE_SHARD/$GATE_SHARDS"
     ;;
   archive)
@@ -178,7 +181,7 @@ case "${1:-}" in
     fi
     ;;
   shard)
-    run=(cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
+    run=("${run_tests[@]}" --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
     shard=${GATE_SHARD:-}
     if [[ "$shard" =~ ^[1-9][0-9]*$ ]] && [[ "$shard" -le "$plain_legs" ]]; then
       "${run[@]}" --partition "hash:$shard/$plain_legs"
@@ -212,7 +215,7 @@ case "${1:-}" in
     ;;
   full)
     # One build, the same as that of `archive`, whose cache entry the nightly run restores.
-    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}" --example stubicc --example h264_h264enc_bench
+    recorded "${run_tests[@]}" "${all_features[@]}" --no-tests=warn "${targets[@]}" --example stubicc --example h264_h264enc_bench
     ;;
   profile)
     cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12
