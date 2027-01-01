@@ -388,7 +388,7 @@ fn valid_calls<A: App>(app: &A, session: &A::Session, command: &Command) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::Kind;
 
@@ -449,5 +449,13 @@ mod tests {
                 assert!(!whole || valid.iter().chain(&invalid).all(|n| n.fract() == 0.0), "{row}");
             }
         }
+    }
+
+    #[test]
+    fn a_whole_number_that_an_integer_type_holds_is_an_integer_in_json() {
+        let middle = |min, max| Kind::Number { min: Some(min), max: Some(max), whole: true }.samples();
+        assert_eq!(middle(i64::MIN as f64, i64::MAX as f64), [json!(0)]);
+        // Too large for an `i64`.
+        assert_eq!(middle(0.0, u64::MAX as f64), [json!(1_u64 << 63)]);
     }
 }
