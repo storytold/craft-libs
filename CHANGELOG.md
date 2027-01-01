@@ -147,6 +147,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
   window lands on.
 
+### craft-ui: windows stay within the monitor they are on, also at an interface zoom
+
+- A floating OS window of a `DockArea` that its content sizes (`PanelSpec::float_fits_content`, or a toolbar with steps)
+  is never taller than the work area of its monitor. It was as tall as its content, so its foot could be off the screen.
+- A minimized group that the host draws (`DockPanels::group_view`) is as tall as the tab strip of any other minimized
+  group. A tool rail shows its grip alone there, and a double click on the grip, or Enter or Space on it, opens it.
+  Before, a floating toolbar kept its height while it was minimized, and a docked one showed the top of its view.
+  `GroupGripOutput::key_pressed` is new.
+- At an interface zoom other than 100 percent, `DocumentWindow::wrap_in` sizes a document window to the work area of its
+  own monitor, `DocumentWindow::cascaded` steps on the monitor of the window it follows, and the recorded placement of a
+  window names the monitor that shows most of it. They scaled the window's points without the zoom. On macOS the
+  monitors are compared in points, so displays of different scales are told apart. `placement::monitor_of_points` is new
+  for that.
+- `DocumentWindow::wrap_in` also moves the window the least that puts all of it in the work area. It kept the center, so
+  a window near an edge could grow past that edge.
+- `WindowFacts::zoom` is new: the interface zoom that the rects are points at. The `scale` that
+  `DocumentWindow::cascade_in` takes is now named `pixels_per_point`. An app that calls it at an interface zoom has to
+  pass the window's scale times that zoom.
+
+### craft-design-lint: `contract/monitor-zoom` finds a monitor lookup that leaves out the interface zoom
+
+- A function that calls `craft_behavior::placement::monitor_of` or `monitor_of_points` has to name the interface zoom or
+  `pixels_per_point`.
+
 ### craft-text: signs such as ≥ have a mirror image in right-to-left text
 
 - `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of

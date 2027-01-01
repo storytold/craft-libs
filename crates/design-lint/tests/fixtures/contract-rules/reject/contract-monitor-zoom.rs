@@ -1,0 +1,35 @@
+//! Lookups of a window's monitor without the interface zoom.
+
+use craft_behavior::placement::{capped, monitor_of};
+use craft_behavior::placement::monitor_of as showing;
+use craft_behavior::placement as geometry;
+
+/// The zoom in this comment does not count.
+fn scaled(monitors: &[Monitor], outer: Rect, scale: f32) -> Option<&Monitor> {
+    monitor_of(monitors, outer * scale) // reported
+}
+
+impl Window {
+    fn by_path(&self, monitors: &[Monitor]) -> Option<&Monitor> {
+        craft_behavior::placement::monitor_of(monitors, self.outer * self.scale) // reported
+    }
+
+    fn renamed(&self, monitors: &[Monitor]) -> Option<&Monitor> {
+        showing(monitors, self.outer * self.scale) // reported
+    }
+
+    fn by_module(&self, monitors: &[Monitor]) -> Option<&Monitor> {
+        geometry::monitor_of_points(monitors, self.outer) // reported
+    }
+}
+
+fn around_another(monitors: &[Monitor], outer: Rect) -> bool {
+    fn inside(zoom: f32) {}
+    monitor_of(monitors, outer).is_some() // reported
+}
+
+fn zoomed_around(zoom: f32) {
+    fn inside(monitors: &[Monitor], outer: Rect) -> bool {
+        monitor_of(monitors, outer).is_some() // reported
+    }
+}

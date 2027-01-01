@@ -1,0 +1,32 @@
+//! Lookups of a window's monitor that `contract/monitor-zoom` accepts.
+
+use craft_behavior::placement::monitor_of;
+
+fn with_zoom(monitors: &[Monitor], facts: &WindowFacts, scale: f32) -> bool {
+    monitor_of(monitors, facts.inner * scale * facts.zoom).is_some()
+}
+
+fn with_the_contexts_zoom(ctx: &Context, monitors: &[Monitor], outer: Rect, scale: f32) -> bool {
+    let to_px = scale * ctx.zoom_factor();
+    monitor_of(monitors, outer * to_px).is_some()
+}
+
+fn with_pixels_per_point(monitors: &[Monitor], outer: Rect, pixels_per_point: f32) -> bool {
+    monitor_of(monitors, outer * pixels_per_point).is_some()
+}
+
+fn with_the_zoom_in_a_macro(monitors: &[Monitor], outer: Rect) -> bool {
+    monitor_of(monitors, scaled!(outer, zoom)).is_some()
+}
+
+/// Another function of the same name, in a module of its own.
+fn by_facts(ctx: &Context, facts: &Facts) -> bool {
+    host::monitor_of(ctx, facts).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    fn lookup(monitors: &[Monitor], outer: Rect) -> bool {
+        monitor_of(monitors, outer).is_some()
+    }
+}
