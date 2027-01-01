@@ -1085,6 +1085,11 @@ const FIELD_NMB: usize = MB_W * FRAME_MB_H / 2;
 /// An SPS with frame_mbs_only_flag 0 (field pictures allowed, no MBAFF), POC type 0 with a 4-bit
 /// lsb, 4 reference frames.
 fn interlaced_sps(profile: u8) -> Vec<u8> {
+    interlaced_sps_of(profile, false)
+}
+
+/// [`interlaced_sps`], whose frame pictures are MBAFF frames if `mbaff`.
+fn interlaced_sps_of(profile: u8, mbaff: bool) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write_bits(profile as u32, 8);
     w.write_bits(0, 8);
@@ -1098,7 +1103,7 @@ fn interlaced_sps(profile: u8) -> Vec<u8> {
     w.write_ue(MB_W as u32 - 1);
     w.write_ue(FRAME_MB_H as u32 / 2 - 1); // pic_height_in_map_units_minus1 (field rows)
     w.write_bit(false); // frame_mbs_only_flag
-    w.write_bit(false); // mb_adaptive_frame_field_flag
+    w.write_bit(mbaff); // mb_adaptive_frame_field_flag
     w.write_bit(true); // direct_8x8_inference
     w.write_bit(false); // cropping
     w.write_bit(false); // vui
@@ -1575,6 +1580,42 @@ fn field_pictures_use_the_field_scan_and_contexts_cabac() {
 #[test]
 fn field_pictures_use_the_8x8_field_scan_and_contexts() {
     check_field_scan(true, true, "synth_field_scan8_cabac");
+}
+
+/// Field pictures of a stream with MBAFF frames decode up to the first such frame, and again from
+/// the next IDR picture on.
+#[test]
+fn field_pictures_after_a_refused_mbaff_frame_are_refused_up_to_an_idr_picture() {
+    let mut dec = Decoder::new();
+    let mut sets = interlaced_sps_of(77, true);
+    sets.extend(pps(false, false));
+    dec.decode(&sets, 0).unwrap();
+    let mut seed = 11;
+    let skip = vec![None; FIELD_NMB];
+    let mut fields = |idr: bool, frame_num: u32| {
+        let first = if idr { pcm_field(&mut seed) } else { skip.clone() };
+        let field = |idr, bottom, mbs| Pic {
+            idr,
+            frame_num,
+            ref_idc: 2,
+            interlaced: true,
+            field: Some(bottom),
+            poc_lsb: Some(2 * frame_num + u32::from(bottom)),
+            mbs,
+            ..Default::default()
+        };
+        [slice_nal(&field(idr, false, first), false), slice_nal(&field(false, true, skip.clone()), false)].concat()
+    };
+    let frame = Pic { frame_num: 2, ref_idc: 2, interlaced: true, poc_lsb: Some(4), mbs: vec![None; 2 * FIELD_NMB], ..Default::default() };
+    dec.decode(&fields(true, 0), 0).unwrap();
+    dec.decode(&fields(false, 1), 1).unwrap();
+    assert!(matches!(dec.decode(&slice_nal(&frame, false), 2), Err(super::Error::Unsupported(_))));
+    // this pair is predicted from the frame that is missing
+    assert!(matches!(dec.decode(&fields(false, 3), 3), Err(super::Error::Unsupported(_))));
+    let mut out = dec.decode(&fields(true, 0), 4).unwrap();
+    out.extend(dec.decode(&fields(false, 1), 5).unwrap());
+    out.extend(dec.flush());
+    assert_eq!(out.iter().map(|p| p.pts).collect::<Vec<_>>(), [0, 1, 4, 5]);
 }
 
 /// Damaged field pictures never panic. libx264 codes no field pictures, so the hostile sweep over

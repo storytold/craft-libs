@@ -290,7 +290,7 @@ file (any supported format, samples above 8 bits as 16-bit little-endian); `H264
 ## Known gaps
 
 - MBAFF (`mb_adaptive_frame_field_flag = 1`): frame pictures of such streams return
-  `Error::Unsupported`.
+  `Error::Unsupported`, and so do the field pictures after one, up to the next IDR picture.
 - 4:4:4 (High 4:4:4 Predictive, also `separate_colour_plane_flag`), monochrome (4:0:0), bit
   depths above 10 and lossless (`qpprime_y_zero_transform_bypass`) return `Error::Unsupported`;
   `Decoder::decode` returns 8-bit 4:2:0 pictures only (use `decode_pictures` for the rest).

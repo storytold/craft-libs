@@ -101,6 +101,8 @@ pub struct Decoder {
     dpb: Dpb<Stored>,
     poc_state: PocState,
     prev_ref_frame_num: u32,
+    /// An MBAFF frame was refused since the last IDR picture: the pictures after it lack a reference.
+    frame_refused: bool,
     /// Pictures started by the current `decode` call (see [`MAX_PICTURES_PER_CALL`]).
     call_pictures: usize,
     pending: Option<PendingPic>,
@@ -175,6 +177,7 @@ impl Decoder {
             dpb: Dpb::new(),
             poc_state: PocState::default(),
             prev_ref_frame_num: 0,
+            frame_refused: false,
             call_pictures: 0,
             pending: None,
             next_id: 1,
@@ -230,6 +233,7 @@ impl Decoder {
         self.dpb = Dpb::new();
         self.poc_state = PocState::default();
         self.prev_ref_frame_num = 0;
+        self.frame_refused = false;
         self.pending = None;
         self.active_sps = None;
         self.ls_cache.clear();
@@ -495,7 +499,12 @@ impl Decoder {
         // is 0, every macroblock is a frame macroblock), and its field pictures as half-height
         // pictures of their own.
         if sps.mb_adaptive_frame_field && !sh.field_pic {
+            self.frame_refused = true;
             return unsupported("interlaced MBAFF frames (mb_adaptive_frame_field_flag)");
+        }
+        self.frame_refused &= !sh.idr;
+        if self.frame_refused {
+            return unsupported("field pictures after an MBAFF frame, which may be predicted from it");
         }
         if matches!(sh.slice_type, SliceType::Sp | SliceType::Si) {
             return unsupported("SP/SI slices");
