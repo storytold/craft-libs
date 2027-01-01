@@ -8,6 +8,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, in_audit_run, pointer, trial};
 use egui::{Area, Id, LayerId, Order, Pos2, Rect, emath::TSTransform};
 
@@ -208,6 +209,83 @@ fn a_checkbox_sweep_leaves_a_memoized_view_of_another_group_to_its_replay() {
     fixture.release(&last);
     fixture.idle(2);
     assert_eq!(values.borrow().each_ref().map(|value| **value), [true, true, false], "the sweep sets its own group");
+}
+
+/// A memoized view whose check box is in the swept group replays in each pass whose motion does not cross the box, and
+/// in each pass without motion.
+#[trial]
+fn a_checkbox_sweep_runs_a_memoized_view_of_its_group_only_when_it_crosses_the_box() {
+    let values = Rc::new(RefCell::new([false; 4].map(Tracked::new)));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [first, second, middle, last] = &mut *shown.borrow_mut();
+        Stack::new().toggle_sweep().show(ui, |ui, _| {
+            Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+            Checkbox::new(bind_tracked!(second)).label("Second").show(ui);
+            MemoView::new("middle", MemoCheckbox { value: bind_tracked!(middle), label: "Middle" }, memo_checkbox).show(ui);
+            Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+        });
+    });
+    MIDDLE_RUNS.with(|runs| runs.set(0));
+    fixture.settle();
+    let first = fixture.by_label("First").expect("first");
+    let second = fixture.by_label("Second").expect("second");
+    let last = fixture.by_label("Last").expect("last");
+    fixture.press(&first);
+    fixture.idle(2);
+    let runs = MIDDLE_RUNS.with(Cell::get);
+    assert!(runs > 0, "the view ran to show its checkbox");
+    fixture.frame(vec![pointer::moved(second.center())]);
+    assert!(*values.borrow()[1], "the sweep of the view's group runs");
+    assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "a move that crosses another box of the group replays the view");
+    fixture.idle(3);
+    assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "a held sweep without motion replays the view");
+    fixture.frame(vec![pointer::moved(last.center())]);
+    assert!(MIDDLE_RUNS.with(Cell::get) > runs, "the move that crosses the view's box runs it");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert!(values.borrow().iter().all(|value| **value), "the sweep sets every checkbox");
+}
+
+/// A memoized view that replays at another place takes the sweep that crosses its check box there, also when the view
+/// around it ran at the new place while it replayed.
+#[trial]
+fn a_checkbox_sweep_crosses_a_memoized_view_at_the_place_it_replays_at() {
+    for rerun_outer in [false, true] {
+        let values = Rc::new(RefCell::new([false; 2].map(Tracked::new)));
+        let (top, version) = (Rc::new(Cell::new(8.0_f32)), Rc::new(Cell::new(0_u32)));
+        let (shown, region_top, outer_version) = (values.clone(), top.clone(), version.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let [middle, last] = &mut *shown.borrow_mut();
+            // A region of one size, so its views keep their rooms when it moves.
+            let region = Rect::from_min_size(Pos2::new(8.0, region_top.get()), egui::vec2(300.0, 90.0));
+            in_region(ui, region, |ui| {
+                Stack::new().toggle_sweep().show(ui, |ui, _| {
+                    MemoView::new("outer", NestedMemoCheckbox { value: bind_tracked!(middle), version: outer_version.get() }, nested_memo_checkbox)
+                        .show(ui);
+                    Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+                });
+            });
+        });
+        fixture.settle();
+        let before = fixture.by_label("Middle").expect("middle before the move").rect;
+        MIDDLE_RUNS.with(|runs| runs.set(0));
+        top.set(188.0);
+        version.set(u32::from(rerun_outer));
+        fixture.idle(2);
+        assert_eq!(MIDDLE_RUNS.with(Cell::get), 0, "the view replays at its new place (outer rerun: {rerun_outer})");
+        let middle = fixture.by_label("Middle").expect("middle after the move").rect;
+        let last = fixture.by_label("Last").expect("last");
+        // The drag ends above the box, clear of the place the view ran at.
+        let end = egui::pos2(last.center().x, middle.top() - 20.0);
+        assert!(end.y > before.bottom(), "the drag stays below the view's old place");
+        fixture.press(&last);
+        fixture.frame(vec![pointer::moved(end)]);
+        assert!(*values.borrow()[0], "the move sets the checkbox at its new place (outer rerun: {rerun_outer})");
+        fixture.frame(vec![pointer::release(end)]);
+        fixture.idle(2);
+        assert!(values.borrow().iter().all(|value| **value), "the sweep sets both checkboxes (outer rerun: {rerun_outer})");
+    }
 }
 
 /// A memoized view shown under a stack that starts to ask for one sweep takes that sweep, though nothing else of the

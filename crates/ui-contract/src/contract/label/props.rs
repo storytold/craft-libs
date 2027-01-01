@@ -667,6 +667,8 @@ pub struct Scrub<V> {
     pub(crate) read: Arc<dyn Fn(&V) -> f64 + Send + Sync>,
     /// Makes a value of the number the drag reached, given the number it started from.
     pub(crate) write: Arc<dyn Fn(f64, f64) -> V + Send + Sync>,
+    /// `write` for a drag on one of `parts`; `None` uses `write`.
+    pub(crate) part_write: Option<Arc<dyn Fn(f64, f64) -> V + Send + Sync>>,
 }
 
 impl<V> Clone for Scrub<V> {
@@ -678,6 +680,7 @@ impl<V> Clone for Scrub<V> {
             parts: self.parts.clone(),
             read: Arc::clone(&self.read),
             write: Arc::clone(&self.write),
+            part_write: self.part_write.clone(),
         }
     }
 }
@@ -686,7 +689,8 @@ impl<V> Scrub<V> {
     /// A scrub by `drag`, reading the number a value holds with `read` and making a value of a number with `write`.
     /// Both may capture the control's decimals and step, so a scrubbed value is rounded the way the control rounds.
     pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self {
-        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(move |_, number| write(number)) }
+        let write = Arc::new(move |_, number| write(number));
+        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write, part_write: None }
     }
 
     /// Makes a value of a number with `write`, which also gets the number the drag started from as its first argument,
@@ -711,6 +715,15 @@ impl<V> Scrub<V> {
     #[must_use]
     pub fn part(mut self, part: impl Into<PartRef>, drag: ValueDrag) -> Self {
         self.parts.push((part.into(), drag));
+        self
+    }
+
+    /// Makes a value of a number a drag on a [`part`](Self::part) reached with `write`, which gets the number the drag
+    /// started from and the one it reached; the other sources keep the scrub's own write. For a part whose drag has a
+    /// narrower range than the control, so that rounding does not take the value past that range.
+    #[must_use]
+    pub fn part_write(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self {
+        self.part_write = Some(Arc::new(write));
         self
     }
 

@@ -45,6 +45,7 @@ pub(in crate::tree) fn probe_raster_pixels(data: &[u8], max_pixels: u64) -> Resu
 pub(in crate::tree) fn decode_raster(format: SvgRaster, data: &[u8], pixels: u64) -> Result<(), RasterValidationFailure> {
     match format {
         SvgRaster::Png => {
+            craft_png::check_palette(data).map_err(|_| RasterValidationFailure::Invalid)?;
             let decoded = tiny_skia::Pixmap::decode_png(data).map_err(|_| RasterValidationFailure::Invalid)?;
             rgba_bytes(decoded.width(), decoded.height(), pixels)?;
             Ok(())

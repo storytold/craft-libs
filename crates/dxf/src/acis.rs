@@ -39,6 +39,11 @@ const BINARY_MAGIC: [&[u8]; 2] = [b"ACIS BinaryFile", b"ASM BinaryFile4"];
 const LONG_HEADER_VERSION: u32 = 700;
 /// Elliptical arcs are approximated to within this fraction of their major radius.
 const ARC_TOLERANCE: f64 = 1e-6;
+/// Pointers (and the senses after them, and a point's numbers) are looked for among a record's first
+/// values only. A topology record holds them at its head, and a record is visited once for every
+/// chain that reaches it, so a lookup through a long tail would be work the visit budget does not
+/// count.
+const RECORD_HEAD: usize = 64;
 
 type P3 = [f64; 3];
 /// A B-spline: degree, knots, control points, weights (none: all 1).
@@ -62,23 +67,51 @@ enum Tok {
 struct Rec {
     kind: String,
     toks: Vec<Tok>,
+    /// The pointers in the whole record, counted once when it is made, so [`Rec::link`] can tell a
+    /// pointer that lies past the head from one that is not there at no cost per visit.
+    ptrs: usize,
 }
 
 impl Rec {
+    fn new(kind: String, toks: Vec<Tok>) -> Self {
+        let ptrs = toks.iter().filter(|t| matches!(t, Tok::Ptr(_))).count();
+        Rec { kind, toks, ptrs }
+    }
+
     /// The type `base` or one derived from it (`tedge-edge` is an edge).
     fn is(&self, base: &str) -> bool {
         self.kind == base || self.kind.strip_suffix(base).is_some_and(|k| k.ends_with('-'))
     }
 
-    /// The `n`th pointer (-1: none).
-    fn ptr(&self, n: usize) -> i64 {
-        self.toks.iter().filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n).unwrap_or(-1)
+    /// The `n`th pointer among the record's first [`RECORD_HEAD`] values (`None`: there are fewer
+    /// there). The records of the topology keep their pointers at their head, so a lookup reads no
+    /// further: it costs at most that many values however long the tail is, and a pointer past the
+    /// head is no pointer here.
+    fn ptr_in_head(&self, n: usize) -> Option<i64> {
+        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n)
     }
 
-    /// The sense right after the `n`th pointer: true when reversed (old files write 1).
+    /// [`Rec::ptr_in_head`], -1 when there is none.
+    fn ptr(&self, n: usize) -> i64 {
+        self.ptr_in_head(n).unwrap_or(-1)
+    }
+
+    /// The record has an `n`th pointer, but past its head: a layout this reader does not read.
+    fn past_head(&self, n: usize) -> bool {
+        n < self.ptrs && self.ptr_in_head(n).is_none()
+    }
+
+    /// [`Rec::ptr`] for a link the walk follows: one that lies past the head leaves out what it led
+    /// to, so it sets `broken`.
+    fn link(&self, n: usize, broken: &mut bool) -> i64 {
+        *broken |= self.past_head(n);
+        self.ptr(n)
+    }
+
+    /// The sense right after the `n`th pointer (looked for in the record's head, as [`Rec::ptr`] is): true when reversed (old files write 1).
     fn sense_after(&self, n: usize) -> Option<bool> {
         let mut ptrs = 0;
-        for t in &self.toks {
+        for t in self.toks.iter().take(RECORD_HEAD + 1) {
             if ptrs > n {
                 return match t {
                     Tok::Sense(r) => Some(*r),
@@ -93,9 +126,18 @@ impl Rec {
         None
     }
 
-    /// The numbers, in order.
-    fn nums(&self) -> Vec<f64> {
-        self.toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
+    /// The record's first `n` values by position, when all are numbers: a value that is not a
+    /// number in one of those places is no number to read, and a record with a long tail costs no
+    /// more than `n` values.
+    fn leading_nums(&self, n: usize) -> Option<Vec<f64>> {
+        let v: Vec<f64> = self.toks.iter().take(n).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
+        (v.len() == n).then_some(v)
+    }
+
+    /// The numbers among the record's first [`RECORD_HEAD`] values, in order: what a record of a few
+    /// numbers (a point, an ellipse) holds, read at a cost that does not depend on its tail.
+    fn head_nums(&self) -> Vec<f64> {
+        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
     }
 }
 
@@ -120,8 +162,8 @@ impl Model {
     }
 
     /// The records of type `base` from `first` along their `next` pointer (pointer `next`), each
-    /// once, each charged to `visits` as it is reached. Missing records, wrong types and cycles
-    /// outside coedge rings set `broken`. `None` once `visits` passes [`MAX_VISITS`].
+    /// once, each charged to `visits` as it is reached. Missing records, wrong types, cycles
+    /// outside coedge rings and a `next` pointer past its record's head set `broken`. `None` once `visits` passes [`MAX_VISITS`].
     fn chain(&self, first: i64, base: &str, next: usize, broken: &mut bool, visits: &mut usize) -> Option<Vec<&Rec>> {
         let mut out = vec![];
         let mut seen = HashSet::new();
@@ -137,7 +179,7 @@ impl Model {
             };
             spend(visits, 1)?;
             out.push(r);
-            p = r.ptr(next);
+            p = r.link(next, broken);
         }
         Some(out)
     }
@@ -153,14 +195,43 @@ fn spend(visits: &mut usize, n: usize) -> Option<()> {
 /// came in as a straight line, because the curve is of a type this reader doesn't draw or one it
 /// could not read (a degenerate ellipse, malformed spline data, a spline degree or size past
 /// the converter's limits); `broken` when a topology chain breaks
-/// off or a loop's ring of coedges doesn't come back to its first; `ambiguous` when an edge's
-/// endpoint lies on separate parts of its curve.
+/// off, a link to a lump, shell, face, loop or coedge lies past the head of its record, or a loop's
+/// ring of coedges doesn't come back to its first; `ambiguous` when an edge's endpoint lies on
+/// separate parts of its curve.
+///
+/// `faces` lists the surface of each face the reader reached, one per face of every body, in the
+/// order it walked them. `path` is one path for the whole region and is not divided by face: a
+/// face without a readable loop is still listed, so the number of subpaths says nothing about the
+/// faces. A caller that can draw only some surfaces therefore decides for the whole outline, and
+/// draws it only when every face qualifies. When `broken`, faces can be missing from the list.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Outline {
     pub path: BezPath,
     pub approximated: bool,
     pub broken: bool,
     pub ambiguous: bool,
+    pub faces: Vec<Face>,
+}
+
+/// One face of an [`Outline`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Face {
+    pub surface: Surface,
+}
+
+/// The surface a face lies on.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Surface {
+    /// A plane. `normal` is the plane's normal as the data holds it, turned and scaled by the
+    /// body's transform into drawing space, so it is not necessarily a unit vector, and its sign
+    /// does not follow the face's or the surface's sense. All its values are finite and not all
+    /// zero. A transform that shears the body leaves a plane that stays flat with its normal.
+    Plane { normal: [f64; 3] },
+    /// Any other surface, one that is missing or damaged, or a plane whose normal can't be read.
+    Other,
 }
 
 /// A REGION's text data: its `AcDbModelerGeometry` groups 1 (one line each) and 3 (the rest of a
@@ -168,10 +239,10 @@ pub struct Outline {
 /// (kept in the ACDSDATA section, see [`binary_data`]); `None` past [`MAX_BYTES`].
 pub fn text_data(region: &EntityRecord<'_>) -> Option<String> {
     let g = region.groups();
-    let marked = g.0.iter().any(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbModelerGeometry"));
+    let marked = model::outside_app(g.0).any(|(_, t)| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbModelerGeometry"));
     let tags = if marked { g.subclass("AcDbModelerGeometry").0 } else { g.0 };
     let mut text = String::new();
-    for t in tags {
+    for (_, t) in model::outside_app(tags) {
         match t.code {
             1 => {
                 if !text.is_empty() {
@@ -406,7 +477,7 @@ fn sat_model(text: &str) -> Option<Model> {
             if let Some(n) = index.take() {
                 at.insert(n, recs.len());
             }
-            recs.push(Rec { kind: kind.take().unwrap_or_default(), toks });
+            recs.push(Rec::new(kind.take().unwrap_or_default(), toks));
         }
     }
     Some(Model { recs, at })
@@ -503,7 +574,7 @@ fn sab_model(b: &[u8]) -> Option<Model> {
             0x11 => {
                 if let Some(k) = kind.take() {
                     let toks = cur.split_off(skip.min(cur.len()));
-                    recs.push(Rec { kind: k, toks });
+                    recs.push(Rec::new(k, toks));
                 }
                 cur.clear();
                 continue;
@@ -541,7 +612,8 @@ impl Xf {
 
     /// A `transform` record's: nine matrix numbers row by row, the translation, the scale.
     fn read(r: &Rec) -> Option<Xf> {
-        let n: Vec<f64> = r.toks.iter().map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
+        // The first numbers of the run only: a body's transform is read for every body that names it.
+        let n: Vec<f64> = r.toks.iter().take(RECORD_HEAD).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
         if n.iter().any(|v| !v.is_finite()) {
             return None;
         }
@@ -554,6 +626,14 @@ impl Xf {
     fn vector(&self, p: P3) -> P3 {
         let [a, b, c] = self.m;
         std::array::from_fn(|i| (p[0] * a[i] + p[1] * b[i] + p[2] * c[i]) * self.scale)
+    }
+
+    /// The normal `n` of a plane, placed: through the matrix's cofactors (a normal turns with the
+    /// matrix but does not shear with it, so a plane that stays flat keeps its normal) and scaled.
+    fn normal(&self, n: P3) -> P3 {
+        let [a, b, c] = self.m;
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        std::array::from_fn(|i| (n[0] * bc[i] + n[1] * ca[i] + n[2] * ab[i]) * self.scale)
     }
 
     fn point(&self, p: P3) -> P3 {
@@ -621,18 +701,25 @@ fn append(bp: &mut BezPath, seg: &BezPath) {
 
 /// Every face's loops of every body, as one path (filled even-odd).
 fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
-    let mut o = Outline { path: BezPath::new(), approximated: false, broken: false, ambiguous: false };
+    let mut o = Outline { path: BezPath::new(), approximated: false, broken: false, ambiguous: false, faces: vec![] };
     // Records visited at every level together: chains shared between records are walked again
     // each time.
     let mut visits = 0usize;
     for body in m.recs.iter().filter(|r| r.is("body")) {
         spend(&mut visits, 1)?;
-        let xf = if body.ptr(2) == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(body.ptr(2), "transform")?)? };
+        // A placement that is there but not read would draw the body somewhere else: left out, as a
+        // transform that can't be read is.
+        if body.past_head(2) {
+            return None;
+        }
+        let xf_at = body.ptr(2);
+        let xf = if xf_at == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(xf_at, "transform")?)? };
         let mut placed = Placed { xf, curves: HashMap::new() };
-        for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken, &mut visits)? {
-            for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken, &mut visits)? {
-                for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken, &mut visits)? {
-                    for lp in m.chain(face.ptr(1), "loop", 0, &mut o.broken, &mut visits)? {
+        for lump in m.chain(body.link(0, &mut o.broken), "lump", 0, &mut o.broken, &mut visits)? {
+            for shell in m.chain(lump.link(1, &mut o.broken), "shell", 0, &mut o.broken, &mut visits)? {
+                for face in m.chain(shell.link(2, &mut o.broken), "face", 0, &mut o.broken, &mut visits)? {
+                    o.faces.push(Face { surface: surface(m, face, &placed.xf) });
+                    for lp in m.chain(face.link(1, &mut o.broken), "loop", 0, &mut o.broken, &mut visits)? {
                         let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken, &mut visits)?;
                         let complete = ring.last().is_some_and(|c| c.ptr(0) == lp.ptr(1));
                         o.broken |= !complete;
@@ -648,6 +735,20 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     }
     let ok = !o.path.elements().is_empty() && o.path.is_finite();
     ok.then_some(o)
+}
+
+/// The surface a face lies on, its plane's normal placed by `xf`. A plane whose normal has no
+/// direction (all zeros, or placed by a transform that flattens it to nothing) is [`Surface::Other`].
+/// Only the plane record's first six values are read, by position (root point, then normal): a
+/// value there that is not a number makes the surface [`Surface::Other`], and faces that share a
+/// plane record with a long tail cost no more than faces on a short one. The face's own surface
+/// pointer is read from the head of its record (see [`RECORD_HEAD`]).
+fn surface(m: &Model, face: &Rec, xf: &Xf) -> Surface {
+    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.leading_nums(6)?, 3)).map(|n| xf.normal(n));
+    match normal {
+        Some(n) if n.iter().all(|c| c.is_finite()) && n.iter().any(|c| *c != 0.0) => Surface::Plane { normal: n },
+        _ => Surface::Other,
+    }
 }
 
 /// A body's placement, and the spline curves of its edges converted so far by record: a curve
@@ -713,7 +814,7 @@ fn ring_path(
 /// A vertex's position.
 fn vertex(m: &Model, p: i64) -> Option<P3> {
     let v = m.get_is(p, "vertex")?;
-    let n = m.get_is(v.ptr(1), "point")?.nums();
+    let n = m.get_is(v.ptr(1), "point")?.head_nums();
     p3(&n, 0).filter(|p| p.iter().all(|c| c.is_finite()))
 }
 
@@ -770,7 +871,9 @@ fn edge_path(m: &Model, edge: &Rec, reversed: bool, placed: &mut Placed, approxi
 /// when the edge starts and ends at one vertex. It runs counter-clockwise about its normal,
 /// clockwise when `back`.
 fn ellipse(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Option<BezPath> {
-    let n = c.nums();
+    // The first ten numbers are all it uses; read at the record's head, since a curve shared by many
+    // coedges is read at each of them.
+    let n = c.head_nums();
     let (center, normal, major, ratio) = (p3(&n, 0)?, p3(&n, 3)?, p3(&n, 6)?, *n.get(9)?);
     if n.iter().take(10).any(|v| !v.is_finite()) {
         return None;

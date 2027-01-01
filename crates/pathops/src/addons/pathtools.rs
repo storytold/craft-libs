@@ -27,12 +27,13 @@ mod trim;
 
 use std::collections::BTreeSet;
 
-use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
+use craft_geom::{Anchor, AnchorKind, PathData, SubPath, signed_area};
 use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Vec2};
 
 pub use bridge::{
     ArcRadius, BridgeError, Bridged, Joined, MAX_BRIDGED_CIRCLES, MAX_BRIDGES, ManyError, bridge_many, bridges_any, circle_of, smooth_bridge,
 };
+pub(crate) use crossings::loop_ends;
 pub use crossings::{
     MAX_CROSSED_BY_SEGMENTS, MAX_CROSSING_SEGMENTS, Place, Work, crossings, crossings_on, crossings_on_within, insert_at, insert_at_mapped,
 };
@@ -49,6 +50,7 @@ pub use shared_edge::{
 pub use slide::{MAX_SLIDE, slide_anchor, slide_stops, slide_t_at};
 pub use tangent_circle::{Circle, MAX_TANGENT_CIRCLE_SEGMENTS, MAX_TANGENT_CIRCLES, TangentCircleError, tangent_circle_segments, tangent_circles};
 pub use tangents::{Coincide, MAX_TANGENT_SEGMENTS, Outline, OutlineError, Tangent, TangentKind, common_tangents};
+pub(crate) use trim::part;
 pub use trim::{Span, slice, span_at, spans, without_spans};
 
 pub use tangent_circle::{SegmentCircle, circles_of_radius, circles_through};
@@ -425,7 +427,7 @@ pub fn inspect(path: &PathData, p: Point, tol: f64) -> Option<Inspection> {
         closed: sp.closed,
         anchors: sp.anchors.len(),
         length: (0..sp.segment_count()).map(|s| if s == seg { segment_length } else { sp.segment(s).arclen(ACCURACY) }).sum(),
-        area: sp.signed_area().abs(),
+        area: signed_area(&PathData::single(sp.clone()).to_bezpath()).abs(),
         segment: seg,
         t,
         point,

@@ -15,6 +15,7 @@ use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::FacePaint;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Vec2, pos2};
 use std::cell::{Cell, RefCell};
@@ -412,6 +413,45 @@ fn a_bound_open_state_opens_the_fields_popover_and_a_pick_or_escape_writes_false
     assert_eq!((host.value, host.picked.as_slice()), (Some(TEAL), &[TEAL][..]), "the click picks");
     assert!(!host.open, "and the pick writes false");
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "the popover is closed");
+}
+
+/// Each click on the field turns its popover over. The press takes the focus out of the open popover, and one that closed
+/// for it would be opened again by the click's release.
+#[trial]
+fn a_second_click_on_the_field_closes_its_popover() {
+    let host = Rc::new(RefCell::new(Host { value: Some(CORAL), state: PresetState::new(), picked: Vec::new(), open: false }));
+    let shown = Rc::clone(&host);
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)]));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { value, state, open, .. } = &mut *host;
+        *open = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).show(ui).open;
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let at = fixture.by_role(Role::COMBO_BOX).first().expect("the field shows").center();
+    for expected in [true, false, true, false] {
+        // The button stays down for some frames, as a hand holds it.
+        fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+        fixture.idle(3);
+        fixture.frame(vec![release(at)]);
+        fixture.idle(3);
+        assert_eq!(host.borrow().open, expected, "the click turns the popover over");
+        assert_eq!(fixture.by_role(Role::DIALOG).is_empty(), !expected, "and the popover shows as the field says");
+    }
+
+    // A press that leaves the field before the release is no click: the popover closes for the focus it took.
+    fixture.frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]);
+    fixture.idle(3);
+    assert!(host.borrow().open, "a click opens it again");
+    let away = pos2(790.0, 590.0);
+    fixture.frame(vec![press(at)]);
+    fixture.idle(3);
+    assert!(host.borrow().open, "the held press leaves it open");
+    fixture.frame(vec![moved(away)]).frame(vec![release(away)]);
+    assert!(fixture.repaint_requested(), "the release asks for the frame that closes it");
+    fixture.settle();
+    assert!(!host.borrow().open, "a press released off the field closes the popover");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "and it no longer shows");
 }
 
 /// The host of a card picker: its value and how often each end part reported.

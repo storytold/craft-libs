@@ -6,7 +6,7 @@
 //! asks the server how many bytes it already has, so an upload cut by a dropped connection, a
 //! server error or an app restart (the caller keeps the [`UploadSession`]) goes on from there.
 
-use crate::http::{Method, Request, Response, Transport};
+use crate::http::{Method, Request, Response, Transport, TransportError};
 use crate::{Control, PublishError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -224,8 +224,9 @@ impl<'a> Uploader<'a> {
         loop {
             let response = match self.transport.send(&request) {
                 Ok(response) => response,
+                Err(e) if e.is_final() => return Err(e.into()),
                 Err(e) => {
-                    self.retry(&mut failures, None, control, PublishError::Network(e.0))?;
+                    self.retry(&mut failures, None, control, e.into())?;
                     continue;
                 }
             };
@@ -321,7 +322,7 @@ impl<'a> Uploader<'a> {
         let request = Request { method: Method::Put, url: &session.uri, headers, body: &[] };
         match self.transport.send(&request) {
             Ok(response) => classify(&response, session.total, true),
-            Err(e) => Reply::Retry(None, e.0),
+            Err(e) => unanswered(e),
         }
     }
 
@@ -362,7 +363,7 @@ impl<'a> Uploader<'a> {
         }
         Ok(match sent {
             Ok(response) => classify(&response, total, true),
-            Err(e) => Reply::Retry(None, e.0),
+            Err(e) => unanswered(e),
         })
     }
 
@@ -419,6 +420,11 @@ pub(crate) enum Reply {
     /// Try again (after the server's `Retry-After`, if it gave one).
     Retry(Option<Duration>, String),
     Fail(PublishError),
+}
+
+/// What a request without an answer means for the upload.
+fn unanswered(e: TransportError) -> Reply {
+    if e.is_final() { Reply::Fail(e.into()) } else { Reply::Retry(None, e.0) }
 }
 
 /// `in_session`: the response is to a request on an open session (where 404 means it expired).

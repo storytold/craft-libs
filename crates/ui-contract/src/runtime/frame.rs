@@ -2,16 +2,16 @@
 
 use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
-use crate::runtime::egui::memory as store;
+use crate::runtime::egui::memory::{self as store, Service};
 use crate::runtime::egui::{clipboard, pass, scale, style};
 use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, Scale, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
 use craft_host::Host;
-use craft_host::target::Os;
+use craft_host::target::{Os, WindowChrome};
 use craft_keymap::Mods;
-use craft_theme::{AppSizes, Appearance, Contrast, HitSizes, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, builtins, resolve_sized};
+use craft_theme::{AppSizes, Appearance, Contrast, HitSizes, Mode, ModeChoice, SUITE_DEFAULT, Size, TextSize, ThemeDef, builtins, resolve_sized};
 use egui::{Context, Id, Ui, ViewportId};
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -231,8 +231,14 @@ pub(crate) struct FrameState {
     toggles: Vec<PendingToggle>,
     /// Passes between their begin and end hooks: nested viewport passes count.
     passes_open: u32,
+    /// How many frames began that ran nested in no other viewport's pass ([`outermost_frames`]).
+    outermost_frames: u64,
+    /// Whether the outermost open pass is a deferred viewport's ([`runs_outside_root`]).
+    outside_root: bool,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
+    /// What other threads read of the passes ([`drawing`]), fetched by the first pass.
+    drawing: Option<Service<Drawing>>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -463,6 +469,7 @@ fn prune_closed(ctx: &Context) {
     for prune in prunes {
         prune(ctx, &live);
     }
+    drag::end_closed(ctx, &live);
 }
 
 /// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
@@ -579,6 +586,11 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The modifiers the app latches beyond the window's input (`FrameInput::latched`).
+pub(crate) fn latched(ctx: &Context) -> Mods {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map_or(Mods::NONE, |input| input.latched))
+}
+
 /// The command repeat override for the viewport receiving this pass's shortcuts.
 pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
     pass_state::with::<FrameState, _>(ctx, |state| {
@@ -619,6 +631,51 @@ pub(crate) fn seed_hooked_passes(ctx: &Context) {
 /// Whether a pass is between its begin and end hooks.
 pub(crate) fn in_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0)
+}
+
+/// Whether the running pass is nested in none: every pass before it has put its commands out.
+pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
+}
+
+/// Whether the running pass is a deferred viewport's or nested in one, and so ends in no root pass.
+pub(crate) fn runs_outside_root(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0 && state.outside_root)
+}
+
+/// The passes as a thread that runs none of them sees them ([`WindowHost::drawing`](windows::WindowHost::drawing)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Drawing {
+    /// Whether the UI thread is inside a pass of any window.
+    pub in_pass: bool,
+    /// How many passes of the root window have ended.
+    pub root_passes: u64,
+}
+
+/// The passes of `ctx` so far. Any thread may ask, also while a pass runs.
+pub(crate) fn drawing(ctx: &Context) -> Drawing {
+    Service::<Drawing>::run(ctx, |drawing| *drawing)
+}
+
+/// Tells the other threads that a pass of `viewport` began, or that it ended.
+fn note_drawing(ctx: &Context, viewport: ViewportId, begins: bool) {
+    let root_ends = !begins && viewport == ViewportId::ROOT;
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        // The root's pass is nested in none, so its end also closes a child's pass that a caught panic left open.
+        let in_pass = begins || !root_ends && state.passes_open > 0;
+        state.drawing.get_or_insert_with(|| Service::of(ctx)).with(|drawing| {
+            drawing.in_pass = in_pass;
+            drawing.root_passes += u64::from(root_ends);
+        });
+    });
+}
+
+/// The count of the frames that ran nested in no other viewport's pass: the root's and those of deferred viewports. A
+/// frame's passes share its number, as their commands reach the windows only after the last of them, and so do the passes
+/// nested in it.
+pub(crate) fn outermost_frames(ctx: &Context) -> u64 {
+    pass_state::with::<FrameState, _>(ctx, |state| state.outermost_frames)
 }
 
 /// Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it
@@ -802,6 +859,16 @@ pub fn shell_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     })
 }
 
+/// Whether the shell of `window` that noted itself in `viewport` ([`note_shell`]) ran in the latest pass of `viewport`;
+/// during a pass of it, also when it ran in the pass before. An embedded shell can go while its viewport stays open.
+#[doc(hidden)]
+pub fn shell_shows(ctx: &Context, viewport: ViewportId, window: &WindowKey) -> bool {
+    let root = pass_state::with::<FrameState, _>(ctx, |state| {
+        state.shells.iter().find(|shell| shell.viewport == viewport && shell.window == *window).map(|shell| shell.root)
+    });
+    root.is_some_and(|root| commands::instance_shows(ctx, root))
+}
+
 /// Adds a chrome toggle of `viewport` to the next `FrameOutput` and aims it at the window of the viewport that holds
 /// focus, or at the first shell that asks when none does.
 pub fn request_chrome_toggle(ctx: &Context, viewport: ViewportId, toggle: ChromeToggle) {
@@ -831,7 +898,8 @@ pub fn take_chrome_toggles(ctx: &Context, viewport: ViewportId, window: &WindowK
     })
 }
 
-/// The held input, the runtime's request to end the viewport's egui drag and the clock of its running pass.
+/// The held input, the runtime's request to end the viewport's egui drag, the clock of its running pass and the theme of
+/// its window.
 #[derive(Default)]
 struct ViewportRecord {
     held: HeldInput,
@@ -840,6 +908,7 @@ struct ViewportRecord {
     now: Option<f64>,
     /// The pass number of the viewport's latest pass the begin hook ran for.
     began: Option<u64>,
+    window_theme: style::WindowTheme,
 }
 
 impl Stored for ViewportRecord {}
@@ -971,12 +1040,63 @@ pub(crate) fn held_reset_answers(ctx: &Context, viewport: ViewportId) -> Vec<egu
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.reset_answers())
 }
 
-/// The mode the current frame's root theme resolves to on `ctx`.
-fn effective_mode(ctx: &Context) -> Mode {
+/// The current frame's root on `ctx`, the default one before the app gave a frame its input.
+fn frame_root(ctx: &Context) -> RootEnv {
     let root = pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.root.clone()));
-    match root {
-        Some(root) => root.effective_mode(ctx),
-        None => RootEnv::fallback(ctx).effective_mode(ctx),
+    root.unwrap_or_else(|| RootEnv::fallback(ctx))
+}
+
+/// Whether egui's own style follows the theme under `root`.
+fn egui_follows_theme(root: &RootEnv) -> bool {
+    root.values.get::<style::EguiStyle>() == style::EguiStyle::Theme
+}
+
+/// Whether the window is given no theme of its own under an egui style that follows the theme
+/// (`style::set_theme_visuals`). Elsewhere it takes the mode the root resolved.
+///
+/// - On macOS, while the mode choice is `System`: a window with a theme of its own no longer reports the OS's mode.
+/// - On Windows, while the theme also has both modes: the window's title bar then changes with the OS by itself. A theme
+///   with one mode needs its own title bar, and a Windows window reports the OS's mode whatever its theme is.
+/// - Never on Linux: the desktop's settings give the OS's mode there, and X11 shows a window without a theme with a dark
+///   frame.
+fn egui_follows_os(ctx: &Context, root: &RootEnv) -> bool {
+    egui_follows_theme(root)
+        && match windows::os_of(ctx) {
+            Os::Mac => root.mode == ModeChoice::System,
+            Os::Windows => root.shows_system_mode(),
+            _ => false,
+        }
+}
+
+/// Gives the running viewport's Windows window its theme again after a change of the OS's mode took the title bar out of
+/// it (`style::WindowTheme`). `mode` is what the pass gives the window as a theme of its own, `opens` whether the pass is
+/// the viewport's first, `now` the pass's time. While the app owns egui's style there is no `mode`, and a due theme waits
+/// until the theme sets the style again.
+///
+/// A focused Windows window loses the focus and gets it back each time it is given a theme. That ends a press, a drag, a
+/// held key and an input method's composition, so the theme waits for the end of each. A window whose title bar the app
+/// draws (`WindowChrome::Integrated`) has none to restore and is left alone until it has one.
+fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64) {
+    if windows::os_of(ctx) != Os::Windows {
+        return;
+    }
+    let (viewport, preference) = (ctx.viewport_id(), style::theme_preference(ctx));
+    let (due, holds) =
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| (record.window_theme.advance(preference, opens, now), record.held.holds()));
+    let Some((mode, due)) = mode.zip(due) else { return };
+    if windows::shell_of(ctx, viewport).window.chrome == WindowChrome::Integrated {
+        return;
+    }
+    if now < due {
+        crate::runtime::egui::repaint::request_after(ctx, viewport, due - now);
+    } else if holds || raw_input::button_down(ctx) || keys::any_held(ctx) || ime::any_composing(ctx, viewport) {
+        // The events held for the next frame, the release or the end of the composition bring the next pass. A held event
+        // can be a press or the start of a composition.
+    } else if drag::running(ctx) {
+        raw_input::request_repaint_of(ctx, viewport);
+    } else {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.restored());
+        style::send_window_theme(ctx, mode);
     }
 }
 
@@ -999,8 +1119,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // H0d: match egui's font coverage transfer function to the pass's resolved theme mode before egui runs
     // `Fonts::begin_pass`, so dark-on-light and light-on-dark text use the right curve even when the app's mode
     // differs from the OS's.
-    let mode = effective_mode(ctx);
+    let root = frame_root(ctx);
+    let mode = root.effective_mode(ctx);
     style::set_text_color_transfer(ctx, mode);
+    if egui_follows_os(ctx, &root) {
+        style::show_mode_under_system(input, mode);
+    }
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.note_report(&input.events));
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
@@ -1009,20 +1134,18 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
         input.hovered_files.clear();
         input.dropped_files.clear();
-        events.retain(|event| raw_input::kept_under_external_modal(&event.event));
+        let left = ime::left_composition(ctx, viewport);
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.keep_under_external_modal(&mut events, left));
+    } else {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.no_external_modal());
     }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let (held_back, restarted, carried_zooms) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
-        if external_modal {
-            record.held.keep_under_external_modal();
-        }
-        let carried_zooms = record.held.zooms();
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
-        (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
-    raw_input::note_carried_zooms(ctx, viewport, carried_zooms);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
         pointer::clear_text_presses(ctx, viewport);
@@ -1037,10 +1160,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    let taken = ime::input_hook(ctx, &mut events, viewport);
+    let taken = ime::input_hook(ctx, input, &mut events, waiting);
     let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
     if let Some(split) = split {
-        ime::defer_after(ctx, viewport, split, taken, &mut later);
+        ime::defer_after(ctx, viewport, split, taken, &events, &mut later);
     }
     // H3a: a held key whose release the window never received is released at the start of the next frame's events.
     let lost = windows::lost_key_releases(ctx, viewport, quiet && later.is_empty());
@@ -1051,10 +1174,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
+    // The window system brings the window forward for an absorbed press too.
+    let physical_press = events.iter().any(Arrived::physical_press);
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press, absorbed);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
@@ -1069,13 +1194,20 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // The pass this hook begins is not on the running stack yet.
     let viewport = ctx.viewport_id();
     let root_pass = (viewport == ViewportId::ROOT).then(|| pass::pass_nr(&ctx, viewport));
+    let first_of_frame = pass::first_of_frame(&ctx);
+    crate::runtime::egui::access::report_kept_fault(&ctx, (!first_of_frame).then_some(viewport));
     let frame_input = pass_state::with::<FrameState, _>(&ctx, |state| {
         state.passes_open += 1;
+        if state.passes_open == 1 {
+            state.outermost_frames += u64::from(first_of_frame);
+            state.outside_root = root_pass.is_none();
+        }
         if let Some(nr) = root_pass {
             state.root_passes_hooked = nr + 1;
         }
         state.input.clone()
     });
+    note_drawing(&ctx, viewport, true);
     // H5: read the clock once; the runtime cancelled a captured press since this viewport's last pass.
     let now = pass::now(&ctx);
     let (pass_nr, frame_nr) = (pass::pass_nr(&ctx, viewport), ctx.cumulative_frame_nr_for(viewport));
@@ -1098,6 +1230,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         prune_closed(&ctx);
         rescale_to_window(&ctx, now);
     }
+    crate::runtime::egui::text_fields::drop_past_limits(&ctx);
     if cancelled {
         raw_input::stop_dragging(&ctx);
     }
@@ -1115,12 +1248,14 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     let env = Env::from_root(&ctx, &input.root, input.host, scale::pixels_per_point(&ctx));
     style::set_theme_direction(&ctx, ui, env.direction.is_rtl());
     // egui's own style follows the theme only in an app that asks for it: another app keeps the style it set.
-    if env.get::<style::EguiStyle>() == style::EguiStyle::Theme {
-        let surface = &env.tokens.color.surface;
-        let egui_color = |c: craft_theme::Rgba| egui::Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
-        let fills = style::ThemeFills { panel: egui_color(surface.panel), window: egui_color(surface.raised), field: egui_color(surface.sunken) };
-        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
+    let mut window_mode = None;
+    if egui_follows_theme(&input.root) {
+        let colors = style::ThemeColors::new(&env.tokens.color, env.tokens.contrast());
+        let (mode, follows_os) = (input.root.effective_mode(&ctx), egui_follows_os(&ctx, &input.root));
+        style::set_theme_visuals(&ctx, ui, mode, follows_os, colors);
+        window_mode = (!follows_os).then_some(mode);
     }
+    restore_window_theme(&ctx, window_mode, pass_nr == 0, now);
     Env::set_root(&ctx, viewport, env.clone());
     if viewport == ViewportId::ROOT {
         windows::follow_app_icon(&ctx, env.view().app_icon());
@@ -1132,7 +1267,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
     // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
-    let dragging = drag::running(&ctx) && !drag::delivering(&ctx);
+    let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);
@@ -1168,11 +1303,13 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
     }
-    windows::keep_lifted_ghost(&ctx);
+    windows::keep_lifted_paint(&ctx);
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     crate::runtime::sampler::end_pass(&ctx);
     focus::end(&ctx);
+    keys::claim_dropdown_keys(&ctx);
+    access::end_live_focus(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
         sweep(&ctx);
@@ -1186,6 +1323,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     ime::end_pass(&ctx);
     crate::runtime::egui::sizing::note_foreign(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
+    note_drawing(&ctx, ctx.viewport_id(), false);
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);
     pass_state::end_running(&ctx);

@@ -49,6 +49,16 @@ pub(crate) fn stretch_glyph(path: BezPath, expected_width: f32, actual_width: f3
     }
 }
 
+/// Craft patch (unmapped codes): a character code of a shown string. `<41>` and `<0041>` have the
+/// same value and are different codes (ISO 32000-2 §9.7.6.2), so the code keeps its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CharCode {
+    /// The code's bytes as a big-endian number.
+    pub(crate) value: u32,
+    /// How many bytes the code has: 1 to 4.
+    pub(crate) len: u8,
+}
+
 /// A container for the bytes of a PDF file.
 pub type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -133,7 +143,7 @@ impl CacheKey for GlyphIdentifier {
 pub struct OutlineGlyph {
     pub(crate) id: GlyphId,
     pub(crate) font: OutlineFont,
-    pub(crate) char_code: u32,
+    pub(crate) char_code: CharCode,
 }
 
 impl OutlineGlyph {
@@ -328,23 +338,23 @@ impl<'a> Font<'a> {
         Some(Self(0, FontType::Type1(Rc::new(font))))
     }
 
-    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
+    pub(crate) fn map_code(&self, code: CharCode) -> GlyphId {
         match &self.1 {
             FontType::Type1(f) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                f.map_code(code as u8)
+                f.map_code(code.value as u8)
             }
             FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                t.map_code(code as u8)
+                t.map_code(code.value as u8)
             }
             FontType::Type0(t) => t.map_code(code),
             FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                t.map_code(code as u8)
+                t.map_code(code.value as u8)
             }
         }
     }
@@ -352,7 +362,7 @@ impl<'a> Font<'a> {
     pub(crate) fn get_glyph(
         &self,
         glyph: GlyphId,
-        char_code: u32,
+        char_code: CharCode,
         ctx: &mut Context<'a>,
         resources: &Resources<'a>,
         origin_displacement: Vec2,
@@ -397,7 +407,7 @@ impl<'a> Font<'a> {
                     xref: ctx.xref,
                     settings: ctx.settings.clone(),
                     nesting_depth,
-                    char_code,
+                    char_code: char_code.value,
                     forms_drawing: crate::context::forms_drawing(),
                 };
 
@@ -408,28 +418,28 @@ impl<'a> Font<'a> {
         (glyph, glyph_transform)
     }
 
-    pub(crate) fn code_advance(&self, code: u32) -> Vec2 {
+    pub(crate) fn code_advance(&self, code: CharCode) -> Vec2 {
         match &self.1 {
             FontType::Type1(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8).unwrap_or(0.0) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8).unwrap_or(0.0) as f64, 0.0)
             }
             FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8) as f64, 0.0)
             }
             FontType::Type0(t) => t.code_advance(code),
             FontType::Type3(t) => {
-                debug_assert!(code <= u8::MAX as u32);
+                debug_assert!(code.value <= u8::MAX as u32);
 
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
+                Vec2::new(t.glyph_width(code.value as u8) as f64, 0.0)
             }
         }
     }
 
-    pub(crate) fn origin_displacement(&self, code: u32) -> Vec2 {
+    pub(crate) fn origin_displacement(&self, code: CharCode) -> Vec2 {
         match &self.1 {
             FontType::Type1(_) => Vec2::default(),
             FontType::TrueType(_) => Vec2::default(),
@@ -438,12 +448,13 @@ impl<'a> Font<'a> {
         }
     }
 
-    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> CharCode {
         match &self.1 {
-            FontType::Type1(_) => (bytes[offset] as u32, 1),
-            FontType::TrueType(_) => (bytes[offset] as u32, 1),
             FontType::Type0(t) => t.read_code(bytes, offset),
-            FontType::Type3(_) => (bytes[offset] as u32, 1),
+            FontType::Type1(_) | FontType::TrueType(_) | FontType::Type3(_) => CharCode {
+                value: bytes[offset] as u32,
+                len: 1,
+            },
         }
     }
 
@@ -454,6 +465,11 @@ impl<'a> Font<'a> {
             FontType::Type0(t) => t.is_horizontal(),
             FontType::Type3(_) => true,
         }
+    }
+
+    /// Craft patch (text operators): whether the font's glyphs are content streams.
+    pub(crate) fn is_type3(&self) -> bool {
+        matches!(&self.1, FontType::Type3(_))
     }
 }
 

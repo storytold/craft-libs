@@ -15,7 +15,8 @@ fn a_self_update_that_fails_validation_puts_the_previous_files_back() {
     std::fs::write(&exe, "old launcher").unwrap();
     let zip = archive(dir.path(), "update.zip", &[("launcher/artcraft-launcher.exe", b"new launcher"), ("launcher/README.md", b"new readme")]);
     let checked = std::cell::Cell::new(false);
-    let error = unpack_over(&zip, &staging, &folder, std::ffi::OsStr::new("artcraft-launcher.exe"), &|file| {
+    let sha256 = crate::http::sha256_file(&zip).unwrap();
+    let error = unpack_over(&zip, &sha256, &staging, &folder, std::ffi::OsStr::new("artcraft-launcher.exe"), &|file| {
         if file == exe {
             assert_eq!(std::fs::read(file).unwrap(), b"new launcher");
             assert!(folder.join("README.md").is_file());
@@ -46,6 +47,37 @@ fn archive(root: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     }
     zip.finish().unwrap();
     path
+}
+
+/// A ZIP that isn't the checked one any more, or that another program can still write, leaves the
+/// installed copy as it was.
+#[trial]
+fn a_portable_zip_changed_after_its_check_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(&dir.path().join("launcher"));
+    let apps = dir.path().join("apps");
+    let app = App::by_id("photocraft").unwrap();
+    let zip = archive(dir.path(), "app.zip", &[("photocraft.exe", b"first"), ("notes.txt", b"first notes")]);
+    let checked = |sha256| Checked { file: zip.clone(), sha256, size: std::fs::metadata(&zip).unwrap().len() };
+    let install =
+        |download: &Checked, previous: Option<&Record>| install(app, download, "1.0.0", previous, &paths, Some(&apps), false, &mut |_| Ok(()));
+
+    let first = checked(crate::http::sha256_file(&zip).unwrap());
+    let record = install(&first, None).unwrap();
+    let notes = apps.join("photocraft").join("notes.txt");
+    assert_eq!(std::fs::read(&notes).unwrap(), b"first notes");
+
+    archive(dir.path(), "app.zip", &[("photocraft.exe", b"first"), ("notes.txt", b"other notes")]);
+    assert_eq!(install(&first, Some(&record)).unwrap_err(), crate::install::CHANGED_ERROR);
+    let second = checked(crate::http::sha256_file(&zip).unwrap());
+    let writer = std::fs::OpenOptions::new().write(true).open(&zip).unwrap();
+    let error = install(&second, Some(&record)).unwrap_err();
+    assert!(error.contains("couldn't read"), "{error}");
+    drop(writer);
+    assert_eq!(std::fs::read(&notes).unwrap(), b"first notes");
+
+    install(&second, Some(&record)).unwrap();
+    assert_eq!(std::fs::read(&notes).unwrap(), b"other notes");
 }
 
 #[trial]
@@ -91,7 +123,7 @@ fn rejects_drive_prefixed_names_before_writing_files() {
     let zip = archive(dir.path(), "drive.zip", &[("c:escape.exe", b"bad".as_slice())]);
     let output = dir.path().join("output");
     std::fs::create_dir(&output).unwrap();
-    assert!(extract(&zip, &output).is_err());
+    assert!(extract(std::fs::File::open(&zip).unwrap(), &output).is_err());
     assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
 }
 
@@ -106,7 +138,7 @@ fn rejects_traversal_and_case_collisions() {
         let zip = archive(dir.path(), name, &files);
         let output = dir.path().join(name.replace('.', "-"));
         std::fs::create_dir(&output).unwrap();
-        assert!(extract(&zip, &output).is_err(), "{name}");
+        assert!(extract(std::fs::File::open(&zip).unwrap(), &output).is_err(), "{name}");
     }
     assert!(!dir.path().join("escape.exe").exists());
     assert!(validate_directory(Path::new("relative/folder")).is_err());

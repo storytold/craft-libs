@@ -26,14 +26,18 @@
 //! path with that ambiguity returns [`OracleError::InvalidExplicitPath`].
 //! If a Unix permission query is unavailable, the lookup attempts to start the candidate. An
 //! execution permission denial continues the search, or rejects an explicit path. Other failures
-//! to start return [`OracleError::Start`].
+//! to start return [`OracleError::Start`]. On Unix `EPERM` can come from a refused process-group
+//! setup, which says nothing about the file: the search goes on, but when no other candidate is
+//! left, or the path is explicit, the lookup returns [`OracleError::Start`] and not
+//! [`OracleError::Missing`].
 //!
 //! The program found is run once with its version argument. [`Oracle::version`] is the first
 //! non-blank line of its standard output, or of its standard error when standard output is blank.
 //! The exit status is not checked. The run is bounded by [`ProbeLimits`]: each output stream may
 //! hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or
-//! the byte limit. On Unix the child runs in its own process group, and the whole group is killed,
-//! so a process it started that holds the output pipes ends too. On Windows the child and its
+//! the byte limit. On Unix the child runs in its own process group. When the run fails, the whole
+//! group is killed, so a process it started that holds the output pipes ends too; a run that ends on
+//! its own leaves the other members of the group running. On Windows the child and its
 //! descendants run in a Job Object and are stopped together. Each run goes through the crate's
 //! process runner. A successful lookup is cached for the process under every input it read (the
 //! program, the version argument, the explicit variable and its value, `PATH`, `PATHEXT`, the
@@ -548,8 +552,14 @@ fn lookup_with_probe(
         return Err(OracleError::InvalidVersionArg { version_arg: version_arg.to_owned() });
     }
     let mut denied = HashSet::new();
+    let mut refused = None;
     loop {
-        let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
+        let found = if denied.is_empty() { locate(s) } else { locate_if(s, |path| !denied.contains(path)) };
+        let path = match found {
+            // A program was there, and its start failed for a reason that may not be the file's.
+            Err(missing @ OracleError::Missing { .. }) => return Err(refused.unwrap_or(missing)),
+            found => found?,
+        };
         // The directory is decided once, so the probe runs where the cache key says it ran. Without
         // a usable captured directory the probe inherits one the key cannot record, so its result
         // is not cached. A start that fails because the directory stopped being usable meanwhile
@@ -566,6 +576,13 @@ fn lookup_with_probe(
         };
         match result {
             Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
+                let unclear = may_be_group_setup(&source);
+                if unclear && s.explicit.is_some_and(|value| !value.is_empty()) {
+                    return Err(OracleError::Start { path, source });
+                }
+                if unclear && refused.is_none() {
+                    refused = Some(OracleError::Start { path: path.clone(), source });
+                }
                 if let Some(explicit) = s.explicit.filter(|value| !value.is_empty()) {
                     return Err(OracleError::InvalidExplicitPath { variable: s.explicit_label.to_owned(), path: PathBuf::from(explicit) });
                 }
@@ -750,6 +767,19 @@ fn execute_permission(result: rustix::io::Result<()>) -> bool {
 
 fn retry_denied_probe(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Whether a denied start may come from the child's setup and not from the file. `setpgid` reports
+/// `EPERM` when the process group cannot be set up, and starting a file can report it too. A file
+/// without execute permission gives `EACCES`.
+#[cfg(unix)]
+fn may_be_group_setup(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error())
+}
+
+#[cfg(not(unix))]
+fn may_be_group_setup(_: &io::Error) -> bool {
+    false
 }
 
 #[cfg(not(unix))]
@@ -944,6 +974,37 @@ mod tests {
             Err(OracleError::Start { path: path.to_owned(), source: io::Error::other("not a permission denial") })
         });
         assert!(matches!(other, Err(OracleError::Start { path, .. }) if path == denied));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_process_group_setup_is_a_start_error_not_a_missing_program() {
+        use rustix::io::Errno;
+        let dir = Scratch::new("group-setup");
+        let tool = dir.file("tool");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        let on_path = search("tool", None, Some(&path), &[]);
+        let explicit = search("tool", Some(tool.as_os_str()), None, &[]);
+        let fail = |errno: Errno| move |path: &Path, _: Option<&Path>| Err(OracleError::Start { path: path.to_owned(), source: errno.into() });
+        for input in [&on_path, &explicit] {
+            let got = lookup_with_probe(input, "--version", ProbeLimits::VERSION, fail(Errno::PERM));
+            assert!(matches!(&got, Err(OracleError::Start { path, .. }) if *path == tool), "{got:?}");
+        }
+        // A file that cannot be executed still counts as not found.
+        let got = lookup_with_probe(&on_path, "--version", ProbeLimits::VERSION, fail(Errno::ACCESS));
+        assert!(matches!(got, Err(OracleError::Missing { .. })), "{got:?}");
+        // A later candidate that starts is used.
+        let second = Scratch::new("group-setup-second");
+        let usable = second.file("tool");
+        let both = std::env::join_paths([dir.path(), second.path()]).unwrap();
+        let got = lookup_with_probe(&search("tool", None, Some(&both), &[]), "--version", ProbeLimits::VERSION, |path, cwd| {
+            if path == tool {
+                fail(Errno::PERM)(path, cwd)
+            } else {
+                Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "second".into() })
+            }
+        });
+        assert_eq!(got.unwrap().path(), usable);
     }
 
     #[test]

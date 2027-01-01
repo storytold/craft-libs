@@ -137,8 +137,17 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
                 placed.push((order, EditorInput::Text(text.into())));
             }
         }
-        while let Some((input, place)) = core.intents.take_editor_input(keys.keep) {
-            placed.push(((place.unwrap_or(usize::MAX), 2), input));
+        let (can_undo, can_redo) = ime::editor_history(&ctx, widget);
+        while let Some((input, place, origin)) = core.intents.take_editor_input(keys.keep) {
+            let declined = match input {
+                EditorInput::Edit(EditCommand::Undo) if !read_only && !can_undo => Some(EditCommand::Undo),
+                EditorInput::Edit(EditCommand::Redo) if !read_only && !can_redo => Some(EditCommand::Redo),
+                _ => None,
+            };
+            match declined {
+                Some(command) => commands::fall_through(&ctx, command, place, origin),
+                None => placed.push(((place.unwrap_or(usize::MAX), 2), input)),
+            }
         }
         // A stable sort: inputs of one place keep the order they were taken in.
         placed.sort_by_key(|(order, _)| *order);
@@ -146,17 +155,6 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
     }
     if read_only {
         inputs.retain(|(_, input)| input.is_read_only_safe());
-    } else {
-        let (can_undo, can_redo) = ime::editor_history(&ctx, widget);
-        inputs.retain(|(order, input)| {
-            let EditorInput::Edit(command @ (EditCommand::Undo | EditCommand::Redo)) = input else { return true };
-            let can = if *command == EditCommand::Undo { can_undo } else { can_redo };
-            if !can {
-                let place = (order.0 != usize::MAX).then_some(order.0);
-                commands::fall_through(&ctx, *command, place);
-            }
-            can
-        });
     }
     let disabled = !core.resolved.enabled;
     core.editor = Some(EditorInfo { widget, rect: decl.rect, purpose: decl.purpose, focused, read_only, disabled, commit_now: step.commit_now });
@@ -304,6 +302,12 @@ impl<C: Component> Cx<'_, C> {
     /// to its own document.
     pub fn editor_input(&mut self) -> impl Iterator<Item = EditorInput> + '_ {
         std::mem::take(&mut self.core.editor_inputs).into_iter().map(|(_, input)| input)
+    }
+
+    /// Passes an Escape the editor has no use for on to the scope around the component, in the same pass: a dialog
+    /// around the editor closes on it. Call it in `update` for an [`EditorInput::Cancel`] the editor read.
+    pub fn pass_on_cancel(&mut self) {
+        self.core.intents.pass_on(craft_behavior::Intent::Cancel);
     }
 
     /// The editor part's inputs of this pass, each with its order key (`(event_place, sub_order)`) among the pass's

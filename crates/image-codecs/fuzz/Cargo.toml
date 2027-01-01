@@ -15,8 +15,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 craft-image-codecs = { path = "..", features = ["heif", "avif-decode"] }
-# Called directly too: the codec turns its panics into errors (see decode_heif.rs).
-heic-rs = "=0.1.4"
+# Called directly too: the codec turns its panics into errors (see decode_heif.rs). craft-heif's exact pin
+# chooses the version.
+heic-rs = "0.1"
 
 [profile.release]
 debug = 1
