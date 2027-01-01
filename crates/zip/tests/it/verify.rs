@@ -226,6 +226,10 @@ fn a_streamed_entry_passes_with_every_form_of_descriptor() {
         for content in [&b"0 0 0 1 1 1"[..], b""] {
             // Nothing after the descriptor, an aligned next header, and a block before the directory.
             for after in [0, 3, 8, 500] {
+                // An empty entry has to announce the long form, or end with the short one: see below.
+                if content.is_empty() && !form.announced && (form.long || after > 0) {
+                    continue;
+                }
                 let bytes = streamed(form, content, |_, descriptor| descriptor.extend(vec![0; after]));
                 verify(&bytes).unwrap_or_else(|e| panic!("{form:?}, {} bytes, {after} after: {e}", content.len()));
             }
@@ -270,18 +274,30 @@ fn an_empty_entry_announced_as_zip64_needs_the_long_descriptor() {
     }
 }
 
-/// Without that field, the long descriptor of an entry that unpacks to nothing starts with a complete short one.
-/// `verify` documents that it accepts this: a short descriptor with other bytes after it is valid and looks the same.
+/// Without that field, a short descriptor is also the start of a long one. Whatever follows it refuses the
+/// archive: the intact rest of a long one, a damaged one, padding or a signature block.
 #[test]
-fn an_empty_entry_not_announced_as_zip64_may_have_other_bytes_after_a_short_descriptor() {
+fn an_empty_entry_not_announced_as_zip64_refuses_bytes_after_a_short_descriptor() {
     for form in FORMS.into_iter().filter(|form| !form.announced) {
         let short = if form.signed { 16 } else { 12 };
-        for at in 0..short + 8 {
-            let bytes = streamed(form, b"", |n, descriptor| {
-                descriptor.resize(short + 8, 0);
-                descriptor[at] ^= u8::from(n == 1);
-            });
-            assert_eq!(verify(&bytes).is_ok(), at >= short, "{form:?}, byte {at}");
+        let check = |after: usize, damaged: Option<usize>| {
+            verify(&streamed(form, b"", |n, descriptor| {
+                if n == 1 {
+                    descriptor.resize(short + after, 0);
+                    if let Some(at) = damaged {
+                        descriptor[at] ^= 1;
+                    }
+                } else {
+                    descriptor.truncate(short);
+                }
+            }))
+        };
+        check(0, None).unwrap_or_else(|e| panic!("{form:?}, the short form alone: {e}"));
+        for after in [1, 3, 7, 8, 9, 500] {
+            for damaged in [None, Some(0), Some(short - 1), Some(short), Some(short + after - 1)] {
+                let refused = matches!(check(after, damaged), Err(Error::Entry { name, .. }) if name == "preview.jpg");
+                assert!(refused, "{form:?}, {after} bytes after it, damaged at {damaged:?}");
+            }
         }
     }
 }

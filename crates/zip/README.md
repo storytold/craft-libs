@@ -92,10 +92,11 @@ lengths of four or eight bytes. An entry that cannot be checked (encrypted, or a
 crate does not decode) refuses the archive too. Nothing unpacked is kept. Reading checks each entry again,
 so verify first and then read.
 
-One case is accepted on purpose: a streamed entry that unpacks to nothing, whose descriptor has lengths of
-eight bytes although its local header has no ZIP64 field to announce them. The descriptor then starts with a
-complete short one, so damage in its last eight bytes passes. Those bytes hold no content, and refusing them
-would also refuse valid archives with other bytes after a short descriptor, such as a signature block.
+`verify` refuses a descriptor whose end is not certain, so some archives that other readers open do not pass.
+This concerns a streamed entry that unpacks to nothing and has no ZIP64 field in its local header. Its
+descriptor with lengths of four bytes is also the start of the one with eight, so it must have four, and the
+next header must follow at once. Padding, a signature block or lengths of eight bytes there refuse the
+archive, whatever the bytes are. Opening and reading an archive without `verify` has no such rule.
 
 `progress` can stop the check. Before its first call, `verify` reads each local header and searches all
 bytes that belong to no entry for local headers the directory does not list. That work follows the length
