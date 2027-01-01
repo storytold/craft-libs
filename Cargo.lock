@@ -3491,6 +3491,7 @@ dependencies = [
  "craft-appkit",
  "craft-atomic",
  "craft-font-cmap",
+ "craft-font-info",
  "craft-font-instructions",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
