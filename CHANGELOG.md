@@ -4,6 +4,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: artboard Size preset groups and the stored preset
+
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board. Both report a committed pick only (a click, Enter, Tab, or
+  the end of a wheel run over the closed field):
+  `ArtboardPropertiesOutput::preset` also reported a preset the keys or the wheel previewed, which Escape may still
+  cancel. The previewed size still arrives in `size` and `rect`.
+- While a Size pick runs, Size shows the previewed entry (a preset, or Custom) as long as the shown size is the one the
+  pick began at or the previewed preset's. An app that resizes on the preview no longer ends a Tab or wheel pick of the
+  second preset of a size before it is reported, and an app that resizes only on a commit no longer has a pick of a
+  preset of another size (or Custom) cancelled under it. A preview made before the app changed the target's stored
+  preset is dropped, so a pick begun on one board does not name another.
+- Escape on a previewed preset now reaches `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` as a
+  `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
+  applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
+  (`Unchanged`); it reported no event before.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
@@ -19,6 +40,56 @@ All crates share the workspace version. See [the versioning policy](docs/version
   PDFs through craft-pdf has to do nothing for it.
 - Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
   one had the width of the first.
+
+### craft-testkit: suites for every command, writer and scene of an app
+
+- New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
+  and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
+  that is added later is checked without a new test.
+- `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
+  with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
+  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
+  scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+
+### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
+
+- `CellSpace::place` gives `None` for a column past the last one, as it does for a row that left the order. The rules of
+  `CellSelection` that take a cell (`select`, `extend_to`, `add`, `toggle`) refuse such a cell, and those that take a
+  range (`select_range`, `add_range`, `extend_current`) cut it at the last column. Before, they selected cells outside
+  the table, and a table that reads `row[column]` had nothing there.
+- The rules run a stored selection of a table that lost columns from the last column: the active cell and the anchor go
+  to it, or to the first cell of a merged cell there, and the ranges end at it. A merged cell that reaches past the table
+  ends at the last row and column.
+- `CellSelection::fit`, `CellSelection::active_at`, `CellSelection::fitted_active` and `CellSpace::nearest` are new.
+  `fit` moves a selection by position into a table that lost rows or columns. `active_at` is the active cell by position,
+  in the last column when its own is past it. `fitted_active` is the cell that is selected in place of an active cell
+  whose column left, which `toggle` takes out. `nearest` is the cell in the last row or column for a position past it, or
+  the first cell of a merged cell there.
+- `CellGrid` fits the selection of its `GridState` to the model in each pass. An open cell that leaves the sheet closes,
+  and its text is not reported. An arrow moves the reference of a formula on from the last row or column when its own
+  left, and the text of the formula stays as it is until then. A fill, a move or a resize by dragging is canceled with
+  `CancelReason::HostChanged` when the sheet loses its cells or its line. A sheet without rows or columns keeps its
+  selection in the state, shows none and reports no edit of a cell. Cmd/Ctrl+Home goes to the first row or column where
+  all of them are frozen. A merged cell that reaches past the sheet is painted up to the last row and column.
+- In a collection that selects cells, the lead goes with an active cell that the host or the sheet's own keys move. Page
+  Down after Tab stays in the column of the active cell, and a screen reader reads that cell. Before, both used the
+  column of the last arrow key or press. A screen reader is on the row of that cell while its column is scrolled out of
+  the view, and on the collection while its row is hidden.
+- Such a collection shows a selected cell of a column that left in the last column, where the next key starts. The
+  host's selection stays as it is until then.
+- An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
+  moved the lead and selected nothing.
+
+### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
+
+- `voice_pitch` takes out the partials that a higher pitch moves past the Nyquist frequency. Before, they folded back
+  into the band: at 48 kHz and +24 semitones, a partial at 11.5 kHz came out at 2 kHz with nearly its full level.
+- A sustained tone keeps its level when a shift starts and when it goes back to 0. Before, two copies of the tone could
+  cancel for some milliseconds.
+- The period of a tone with a strong upper partial is read right. Before, such a tone could come out up to 37 cents off.
+- With Keep Formants on, the formants follow the pitch while a shift comes in. Before, they moved by the whole shift at
+  once, up to 10 ms ahead of the pitch.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
@@ -3541,6 +3612,20 @@ Each is off, or as before, unless the app sets it.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
 
+### craft-imaging, craft-ui-widgets: Photo Filter in the Properties panel writes "Filter:", "Color:" and "Density:"
+
+- In the Properties context `PhotoFilterEditor` names its radios, its preset select and its Density field "Filter:",
+  "Color:" and "Density:", the preset select reaches the row's end, "%" stands after the Density field and not inside
+  it, and the swatch is named "Photo Filter Color", which titles its colour picker. In a dialog the editor is unchanged.
+- A preset pick's edit is still labelled "Filter" and a Density edit "Density" in both contexts.
+- New words `adjust.photoFilterFilter`, `adjust.photoFilterColor`, `adjust.photoFilterDensity`,
+  `adjust.photoFilterSwatch` and `adjust.percentSign`. The shared `adjust.filter`, `adjust.color` and `adjust.density`
+  are unchanged.
+- New option `SliderField::unit_beside` (and `AdjustField::unit_beside`): the stacked layout writes the unit after the
+  number field, at the end of the caption line, and the field draws none but still reports the unit with its value to
+  assistive technology. Beside a blank or mixed field the unit is not written. A unit the caption line has no room for
+  stays on one line, cut with an ellipsis and shown whole in a tooltip. The inline layout ignores it.
+
 ### craft-font-info: the numeric Windows IDs of languages convert to tags and back
 
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
@@ -4591,6 +4676,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
+
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. A streamed entry whose data
+  descriptor is missing, damaged or ambiguous refuses the archive too. It keeps nothing it unpacks, has its own size
+  limit, reports progress and can be stopped. Reads are unchanged.
 
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 

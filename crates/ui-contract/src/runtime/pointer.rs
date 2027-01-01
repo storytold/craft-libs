@@ -187,6 +187,12 @@ pub(crate) struct Memory {
     /// The latest press of any button, until it moves past slop: where, when, its place in the click run and the
     /// modifiers held with it.
     last_press: Option<(Pos2, f64, u32, Mods)>,
+    /// The latest primary press, kept also once it moves past slop: where it went down in the viewport, and when
+    /// ([`press_viewport_origin`]).
+    latest_press: Option<(Pos2, f64)>,
+    /// The latest press of the click run that went down on a target that acts on double clicks ([`double_pressed_on`]);
+    /// none once a press starts a new run.
+    target_press: Option<TargetPress>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
     /// The modifiers of each button's latest release, kept for a press that reports its release in a later pass.
@@ -519,10 +525,14 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 PointerEvent::Pressed { button, pos, time, clicks, .. } => {
                     let press_mods = press_mods.unwrap_or(mods);
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
+                    if counted == 1 {
+                        memory.target_press = None;
+                    }
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
                     memory.press_origin = Some(*pos);
                     if *button == PointerButton::Primary {
+                        memory.latest_press = Some((*pos, *time));
                         // H0 ends this pass's input at its first press, so no later button can replace this down's modifiers.
                         memory.primary_press_mods = Some(press_mods);
                         *clicks = counted;
@@ -775,6 +785,55 @@ pub(crate) fn pass_of(ctx: &Context) -> u64 {
 pub(crate) fn primary_press_in(ctx: &Context, layer: Layer, rect: egui::Rect) -> Option<PressStart> {
     with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.press))
         .filter(|press| press.button == PointerButton::Primary && areas::lies_in(ctx, layer, rect, press.origin))
+}
+
+/// A primary press that went down on a target that acts on double clicks, and whether it was the second press of one.
+#[derive(Clone, Copy)]
+struct TargetPress {
+    target: Id,
+    start: PressStart,
+    double: bool,
+}
+
+/// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
+/// body's own coordinates. A press that is not the viewport's latest primary one gives its `origin` as it is.
+pub(crate) fn press_viewport_origin(ctx: &Context, start: PressStart) -> Pos2 {
+    let latest = PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.latest_press);
+    latest.filter(|(_, time)| *time == start.time).map_or(start.origin, |(at, _)| at)
+}
+
+/// Whether `press` is the second press of a double click on `target`: it goes down there, and so did the press before it
+/// in the run of clicks. [`double_pressed`](craft_behavior::PressState::double_pressed) goes by the click count, which
+/// does not tell what each press went down on: its first press may have been a click on a control beside the target, or
+/// on one that the click took away. `target` is the id of what the double click acts on, the same for each of its
+/// handles (the band of a dock group's header and the empty room of its tab strip). A handle asks with every `Down` it
+/// gets, also with the first of a double click; any other phase and any other button reads false and changes nothing.
+/// So does a press where a control that takes none (disabled, loading) or an egui widget of the app's own that only
+/// drags lies on top: the press reaches the handle beneath it, yet it is aimed at what lies on top.
+#[doc(hidden)]
+pub fn double_pressed_on(ctx: &Context, target: Id, press: &craft_behavior::PressState) -> bool {
+    let PressPhase::Down { start, .. } = press.phase else { return false };
+    if start.button != PointerButton::Primary {
+        return false;
+    }
+    let targets = pass_pointer(ctx).press_targets;
+    if foreign_drag_only(ctx, targets) {
+        return false;
+    }
+    let top = under_at(ctx, press_viewport_origin(ctx, start), targets).hover_top;
+    if top.is_some_and(|(winner, _)| idle_control(ctx, &winner)) {
+        return false;
+    }
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| {
+        let double = match memory.target_press.filter(|before| before.target == target) {
+            // A measuring run reads the press before the real run does: both get the same answer.
+            Some(read) if read.start == start => read.double,
+            Some(before) => start.clicks == before.start.clicks.saturating_add(1),
+            None => false,
+        };
+        memory.target_press = Some(TargetPress { target, start, double });
+        double
+    })
 }
 
 /// What the begin hook read of the running pass.
@@ -1148,8 +1207,8 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     });
 }
 
-/// Records that the component `id` is a control that takes no press now (disabled, loading): its shapes only hover,
-/// yet they cover what lies beneath them.
+/// Records that `id`, a component or the node of one of its parts (`access::sub_node_id`), is a control that takes no
+/// press now (disabled, loading): its shapes only hover, yet they cover what lies beneath them.
 pub(crate) fn record_idle_control(ctx: &Context, id: Id) {
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| record_idle_control(ctx, id));
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
@@ -1157,9 +1216,13 @@ pub(crate) fn record_idle_control(ctx: &Context, id: Id) {
     });
 }
 
-/// Whether last pass showed the component `id` as a control that takes no press ([`record_idle_control`]).
-pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_idle_controls.contains(&id))
+/// Whether last pass showed the component that owns the shape `top`, or the part the shape belongs to, as a control that
+/// takes no press ([`record_idle_control`]).
+fn idle_control(ctx: &Context, top: &Winner<Id>) -> bool {
+    let part = top.part.map(|part| crate::runtime::access::sub_node_id(top.owner, part));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        [Some(top.owner), part].into_iter().flatten().any(|id| record.last_idle_controls.contains(&id))
+    })
 }
 
 /// Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on
@@ -2309,6 +2372,13 @@ pub(crate) fn foreign_target(ctx: &Context, widget: Id) -> bool {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         !registered_in(&record.last, widget) && !record.last_texts.contains_key(&widget) && !record.last_grounds.contains(&widget)
     })
+}
+
+/// Whether the press that egui gives `targets` went down on a raw egui widget that only drags. egui gives no click target
+/// where a drag-only widget is on top (a resize grip over a layer's or a window's edge): a root under a raw egui one
+/// ([`foreign_target`]) keeps its click there, but a drag is that widget's.
+pub(crate) fn foreign_drag_only(ctx: &Context, targets: PressTargets) -> bool {
+    targets.click.is_none() && targets.drag.is_some_and(|widget| foreign_target(ctx, widget))
 }
 
 /// The ids of the layers under `parent` that have a transform (a node graph's transformed body), and of those under
