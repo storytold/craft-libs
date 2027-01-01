@@ -142,11 +142,12 @@ fn tool_items(ui: &mut Ui, live: &mut Live, has_slices: bool) {
 /// on screen. `offset` is how far the picture's centre lies from the well's centre, so the point lies at
 /// `offset + (point - picture / 2) * scale` from the well's centre before and after.
 fn zoomed_about(view: &PreviewView, point: Pos2, picture: Vec2, out: bool) -> PreviewView {
-    let stepped = if out { view.zoomed_out() } else { view.zoomed_in() };
+    let mut stepped = if out { view.zoomed_out() } else { view.zoomed_in() };
     let lever = point.to_vec2() - picture / 2.0;
     let held = view.transform.offset + lever * view.transform.scale;
     let scale = stepped.transform.scale;
-    PreviewView { transform: CanvasTransform::new(scale, held - lever * scale), ..stepped }
+    stepped.transform = CanvasTransform::new(scale, held - lever * scale);
+    stepped
 }
 
 craft_ui::words! {
