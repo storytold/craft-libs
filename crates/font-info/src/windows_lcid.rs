@@ -295,6 +295,13 @@ pub(super) const WINDOWS_LCID: &[(u16, &str)] = &[
     (0x7c92, "ku-Arab"),
 ];
 
+/// Language subtags that are not in the tags above, each with the one that the tags have for the language. `nb` is the
+/// main one of the two written forms of `no`. Microsoft's list calls `ku` Central Kurdish, which is `ckb`. CLDR takes
+/// `quz` as `qu` and `tl` as `fil`. The deprecated codes `iw`, `in`, `ji` and `mo` are absent.
+/// <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/a9eac961-e77d-41a6-90a5-ce1a8b0cdb9c>
+/// <https://www.unicode.org/cldr/charts/latest/supplemental/aliases.html>
+pub(super) const OTHER_SUBTAG: &[(&str, &str)] = &[("no", "nb"), ("ckb", "ku"), ("qu", "quz"), ("tl", "fil")];
+
 /// The region of the one language and script whose only ID is published without a region.
 pub(super) const UNLISTED_REGION: &[(u16, &str)] = &[(0x0460, "ks-Arab-IN")];
 
@@ -348,7 +355,8 @@ pub(super) const MAIN_REGION: &[&str] = &[
     "zh-TW",
 ];
 
-/// The script of the tags above that name none, by tag or by language, as in CLDR. Every other one is in Latin script.
+/// The script of the tags above that have a region and name no script, by tag or by language, as in CLDR. Every other such
+/// tag is in Latin script.
 pub(super) const SCRIPT: &[(&str, &[&str])] = &[
     ("Arab", &["ar", "fa", "prs", "ps", "ug", "ur"]),
     ("Armn", &["hy"]),

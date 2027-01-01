@@ -7,10 +7,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
-  numeric ID of `ja-JP`, `de-DE` or `zh-CN`, and a name tagged `zh-Hant` under that of `zh-TW`. A tag that leaves out or
-  adds a script, such as `sr-RS` or `zh-Hant-TW`, takes the ID of the published tag. Before, these names had a language
-  tag alone, or an ID without a region. A program on Windows that looks a name up by the ID of a language in a region
-  did not find them and showed the English name.
+  numeric ID of `ja-JP`, `de-DE` or `zh-CN`. A tag that leaves out or adds a script, such as `sr-RS` or `zh-Hant-TW`,
+  takes the ID of the published tag. Before, these names had a language tag alone, and a program on Windows that looks a
+  name up by the ID of a language in a region showed the English name.
+- A name tagged `zh-Hant` has the ID of `zh-TW`, and a name tagged `sr` that of `sr-Cyrl-RS`. Before, they had the IDs
+  0x7c04 and 0x7c1a, which Windows takes for Hong Kong and for Serbian in Latin script. A program that asks for the name
+  for Hong Kong no longer finds one tagged `zh-Hant`, so tag a name `zh-HK` for it.
+- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, `ku`, `quz` and `fil`.
+  `authored_names::published_language` gives that other language subtag.
 - A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
   region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English.
 - `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
@@ -22,12 +26,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in
   `FaceInfo::localized_families`, so the font picker can show it.
 - `no` and `nb` are one language there, so a legacy name tagged `no` is left out beside a typographic one tagged `nb-NO`.
+  The same goes for `ckb` and `ku` in Arabic script, `qu` and `quz`, and `tl` and `fil`.
 
-### craft-font-manager: the font picker matches family names across `no` and `nb`
+### craft-font-manager: the font picker finds family names under another code of the interface language
 
-- The font picker takes `no` and `nb` as one language when it looks for the name of a family.
-- Of several names in one script, the picker shows the one of the interface's region, also when only one of the two tags
-  names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
+- The font picker takes `no` and `nb` as one language when it looks for the name of a family, and likewise `ckb` and
+  `ku`, `qu` and `quz`, and `tl` and `fil`. An interface in `ckb` shows the name under the Windows ID of Central Kurdish.
+- Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
+  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 

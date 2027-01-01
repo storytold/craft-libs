@@ -9,7 +9,7 @@ use std::fmt;
 
 use icu_locale_core::{LanguageIdentifier, Locale};
 
-use crate::windows_lcid::{MAIN_REGION, SCRIPT, UNLISTED_REGION, WINDOWS_LCID};
+use crate::windows_lcid::{MAIN_REGION, OTHER_SUBTAG, SCRIPT, UNLISTED_REGION, WINDOWS_LCID};
 
 const US_ENGLISH: u16 = 0x0409;
 
@@ -133,6 +133,13 @@ pub fn windows_language(id: u16) -> Option<&'static str> {
     WINDOWS_LCID.iter().find_map(|&(known, tag)| (known == id).then_some(tag))
 }
 
+/// The language subtag that the published tags have for the language of `subtag`, which can be in any
+/// case: `nb` for `no`, `ku` for `ckb` (Central Kurdish), `quz` for `qu` and `fil` for `tl`. Every
+/// other subtag is returned as it is.
+pub fn published_language(subtag: &str) -> &str {
+    OTHER_SUBTAG.iter().find(|(other, _)| subtag.eq_ignore_ascii_case(other)).map_or(subtag, |&(_, published)| published)
+}
+
 /// The numeric Windows ID of each name's record in the tables that [`write_name_table`] and
 /// [`write_name_records`] encode, or `None` for a name whose record has a language tag and for a
 /// name with an invalid tag.
@@ -140,8 +147,9 @@ pub fn windows_language(id: u16) -> Option<&'static str> {
 /// Programs that do not read language tags look a name up by the ID of a language in a region. A
 /// tag without a region therefore takes the ID of the language's main region: `ja` takes that of
 /// `ja-JP`, and `zh-Hant` that of `zh-TW`. A tag that leaves out or adds a script takes the ID of
-/// the published tag, as `sr-RS` takes that of `sr-Cyrl-RS`. `en` keeps its tag, because the
-/// default names are in US English.
+/// the published tag, as `sr-RS` takes that of `sr-Cyrl-RS`. So does a tag with another language
+/// subtag than the published one ([`published_language`]), as `no` takes that of `nb-NO`. `en` keeps
+/// its tag, because the default names are in US English.
 ///
 /// Only one name of a field can have a given ID. The name whose tag it is published for comes first,
 /// then a tag that names the region, then one that names the script, then the others in the order of
@@ -266,8 +274,7 @@ fn windows_id(tag: &str) -> Option<u16> {
 /// The ID of the language, script and region that a tag names. When several regions fit, it is that of
 /// the first one in [`MAIN_REGION`], or `None`.
 fn regional_id(named: &LanguageIdentifier) -> Option<u16> {
-    // The IDs of Norwegian are published for its two written forms, of which Bokmål is the main one.
-    let language = if named.language.as_str() == "no" { "nb" } else { named.language.as_str() };
+    let language = published_language(named.language.as_str());
     let fits = |tag: &str| {
         let Some(listed) = language_script_region(tag) else { return false };
         let script = listed.script.as_ref().map_or_else(|| unnamed_script(tag, language), |script| script.as_str());
@@ -489,12 +496,21 @@ mod tests {
             ("zh", 0x0804),
             ("nb", 0x0414),
             ("sr", 0x281a),
+            ("sr-Latn", 0x241a),
             ("bs-Cyrl", 0x201a),
             ("az-Cyrl", 0x082c),
-            // `no` is published as `nb`. The others leave out or add the script of the published tag.
+            ("mn-Mong", 0x0850),
+            // The published tags have another language subtag: `nb`, `ku`, `quz` and `fil`.
             ("no", 0x0414),
+            ("ckb", 0x0492),
+            ("qu-BO", 0x046b),
+            ("tl", 0x0464),
+            // These leave out or add the script of the published tag.
             ("az", 0x042c),
             ("sr-RS", 0x281a),
+            ("sr-BA", 0x1c1a),
+            ("sr-CS", 0x0c1a),
+            ("sr-ME", 0x2c1a),
             ("pa-PK", 0x0846),
             ("ja-Jpan-JP", 0x0411),
             ("ru-Cyrl", 0x0419),
@@ -532,6 +548,7 @@ mod tests {
             (["fr", "fr-FR"], [None, Some(0x040c_u16)], ["0x040c 1 fr-FR", "fr 1 fr"]),
             (["zh-Hant", "zh-TW"], [Some(0x7c04), Some(0x0404)], ["0x0404 1 zh-TW", "0x7c04 1 zh-Hant"]),
             (["zh-Hant", "zh-Hant-TW"], [Some(0x7c04), Some(0x0404)], ["0x0404 1 zh-Hant-TW", "0x7c04 1 zh-Hant"]),
+            (["zh-Hant-TW", "zh-TW"], [None, Some(0x0404)], ["0x0404 1 zh-TW", "zh-Hant-TW 1 zh-Hant-TW"]),
             (["zh-Hans", "zh-Hans-CN"], [None, Some(0x0804)], ["0x0804 1 zh-Hans-CN", "zh-Hans 1 zh-Hans"]),
             (["zh", "zh-Hans"], [Some(0x7804), Some(0x0804)], ["0x0804 1 zh-Hans", "0x7804 1 zh"]),
             (["nb", "no"], [Some(0x0414), None], ["0x0414 1 nb", "no 1 no"]),
@@ -549,7 +566,8 @@ mod tests {
         Ok(())
     }
 
-    /// A language gets no ID once a second region of it is listed, until `MAIN_REGION` names one of them.
+    /// A language with several listed regions needs a row in `MAIN_REGION`, also when it has an ID without a region, as
+    /// `sma` does.
     #[test]
     fn each_published_language_has_a_main_region() {
         let language = |tag: &'static str| tag.split('-').next();
@@ -557,6 +575,7 @@ mod tests {
             let Some(tag) = language(listed).filter(|tag| !matches!(*tag, "en" | "qps")) else { continue };
             let id = record_language_ids(&[translation(tag)])[0];
             assert_eq!(id.and_then(windows_language).and_then(language), Some(tag), "{listed}");
+            assert_eq!(language_script_region(tag).as_ref().and_then(regional_id), id, "{listed}");
         }
         for main in MAIN_REGION {
             assert!(WINDOWS_LCID.iter().chain(UNLISTED_REGION).any(|(_, listed)| listed == main), "{main} has no ID");

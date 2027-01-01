@@ -2630,7 +2630,7 @@ fn a_typographic_family_name_covers_every_region_of_its_language() {
 
 /// A legacy name in another script than the typographic one of its language stays, whichever tags the font writes in its
 /// name table: a private-use subtag is no script, and a region can name one. `no` and `nb` are one language, and `nn` is
-/// another.
+/// another. `ckb` is `ku` in Arabic script.
 #[test]
 fn a_legacy_family_name_in_another_script_is_listed() {
     let listed = |typographic: (&str, &str), legacy: (&str, &str)| {
@@ -2655,6 +2655,8 @@ fn a_legacy_family_name_in_another_script_is_listed() {
     assert_eq!(listed(("nb-NO", "Testfamilie"), ("no", "Testfamilie Light")), ["Testfamilie"], "a legacy name tagged no");
     assert_eq!(listed(("no", "Testfamilie"), ("nb-NO", "Testfamilie Light")), ["Testfamilie"], "a typographic name tagged no");
     assert_eq!(listed(("nb-NO", "Testfamilie"), ("nn", "Testfamilien")), ["Testfamilie", "Testfamilien"], "Nynorsk beside Bokmål");
+    assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ckb", "تاقیکردنەوە Light")), ["تاقیکردنەوە"], "a legacy name tagged ckb");
+    assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ku", "Ceribandin")), ["تاقیکردنەوە", "Ceribandin"], "Kurdish in Latin letters");
 }
 
 /// The script the catalog reads from a language tag without one is the one craft-i18n gives the tag, which the font
