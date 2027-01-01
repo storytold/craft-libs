@@ -364,6 +364,10 @@ fn the_commands_further_write_folders_come_only_with_its_first() {
     }
     assert_eq!(saves_to(&allowed(WhenAppClosed::Headless), None), paths(&["/app-out"]), "the app's write folder stands alone");
     assert_eq!(saves_to(&refused, None), paths(&[]), "no first folder, no further ones");
+    // The fields are public: an app that takes the first folder away takes the further ones with it.
+    let mut folders = HeadlessFolders::default();
+    folders.more_write = paths(&["/cli-out-2"]);
+    assert_eq!(folders.write_folders().count(), 0, "further folders never stand without the first");
 }
 
 /// Agents allowed, app closed, "headless", no folders set: the app's default agent folder for

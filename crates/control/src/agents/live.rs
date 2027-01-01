@@ -119,9 +119,10 @@ pub struct HeadlessFolders {
 
 impl HeadlessFolders {
     /// Every folder files may be saved to, in the order given: [`Self::write`], then
-    /// [`Self::more_write`].
+    /// [`Self::more_write`]. Without [`Self::write`] there are none.
     pub fn write_folders(&self) -> impl Iterator<Item = &Path> {
-        self.write.iter().chain(&self.more_write).map(PathBuf::as_path)
+        let further = if self.write.is_some() { self.more_write.as_slice() } else { &[] };
+        self.write.iter().chain(further).map(PathBuf::as_path)
     }
 }
 
