@@ -103,8 +103,13 @@ fn arrow_move_band_keeps_caption_click_and_window_drag_in_both_directions() {
         windows.frame(vec![], vec![], show);
         let settled = windows.frame(vec![], vec![], show);
         let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).unwrap().1;
-        let caption = tree.with_role(Role::BUTTON).into_iter().find(|key| tree.name_of(*key) == Some("Maximize"))
-            .and_then(|key| tree.bounds_of(key)).unwrap().center();
+        let caption = tree
+            .with_role(Role::BUTTON)
+            .into_iter()
+            .find(|key| tree.name_of(*key) == Some("Maximize"))
+            .and_then(|key| tree.bounds_of(key))
+            .unwrap()
+            .center();
         let band = bar.get().center();
         for at in [caption, band] {
             windows.frame(vec![moved(at)], vec![], show);
@@ -118,7 +123,10 @@ fn arrow_move_band_keeps_caption_click_and_window_drag_in_both_directions() {
         windows.frame(vec![moved(band)], vec![], show);
         let down = windows.frame(vec![press(band)], vec![], show);
         let drag = windows.frame(vec![moved(band + vec2(40.0, 0.0))], vec![], show);
-        assert!(down.commands.iter().chain(&drag.commands).any(|(_, command)| matches!(command, ViewportCommand::StartDrag)), "band still starts a window drag");
+        assert!(
+            down.commands.iter().chain(&drag.commands).any(|(_, command)| matches!(command, ViewportCommand::StartDrag)),
+            "band still starts a window drag"
+        );
         windows.frame(vec![release(band + vec2(40.0, 0.0))], vec![], show);
     }
 }

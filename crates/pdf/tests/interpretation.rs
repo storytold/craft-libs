@@ -71,7 +71,8 @@ mod device {
                 content.push_str(&format!("q BT 7 Tr /F1 12 Tf 4 4 Td <{code:04X}> Tj ET 0 0 40 20 re f Q\n"));
             }
         }
-        let cmap = format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
+        let cmap =
+            format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
         let pdf = format!(
             "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -91,7 +92,7 @@ trailer << /Root 1 0 R >>
         );
         let device = interpret_clips(&pdf);
         assert_eq!(device.clips.len(), 2 * pairs.len());
-        for (letters, paths) in pairs.iter().zip(device.clips.chunks_exact(2)) {
+        for (letters, paths) in pairs.iter().zip(device.clips.as_chunks::<2>().0) {
             let (accented, plain) = (&paths[0], &paths[1]);
             assert!(!plain.is_empty());
             assert!(accented.elements().starts_with(plain.elements()), "{letters:?}: keeps the base outline");
