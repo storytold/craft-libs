@@ -1070,6 +1070,46 @@ fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
     assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
 }
 
+/// Show All Menu Items in the menu of a floating window's title row shows the hidden row until the menu closes. A right
+/// click on the row while the menu is open hides it again too (storytold/craft-libs#12093).
+#[trial]
+fn show_all_menu_items_in_a_floating_window_s_title_row_menu_shows_the_hidden_row() {
+    let window = Floating::single(1, vec![1usize], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize], 0)), vec![window])));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Customized, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1000.0, 700.0)).settle();
+    let title = Pos2::new(420.0, 126.0);
+    let right_click = |fixture: &mut Fixture, at: Pos2| {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).idle(3);
+    };
+    right_click(&mut fixture, title);
+    assert!(menu_row(&fixture, "Plain Row").is_some(), "the title row's menu opened");
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the hidden row is left out");
+    let show_all = menu_row(&fixture, "Show All Menu Items").expect("a menu with a hidden row ends with Show All Menu Items");
+    fixture.click(&show_all).idle(2);
+    assert!(menu_row(&fixture, "Secret Row").is_some(), "Show All Menu Items shows the hidden row in the open menu");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+
+    // The menu that opens anew leaves the row out from the first frame it shows in.
+    let again = title - Vec2::new(60.0, 0.0);
+    fixture.frame(vec![pointer::moved(again)]).frame(vec![pointer::secondary(again, true)]);
+    assert!(menu_row(&fixture, "Secret Row").is_some(), "the press alone does not open the menu anew");
+    fixture.frame(vec![pointer::secondary(again, false)]);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the frame of the right click hides the row");
+    fixture.idle(3);
+    assert!(menu_row(&fixture, "Plain Row").is_some(), "the menu opened again");
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "a new opening over the open menu hides the row again");
+
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    right_click(&mut fixture, title);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the next opening hides the row too");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
+}
+
 /// A group whose tabs are hidden shows them again from the keyboard: Tab reaches the corner mark that shows them, and
 /// Space there shows the tabs.
 #[trial]

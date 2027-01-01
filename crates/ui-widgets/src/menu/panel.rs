@@ -10,12 +10,18 @@ use crate::display::Divider;
 use crate::runtime::access::part_key;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::measure;
+use crate::runtime::memory::with_shown;
+use crate::runtime::overlay;
 use craft_theme::Rgba;
-use egui::Ui;
+use egui::{Context, Id, Ui};
 use std::sync::Arc;
 
 /// The key part of a level's Show All Menu Items row, under the level's menu key.
 const SHOW_ALL_PART: &str = "showAllMenuItems";
+
+/// The slot, under a menu's owner, of [`KeptShown`].
+const HIDDEN_ROWS: &str = "menu_hidden_rows";
 
 /// A dock row of a panel or column menu that a command cannot name: it goes back to the dock as the pick. The panel
 /// commands themselves are `PanelRow::Command` rows.
@@ -74,7 +80,7 @@ pub enum PanelRow {
     Tinted(Rgba, Box<PanelRow>),
     /// A row the user hid. The menu leaves it out, with the separators that would then stand at an end or twice in a
     /// row, and ends that level with a separator and Show All Menu Items, which shows every hidden row of the menu
-    /// ([`PanelMenu::show_hidden`]; the dock's group menu and icon menu do so until the menu closes).
+    /// ([`PanelMenu::show_hidden`]). The dock's, the drawer's and the task bar's menus do so until the menu closes.
     Hidden(Box<PanelRow>),
 }
 
@@ -155,6 +161,19 @@ pub struct PanelMenuOutput {
     pub show_all: bool,
 }
 
+/// Whether the open menu under a [`PanelMenu::keep_hidden_rows`] owner shows its hidden rows.
+#[derive(Clone, Copy, Default)]
+struct KeptShown(bool);
+
+/// Hides the rows again in a menu that keeps them under `owner` ([`PanelMenu::keep_hidden_rows`]), for a request that
+/// opens it anew while it is still open. Call before the menu shows in that pass.
+#[doc(hidden)]
+pub fn forget_hidden_rows(ctx: &Context, owner: Id) {
+    if !measure::active(ctx) {
+        with_shown(ctx, owner, owner.with(HIDDEN_ROWS), |kept: &mut KeptShown| kept.0 = false);
+    }
+}
+
 /// What a level's rows report while they are shown.
 #[derive(Default)]
 struct Ran {
@@ -170,13 +189,14 @@ pub struct PanelMenu {
     host: Vec<PanelRow>,
     group: Vec<PanelRow>,
     show_hidden: bool,
+    kept: Option<Id>,
     follows: bool,
 }
 
 impl PanelMenu {
     /// A menu of the host's `host` rows followed by the dock's `group` rows.
     pub fn new(host: Vec<PanelRow>, group: Vec<PanelRow>) -> Self {
-        PanelMenu { host, group, show_hidden: false, follows: false }
+        PanelMenu { host, group, show_hidden: false, kept: None, follows: false }
     }
 
     /// Show the rows the user hid as ordinary rows, without Show All Menu Items: the menu after its Show All Menu
@@ -184,6 +204,16 @@ impl PanelMenu {
     #[must_use]
     pub fn show_hidden(mut self, on: bool) -> Self {
         self.show_hidden = on;
+        self
+    }
+
+    /// Keeps the rows that Show All Menu Items showed until the menu closes, for a caller with no state of its own for
+    /// [`show_hidden`](Self::show_hidden). The state is kept under `owner`, a component shown while the menu is open;
+    /// each opening of the menu's layer starts with the hidden rows left out.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn keep_hidden_rows(mut self, owner: Id) -> Self {
+        self.kept = Some(owner);
         self
     }
 
@@ -198,12 +228,24 @@ impl PanelMenu {
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
         let mut ran = Ran::default();
+        let ctx = ui.ctx().clone();
+        let mut show_hidden = self.show_hidden;
+        if let Some(owner) = self.kept {
+            if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
+                forget_hidden_rows(&ctx, owner);
+            }
+            show_hidden |= with_shown(&ctx, owner, owner.with(HIDDEN_ROWS), |kept: &mut KeptShown| kept.0);
+        }
         // The host's rows and the dock's are one level, a separator between them; the level drops a separator at an
         // end, so hiding every host row, or a side with no rows, leaves no divider before the dock's.
         let mut level: Vec<&PanelRow> = self.host.iter().collect();
         level.push(&PanelRow::Separator);
         level.extend(self.group.iter());
-        Self::level(ui, &level, self.show_hidden, self.follows, &mut ran);
+        Self::level(ui, &level, show_hidden, self.follows, &mut ran);
+        if let Some(owner) = self.kept.filter(|_| ran.show_all && !measure::active(&ctx)) {
+            with_shown(&ctx, owner, owner.with(HIDDEN_ROWS), |kept: &mut KeptShown| kept.0 = true);
+            ctx.request_repaint();
+        }
         PanelMenuOutput { picked: ran.picked, show_all: ran.show_all }
     }
 

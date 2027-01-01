@@ -292,7 +292,7 @@ impl MoreMenu {
             }
             if !host.is_empty() {
                 Divider::horizontal().show(ui);
-                let _ = PanelMenu::new(host.clone(), Vec::new()).show(ui);
+                let _ = PanelMenu::new(host.clone(), Vec::new()).keep_hidden_rows(more.id).show(ui);
             }
         });
         self.pick = pick.or(self.pick);

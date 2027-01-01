@@ -12,13 +12,14 @@ use super::drop::start_window_drag;
 use super::{DockDropTarget, DockDropped, DockSizes, DockWords, GroupDrag, PanelDrag, PanelKey, native};
 use crate::contract::BodyCx;
 use crate::contract::SizeLimits;
-use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdges};
+use crate::contract::overlay::{Opener, PlacementChange, PlacementKind, Popup, ResizeEdges};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
     WindowKeys, WordSetCx as _, style_of,
 };
 use crate::display::Icon;
+use crate::menu::forget_hidden_rows;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
@@ -358,6 +359,8 @@ pub struct FloatingGroup<'a> {
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
+    /// The group's own id, under which its menu keeps the hidden rows it shows (`PanelMenu::keep_hidden_rows`).
+    own: Option<Id>,
     toggled: bool,
     /// The double arrow was declared this pass, and whether it was clicked.
     chevron_declared: bool,
@@ -446,6 +449,7 @@ impl<'a> FloatingGroup<'a> {
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
+            own: None,
             toggled: false,
             chevron_declared: false,
             chevron: false,
@@ -699,6 +703,7 @@ impl Component for FloatingGroup<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.own = Some(cx.core.id);
         self.chevron = self.chevron_declared && cx.part_activated(CHEVRON).is_some();
         if let Some(mut take) = self.take_drop.take() {
             take(cx);
@@ -818,6 +823,11 @@ impl Container for FloatingGroup<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
+            // A context request on the title row opens the menu anew, also over the menu while it is open.
+            let opener = &shown.edit.response;
+            if let Some(own) = self.own.filter(|_| Opener::context_release_at(opener).is_some() || Opener::context_key_at(opener).is_some()) {
+                forget_hidden_rows(ui.ctx(), own);
+            }
             let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone(), rows_key);
         }

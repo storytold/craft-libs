@@ -5579,7 +5579,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if !rows.is_empty() {
                 let picked = &picked;
                 group = group.menu(move |ui, _| {
-                    if let Some(item) = PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked {
+                    if let Some(item) = PanelMenu::new(Vec::new(), rows.clone()).keep_hidden_rows(group_id).show(ui).picked {
                         picked.set(Some(item));
                     }
                 });

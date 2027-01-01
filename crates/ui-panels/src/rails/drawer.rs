@@ -412,7 +412,7 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                             if !menu.is_empty() {
                                 let more = IconButton::new(IconId::new("menu")).label(words.drawer_menu.clone()).popup(PopupKind::Menu).show(ui);
                                 let _ = Menu::new(words.drawer_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-                                    PanelMenu::new(menu.clone(), Vec::new()).show(ui);
+                                    PanelMenu::new(menu.clone(), Vec::new()).keep_hidden_rows(more.id).show(ui);
                                 });
                             }
                             let close = IconButton::new(IconId::new("close")).label(words.drawer_close.clone()).show(ui);

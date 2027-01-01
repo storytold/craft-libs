@@ -1991,6 +1991,12 @@ Each is off, or as before, unless the app sets it.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
 
+### craft-ui-panels, craft-ui-canvas, craft-ui-patterns: Show All Menu Items works in three more menus
+
+- Show All Menu Items shows the rows the user hid (`PanelRow::Hidden`), until the menu closes, in the menu of a floating
+  window's title row, the menu of `ToolbarDrawer` and the More menu of `TaskBar`. Before, it kept the menu open and
+  showed nothing.
+
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.
