@@ -97,9 +97,11 @@ fn a_family_typed_in_a_palettes_picker_stays_in_the_name_field() {
                 let out = frame();
                 popup = out.builders.iter().find(|(id, _)| ![ViewportId::ROOT, palette].contains(id)).map(|(id, builder)| (*id, builder.active));
                 let asked = out.commands.iter().rev().find(|(_, command)| *command == ViewportCommand::Focus).map(|(id, _)| *id);
+                // The focus stays in a window until the app asks for it elsewhere or the window closes.
+                let kept = if out.builders.iter().any(|(id, _)| *id == focused) { focused } else { palette };
                 focused = match popup {
                     Some((id, active)) if active != Some(false) => id,
-                    _ => asked.unwrap_or(palette),
+                    _ => asked.unwrap_or(kept),
                 };
                 windows.focus(focused);
             }
