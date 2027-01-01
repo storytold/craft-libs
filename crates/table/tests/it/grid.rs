@@ -581,6 +581,13 @@ fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
     let rows = CellRange::cells(CellAt::new(60, 0), CellAt::new(100, 99));
     assert_eq!(rig.state.borrow().selection.current(), Some(&rows), "Shift+Space and 40 times Shift+Down");
     assert!(rig.state.borrow().scroll.x == across && rig.shows(CellAt::new(100, 30)), "the sheet scrolls down alone");
+
+    let mut rig = rig_over(|| Short::new(200, 100), a1(), 1.0, |grid| grid);
+    let (key, modifiers) = extend(Key::ArrowRight);
+    rig.fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE), key_press(key, modifiers)]);
+    rig.fixture.idle(2);
+    assert_eq!(rig.active(), Some(CellAt::new(0, 1)), "premise: Tab moved the active cell in the pass of the arrow");
+    assert!(rig.shows(CellAt::new(0, 99)), "Tab and an extending arrow in one pass: {:?}", rig.state.borrow().scroll);
 }
 
 /// A key that selects whole lines or the whole sheet in the pass of an arrow that extends the range leaves the sheet where

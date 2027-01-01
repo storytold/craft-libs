@@ -13,7 +13,7 @@
 //! A selection holds row keys; the rules run on positions. Each rule places the selection with
 //! [`CellSpace::place`], works on positions and keys the result with [`CellSpace::keyed`].
 
-use super::{CellAt, CellRange, CellSelection, SelectionChange, SelectionModel as _};
+use super::{CellAt, CellRange, CellSelection, SelectionChange};
 use crate::item_source::DisplayOrder;
 use crate::value::Value;
 use std::collections::BTreeSet;

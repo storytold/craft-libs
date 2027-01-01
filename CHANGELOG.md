@@ -9,8 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A key that moves the active cell of a `CellGrid`, or of another collection that selects cells, scrolls the sheet
   sideways as well as up and down until the cell shows beside the frozen columns. Before, the sheet stayed where it was
   sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
-- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. What is around the sheet stays
-  where it is.
+- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole, or the clicked part of a merged
+  cell. What is around the sheet stays where it is.
 - Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
   Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
 - `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead

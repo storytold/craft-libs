@@ -519,16 +519,16 @@ impl CellGrid<'_> {
         if paste && let Pending::Ready(ClipContent { text: Some(text), .. }) = cx.clipboard().paste() {
             self.pass.edits.push(GridEdit::Paste(text.to_string()));
         }
-        // A key that moves the active cell moves the collection's lead there and scrolls it into view, and an arrow that
-        // extends the current range scrolls the end that moved into view. The key that selects a whole row makes its first
-        // cell active, and the sheet keeps its place across. The keys that select whole lines or the whole sheet scroll to
-        // no end of it.
-        if let Some(active) = selection.active().copied().filter(|active| Some(active) != before.active()) {
-            self.reveal_lines(Some(active.row), (reveal != KeyReveal::Row).then_some(active.column));
-        } else if reveal == KeyReveal::Extension && selection.current() != before.current() {
+        // An arrow that extends the current range scrolls the end that moved into view, also after another key of the pass
+        // moved the active cell. Otherwise a key that moves the active cell moves the collection's lead there and scrolls
+        // it into view. The key that selects a whole row makes its first cell active, and the sheet keeps its place across.
+        // The keys that select whole lines or the whole sheet scroll to no end of it.
+        if reveal == KeyReveal::Extension && selection.current() != before.current() {
             let space = self.space(&order, &hidden_rows, &hidden_columns);
             let (row, column) = selection.head_lines(before.head(&space), &space).unwrap_or_default();
             self.reveal_lines(row, column);
+        } else if let Some(active) = selection.active().copied().filter(|active| Some(active) != before.active()) {
+            self.reveal_lines(Some(active.row), (reveal != KeyReveal::Row).then_some(active.column));
         }
         let (pointer_edits, swapped, clicked) =
             self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);

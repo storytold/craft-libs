@@ -343,7 +343,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if extends || landing.is_some() {
             self.reveal_inside(layout, Spot::cell(at, column));
         }
-        landing.filter(|_| !extends).map_or((at, column), |cell| (cell.row as usize, cell.column as usize))
+        let lead = landing.filter(|cell| !extends && layout.shown(cell.row as usize));
+        lead.map_or((at, column), |cell| (cell.row as usize, cell.column as usize))
     }
 
     /// The flags of the visible cells of the row `at`: `SELECTED` for a selected cell and `LEAD` for the lead

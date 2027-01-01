@@ -1496,9 +1496,15 @@ fn a_secondary_release_keeps_the_lead_at_the_start_of_a_merge() {
     assert_eq!(rig.log.leads(), [first.row], "the lead is on the first part");
 }
 
-/// 17.7: a secondary press on a merged cell whose first row is hidden moves the lead to the row that it hits.
+/// 17.7: a press of either button on a merged cell whose first row is hidden moves the lead to the row that it hits.
 #[trial]
-fn a_secondary_press_leaves_the_lead_on_a_row_that_shows() {
+fn a_press_leaves_the_lead_on_a_row_that_shows() {
+    check_lead_on_a_shown_row(|at| [pointer::press(at), pointer::release(at)]);
+    check_lead_on_a_shown_row(|at| [pointer::secondary(at, true), pointer::secondary(at, false)]);
+}
+
+/// Checks the lead after `click` at the shown part of a merged cell whose first row is hidden.
+fn check_lead_on_a_shown_row(click: fn(Pos2) -> [egui::Event; 2]) {
     let (log, source) = (Log::new(), Count(8));
     let merges = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))];
     let selection = RefCell::new(CellSelection::range(CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))));
@@ -1515,7 +1521,7 @@ fn a_secondary_press_leaves_the_lead_on_a_row_that_shows() {
     };
     frames.idle(3, &mut show);
     let point = Pos2::new(ORIGIN.x + 1.5 * CELL_W, log.rect(1).center().y);
-    for event in [pointer::moved(point), pointer::secondary(point, true), pointer::secondary(point, false)] {
+    for event in std::iter::once(pointer::moved(point)).chain(click(point)) {
         frames.frame(vec![event], &mut show);
     }
     assert_eq!(log.leads().last(), Some(&1));
