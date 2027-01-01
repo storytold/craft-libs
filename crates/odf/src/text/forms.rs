@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use craft_wordmodel::control::{ContentControl, ControlKind, ListItem, RadioState};
+use craft_wordmodel::control::{ContentControl, ControlKind, ControlLock, ListItem, RadioState};
 
 use super::writer::x;
 use super::xml::{Attrs, get};
@@ -234,6 +234,10 @@ impl FormsReader {
             }
             c.tag = name;
             c.title = get(a, "form:label").map(capped).unwrap_or_default();
+            // A disabled control takes no input at all; a read-only one keeps its value:
+            // the content control's lock in full and in part.
+            let disabled = matches!(get(a, "form:disabled"), Some("true" | "1"));
+            c.lock = ControlLock::from_flags(disabled, disabled || matches!(get(a, "form:readonly"), Some("true" | "1")));
             self.open = Some((id, c, vec![text]));
         }
         true
@@ -320,7 +324,17 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
         return Some(size((format!("{head} xml:id=\"{id}\" form:id=\"{id}\"{rest}"), 72.0, 20.0)));
     }
     let name = c.radio_state().map(|r| r.group.clone()).unwrap_or_else(|| if c.tag.is_empty() { format!("Control {n}") } else { c.tag.clone() });
-    let common = format!(" form:name=\"{}\" xml:id=\"{id}\" form:id=\"{id}\"", x(&name));
+    // The lock as the form's own switches: no editing is `form:readonly` where the control
+    // takes it (a check box or list box does not, so it is disabled there instead), and no
+    // deleting either is `form:disabled`, the one switch every control takes.
+    let restricted = match c.lock {
+        ControlLock::ContentLocked if matches!(c.kind, ControlKind::Text { .. } | ControlKind::ComboBox { .. } | ControlKind::Date { .. }) => {
+            " form:readonly=\"true\""
+        }
+        ControlLock::ContentLocked | ControlLock::SdtContentLocked => " form:disabled=\"true\"",
+        ControlLock::Unlocked | ControlLock::SdtLocked => "",
+    };
+    let common = format!(" form:name=\"{}\" xml:id=\"{id}\" form:id=\"{id}\"{restricted}", x(&name));
     let label = if c.title.is_empty() { String::new() } else { format!(" form:label=\"{}\"", x(&c.title)) };
     let v = value(c, text);
     // Wide enough for its text (at least a short word), one line high.

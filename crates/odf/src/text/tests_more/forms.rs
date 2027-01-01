@@ -146,6 +146,54 @@ fn content_controls_are_saved_as_form_controls() {
     assert_eq!(controls(&parse(&saved).unwrap()), controls(&parse(&package(&doc_xml(), None)).unwrap()));
 }
 
+/// storytold/wordcraft#7797: a form control's `form:readonly` and `form:disabled` become
+/// the content control's lock, so they reach DOCX as `w:lock` and come back on an ODT save.
+#[test]
+fn readonly_and_disabled_form_controls_stay_locked() {
+    use craft_wordmodel::control::ControlLock;
+    let ctl =
+        |id: &str| format!(r#"<text:p><draw:control text:anchor-type="as-char" svg:width="1in" svg:height="0.2in" draw:control="{id}"/></text:p>"#);
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form form:name="Form"><form:text form:name="LockedText" xml:id="ro" form:id="ro" form:current-value="Fixed" form:readonly="true"/><form:text form:name="DisabledText" xml:id="dis" form:id="dis" form:current-value="Off" form:disabled="true"/><form:text form:name="FreeText" xml:id="free" form:id="free" form:current-value="Edit me"/></form:form></office:forms>{}{}{}</office:text></office:body></office:document-content>"#,
+        ctl("ro"),
+        ctl("dis"),
+        ctl("free")
+    );
+    let locks = |bytes: &[u8]| -> Vec<(String, ControlLock)> {
+        let flow = parse(bytes).unwrap();
+        paras(&flow)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| match i {
+                Inline::Control { control, .. } => Some((control.tag.clone(), control.lock)),
+                _ => None,
+            })
+            .collect()
+    };
+    let want = vec![
+        ("LockedText".to_string(), ControlLock::ContentLocked),
+        ("DisabledText".to_string(), ControlLock::SdtContentLocked),
+        ("FreeText".to_string(), ControlLock::Unlocked),
+    ];
+    let src = package(&xml, None);
+    assert_eq!(locks(&src), want, "the restrictions are read");
+    let saved = export(&import(&src).unwrap()).unwrap();
+    let content = entry(&saved, "content.xml");
+    let element = |name: &str| {
+        content
+            .split("<form:text ")
+            .skip(1)
+            .map(|s| s.split('>').next().unwrap())
+            .find(|s| s.contains(&format!("form:name=\"{name}\"")))
+            .unwrap_or_else(|| panic!("{name} in {content}"))
+    };
+    assert!(element("LockedText").contains(r#"form:readonly="true""#), "{}", element("LockedText"));
+    assert!(!element("LockedText").contains("form:disabled"), "{}", element("LockedText"));
+    assert!(element("DisabledText").contains(r#"form:disabled="true""#), "{}", element("DisabledText"));
+    assert!(!element("FreeText").contains("form:readonly") && !element("FreeText").contains("form:disabled"), "{}", element("FreeText"));
+    assert_eq!(locks(&saved), want, "the restrictions survive the save");
+}
+
 #[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();
