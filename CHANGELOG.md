@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: QuickDraw text in the Symbol font keeps the font's codes
+
+- `parse_pict` gives text in the font Symbol as WMF and EMF text has it: each byte at U+F000, and `Font::charset` is
+  `SYMBOL_CHARSET`. Before, the bytes were read as Mac OS Roman, so a sum sign came out as "Â".
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
