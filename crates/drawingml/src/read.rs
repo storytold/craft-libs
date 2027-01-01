@@ -156,15 +156,17 @@ pub fn blip_fill(src: &mut dyn Source, bf: &El) -> Option<PictureFill> {
     let media = media?;
     let mut pf = PictureFill { media, upright: !bf.attr_local("rotWithShape").and_then(value::to_bool).unwrap_or(true), ..Default::default() };
     if let Some(layer) = blip.and_then(|b| b.child(Local("extLst"))).and_then(|x| x.find(Local("imgLayer")))
-        && let Some(effect) = layer
-            .elements()
-            .filter(|e| e.local() == "imgEffect")
-            .flat_map(|e| e.elements())
-            .map(|e| e.local().to_string())
-            .find(|n| n.starts_with("artistic"))
         && let Some(original) = media_ref(src, layer)
     {
-        pf.artistic = Some(crate::style::Artistic { effect, original });
+        let steps: Vec<&El> = layer.elements().filter(|e| e.is(Local("imgEffect"))).collect();
+        let artistic = steps.iter().flat_map(|e| e.elements()).map(|e| e.local().to_string()).find(|n| n.starts_with("artistic"));
+        pf.artistic = artistic.map(|effect| crate::style::Artistic { effect, original });
+        let effects: String = steps.iter().map(|e| src.keep_inner(e)).collect();
+        // The writer declares it once, around them all.
+        let effects = effects.replace(&format!(" xmlns:a14=\"{}\"", crate::ns::NS_A14), "");
+        if crate::write::valid_effects(&effects).is_some() {
+            pf.layer = Some(Box::new(crate::style::PictureLayer { original, made: media, effects }));
+        }
     }
     pf.svg = blip.and_then(|b| b.child(Local("extLst"))).and_then(|extensions| {
         extensions

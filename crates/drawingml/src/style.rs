@@ -201,6 +201,9 @@ pub struct PictureFill {
     /// picture; the original is kept to change or remove the effect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artistic: Option<Artistic>,
+    /// What else the file says `media` was made from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<Box<PictureLayer>>,
 }
 
 /// An applied artistic effect: its `a14` name (e.g. `artisticBlur`) and the original picture.
@@ -209,6 +212,18 @@ pub struct PictureFill {
 pub struct Artistic {
     pub effect: String,
     pub original: MediaId,
+}
+
+/// The picture a file's `media` was made from and what was done to it (`a14:imgLayer`): sharpening,
+/// colour, a removed background. We don't do it: it is kept for a save.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureLayer {
+    pub original: MediaId,
+    /// The picture made from it. With another one in its place, this is no longer true.
+    pub made: MediaId,
+    /// The `a14:imgEffect` elements.
+    pub effects: String,
 }
 
 /// Picture corrections and colour (Picture Format ▸ Corrections / Color / Transparency).

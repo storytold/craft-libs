@@ -115,7 +115,8 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
         || adj.clear_color.is_some()
         || adj.bilevel.is_some()
         || adj.alpha_inv
-        || pf.artistic.is_some();
+        || pf.artistic.is_some()
+        || pf.layer.is_some();
     let a = if linked { A::new().a("r:link", &rid) } else { A::new().a("r:embed", &rid) };
     if has_kids {
         w.tag("a:blip").list(a).open();
@@ -150,30 +151,41 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
         if adj.brightness != 0.0 || adj.contrast != 0.0 {
             w.tag("a:lum").attr("bright", pct(adj.brightness.clamp(-1.0, 1.0))).attr("contrast", pct(adj.contrast.clamp(-1.0, 1.0))).empty();
         }
-        // Artistic effect: the blip is the processed picture; the original rides in an
-        // `a14:imgLayer` with the effect's name, as PowerPoint writes it.
-        if let Some(art) = &pf.artistic
-            && art.effect.starts_with("artistic")
-            && art.effect.chars().all(|c| c.is_ascii_alphanumeric())
-            && let Some(orig) = out.media_rel(art.original, "image")
-        {
+        // The blip is the processed picture; the original rides in an `a14:imgLayer` with the
+        // effects, as PowerPoint writes it.
+        let art = pf.artistic.as_ref().filter(|a| a.effect.starts_with("artistic") && a.effect.chars().all(|c| c.is_ascii_alphanumeric()));
+        // The effects as they came, while they are still what made this picture.
+        let kept = pf.layer.as_deref().filter(|l| l.made == pf.media && art.is_none_or(|a| a.original == l.original));
+        let kept = kept.and_then(|l| valid_effects(&l.effects).map(|(xml, artistic)| (l.original, xml, artistic)));
+        let layer = match (art, kept) {
+            (art, Some((original, xml, artistic))) if artistic.as_deref() == art.map(|a| a.effect.as_str()) => Some((original, xml.to_string())),
+            (Some(a), _) => Some((a.original, format!("<a14:imgEffect><a14:{}/></a14:imgEffect>", a.effect))),
+            _ => None,
+        };
+        let layer = layer.and_then(|(original, xml)| {
+            let photo = out.media_name(original).is_some_and(|n| n.to_ascii_lowercase().ends_with(".wdp"));
+            Some((out.media_rel(original, if photo { RT_HD_PHOTO } else { "image" })?, xml))
+        });
+        let svg = pf.svg.and_then(|id| out.media_rel(id, "image"));
+        let extended = layer.is_some() || svg.is_some();
+        if extended {
             w.open("a:extLst", &[]);
+        }
+        if let Some((orig, xml)) = layer {
             w.tag("a:ext").attr("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}").open();
             w.tag("a14:imgProps").attr("xmlns:a14", crate::ns::NS_A14).open();
             w.tag("a14:imgLayer").attr("r:embed", &orig).open();
-            w.open("a14:imgEffect", &[]);
-            w.empty(&format!("a14:{}", art.effect), &[]);
-            w.close();
-            w.close();
+            w.raw(&xml);
             w.close();
             w.close();
             w.close();
         }
-        if let Some(svg) = pf.svg.and_then(|id| out.media_rel(id, "image")) {
-            w.open("a:extLst", &[]);
+        if let Some(svg) = svg {
             w.tag("a:ext").attr("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}").open();
             w.tag("asvg:svgBlip").attr("xmlns:asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main").attr("r:embed", &svg).empty();
             w.close();
+        }
+        if extended {
             w.close();
         }
         w.close();
@@ -485,6 +497,30 @@ fn sound_label(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let label: String = file.chars().filter(|c| c.is_ascii() && !c.is_control() && *c != '"' && *c != '<' && *c != '>').take(80).collect();
     if label.is_empty() { "sound.wav".into() } else { label }
+}
+
+/// The relationship to a picture's original in the format PowerPoint keeps it.
+const RT_HD_PHOTO: &str = "http://schemas.microsoft.com/office/2007/relationships/hdphoto";
+
+/// The `a14:imgEffect` elements in `raw` if they can go in another part as they are, and the name of
+/// the artistic effect among them.
+pub(crate) fn valid_effects(raw: &str) -> Option<(&str, Option<String>)> {
+    if raw.is_empty() || raw.len() > 64 * 1024 {
+        return None;
+    }
+    let wrap = format!("<r xmlns:a14=\"{}\">{raw}</r>", crate::ns::NS_A14);
+    // It is written as it is, so nothing in it may need repairing.
+    let strict = crate::xmlx::options().strict();
+    if crate::xmlx::has_rel_refs(&strict.parse(wrap.as_bytes()).ok()?) {
+        return None;
+    }
+    // Whatever prefix the file has for the namespace.
+    let names = craft_xml::Canonical::new(&[("a14", crate::ns::NS_A14)]);
+    let doc = craft_xml::Options { names: craft_xml::Names::Canonical(&names), ns_decls: false, ..strict }.parse(wrap.as_bytes()).ok()?;
+    let ours = |e: &craft_xml::El| e.prefix() == "a14";
+    let whole = doc.elements().count() == doc.children.len() && doc.elements().all(|e| e.local() == "imgEffect" && ours(e) && e.elements().all(ours));
+    let artistic = doc.elements().flat_map(|e| e.elements()).map(|e| e.local().to_string()).find(|n| n.starts_with("artistic"));
+    whole.then_some((raw, artistic))
 }
 
 /// Validate an unmodelled 3-D fragment (`a:scene3d`, `a:sp3d`, `a:flatTx`) before writing raw XML.
@@ -886,6 +922,18 @@ pub fn has_math(tb: &TextBody) -> bool {
 mod tests {
     use super::*;
     use crate::color::Rgba;
+
+    #[test]
+    fn effects_are_kept_only_when_they_can_be_written_as_they_are() {
+        let fx = format!(r#"<fx:imgEffect xmlns:fx="{}"><fx:artisticBlur radius="7"/></fx:imgEffect>"#, crate::ns::NS_A14);
+        for raw in [r#"<a14:imgEffect><a14:artisticBlur radius="7"/></a14:imgEffect>"#, &fx] {
+            assert_eq!(valid_effects(raw), Some((raw, Some("artisticBlur".into()))));
+        }
+        let other = fx.replace(crate::ns::NS_A14, "urn:x");
+        for raw in ["</r>", "<a14:imgEffect/></r>", "</r><r>", "<a14:imgEffect>", "<a14:imgEffect/>&x;", "<fx:imgEffect/>", &other] {
+            assert_eq!(valid_effects(raw), None, "{raw}");
+        }
+    }
 
     #[test]
     fn unknown_preset_and_system_names_save_as_black_and_window_text() {

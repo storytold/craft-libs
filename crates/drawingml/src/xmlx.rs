@@ -20,7 +20,12 @@ pub const MAX_NODES: usize = 4_000_000;
 /// Parses a part: names as written, namespace declarations kept, [`MAX_DEPTH`] and
 /// [`MAX_NODES`].
 pub fn parse(bytes: &[u8]) -> Result<El, craft_xml::Error> {
-    Options { limits: Limits { max_depth: MAX_DEPTH, max_nodes: MAX_NODES, ..Limits::DEFAULT }, ..Options::default() }.parse(bytes)
+    options().parse(bytes)
+}
+
+/// How [`parse`] reads.
+pub(crate) fn options() -> Options<'static> {
+    Options { limits: Limits { max_depth: MAX_DEPTH, max_nodes: MAX_NODES, ..Limits::DEFAULT }, ..Options::default() }
 }
 
 /// The namespace declarations on `root` as (`xmlns:p`, URI) pairs.
