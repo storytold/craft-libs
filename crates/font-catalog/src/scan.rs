@@ -470,9 +470,19 @@ fn name_entries<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<I
 }
 
 /// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
-/// and its decoded text.
+/// and its decoded text. A Windows record whose language ID skrifa has no tag for has the tag
+/// that is published for the ID.
 fn name_records<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, String)> {
-    name_entries(font, id).map(|(language, record)| (language, record.text()))
+    name_entries(font, id).map(|(language, record)| {
+        let language = language.or_else(|| {
+            if record.record.platform_id() == 3 {
+                craft_font_info::authored_names::windows_language(record.record.language_id()).map(str::to_owned)
+            } else {
+                None
+            }
+        });
+        (language, record.text())
+    })
 }
 
 /// The encoding of a name record in one of the legacy double-byte encodings, from its platform
@@ -586,10 +596,11 @@ fn sort_dedup(v: &mut Vec<String>) {
 /// and legacy names with different regions of one language (`de-DE`, `de-AT`). A tag without a script has the one its
 /// region writes (`sr-ME` is `latn`, `zh-HK` is `hant`), else the language's usual one, so `sr-RS` is the same as
 /// `sr-Cyrl-RS`. The scripts are those of `craft_i18n::scripts` and `craft_i18n::han`, which the font picker reads the
-/// interface language with.
+/// interface language with. `no` counts as `nb`, and `nn` is a language of its own.
 pub(crate) fn written_language(tag: &str) -> (String, String) {
     let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
     let language = subtags.next().unwrap_or_default();
+    let language = if language == "no" { "nb".to_owned() } else { language };
     // An extension or a private use (`zh-x-hant`) starts with a one-letter subtag and names no script or region.
     let rest: Vec<String> = subtags.take_while(|s| s.len() != 1).collect();
     let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));

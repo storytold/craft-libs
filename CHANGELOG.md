@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-info: a name in a language without a region gets the Windows ID of the main region
+
+- `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
+  numeric ID of `ja-JP`, `de-DE` or `zh-CN`, and a name tagged `zh-Hant` under that of `zh-TW`. A tag that leaves out or
+  adds a script, such as `sr-RS` or `zh-Hant-TW`, takes the ID of the published tag. Before, these names had a language
+  tag alone, or an ID without a region. A program on Windows that looks a name up by the ID of a language in a region
+  did not find them and showed the English name.
+- A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
+  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English.
+- `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
+  `windows_language_id` still gives the ID that is published for a tag itself, which is `None` for `ja`.
+- `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
+
+### craft-font-catalog: localized family names include more Windows languages
+
+- A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in
+  `FaceInfo::localized_families`, so the font picker can show it.
+- `no` and `nb` are one language there, so a legacy name tagged `no` is left out beside a typographic one tagged `nb-NO`.
+
+### craft-font-manager: the font picker matches family names across `no` and `nb`
+
+- The font picker takes `no` and `nb` as one language when it looks for the name of a family.
+- Of several names in one script, the picker shows the one of the interface's region, also when only one of the two tags
+  names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
