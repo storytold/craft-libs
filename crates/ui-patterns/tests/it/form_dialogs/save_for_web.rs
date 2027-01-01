@@ -1971,4 +1971,6 @@ fn output_size_of_percent_only_options_matches_the_dialog() {
     assert_eq!(options.output_size(PixelSize::new(9000, 9000)), PixelSize::new(8192, 8192), "a document over the limit is fitted");
     options.size = Some(PixelSize::new(300, 200));
     assert_eq!(options.output_size(PixelSize::new(9000, 9000)), PixelSize::new(300, 200), "an exact size is kept");
+    options.size = Some(PixelSize::new(8193, 0));
+    assert_eq!(options.output_size(PixelSize::new(9000, 9000)), PixelSize::new(8192, 1), "an exact size is held to each side's range");
 }
