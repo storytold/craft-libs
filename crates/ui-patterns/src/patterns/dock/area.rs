@@ -3473,14 +3473,36 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
-    /// One group, by the host's `group_view` when it takes the group, else as a `DockGroup` over the host's panels:
-    /// shown in a rect, or measured at a width the way it would show, returning its height, or at its content's size
-    /// ([`GroupRun::Ideal`]), returning its width.
-    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: impl Into<GroupRun>) -> Option<f32> {
-        let at = at.into();
+    /// Shows the grip of a rail whose group the host's view took, where it has a `strip` for one, and with `reports`
+    /// tells it as the group's bar. The rail shows as `look` says and has `size`. The grip of a rail that is `shut`
+    /// (minimized) opens it again, as a double click on any other minimized group's strip does. It is all the group
+    /// shows, so a key opens it there too.
+    fn host_rail_grip(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        (anchor, shown): (&P, &P),
+        look: Look,
+        (strip, flat, size): (Rect, bool, Vec2),
+        (shut, reports): (bool, bool),
+    ) {
+        if !strip.is_positive() {
+            return;
+        }
+        let opens = (shut && !self.held(shown, DockCommands::ToggleMinimized)).then(|| match look.section {
+            Some(_) => Action::set_stack_open(shown.clone(), true),
+            None => Action::set_minimized(shown.clone(), false),
+        });
+        if let Some(node) = self.rail_grip(ui, body, (anchor, shown), (strip, flat), size, opens).filter(|_| reports) {
+            self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), strip, node));
+        }
+    }
+
+    /// Where a drag can drop beside the group whose first panel is `anchor`: in a floating window, in a docked column, or
+    /// in the area's row.
+    fn zone_rule(&self, anchor: &P, in_window: bool) -> ZoneRule {
         let scene = self.scene;
-        let anchor = members.first()?;
-        let zones = if look.in_window {
+        if in_window {
             ZoneRule::Window
         } else if matches!(scene.layout.place(anchor), Some(PanelPlace::Dock { .. })) {
             ZoneRule::Column
@@ -3488,7 +3510,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             ZoneRule::Frame
         } else {
             ZoneRule::Row
-        };
+        }
+    }
+
+    /// One group, by the host's `group_view` when it takes the group, else as a `DockGroup` over the host's panels:
+    /// shown in a rect, or measured at a width the way it would show, returning its height, or at its content's size
+    /// ([`GroupRun::Ideal`]), returning its width.
+    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: impl Into<GroupRun>) -> Option<f32> {
+        let at = at.into();
+        let scene = self.scene;
+        let anchor = members.first()?;
+        let zones = self.zone_rule(anchor, look.in_window);
         // The layout's front tab, which the host's pick and the user's click are changes of.
         let front = active.min(members.len() - 1);
         // The host's focus request, when it names a panel of this group. The group shows that panel in the request's
@@ -3831,18 +3863,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .inner;
         // A host view took the group: a rail's grip drags the group, as the band of a group's header does.
         let Some((output, stepped)) = output else {
-            // The grip of a minimized rail opens it again, as a double click on any other minimized group's strip does. It
-            // is all the group shows, so a key opens it there too.
-            let opens = (shut && !self.held(shown, DockCommands::ToggleMinimized)).then(|| match look.section {
-                Some(_) => Action::set_stack_open(shown.clone(), true),
-                None => Action::set_minimized(shown.clone(), false),
-            });
-            if strip.is_positive()
-                && let Some(node) = self.rail_grip(ui, body, (anchor, shown), (strip, flat), rect.size(), opens)
-                && reports
-            {
-                self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), strip, node));
-            }
+            self.host_rail_grip(ui, body, (anchor, shown), look, (strip, flat, rect.size()), (shut, reports));
             return None;
         };
         // A tab key is a panel's or one of its documents' (`Titles::document_of`).
@@ -5588,7 +5609,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
-            let mut actions = Vec::new();
             let (mut rows, _) = panel_menu_rows(scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), &active);
             // The title menu is built before the window draws its groups.
             let anchor_key = PanelKey::of(&anchor);
@@ -5606,12 +5626,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The menu's rows take the keys the panel's docked menu gives them, whether its button or a context request
             // on the band opens it.
             let menu_rows_key = self.panels.borrow().menu_rows_key(&active);
-            if menu_button {
-                actions.push(HeaderAction::Menu);
-            }
-            if scene.config.close_button && rights.iter().all(|rights| rights.closable) {
-                actions.push(HeaderAction::Close);
-            }
+            let close = scene.config.close_button && rights.iter().all(|rights| rights.closable);
+            let actions: Vec<HeaderAction> =
+                [menu_button.then_some(HeaderAction::Menu), close.then_some(HeaderAction::Close)].into_iter().flatten().collect();
             let picked = Cell::new(None);
             let dropped = RefCell::new(None);
             let mut target = DockDropTarget::new(&ctx, dock, scene.layout, &policy);

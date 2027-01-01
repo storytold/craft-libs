@@ -192,7 +192,7 @@ fn every_monitor_lookup_without_the_interface_zoom_is_flagged() {
     let src = fixture("reject", "contract-monitor-zoom.rs");
     let marked: Vec<_> = (1_usize..).zip(src.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| at).collect();
     let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
-    assert_eq!(marked.len(), 6);
+    assert_eq!(marked.len(), 8);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), marked, "{found:?}");
     assert!(rules_at(&src, "crates/unmapped/src/lib.rs", &scope()).is_empty(), "a module without a layer is not checked");
 

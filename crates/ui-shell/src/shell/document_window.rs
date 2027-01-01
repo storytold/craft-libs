@@ -134,7 +134,9 @@ impl<'a> DocumentWindow<'a> {
         let outer = facts.outer?;
         let monitors = host.monitors();
         let scale = facts.scale?;
-        let monitor = host.monitor_showing(&monitors, outer, scale, facts.zoom)?;
+        let mut monitor = host.monitor_showing(&monitors, outer, scale, facts.zoom)?.clone();
+        // The size and the place are both fitted in the window's points, also where the monitor has another scale.
+        monitor.scale = points_scale(host, &monitor, scale);
         let min = match &self.props.mount {
             Mount::Viewport { fallback, .. } => fallback.size_limits.min,
             _ => Vec2::ZERO,
@@ -143,8 +145,8 @@ impl<'a> DocumentWindow<'a> {
         let inner = facts.inner.size() * facts.zoom;
         let frame = outer.size() * facts.zoom - inner;
         let asked = inner + (wanted - canvas.size()) * zoom;
-        let size = capped(asked, monitor, frame, min * zoom);
-        let (whole, work) = (size + frame, monitor.work_points_at(points_scale(host, monitor, scale)));
+        let size = capped(asked, &monitor, frame, min * zoom);
+        let (whole, work) = (size + frame, monitor.work_points_at(monitor.scale));
         let centred = Rect::from_center_size(outer.center() * facts.zoom, whole).min;
         host.set_outer(viewport, Rect::from_min_size(centred.min(work.max - whole).max(work.min), whole) / zoom);
         // A size the minimum raised still shows the whole document: `Fits`.

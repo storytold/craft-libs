@@ -24,8 +24,36 @@ fn by_facts(ctx: &Context, facts: &Facts) -> bool {
     host::monitor_of(ctx, facts).is_some()
 }
 
+mod placement {
+    pub fn monitor_of(name: &str) -> bool {
+        name.is_empty()
+    }
+}
+
+/// A function of a module of the file's own.
+fn by_name(name: &str) -> bool {
+    placement::monitor_of(name)
+}
+
+mod renames {
+    use craft_behavior::placement::monitor_of as locate;
+
+    fn with_zoom(monitors: &[Monitor], outer: Rect, zoom: f32) -> bool {
+        locate(monitors, outer * zoom).is_some()
+    }
+}
+
+/// The name is another function's outside the module that imports the lookup under it.
+mod beside {
+    fn other(name: &str) -> bool {
+        locate(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     fn lookup(monitors: &[Monitor], outer: Rect) -> bool {
         monitor_of(monitors, outer).is_some()
     }

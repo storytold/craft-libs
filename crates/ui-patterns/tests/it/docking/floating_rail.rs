@@ -747,12 +747,15 @@ fn a_minimized_rail_the_host_draws_shows_its_grip_alone() {
                 let stop = fixture.focused().and_then(|id| fixture.node_of(id));
                 stop.is_some_and(|stop| (stop.rect.center() - shut.center()).length() <= 0.5)
             };
+            let mut stops = Vec::new();
             for _ in 0..16 {
                 if !on_grip(&fixture) {
                     fixture.key(Key::Tab, Modifiers::NONE).settle();
+                    let rect = fixture.focused().and_then(|id| fixture.node_of(id)).map(|stop| stop.rect);
+                    stops.push((fixture.focused_stop(), rect));
                 }
             }
-            assert!(on_grip(&fixture), "{case}: Tab reaches the grip");
+            assert!(on_grip(&fixture), "{case}, {key:?}: Tab reaches the grip at {shut:?}: {stops:?}");
             fixture.key(key, Modifiers::NONE).settle();
             assert!(!dock.minimized(), "{case}: {key:?} on the grip opens the group");
         }

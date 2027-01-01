@@ -181,6 +181,30 @@ fn a_wrapped_document_window_is_capped_to_its_monitor_at_an_interface_zoom() {
     }
 }
 
+/// Outside macOS a window's points are its pixels over its own scale, also on a monitor of another scale: the size of a
+/// window that lies across two monitors is capped in those points, like its place.
+#[trial]
+fn a_wrapped_document_window_across_two_scales_stays_on_its_monitor() {
+    let system = FakeSystem::new();
+    system.set_monitors(side_by_side());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(system)));
+    windows.root_env(RootEnv::new().scale(Scale::new(0.5)));
+    // At scale 2 and zoom 0.5 a point is a pixel: pixels 900 to 2100, most of them on the second monitor.
+    let inner = Rect::from_min_size(pos2(900.0, 100.0), vec2(1200.0, 400.0));
+    let info = || ViewportInfo { native_pixels_per_point: Some(2.0), ..normal(inner) };
+    let canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(1200.0, 370.0));
+    for _ in 0..3 {
+        wrap_frame(&windows, info(), None);
+    }
+    let pass = wrap_frame(&windows, info(), Some((canvas, vec2(4000.0, 3000.0))));
+    assert_eq!(pass.wrapped, Some(Wrapped::Capped));
+    let (at, size) = pass.pos.zip(pass.size).expect("the window gets a place and a size");
+    let outer = Rect::from_min_size(at, size + vec2(0.0, TITLE));
+    let second = Rect::from_min_max(pos2(1000.0, 0.0), pos2(2000.0, 1000.0));
+    assert!(second.expand(0.1).contains_rect(outer), "the window {outer:?} is on the second monitor {second:?}");
+    assert!((outer.width() - second.width()).abs() <= 0.1, "it is as wide as that monitor: {outer:?}");
+}
+
 /// The window's own minimum, as an app sets it through the fallback layer.
 const MIN: Vec2 = Vec2::new(240.0, 160.0);
 

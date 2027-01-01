@@ -23,6 +23,20 @@ impl Window {
     }
 }
 
+fn imported_in_the_function(monitors: &[Monitor], outer: Rect) -> bool {
+    use craft_behavior::placement::*;
+    let found = || monitor_of_points(monitors, outer); // reported
+    found().is_some()
+}
+
+mod below {
+    use super::*;
+
+    fn through_the_parent(monitors: &[Monitor], outer: Rect) -> bool {
+        showing(monitors, outer).is_some() // reported
+    }
+}
+
 fn around_another(monitors: &[Monitor], outer: Rect) -> bool {
     fn inside(zoom: f32) {}
     monitor_of(monitors, outer).is_some() // reported

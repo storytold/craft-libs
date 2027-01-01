@@ -4202,8 +4202,9 @@ fn a_native_palettes_least_height_leaves_room_for_its_frame_in_its_monitors_poin
         let model = Arc::clone(&dock.workspace);
         let inner = Rect::from_min_size(Pos2::new(900.0, 100.0), size);
         let outer = Rect::from_min_max(inner.min - Vec2::new(0.0, frame), inner.max);
-        dock.windows.child_info(ViewportInfo { outer_rect: Some(outer), ..scaled(true, inner, reported) });
         for _ in 0..3 {
+            // The fake window takes the dock's commands with no frame, so it gets its frame back before each pass.
+            dock.windows.child_info(ViewportInfo { outer_rect: Some(outer), ..scaled(true, inner, reported) });
             dock.workspace = Arc::clone(&model);
             dock.frame(vec![]);
         }
@@ -4390,6 +4391,8 @@ fn an_unsaved_native_palette_fits_the_monitor_of_the_main_window() {
         let mut dock = saved_palette_on(os, monitors, None, Vec2::new(300.0, 900.0) / zoom);
         dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
         dock.windows.root_info(info(true, Rect::from_min_size(Pos2::new(left, 10.0), Vec2::new(1000.0, 400.0) / zoom)));
+        // The main window's place is measured at the zoom from the frame after the zoom is set.
+        dock.windows.frame(vec![], vec![], |_| {});
         dock.frame(vec![]);
         let height = dock.builder.as_ref().and_then(|builder| builder.inner_size).expect("an opening size").y;
         let expected = 600.0 / zoom;

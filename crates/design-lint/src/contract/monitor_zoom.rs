@@ -5,7 +5,8 @@
 //! at any zoom but 100 percent. A function that calls it has to name the zoom (a word with `zoom` in it) or
 //! `pixels_per_point`, which includes the zoom. `monitor_of_points` takes points at zoom 1, so the same holds for it. The
 //! rule looks at the innermost function around the call and does not follow the values. Paths are resolved through the
-//! file's `use` items, one table for each file. A call inside a macro is not seen.
+//! `use` items of the blocks and the module around the call, and through `use super::*`. A call inside a macro is not
+//! seen.
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -20,60 +21,38 @@ use super::Cx;
 /// A lookup of a window's monitor leaves out the interface zoom.
 pub const ID: &str = "contract/monitor-zoom";
 
-/// The functions that find a window's monitor, and the module they are in.
+/// The functions that find a window's monitor, and the crate and the module they are in.
 const LOOKUPS: [&str; 2] = ["monitor_of", "monitor_of_points"];
+const CRATE: &str = "craft_behavior";
 const MODULE: &str = "placement";
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     if cx.scope.layer(cx.path).is_none() || (!cx.include_tests && cx.file.attrs.iter().any(is_test_attr)) {
         return;
     }
-    let mut imports = Imports { include_tests: cx.include_tests, found: Vec::new() };
-    imports.visit_file(cx.file);
-    Lookups { cx, out, imports, zoomed: false }.visit_file(cx.file);
+    let mut lookups = Lookups { cx, out, scopes: Vec::new(), zoomed: false };
+    lookups.in_scope(true, &mut cx.file.items.iter(), |walk| walk.visit_file(cx.file));
 }
 
-/// What the checked `use` items of a file bring in: each name with its full path, and `None` for a glob import of the
-/// path.
-struct Imports {
-    include_tests: bool,
+/// What the `use` items of a module or a block bring in.
+struct Scope {
+    /// A module, which does not see the names around it.
+    module: bool,
+    /// Each name with its full path, and `None` for a glob import of the path.
     found: Vec<(Option<String>, Vec<String>)>,
 }
 
-impl Imports {
-    /// Whether `path` is the path of a lookup, through the names and the glob imports of the file.
-    fn lead_to_lookup(&self, path: &[String]) -> bool {
-        let Some((first, rest)) = path.split_first() else { return false };
-        let named = self.found.iter().filter(|(name, _)| name.as_ref() == Some(first));
-        let globs = self.found.iter().filter(|(name, _)| rest.is_empty() && name.is_none());
-        is_lookup(path)
-            || named.map(|(_, full)| [full.as_slice(), rest].concat()).any(|full| is_lookup(&full))
-            || globs.map(|(_, module)| [module.as_slice(), path].concat()).any(|full| is_lookup(&full))
-    }
-}
-
-impl<'ast> Visit<'ast> for Imports {
-    fn visit_item(&mut self, item: &'ast Item) {
-        if self.include_tests || !item_attrs(item).iter().any(is_test_attr) {
-            visit::visit_item(self, item);
-        }
-    }
-
-    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        flatten_use(&mut Vec::new(), &item.tree, &mut self.found);
-    }
-}
-
-/// Whether the full path `path` ends in a lookup in its module.
+/// Whether `path` is the full path of a lookup.
 fn is_lookup(path: &[String]) -> bool {
-    matches!(path, [.., module, name] if module == MODULE && LOOKUPS.contains(&name.as_str()))
+    matches!(path, [.., krate, module, name] if krate == CRATE && module == MODULE && LOOKUPS.contains(&name.as_str()))
 }
 
 /// Finds the calls of the lookup in functions that do not name the zoom.
 struct Lookups<'a, 'c> {
     cx: &'a Cx<'c>,
     out: &'a mut Vec<Finding>,
-    imports: Imports,
+    /// The modules and blocks around the code being read, the outermost first.
+    scopes: Vec<Scope>,
     /// The function around the code being read names the zoom.
     zoomed: bool,
 }
@@ -90,11 +69,44 @@ impl Lookups<'_, '_> {
         self.zoomed = around;
     }
 
-    /// Whether `call` is a call of a lookup, by its path in its module or by a name the file imports.
+    /// Runs `walk` in the module or the block that holds `items`, with the names that its `use` items bring in.
+    fn in_scope<'i>(&mut self, module: bool, items: &mut dyn Iterator<Item = &'i Item>, walk: impl FnOnce(&mut Self)) {
+        let mut found = Vec::new();
+        for item in items {
+            if let Item::Use(import) = item
+                && !self.skipped(&import.attrs)
+            {
+                flatten_use(&mut Vec::new(), &import.tree, &mut found);
+            }
+        }
+        self.scopes.push(Scope { module, found });
+        walk(self);
+        self.scopes.pop();
+    }
+
+    /// Whether `call` is a call of a lookup, by its full path or by a name the code around it imports.
     fn looks_up(&self, call: &ExprCall) -> bool {
         let Expr::Path(path) = &*call.func else { return false };
         let segments: Vec<String> = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-        self.imports.lead_to_lookup(&segments)
+        self.leads_to_lookup(self.scopes.len(), &segments)
+    }
+
+    /// Whether `path` is the path of a lookup where the first `depth` scopes are around it. The innermost name counts.
+    fn leads_to_lookup(&self, depth: usize, path: &[String]) -> bool {
+        let Some((first, rest)) = path.split_first() else { return false };
+        let around = self.scopes.get(..depth).unwrap_or_default();
+        let module = around.iter().rposition(|scope| scope.module).unwrap_or(0);
+        // The module around that one, without the blocks between them, whose names it does not see.
+        let parent = around.iter().take(module).rposition(|scope| scope.module).map_or(0, |at| at + 1);
+        let names = || around.iter().skip(module).rev().flat_map(|scope| &scope.found);
+        if let Some((_, full)) = names().find(|(name, _)| name.as_ref() == Some(first)) {
+            return is_lookup(&[full.as_slice(), rest].concat());
+        }
+        is_lookup(path)
+            || names().filter(|(name, _)| name.is_none()).any(|(_, from)| match from.as_slice() {
+                [up] if up == "super" => self.leads_to_lookup(parent, path),
+                from => is_lookup(&[from, path].concat()),
+            })
     }
 }
 
@@ -133,6 +145,16 @@ impl<'ast> Visit<'ast> for Lookups<'_, '_> {
         if !self.skipped(item_attrs(item)) {
             visit::visit_item(self, item);
         }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let items = module.content.as_ref().map(|(_, items)| items.as_slice()).unwrap_or_default();
+        self.in_scope(true, &mut items.iter(), |walk| visit::visit_item_mod(walk, module));
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let mut items = block.stmts.iter().filter_map(|stmt| if let syn::Stmt::Item(item) = stmt { Some(item) } else { None });
+        self.in_scope(false, &mut items, |walk| visit::visit_block(walk, block));
     }
 
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
