@@ -4,7 +4,7 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
     PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
-    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, percent_of,
+    WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, percent_of,
 };
 use crate::runtime::requests::ColorRequest;
 
@@ -29,9 +29,9 @@ use crate::runtime::focus::{self, FocusTarget};
 
 use crate::sections::Section;
 use crate::style::TypeRole;
-use crate::text::{HexField, NumberField, TextField};
+use crate::text::{NumberField, TextField};
 
-use craft_behavior::{IconId, NumberCodec, Selection};
+use craft_behavior::{CancelReason, EditEvent, IconId, NumberCodec, Selection};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -43,6 +43,20 @@ craft_ui::words! {
     struct TableFileWords {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+// The JPEG quality names and Blur, apart from SaveForWebWords for the same reason.
+craft_ui::words! {
+    /// The JPEG quality list and the Blur row.
+    struct JpegWords {
+        quality_name: "saveForWeb.qualityName" = "Quality name";
+        low: "saveForWeb.qualityLow" = "Low";
+        medium: "saveForWeb.qualityMedium" = "Medium";
+        high: "saveForWeb.qualityHigh" = "High";
+        very_high: "saveForWeb.qualityVeryHigh" = "Very High";
+        maximum: "saveForWeb.qualityMaximum" = "Maximum";
+        blur: "saveForWeb.blur" = "Blur";
     }
 }
 
@@ -121,6 +135,21 @@ fn picked(palette: &[[u8; 3]], pick: TablePick) -> Selection<usize> {
 }
 
 craft_ui::words! {
+    /// The entries of the Matte list and why some are disabled.
+    struct MatteWords {
+        none: "saveForWeb.matteNone" = "None";
+        eyedropper: "saveForWeb.matteEyedropper" = "Eyedropper Color";
+        foreground: "saveForWeb.matteForeground" = "Foreground Color";
+        background: "saveForWeb.matteBackground" = "Background Color";
+        white: "saveForWeb.matteWhite" = "White";
+        black: "saveForWeb.matteBlack" = "Black";
+        other: "saveForWeb.matteOther" = "Other…";
+        no_eyedropper: "saveForWeb.matteNoEyedropper" = "The dialog has no eyedropper yet.";
+        no_host_color: "saveForWeb.matteNoHostColor" = "The app did not give this color.";
+    }
+}
+
+craft_ui::words! {
     /// The optional button that opens the host's output settings.
     struct OutputSettingsWords {
         open: "saveForWeb.outputSettings" = "Output Settings…";
@@ -131,6 +160,16 @@ craft_ui::words! {
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
 const QUALITY: RangeInclusive<f64> = 0.0..=100.0;
+/// The range of Blur.
+const BLUR: RangeInclusive<f64> = 0.0..=2.0;
+
+/// `blur` as the Blur field can show it: held to the range, in hundredths. Typing rounds in the field; an assistive
+/// tool's value and automation's come as given.
+pub(super) fn held_blur(blur: f64) -> f64 {
+    (blur.clamp(*BLUR.start(), *BLUR.end()) * 100.0).round() / 100.0
+}
+/// The quality each JPEG quality name sets, in list order: Low, Medium, High, Very High, Maximum.
+const QUALITY_NAMES: [u8; 5] = [10, 30, 60, 80, 100];
 /// The range of Colors.
 const COLORS: RangeInclusive<f64> = 2.0..=256.0;
 /// The range of the Desired File Size, in K.
@@ -204,8 +243,14 @@ pub(super) struct Kit<'k> {
     pub(super) profile_unavailable: bool,
     /// "Output Settings…" shows.
     pub(super) output_settings: bool,
+    /// The JPEG rows have the Blur field.
+    pub(super) blur: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
+    /// The host's foreground colour, for the Matte list.
+    pub(super) foreground: Option<[u8; 3]>,
+    /// The host's background colour, for the Matte list.
+    pub(super) background: Option<[u8; 3]>,
 }
 
 /// What the settings column asks of the dialog besides edits to the settings.
@@ -229,6 +274,8 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
+    // The matte follows its entry: the host's colours can change between opens, and a host can write the colour alone.
+    options.settle_matte(kit.foreground, kit.background);
     FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
         Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
             Row::new().id_salt("preset-line").show(ui, |ui, _| {
@@ -248,14 +295,14 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
         });
         Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
             format_row(ui, kit, options, asked);
-            format_options(ui, kit, options);
+            format_options(ui, kit, options, live);
         });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
         }
         Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
             if options.has_matte() {
-                matte_row(ui, words, options, &mut asked.color);
+                matte_row(ui, kit, options, &mut asked.color);
             }
             if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
                 options.convert_srgb = on;
@@ -313,9 +360,11 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
 }
 
 /// Prefer the selected preset when more than one preset has the current settings.
-fn held_preset<'a>(presets: &'a [WebPreset], options: &SaveForWebOptions, picked: Option<&str>) -> Option<&'a WebPreset> {
-    let selected = picked.and_then(|name| presets.iter().find(|preset| preset.name == name && preset.is_set_in(options)));
-    selected.or_else(|| presets.iter().find(|preset| preset.is_set_in(options)))
+fn held_preset<'a>(kit: &Kit<'a>, options: &SaveForWebOptions, picked: Option<&str>) -> Option<&'a WebPreset> {
+    let presets = kit.presets;
+    let is_held = |preset: &WebPreset| preset.is_applied_in(options, kit.foreground, kit.background);
+    let selected = picked.and_then(|name| presets.iter().find(|preset| preset.name == name && is_held(preset)));
+    selected.or_else(|| presets.iter().find(|preset| is_held(preset)))
 }
 
 /// The Preset row: pick, save under a new name, rename and delete. The host stores the presets, so the row reports
@@ -325,7 +374,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let held = held_preset(presets, options, live.picked_preset.as_deref()).map(|preset| preset.name.clone());
+    let held = held_preset(kit, options, live.picked_preset.as_deref()).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone())
@@ -342,6 +391,8 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    // A preset's Foreground Color or Background Color is this host's colour now, not the saved one.
+                    options.settle_matte(kit.foreground, kit.background);
                     asked.picked_preset = Some(key);
                 }
             }
@@ -367,7 +418,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
 fn preset_menu(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let menu_words = Env::of(ui).words::<PresetMenuWords>();
-    let held = held_preset(presets, options, live.picked_preset.as_deref());
+    let held = held_preset(kit, options, live.picked_preset.as_deref());
     // As the Preset row: a name a built-in preset has is not deleted, since the host deletes by name.
     let user = held.filter(|held| !presets.iter().any(|preset| preset.built_in && preset.name == held.name));
     let one_pane = matches!(live.view, WebView::Original | WebView::Optimized);
@@ -523,8 +574,8 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, asked
 }
 
 /// The rows of the chosen format.
-fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
-    let words = kit.words;
+fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live) {
+    let Kit { words, units, .. } = *kit;
     match options.format {
         WebFormat::Gif | WebFormat::Png8 => {
             color_table_row(ui, kit, options);
@@ -557,7 +608,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             }
         }
         WebFormat::Jpeg => {
-            quality_row(ui, words, options);
+            jpeg_quality_rows(ui, words, units, options, &mut live.quality_before, kit.blur);
             if let Some(on) = check(ui, &words.progressive, "progressive", options.progressive) {
                 options.progressive = on;
             }
@@ -615,6 +666,81 @@ fn quality_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     if let Some(quality) = slider(ui, &words.quality, "quality", options.quality, QUALITY, false) {
         options.quality = quality;
     }
+}
+
+/// The quality name a JPEG quality reads as, keyed by the quality the name sets: 0-29 Low, 30-59 Medium, 60-79 High,
+/// 80-99 Very High, 100 Maximum.
+fn quality_name(quality: u8) -> u8 {
+    let [low, medium, high, very_high, maximum] = QUALITY_NAMES;
+    match quality {
+        0..=29 => low,
+        30..=59 => medium,
+        60..=79 => high,
+        80..=99 => very_high,
+        _ => maximum,
+    }
+}
+
+/// JPEG's quality: the name list left of the Quality slider (a name sets its quality; the quality picks its name),
+/// then Blur, 0.00 to 2.00 in hundredths. `before` keeps the quality from before the name list's running gesture: a
+/// cancel (Escape, a press outside) puts it back, since the list's own value from before is only the name's quality.
+/// It also keeps the quality the gesture last left, so a quality the app set since is not taken back (automation's
+/// Quality or preset also drops `before`, since it may set the very quality the list previews); nor is one put back when
+/// the rows were taken away under the open list (a preset of another format) and show again.
+fn jpeg_quality_rows(
+    ui: &mut Ui,
+    words: &SaveForWebWords,
+    units: &Units,
+    options: &mut SaveForWebOptions,
+    before: &mut Option<(u8, u8)>,
+    blur: bool,
+) {
+    let jpeg = Env::of(ui).words::<JpegWords>();
+    let names = [&jpeg.low, &jpeg.medium, &jpeg.high, &jpeg.very_high, &jpeg.maximum];
+    let entries: Vec<Entry<u8>> = QUALITY_NAMES.into_iter().zip(names).map(|(quality, name)| Entry::new(quality, name.clone())).collect();
+    if before.is_some_and(|(_, left)| left != options.quality) {
+        *before = None;
+    }
+    Row::new().id_salt("quality-row").show(ui, |ui, _| {
+        let name = Select::new(jpeg.quality_name.clone(), Bind::given(quality_name(options.quality)), &entries).id_salt("quality-name").show(ui);
+        for event in &name.events {
+            match event {
+                EditEvent::Begin { .. } => *before = Some((options.quality, options.quality)),
+                EditEvent::Cancel { reason, .. } => {
+                    // A list taken away mid-gesture reports it only once it shows again: the quality is the app's by then.
+                    let asked = !reason.document_moved() && *reason != CancelReason::Removed;
+                    if let Some((quality, _)) = before.take().filter(|_| asked) {
+                        options.quality = quality;
+                    }
+                }
+                _ => {
+                    let began = before.map_or(options.quality, |(began, _)| began);
+                    if let Some(quality) = event.value().copied() {
+                        options.quality = quality;
+                    }
+                    *before = match event {
+                        EditEvent::Commit { .. } | EditEvent::Set { .. } => None,
+                        EditEvent::Update { .. } => Some((began, options.quality)),
+                        _ => before.map(|_| (began, options.quality)),
+                    };
+                }
+            }
+        }
+        quality_row(ui, words, options);
+    });
+    if !blur {
+        return;
+    }
+    row(ui, &jpeg.blur, "blur", |ui| {
+        let field = NumberField::new(jpeg.blur.clone(), Bind::given(Some(options.blur)))
+            .codec(NumberCodec::new(units.reader(None), 2).fixed())
+            .step(0.01)
+            .commit_decimals(2)
+            .range(BLUR);
+        if let Some(blur) = field.show(ui).edit.value().cloned().flatten() {
+            options.blur = held_blur(blur);
+        }
+    });
 }
 
 /// The word of the palette method `table`.
@@ -958,18 +1084,53 @@ fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut 
     }
 }
 
-/// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
-fn matte_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, ask: &mut Option<ColorRequest>) {
+/// An entry of the Matte list that stands for a colour of the host's: disabled, saying why, while the host gave none.
+fn host_entry(value: WebMatte, label: &Label, color: Option<[u8; 3]>, reason: &Label) -> Entry<WebMatte> {
+    let entry = Entry::new(value, label.clone());
+    if color.is_some() { entry } else { entry.disabled_reason(reason.clone()) }
+}
+
+/// The Matte list (None; Eyedropper Color, Foreground Color, Background Color, White, Black; Other…) with the swatch of
+/// the chosen colour beside it. Other… and a click on the swatch ask the app's colour picker; the picked colour becomes
+/// the matte. Eyedropper Color stays disabled: the dialog has no eyedropper.
+fn matte_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, ask: &mut Option<ColorRequest>) {
+    let words = kit.words;
+    let matte = Env::of(ui).words::<MatteWords>();
+    let entries = [
+        Entry::new(WebMatte::None, matte.none.clone()),
+        Entry::separator(),
+        Entry::new(WebMatte::Eyedropper, matte.eyedropper.clone()).disabled_reason(matte.no_eyedropper.clone()),
+        host_entry(WebMatte::Foreground, &matte.foreground, kit.foreground, &matte.no_host_color),
+        host_entry(WebMatte::Background, &matte.background, kit.background, &matte.no_host_color),
+        Entry::new(WebMatte::White, matte.white.clone()),
+        Entry::new(WebMatte::Black, matte.black.clone()),
+        Entry::separator(),
+        // Other… is an action, not a matte to step onto: it opens the app's colour picker.
+        Entry::new(WebMatte::Other, matte.other.clone()).stepped(false),
+    ];
     let [r, g, b] = options.matte;
-    let color = Rgba([r, g, b, OPAQUE]);
+    // No matte shows as a clear swatch.
+    let alpha = if options.matte_kind == WebMatte::None { 0 } else { OPAQUE };
+    let color = Srgba::from(Rgba([r, g, b, alpha]));
     row(ui, &words.matte, "matte", |ui| {
         Row::new().show(ui, |ui, _| {
-            let swatch = Swatch::new(words.matte.clone(), Srgba::from(color)).picker(MATTE_COLOR_KEY).id_salt("choose").show(ui);
-            if let Some(request) = swatch.pick_color {
-                *ask = Some(request);
+            let shown = Select::new(words.matte.clone(), Bind::given(options.matte_kind), &entries).id_salt("kind").show(ui);
+            // Only a finished pick counts: a row the keys only highlight in the open list is not the matte, and Escape
+            // leaves the matte as it was.
+            match shown.events.committed().copied() {
+                // The entry changes when the picker answers, so a dismissed picker keeps the matte.
+                Some(WebMatte::Other) => *ask = Some(ColorRequest::new(MATTE_COLOR_KEY, srgba(options.matte))),
+                Some(kind) => {
+                    options.matte_kind = kind;
+                    options.resolve_matte(kit.foreground, kit.background);
+                }
+                None => {}
             }
-            if let Some(Rgba([r, g, b, _])) = HexField::hex(words.matte_hex.clone(), Bind::given(color)).id_salt("hex").show(ui).value().cloned() {
-                options.matte = [r, g, b];
+            let swatch = Swatch::new(words.matte_hex.clone(), color).picker(MATTE_COLOR_KEY).id_salt("choose").show(ui);
+            if let Some(mut request) = swatch.pick_color {
+                // The picker opens on the matte's colour, also while the swatch shows no matte as clear.
+                request.color = Some(srgba(options.matte));
+                *ask = Some(request);
             }
         });
     });

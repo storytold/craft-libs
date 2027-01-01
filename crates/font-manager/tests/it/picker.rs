@@ -1173,13 +1173,14 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     translated_face(family, style, postscript, weight, panose, &[])
 }
 
-/// The language tags [`translated_face`] writes in a face's own list, for languages without a Windows language ID. Their
-/// language IDs count from 0x8000.
-const OWN_TAGS: [&str; 4] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN"];
+/// The language tags [`translated_face`] writes in a face's own list. Their language IDs count from 0x8000.
+const OWN_TAGS: [&str; 6] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN", "no", "mni-Mtei-BD"];
 const ZH_LATN_TW: u16 = 0x8000;
 const MNI_BENG: u16 = 0x8001;
 const MNI_MTEI: u16 = 0x8002;
 const ZH_PHAG_CN: u16 = 0x8003;
+const NO: u16 = 0x8004;
+const MNI_MTEI_BD: u16 = 0x8005;
 
 /// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
 /// [`OWN_TAGS`].
@@ -1285,6 +1286,67 @@ fn a_family_shows_its_name_in_the_script_of_the_interface() {
     assert_eq!(shown_in(&phags_pa, "zh-Phag"), "ꡄꡠ ꡛꡟꡃ");
     let english_in_han = face(&[(CN, "Test Song"), (ZH_PHAG_CN, "ꡄꡠ ꡛꡟꡃ")]);
     assert_eq!(shown_in(&english_in_han, "zh-CN"), "Test Song", "the repeated English name before Phags-pa");
+}
+
+/// An interface in `no` or `nb` shows a Norwegian name under either tag. Nynorsk (`nn`) is another language, so its
+/// interface shows the English name.
+#[trial]
+fn norwegian_and_bokmal_interfaces_show_the_same_family_name() {
+    for id in [0x0414, NO] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(id, "Testfamilie")]);
+        let catalog = catalog_of(&[&face]);
+        for language in ["no", "NO", "no-NO", "nb", "nb_NO"] {
+            assert_eq!(shown_in(&catalog, language), "Testfamilie", "{id:#06x}, {language}");
+        }
+        assert_eq!(shown_in(&catalog, "nn"), "Test Family", "{id:#06x}, nn");
+    }
+}
+
+/// The tag of a Windows language ID can have another language subtag than the interface: `ku-Arab-IQ` for `ckb`, `quz-PE`
+/// for `qu` and `fil-PH` for `tl`.
+#[trial]
+fn an_interface_shows_the_family_name_under_the_windows_id_of_its_language() {
+    for (language, id) in [("ckb", 0x0492), ("qu", 0x0C6B), ("tl", 0x0464)] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(id, "Own Name")]);
+        assert_eq!(shown_in(&catalog_of(&[&face]), language), "Own Name", "{language}");
+    }
+}
+
+/// Of two names in one language and script, an interface shows the one under its own tag, then the one of its region,
+/// then the first. A region can have three digits. A character set or an extension names no region.
+#[trial]
+fn an_interface_prefers_the_family_name_of_its_own_tag_and_then_of_its_region() {
+    const FR_FR: u16 = 0x040C;
+    const FR_CA: u16 = 0x0C0C;
+    for (language, ids, shown) in [
+        // The tags of the two names are `es-ES_tradnl` and `es-ES`, and `ca-ES` and `ca-ES-valencia`.
+        ("es-ES", [0x040A, 0x0C0A], "Second"),
+        ("ca-ES-valencia", [0x0403, 0x0803], "Second"),
+        ("fr_CA.UTF-8", [FR_FR, FR_CA], "Second"),
+        // `fr-029`, French in the Caribbean.
+        ("fr-Latn-029", [FR_FR, 0x1C0C], "Second"),
+        // `ca` is the key of the calendar here.
+        ("fr-u-ca-gregory", [FR_FR, FR_CA], "First"),
+        // `craft_i18n::scripts` does not read Meitei Mayek.
+        ("mni-Mtei-BD-u-nu-mtei", [MNI_MTEI, MNI_MTEI_BD], "Second"),
+    ] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(ids[0], "First"), (ids[1], "Second")]);
+        assert_eq!(shown_in(&catalog_of(&[&face]), language), shown, "{language}");
+    }
+}
+
+/// Of two names in Simplified Chinese, an interface shows the one of its own region, whether or not its language tag
+/// names the script.
+#[trial]
+fn a_simplified_chinese_interface_prefers_its_regions_family_name() {
+    let face = translated_face("Test Song", "Regular", "TestSong", 400, [0; 10], &[(0x0804, "测试宋体"), (0x1004, "新加坡宋体")]);
+    let catalog = catalog_of(&[&face]);
+    for language in ["zh-Hans-SG", "zh-SG", "zh_Hans_SG"] {
+        assert_eq!(shown_in(&catalog, language), "新加坡宋体", "{language}");
+    }
+    for language in ["zh-Hans-CN", "zh-CN", "zh-Hans"] {
+        assert_eq!(shown_in(&catalog, language), "测试宋体", "{language}");
+    }
 }
 
 /// A face that repeats the English family name for the interface language leaves the family the name another of its

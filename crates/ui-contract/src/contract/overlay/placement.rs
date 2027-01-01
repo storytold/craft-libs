@@ -434,7 +434,8 @@ pub(super) struct Placed {
 /// it would have with the whole of it inside, so a move past an edge
 /// leaves its size as it was. An anchored layer takes its side by its size: below its anchor, above when the room below
 /// is too short and the room above is larger, and keeps that side while it stays open, asks for the same side, and the
-/// content fits there or that side is the larger. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
+/// content fits there or that side is the larger. A layer that follows its anchor ([`Place::following_anchor`]) takes
+/// its side anew in each pass. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
 /// side. A body that fills that room and covers the rect it avoids is offered the room off the rect from then on, while
@@ -452,7 +453,7 @@ pub(super) fn placement(
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
-        Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
+        Place::Anchored { side, align, flips_across, offset, clear, avoid, follows, .. } => {
             memory.forget_top();
             memory.off_avoided = memory.off_avoided.filter(|offer| offer.anchor == anchor);
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
@@ -465,9 +466,10 @@ pub(super) fn placement(
             };
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
             // it stays while the content fits there or that side is the larger, so a size measured later (a body that
-            // grew) still flips it. A host that asks for another side gets that side's placement.
+            // grew) still flips it. A host that asks for another side gets that side's placement. A layer that follows its
+            // anchor keeps no side, since the side was taken for an anchor that stood elsewhere.
             let taken = overlay::entry(ctx, layer.id)
-                .filter(|entry| entry.asked == Some(*side))
+                .filter(|entry| !*follows && entry.asked == Some(*side))
                 .and_then(|entry| entry.side)
                 .filter(|taken| is_vertical(*taken) == is_vertical(*side))
                 .unwrap_or(*side);
