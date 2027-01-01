@@ -770,7 +770,16 @@ impl FilePanels {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
             } else if request.wants_chooser() {
-                self.choosers.push(AskedChooser { id, request, cause: None, file_type: None, opened: false, settling: None, dialog: None, pressed: None });
+                self.choosers.push(AskedChooser {
+                    id,
+                    request,
+                    cause: None,
+                    file_type: None,
+                    opened: false,
+                    settling: None,
+                    dialog: None,
+                    pressed: None,
+                });
             } else {
                 self.ask_panel(id, &request);
             }
