@@ -1,8 +1,8 @@
 //! The item step under the layers around it: a multiple selection dragged as one, a row outside it dragged alone, and
 //! a press that shares its frame with a wheel scroll, and the host's lead requests.
 
-use super::kit::{Count, Dismissed, List, ROW_H, Row};
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SpanLayout};
+use super::kit::{Count, Dismissed, List, Marked, ROW_H, Row};
+use craft_behavior::{ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragScope, DragSelection,
     PendingDrop, Props as _, ReorderRule, Role, SelectMode, ShowCollection as _,
@@ -127,37 +127,6 @@ impl Collection for LeadToList<'_> {
         SpanLayout::new(source, width, ROW_H)
     }
 }
-
-/// `len` rows, some of them disabled and some section headers.
-struct Marked {
-    len: usize,
-    disabled: Vec<usize>,
-    headers: Vec<usize>,
-}
-
-impl DisplayOrder<usize> for Marked {
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.len).then_some(*key)
-    }
-
-    fn is_section(&self, at: usize) -> bool {
-        self.headers.contains(&at)
-    }
-
-    fn enabled(&self, at: usize) -> bool {
-        !self.disabled.contains(&at)
-    }
-}
-
-impl ItemSource<usize> for Marked {}
 
 /// What a list reported and where its rows were.
 #[derive(Default)]
@@ -456,7 +425,7 @@ fn a_bound_keyboard_lead_follows_the_host_without_resetting_the_rows() {
 #[trial]
 fn a_lead_request_skips_disabled_items_and_section_headers() {
     let run = Run::default();
-    let rows = Marked { len: 6, disabled: vec![1], headers: vec![2] };
+    let rows = Marked { len: 6, disabled: vec![1], headers: vec![2], stops: false };
     let selected = RefCell::new(Selection::single(0));
     let request = Cell::new(None);
     let mut frames = Frames::new();
@@ -472,6 +441,7 @@ fn a_lead_request_skips_disabled_items_and_section_headers() {
         });
     };
     frames.idle(3, &mut show);
+    assert!(run.row(2).height() > 0.0, "the non-stopping section header is built as a row");
     pointer::click(&mut frames, run.row(0).center(), &mut show);
     for (asked, lead) in [(1, 0), (2, 0), (4, 4)] {
         run.events.borrow_mut().clear();

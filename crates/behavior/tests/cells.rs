@@ -1,6 +1,6 @@
 //! The shared cell-selection rules.
 
-use craft_behavior::{CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, Positions, SelectionModel, keyed};
+use craft_behavior::{CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, Positions, SelectionChange, SelectionModel, keyed};
 
 fn c(row: u32, column: u32) -> CellAt<u32> {
     CellAt::new(row, column)
@@ -173,7 +173,7 @@ fn a_selection_by_position_fits_a_smaller_table() {
 }
 
 // The cells that Cmd+click took out of the ranges stay out of what is left of them in a narrower table, where the next
-// Cmd+click takes out another one. The cell taken out last stays active, also outside the current range.
+// Cmd+click takes out another one. The cell taken out last stays active, and the range that holds it stays current.
 #[test]
 fn cells_taken_out_stay_out_in_a_narrower_table() {
     let rows = Positions::new(4);
@@ -185,9 +185,341 @@ fn cells_taken_out_stay_out_in_a_narrower_table() {
     assert!(fitted.fit(&narrow));
     let mut clicked = stored;
     assert!(clicked.toggle(c(2, 2), &narrow));
-    for (sel, out) in [(fitted, vec![c(1, 1)]), (clicked, vec![c(1, 1), c(2, 2)])] {
-        assert_eq!((sel.ranges(), sel.current(), sel.toggled(), sel.active()), (left.as_slice(), Some(&left[1]), out.as_slice(), out.last()));
+    for (sel, current, out) in [(fitted, 0, vec![c(1, 1)]), (clicked, 1, vec![c(1, 1), c(2, 2)])] {
+        assert_eq!((sel.ranges(), sel.current(), sel.toggled(), sel.active()), (left.as_slice(), Some(&left[current]), out.as_slice(), out.last()));
     }
+}
+
+/// `sel` stored as JSON and loaded again.
+fn reloaded(sel: &CellSelection<u32>) -> CellSelection<u32> {
+    serde_json::from_str(&serde_json::to_string(sel).unwrap()).unwrap()
+}
+
+// Cmd+click on a selected cell makes the range that holds it the current one: the selection loads again, and
+// Shift+arrow and Tab go on in that range and keep the others. A cell in several ranges stays in the current one, or
+// else goes with the range added last.
+#[test]
+fn a_cell_taken_out_makes_its_range_the_current_one() {
+    let rows = Positions::new(10);
+    let space = CellSpace::new(&rows, 10);
+    let apart = [r((0, 0), (1, 1)), r((1, 3), (2, 4))];
+    let mut sel = CellSelection::from_ranges(apart.to_vec(), c(1, 3)).unwrap();
+    assert!(sel.toggle(c(0, 0), &space));
+    assert_eq!((sel.ranges(), sel.current(), sel.active()), (apart.as_slice(), Some(&apart[0]), Some(&c(0, 0))));
+    assert_eq!(reloaded(&sel), sel);
+    let mut extended = sel.clone();
+    assert!(extended.extend(CellDirection::Right, &space));
+    assert_eq!(extended.ranges(), [r((0, 0), (1, 2)), apart[1].clone()]);
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    assert_eq!((sel.ranges(), sel.active(), sel.toggled()), (apart.as_slice(), Some(&c(0, 1)), [c(0, 0)].as_slice()));
+
+    let over = [r((0, 0), (4, 4)), r((1, 1), (5, 5)), r((3, 3), (3, 3))];
+    for (cell, current) in [(c(3, 3), 2), (c(4, 4), 1), (c(0, 4), 0)] {
+        let mut sel = CellSelection::from_ranges(over.to_vec(), c(3, 3)).unwrap();
+        assert!(sel.toggle(cell, &space) && !sel.placed(&rows).holds_cell(cell.row as usize, cell.column));
+        assert_eq!((sel.ranges(), sel.current()), (over.as_slice(), Some(&over[current])), "{cell:?}");
+    }
+}
+
+// A cell that Cmd+click took out stays out while the other rules add ranges and extend them elsewhere, and a range that
+// goes over it selects it again.
+#[test]
+fn a_cell_stays_out_until_a_range_goes_over_it() {
+    let rows = Positions::new(6);
+    let space = CellSpace::new(&rows, 6);
+    let mut out = CellSelection::range(r((0, 0), (1, 1)));
+    assert!(out.toggle(c(1, 1), &space));
+    let after = |rules: &[fn(&mut CellSelection<u32>, &CellSpace<'_, u32>) -> bool]| {
+        let mut sel = out.clone();
+        for rule in rules {
+            assert!(rule(&mut sel, &space));
+        }
+        let placed = sel.placed(&rows);
+        assert!(placed.holds_cell(0, 0), "the other cells stay selected");
+        placed.holds_cell(1, 1)
+    };
+    assert!(!after(&[|sel, space| sel.add(c(4, 4), space)]), "a Cmd+click on another cell");
+    assert!(!after(&[|sel, space| sel.add_range(r((3, 0), (3, 5)), space)]), "a Cmd+click on the header of another row");
+    assert!(!after(&[|sel, space| sel.add(c(4, 4), space), |sel, space| sel.extend_to(c(2, 2), space)]), "a Shift+click beside it");
+    assert!(!after(&[|sel, space| sel.add(c(4, 4), space), |sel, space| sel.extend(CellDirection::Up, space)]), "a Shift+arrow elsewhere");
+    assert!(after(&[|sel, space| sel.add(c(4, 4), space), |sel, space| sel.extend_to(c(1, 1), space)]), "a Shift+click on it");
+    assert!(after(&[|sel, space| sel.add_range(r((1, 0), (1, 5)), space)]), "a Cmd+click on the header of its row");
+    assert!(after(&[|sel, space| sel.extend_current(r((0, 0), (5, 1)), space)]), "a Shift+click on the header of its column");
+}
+
+// Tab and Enter go over a cell that Cmd+click took out. When only one cell of the ranges is left, they move on from it as
+// from a single cell.
+#[test]
+fn tab_goes_over_a_cell_taken_out() {
+    let rows = Positions::new(4);
+    let space = CellSpace::new(&rows, 4);
+    let mut sel = CellSelection::from_ranges(vec![r((3, 3), (3, 3)), r((0, 0), (0, 2))], c(0, 0)).unwrap();
+    assert!(sel.toggle(c(0, 1), &space));
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        assert!(sel.advance(CellAdvance::Tab, false, &space));
+        visited.extend(sel.active().copied());
+    }
+    assert_eq!(visited, [c(0, 2), c(3, 3), c(0, 0), c(0, 2)]);
+    for (along, next) in [(CellAdvance::Tab, c(1, 1)), (CellAdvance::Enter, c(2, 0))] {
+        let mut sel = CellSelection::range(r((1, 0), (1, 1)));
+        assert!(sel.toggle(c(1, 1), &space));
+        assert!(sel.advance(along, false, &space));
+        assert_eq!(sel.active(), Some(&c(1, 0)), "{along:?} goes to the cell that is left");
+        assert!(sel.advance(along, false, &space));
+        assert_eq!((sel.active(), sel.ranges()), (Some(&next), [CellRange::cell(next)].as_slice()), "{along:?} from the cell that is left");
+    }
+    // The cell that is left can lie in two ranges.
+    let mut sel = CellSelection::from_ranges(vec![r((0, 0), (0, 1)), r((0, 1), (0, 2))], c(0, 1)).unwrap();
+    assert!(sel.toggle(c(0, 0), &space) && sel.toggle(c(0, 2), &space));
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    assert_eq!((sel.active(), sel.ranges().len()), (Some(&c(0, 1)), 2), "Tab goes to the cell that is left");
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    assert_eq!((sel.active(), sel.ranges()), (Some(&c(0, 2)), [CellRange::cell(c(0, 2))].as_slice()), "Tab from the cell in two ranges");
+}
+
+// Tab to the next cell reads none of the hidden rows that the range starts with.
+#[test]
+fn tab_to_an_adjacent_cell_does_not_scan_the_hidden_prefix() {
+    let rows = Positions::new(1000);
+    let prefix_reads = std::cell::Cell::new(0);
+    let hidden = |row| {
+        let hidden = row < 900;
+        prefix_reads.set(prefix_reads.get() + usize::from(hidden));
+        hidden
+    };
+    let space = CellSpace::new(&rows, 4).hidden_rows(&hidden);
+    let range = r((0, 0), (999, 3));
+    let mut sel = CellSelection::range(range.clone());
+    assert!(sel.toggle(c(900, 1), &space));
+    prefix_reads.set(0);
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    assert_eq!((sel.active(), sel.current()), (Some(&c(900, 2)), Some(&range)));
+    assert_eq!(prefix_reads.get(), 0, "Tab starts from the active cell");
+}
+
+// Cmd+click anywhere on a merged cell takes the whole cell out, and the next one anywhere on it selects it again, also
+// when its parts were taken out before they were merged.
+#[test]
+fn a_merged_cell_is_taken_out_as_one() {
+    let rows = Positions::new(5);
+    let merges = [r((1, 1), (2, 2))];
+    let plain = CellSpace::new(&rows, 5);
+    let merged = plain.merges(&merges);
+    let mut sel = CellSelection::range(r((0, 0), (3, 3)));
+    assert!(sel.toggle(c(2, 2), &merged));
+    assert_eq!((sel.active(), sel.toggled()), (Some(&c(1, 1)), [c(1, 1)].as_slice()));
+    assert!(sel.toggle(c(1, 2), &merged));
+    assert_eq!((sel.active(), sel.toggled()), (Some(&c(1, 1)), [].as_slice()));
+    assert!(sel.toggle(c(1, 2), &plain) && sel.toggle(c(2, 1), &plain));
+    assert!(sel.toggle(c(2, 2), &merged));
+    assert!(sel.toggled().is_empty(), "{:?}", sel.toggled());
+}
+
+// A range that replaces the current one takes the active cell and the anchor with it when it does not hold them.
+#[test]
+fn a_replaced_range_holds_the_active_cell() {
+    let rows = Positions::new(6);
+    let space = CellSpace::new(&rows, 6);
+    let mut sel = CellSelection::range(r((3, 3), (4, 4)));
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    for (range, cell) in [(r((0, 4), (5, 5)), c(3, 4)), (r((0, 1), (1, 2)), c(0, 1))] {
+        assert!(sel.extend_current(range.clone(), &space));
+        assert_eq!((sel.ranges(), sel.active(), sel.anchor_cell()), ([range].as_slice(), Some(&cell), Some(&cell)));
+        assert_eq!(reloaded(&sel), sel);
+    }
+}
+
+// An anchor whose column left goes to the active cell when the nearest cell lies outside the current range, in a merged
+// cell that starts above it. Shift+arrow then goes on from the active cell, in a selection that `fit` moved into the
+// narrower table and in one that the rule places there itself.
+#[test]
+fn an_anchor_outside_the_current_range_goes_to_the_active_cell() {
+    let rows = Positions::new(6);
+    let merges = [r((1, 1), (2, 2))];
+    let narrow = CellSpace::new(&rows, 3).merges(&merges);
+    let mut stored = CellSelection::default();
+    stored.apply(SelectionChange::Cells(r((2, 5), (4, 1))));
+    assert_eq!((stored.anchor_cell(), stored.active()), (Some(&c(2, 5)), Some(&c(4, 1))), "premise: they are at two corners");
+    let mut fitted = stored.clone();
+    assert!(fitted.fit(&narrow));
+    assert_eq!(fitted.anchor_cell(), Some(&c(4, 1)));
+    for (name, mut sel) in [("fitted", fitted), ("placed by the rule", stored)] {
+        assert!(sel.extend(CellDirection::Down, &narrow), "{name}");
+        assert_eq!((sel.ranges(), sel.active(), sel.anchor_cell()), ([r((3, 1), (4, 2))].as_slice(), Some(&c(4, 1)), Some(&c(4, 1))), "{name}");
+    }
+}
+
+// A click on the active cell ends a run of Tabs and reports it, so that the next Enter stays in the column.
+#[test]
+fn a_click_on_the_active_cell_ends_a_run_of_tabs() {
+    let rows = Positions::new(4);
+    let space = CellSpace::new(&rows, 4);
+    let mut sel = CellSelection::cell(c(0, 0));
+    assert!(sel.advance(CellAdvance::Tab, false, &space));
+    assert!(sel.select(c(0, 1), &space));
+    assert!(!sel.select(c(0, 1), &space), "a second click changes nothing");
+    assert!(sel.advance(CellAdvance::Enter, false, &space));
+    assert_eq!(sel.active(), Some(&c(1, 1)));
+}
+
+// No rule makes a cell active that is not selectable: an arrow goes over it, and a click there changes nothing. A merged
+// cell counts by its first cell, whichever of its cells the arrow or the click reaches.
+#[test]
+fn no_rule_lands_on_a_cell_that_is_not_selectable() {
+    let rows = Positions::new(6);
+    let unlocked = |cell: CellAt<u32>| cell.row != 2 && cell != c(3, 0);
+    let merges = [r((2, 1), (3, 1)), r((4, 2), (5, 2))];
+    let space = CellSpace::new(&rows, 3).merges(&merges).selectable(&unlocked);
+    for (from, direction, to) in [
+        (c(1, 2), CellDirection::Down, Some(c(3, 2))),
+        (c(1, 0), CellDirection::Down, Some(c(4, 0))),
+        (c(1, 1), CellDirection::Down, Some(c(4, 1))),
+        (c(4, 1), CellDirection::Up, Some(c(1, 1))),
+        (c(3, 2), CellDirection::Left, None),
+        (c(4, 1), CellDirection::Right, Some(c(4, 2))),
+    ] {
+        assert_eq!(space.neighbour(from, direction), to, "{direction:?} from {from:?}");
+    }
+    assert_eq!(space.next_in_reading_order(c(1, 2), false), Some(c(3, 2)));
+    let rules: [(&str, Rule<CellAt<u32>>); 3] = [("select", CellSelection::select), ("add", CellSelection::add), ("toggle", CellSelection::toggle)];
+    let start = CellSelection::range(r((1, 0), (4, 2)));
+    for (name, rule) in rules {
+        for cell in [c(2, 0), c(2, 1), c(3, 1), c(3, 0)] {
+            let mut sel = start.clone();
+            assert_eq!((space.landing(&cell), rule(&mut sel, cell, &space)), (None, false), "{name} at {cell:?}");
+            assert_eq!(sel, start, "{name} at {cell:?}");
+        }
+        let mut sel = start.clone();
+        assert!(rule(&mut sel, c(5, 2), &space), "{name}");
+        assert_eq!((space.landing(&c(5, 2)), sel.active()), (Some(c(4, 2)), Some(&c(4, 2))), "{name}");
+    }
+}
+
+// The lines that a view scrolls to after Shift+arrow: the row and the column of the end that moved. A range of whole rows
+// names no column while only its rows change, and a range of whole columns names no row while only its columns change.
+#[test]
+fn a_range_of_whole_lines_names_the_line_that_moved() {
+    let rows = Positions::new(10);
+    let space = CellSpace::new(&rows, 8);
+    let cases = [
+        ("a block", r((2, 2), (3, 3)), CellDirection::Down, (Some(4), Some(3))),
+        ("whole rows, down", space.whole_rows(4, 4), CellDirection::Down, (Some(5), None)),
+        ("whole rows, across", space.whole_rows(4, 4), CellDirection::Left, (Some(4), Some(6))),
+        ("whole columns, across", space.whole_columns(5, 5).unwrap(), CellDirection::Right, (None, Some(6))),
+        ("whole columns, up", space.whole_columns(5, 5).unwrap(), CellDirection::Up, (Some(8), Some(5))),
+    ];
+    for (name, range, direction, lines) in cases {
+        let mut sel = CellSelection::range(range);
+        let head = sel.head(&space);
+        assert!(sel.extend(direction, &space), "{name}");
+        assert_eq!(sel.head_lines(head, &space), Some(lines), "{name}");
+    }
+    let sheet = CellSelection::range(space.all().unwrap());
+    assert_eq!(sheet.head_lines(sheet.head(&space), &space), Some((None, None)));
+    assert_eq!(CellSelection::default().head_lines(None, &space), None);
+}
+
+/// Numbers that look random and are the same in every run (xorshift64).
+struct Numbers(u64);
+
+impl Numbers {
+    /// A number from 0 to `end`, without `end`.
+    fn below(&mut self, end: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 32) % u64::from(end)) as u32
+    }
+
+    /// A cell in the first `rows` rows and `columns` columns.
+    fn cell(&mut self, rows: u32, columns: u32) -> CellAt<u32> {
+        c(self.below(rows), self.below(columns))
+    }
+
+    /// A range there.
+    fn range(&mut self, rows: u32, columns: u32) -> CellRange<u32> {
+        CellRange::cells(self.cell(rows, columns), self.cell(rows, columns))
+    }
+}
+
+/// What is wrong with `sel` in the table `space`: a range with no cell, an active cell or an anchor outside the current
+/// range, or a cell outside the table.
+fn misplaced(sel: &CellSelection<u32>, space: &CellSpace<'_, u32>) -> Option<String> {
+    let inside = |cell: &CellAt<u32>| cell.row < space.row_count() && cell.column < space.column_count();
+    let empty = |range: &CellRange<u32>| range.columns.is_empty() || range.rows().is_empty();
+    if let Some(range) = sel.ranges().iter().find(|range| empty(range) || !inside(&c(*range.rows().end(), *range.column_span().end()))) {
+        return Some(format!("the range {range:?}"));
+    }
+    let current = sel.current()?;
+    [sel.active(), sel.anchor_cell()]
+        .into_iter()
+        .find(|cell| !cell.is_some_and(|cell| inside(cell) && current.contains(*cell)))
+        .map(|cell| format!("{cell:?} beside the current range {current:?}"))
+}
+
+// Any rule in any table leaves the active cell, the anchor and every range in the table, with the active cell and the
+// anchor in the current range, and a selection that loads again. A rule that reports no change made none. The tables have
+// merged cells that reach past the edge, hidden lines and locked cells, and their size changes between the rules, with
+// and without a `fit`.
+#[test]
+fn every_rule_keeps_the_selection_in_the_table() {
+    let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
+    let mut changes = [0; 12];
+    for table in 0..400 {
+        let (most_rows, most_columns) = (1 + numbers.below(7), 1 + numbers.below(7));
+        let mut merges: Vec<CellRange<u32>> = Vec::new();
+        for _ in 0..numbers.below(4) {
+            let merge = numbers.range(most_rows + 2, most_columns + 2);
+            let apart = |other: &CellRange<u32>| {
+                let apart = |a: std::ops::RangeInclusive<u32>, b: std::ops::RangeInclusive<u32>| a.end() < b.start() || b.end() < a.start();
+                apart(other.rows(), merge.rows()) || apart(other.column_span(), merge.column_span())
+            };
+            if merges.iter().all(apart) {
+                merges.push(merge);
+            }
+        }
+        // One line in four is hidden, and one cell in five is locked.
+        let [hidden_rows, hidden_columns] = [(); 2].map(|()| [(); 7].map(|()| numbers.below(4) == 0));
+        let locked: Vec<CellAt<u32>> = (0..10).map(|_| numbers.cell(7, 7)).collect();
+        let (hidden_rows, hidden_columns) = (|row: u32| hidden_rows[row as usize], |column: u32| hidden_columns[column as usize]);
+        let unlocked = |cell| !locked.contains(&cell);
+        let mut sel = CellSelection::default();
+        for step in 0..60 {
+            let (row_total, columns) = (1 + numbers.below(most_rows), 1 + numbers.below(most_columns));
+            let rows = Positions::new(row_total);
+            let mut space = CellSpace::new(&rows, columns).merges(&merges).selectable(&unlocked);
+            if table % 2 == 0 {
+                space = space.hidden_rows(&hidden_rows).hidden_columns(&hidden_columns);
+            }
+            let (cell, range) = (numbers.cell(row_total + 1, columns + 1), numbers.range(row_total + 1, columns + 1));
+            let direction = [CellDirection::Up, CellDirection::Down, CellDirection::Left, CellDirection::Right][numbers.below(4) as usize];
+            let (along, back) = ([CellAdvance::Tab, CellAdvance::Enter][numbers.below(2) as usize], numbers.below(2) == 0);
+            let before = sel.clone();
+            let rule = numbers.below(12);
+            let changed = match rule {
+                0 => sel.select(cell, &space),
+                1 => sel.extend_to(cell, &space),
+                2 => sel.add(cell, &space),
+                3 | 4 => sel.toggle(cell, &space),
+                5 => sel.select_range(range, &space),
+                6 => sel.add_range(range, &space),
+                7 => sel.extend_current(range, &space),
+                8 => sel.extend(direction, &space),
+                9 => sel.step(direction, &space),
+                10 => sel.advance(along, back, &space),
+                _ => sel.fit(&space),
+            };
+            let case = || format!("rule {rule} in step {step} of table {table}: {before:?} became {sel:?} in {row_total} rows and {columns} columns");
+            assert_eq!(changed, sel != before, "{}", case());
+            if changed {
+                changes[rule as usize] += 1;
+                assert_eq!(misplaced(&sel, &space), None, "{}", case());
+                assert_eq!(reloaded(&sel), sel, "{}", case());
+            }
+        }
+    }
+    assert!(changes.iter().all(|changes| *changes > 100), "each rule changed the selection often: {changes:?}");
 }
 
 // Cmd+click takes out the cell that is selected in place of a lost one, and the other ranges stay. It selects that cell

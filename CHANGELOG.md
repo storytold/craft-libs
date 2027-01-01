@@ -4,6 +4,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-table, craft-ui-contract: keys scroll a sheet sideways to the active cell
+
+- A key that moves the active cell of a `CellGrid`, or of another collection that selects cells, scrolls the sheet
+  sideways as well as up and down until the cell shows beside the frozen columns. Before, the sheet stayed where it was
+  sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
+- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. What is around the sheet stays
+  where it is.
+- Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
+  Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
+- `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead
+  on the active cell of a collection that selects cells. Before, it moved the lead to the row it names.
+- `ItemLayout::column_extent` and `ItemLayout::frozen_columns` are new, and `SheetLayout` and `SpanLayout` have them. An
+  app that gives a collection its own layout with columns has to implement them for the collection to scroll sideways.
+- An arrow in a collection that selects cells goes past the cells of a disabled item and of a section header. Before, it
+  selected them. `CellSpace::is_selectable` is new and says whether a click or a move may land on a cell.
+- `CellSelection::toggle` makes the range that holds the cell the current one. Before, another range could be current: the
+  stored selection was refused when it was loaded, and the next Shift+arrow or Tab dropped the other ranges. A merged
+  cell goes as a whole at a click on any part of it. `toggle` changes nothing at a cell that `select` refuses.
+- A cell that Cmd/Ctrl+click took out stays out until a range is drawn over it, and Tab and Enter go past it. Before, it
+  was selected again as soon as another range was added or the current one changed.
+- `CellSelection::extend_current` takes the active cell and the anchor into the new range. Before, they could stay outside
+  it, and the stored selection was refused when it was loaded.
+- `CellSelection::select` and `CellSelection::advance` return true when anything in the selection changed. Before, `select`
+  returned false when it ended a run of Tabs alone, and `advance` when only the current range changed.
+- `CellSpace::landing`, the cell that a click makes active, `CellSpace::is_whole_rows`, `CellSpace::is_whole_columns`,
+  `CellRange::top_left` and `PlacedSelection::removed_cell` are new.
+- A press on any part of a merged cell leaves the lead of a collection that selects cells at the first cell of it.
+- A range of a `CellGrid` that is dragged by its border stays in the sheet as a whole, and `GridEdit::MoveCells` names a
+  place where all of it fits. Before, the place could be past the last row or column.
+- A press or a drag on the headers of a `CellGrid` without cells starts no selection.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose

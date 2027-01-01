@@ -413,6 +413,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     selection_at_read: C::Selection,
     /// The selection that the component's own keys wrote to the bind after the read. `None` while they wrote none.
     own_selection: Option<C::Selection>,
+    /// Whether the collection selects cells, as step 4 read it. One that selects rows can hold them in a selection of
+    /// cells too.
+    sheet: bool,
     events: Vec<CollectionEvent<C::Key, C::ItemEvent>>,
     /// The click count of the press behind this pass's pointer activation, 0 when no pointer activated.
     activation_clicks: u8,
@@ -473,16 +476,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     xf: Option<areas::LayerMap>,
     header: Header,
     drags: Drags<C::Key>,
-    /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
+    /// What a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
     /// With it, when that was asked.
-    page_reveal: Option<(usize, crate::runtime::moment::Moment)>,
+    page_reveal: Option<(Spot, crate::runtime::moment::Moment)>,
     /// When what this pass's input asks of the rows was asked (`input_moment`).
     input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// What was brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
     /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
+    reveal_around: Option<(Spot, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -495,10 +498,33 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
 /// What a pass scrolls into the collection's own view (`ItemsHooks::place_reveal`).
 #[derive(Clone, Copy, Debug)]
 enum Revealing {
-    /// The row at this index.
-    Row(usize),
+    /// A row, a column or a cell.
+    Spot(Spot),
     /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show.
     Tail(TailSpan),
+}
+
+/// What a reveal brings into view: the row at one position, the column of a sheet at another, or with both the cell
+/// where they meet. The way that has no position does not scroll.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    row: Option<usize>,
+    column: Option<usize>,
+}
+
+impl Spot {
+    const fn row(at: usize) -> Self {
+        Spot { row: Some(at), column: None }
+    }
+
+    const fn cell(at: usize, column: usize) -> Self {
+        Spot { row: Some(at), column: Some(column) }
+    }
+
+    /// This spot, with the row or the column of `other` where it has none.
+    fn or(self, other: Self) -> Self {
+        Spot { row: self.row.or(other.row), column: self.column.or(other.column) }
+    }
 }
 
 /// A span of the body below the rows, its top and bottom down from the body's top, and when a control in the body asked
@@ -554,6 +580,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             selection: C::Selection::default(),
             selection_at_read: C::Selection::default(),
             own_selection: None,
+            sheet: false,
             events: Vec::new(),
             activation_clicks: 0,
             keyed_activation: None,

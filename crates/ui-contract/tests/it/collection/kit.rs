@@ -95,6 +95,47 @@ impl DisplayOrder<usize> for Count {
 
 impl ItemSource<usize> for Count {}
 
+/// Rows of which some are disabled and some are section headers.
+#[non_exhaustive]
+pub struct Marked {
+    /// How many rows there are.
+    pub len: usize,
+    /// The positions of the disabled rows.
+    pub disabled: Vec<usize>,
+    /// The positions of the section headers.
+    pub headers: Vec<usize>,
+    /// Whether a move stops on a section header.
+    pub stops: bool,
+}
+
+impl DisplayOrder<usize> for Marked {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len).then_some(*key)
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        self.headers.contains(&at)
+    }
+
+    fn section_stop(&self, at: usize) -> bool {
+        self.stops && self.headers.contains(&at)
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        !self.disabled.contains(&at)
+    }
+}
+
+impl ItemSource<usize> for Marked {}
+
 /// What an item reports.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

@@ -204,6 +204,14 @@ impl ClaimedKeys {
     }
 }
 
+/// Which part of the selection the last selection command brings into view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyReveal {
+    Active,
+    Row,
+    Extension,
+}
+
 /// Applies the editor inputs of a pass in their order: to the open cell, or to the sheet, where a typed or composed text
 /// opens the active cell. Returns whether a paste into the sheet was asked for, and whether an Escape came with no cell
 /// open.
@@ -214,6 +222,7 @@ fn apply_inputs(
     space: &CellSpace<'_, u32>,
     edits: &mut Vec<GridEdit>,
     lead: Option<CellAt<u32>>,
+    reveal: &mut KeyReveal,
 ) -> (bool, bool) {
     let (mut paste, mut unused_escape) = (false, false);
     while let Some(next) = inputs.front() {
@@ -237,6 +246,7 @@ fn apply_inputs(
             (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::SelectAll)) => {
                 if let Some(all) = space.all() {
                     selection.select_range(all, space);
+                    *reveal = KeyReveal::Active;
                 }
             }
             (Mode::Ready, input @ (EditorInput::Text(_) | EditorInput::Preedit { .. })) => {
@@ -276,7 +286,13 @@ impl CellGrid<'_> {
     }
 
     /// One arrow press: it moves the pointed reference of a formula, the caret of an edit, or the selection.
-    fn step_arrow(&self, state: &mut EditState, selection: &mut CellSelection<u32>, space: &CellSpace<'_, u32>, arrow: ArrowStep) {
+    fn step_arrow(
+        &self,
+        state: &mut EditState,
+        selection: &mut CellSelection<u32>,
+        space: &CellSpace<'_, u32>,
+        arrow: ArrowStep,
+    ) -> Option<KeyReveal> {
         let ArrowStep { direction, shift, jump, armed, rtl } = arrow;
         let model = self.model;
         let pointing = state.pointing();
@@ -289,7 +305,8 @@ impl CellGrid<'_> {
             state.fit_point(space);
             let at = state.point.as_ref().map(|point| CellAt::new(point.range.last, point.range.lead_column)).or(state.cell);
             let next = match at {
-                Some(at) if jump || armed => Some(model.data_edge(at, direction)),
+                // A cell that the sheet does not have moves no reference, as it takes no selection.
+                Some(at) if jump || armed => Some(model.data_edge(at, direction)).filter(|edge| self.holds(*edge)),
                 Some(at) => space.neighbour(at, direction),
                 None => None,
             };
@@ -311,12 +328,13 @@ impl CellGrid<'_> {
             && let Some(active) = selection.active().copied().filter(|cell| self.holds(*cell))
         {
             let to = model.data_edge(active, direction);
-            if shift {
-                selection.extend_to(to, space);
+            return if shift {
+                selection.extend_to(to, space).then_some(KeyReveal::Extension)
             } else {
-                selection.select(to, space);
-            }
+                selection.select(to, space).then_some(KeyReveal::Active)
+            };
         }
+        None
     }
 
     /// The Ready-mode keys that jump the selection to the start or end of the data, change the sheet or take a whole
@@ -328,7 +346,7 @@ impl CellGrid<'_> {
         edits: &mut Vec<GridEdit>,
         keys: ReadyKeys,
         frozen_columns: u32,
-    ) {
+    ) -> Option<KeyReveal> {
         if keys.next_sheet {
             edits.push(GridEdit::NextSheet);
         }
@@ -336,27 +354,31 @@ impl CellGrid<'_> {
             edits.push(GridEdit::PreviousSheet);
         }
         if !self.has_cells() {
-            return;
+            return None;
         }
+        let mut changed = false;
         if keys.cmd_home {
             // No cell lies past the frozen panes of a sheet with every row or column frozen.
             let past = |frozen: u32, count: u32| if frozen < count { frozen } else { 0 };
             let row = past(self.sheet_layout().first_navigable() as u32, space.row_count());
-            selection.select(CellAt::new(row, past(frozen_columns, space.column_count())), space);
+            changed |= selection.select(CellAt::new(row, past(frozen_columns, space.column_count())), space);
         }
         if keys.cmd_end {
-            selection.select(self.model.last_used(), space);
+            changed |= selection.select(self.model.last_used(), space);
         }
         if let Some(active) = selection.active().copied() {
             if keys.column_key
                 && let Some(range) = space.whole_columns(active.column, active.column)
             {
                 selection.select_range(range, space);
+                changed = true;
             }
             if keys.row_key {
                 selection.select_range(space.whole_rows(active.row, active.row), space);
+                return Some(KeyReveal::Row);
             }
         }
+        changed.then_some(KeyReveal::Active)
     }
 
     fn write_selection(&mut self, cx: &mut Cx<'_, Self>, before: &CellSelection<u32>, after: CellSelection<u32>, label: &str) {
@@ -421,6 +443,7 @@ impl CellGrid<'_> {
         let (paste, unused_escape);
         let mut edits = Vec::new();
         let mut committed: Option<CellEdit> = None;
+        let mut reveal = KeyReveal::Active;
         {
             let space = self.space(&order, &hidden_rows, &hidden_columns);
             let model = self.model;
@@ -460,7 +483,9 @@ impl CellGrid<'_> {
                 edits.push(GridEdit::BeginEdit { typed: None });
             }
             for &(direction, shift, jump) in &arrows {
-                self.step_arrow(&mut state, &mut selection, &space, ArrowStep { direction, shift, jump, armed, rtl });
+                if let Some(moved) = self.step_arrow(&mut state, &mut selection, &space, ArrowStep { direction, shift, jump, armed, rtl }) {
+                    reveal = moved;
+                }
             }
             if state.mode != Mode::Ready && end && !state.pointing() {
                 state.draft.apply(EditorInput::Move(
@@ -471,14 +496,17 @@ impl CellGrid<'_> {
             if state.mode == Mode::Edit && home {
                 state.draft.apply(EditorInput::Move(craft_behavior::NavMove::Start, craft_behavior::MoveMods::PLAIN));
             } else if state.mode == Mode::Ready {
-                if home && armed {
-                    selection.select(model.last_used(), &space);
-                } else if home && let Some(active) = selection.active().copied() {
-                    selection.select(CellAt::new(active.row, 0), &space);
+                if home {
+                    let target = if armed { Some(model.last_used()) } else { selection.active().map(|active| CellAt::new(active.row, 0)) };
+                    if target.is_some_and(|cell| selection.select(cell, &space)) {
+                        reveal = KeyReveal::Active;
+                    }
                 }
-                self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
+                if let Some(moved) = self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1) {
+                    reveal = moved;
+                }
             }
-            (paste, unused_escape) = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
+            (paste, unused_escape) = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead, &mut reveal);
         }
         // An Escape in the pass of the End that turned End mode on ends the mode, as it does in a later pass.
         if unused_escape && !std::mem::take(&mut state.end_mode) && at_rest {
@@ -491,11 +519,22 @@ impl CellGrid<'_> {
         if paste && let Pending::Ready(ClipContent { text: Some(text), .. }) = cx.clipboard().paste() {
             self.pass.edits.push(GridEdit::Paste(text.to_string()));
         }
-        // A key that moves the active cell moves the collection's lead there and scrolls it into view (Excel).
-        if selection.active() != before.active() {
-            self.reveal = selection.active().map(|cell| cell.row);
+        // A key that moves the active cell moves the collection's lead there and scrolls it into view, and an arrow that
+        // extends the current range scrolls the end that moved into view. The key that selects a whole row makes its first
+        // cell active, and the sheet keeps its place across. The keys that select whole lines or the whole sheet scroll to
+        // no end of it.
+        if let Some(active) = selection.active().copied().filter(|active| Some(active) != before.active()) {
+            self.reveal_lines(Some(active.row), (reveal != KeyReveal::Row).then_some(active.column));
+        } else if reveal == KeyReveal::Extension && selection.current() != before.current() {
+            let space = self.space(&order, &hidden_rows, &hidden_columns);
+            let (row, column) = selection.head_lines(before.head(&space), &space).unwrap_or_default();
+            self.reveal_lines(row, column);
         }
-        let (pointer_edits, swapped) = self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);
+        let (pointer_edits, swapped, clicked) =
+            self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);
+        if let Some(cell) = clicked {
+            self.reveal_lines(Some(cell.row), Some(cell.column));
+        }
         self.pass.edits.extend(pointer_edits);
         self.pass.fill_swapped |= swapped;
         // A press on the grid, or a key that moves to another cell, ends the composition in its own pass, as a press ends
@@ -514,6 +553,11 @@ impl CellGrid<'_> {
         *cx.memory::<Option<Grab>>() = grab;
         *cx.memory::<Preview>() = preview;
         self.write_selection(cx, &before, selection, &select_label);
+    }
+
+    /// Has the collection scroll the row `row` and the column `column` into view.
+    fn reveal_lines(&mut self, row: Option<u32>, column: Option<u32>) {
+        (self.reveal, self.reveal_column) = (row, column.map(|column| column as usize));
     }
 
     /// Whether Escape ends something in the grid: the edit of a cell, a drag, the mark of a copied range or End mode.
@@ -553,8 +597,8 @@ impl CellGrid<'_> {
         }
     }
 
-    /// Whether the sheet no longer has the cells or the line of a running drag. A drag over headers goes on, because the
-    /// selection rules cut or refuse the lines that it selects.
+    /// Whether the sheet no longer has the cells or the line of a running drag. A drag over headers goes on from the last
+    /// line when the sheet lost the one that it selects from.
     fn lost(&self, held: &Grab) -> bool {
         let outside = |range: &CellRange<u32>| {
             let (_, bottom, _, right) = edges(range);
@@ -569,8 +613,18 @@ impl CellGrid<'_> {
         }
     }
 
+    /// `source` with its top-left cell at `to`, or at the nearest place where the whole range lies in the sheet.
+    fn moved(&self, source: &CellRange<u32>, to: CellAt<u32>) -> CellRange<u32> {
+        let (top, bottom, left, right) = edges(source);
+        let (height, width) = (bottom - top, right - left);
+        let last = |count: u32, size: u32| count.saturating_sub(size + 1);
+        let to = CellAt::new(to.row.min(last(self.model.rows().count(), height)), to.column.min(last(self.model.columns().count(), width)));
+        CellRange::cells(to, CellAt::new(to.row + height, to.column + width))
+    }
+
     /// Header, edge, corner, fill and border presses; `escape` (the pass's claimed Escape) cancels a running grab, and so
-    /// does a sheet that loses its cells.
+    /// does a sheet that loses its cells. Returns the edits, whether a fill swaps copying and extending, and the cell that
+    /// a click on the range's border selected.
     #[allow(clippy::too_many_arguments)]
     fn run_pointer(
         &self,
@@ -582,13 +636,13 @@ impl CellGrid<'_> {
         hidden_rows: &dyn Fn(u32) -> bool,
         hidden_columns: &dyn Fn(u32) -> bool,
         escape: bool,
-    ) -> (Vec<GridEdit>, bool) {
+    ) -> (Vec<GridEdit>, bool, Option<CellAt<u32>>) {
         let mut edits = Vec::new();
-        let mut swapped = false;
+        let (mut swapped, mut clicked) = (false, None);
         if let Some(held) = grab.take_if(|held| self.lost(held)) {
             edits.extend(held.canceled(CancelReason::HostChanged));
         }
-        let Some(frame) = self.frame.clone() else { return (edits, swapped) };
+        let Some(frame) = self.frame.clone() else { return (edits, swapped, clicked) };
         let geometry = &frame.geometry;
         let words = cx.env.words::<CellGridWords>();
         let zoom = geometry.zoom();
@@ -601,6 +655,7 @@ impl CellGrid<'_> {
         if self.headings {
             let result = cx.part(CORNER).clone();
             if result.press.phase.is_click()
+                && self.has_cells()
                 && let Some(all) = space.all()
             {
                 selection.select_range(all, &space);
@@ -609,7 +664,7 @@ impl CellGrid<'_> {
         for &column in &frame.columns {
             if self.headings {
                 let press = cx.part(COLUMN.at(u64::from(column))).press;
-                Self::line_press(&mut edits, selection, grab, &space, geometry, press, (false, column), Self::column_header(geometry, column));
+                self.line_press(&mut edits, selection, grab, &space, geometry, press, (false, column), Self::column_header(geometry, column));
             }
             if self.shows_column_edges() {
                 let edge = cx.part(COLUMN_EDGE.at(u64::from(column))).press;
@@ -624,7 +679,7 @@ impl CellGrid<'_> {
         if self.headings {
             for &row in &frame.rows {
                 let press = cx.part(ROW.at(u64::from(row))).press;
-                Self::line_press(&mut edits, selection, grab, &space, geometry, press, (true, row), Self::row_header(geometry, row));
+                self.line_press(&mut edits, selection, grab, &space, geometry, press, (true, row), Self::row_header(geometry, row));
                 let edge = cx.part(ROW_EDGE.at(u64::from(row))).press;
                 let size = model.rows().size(row) as f32;
                 Self::edge_press(cx, &mut edits, grab, &range_label(words.resize_row.as_str()), (true, row), size, zoom, rtl, edge);
@@ -687,23 +742,25 @@ impl CellGrid<'_> {
                     if let Some(Grab::Move { source, offset, last, id }) = grab {
                         let at = geometry.cell_at(logical(pos));
                         let shift = |value: u32, by: i64| (i64::from(value) - by).clamp(0, i64::from(u32::MAX)) as u32;
-                        let to = CellAt::new(shift(at.row, offset.0), shift(at.column, offset.1));
-                        *last = to;
-                        edits.push(GridEdit::MoveCells { to: EditEvent::update(*id, to) });
-                        let (top, bottom, left, right) = edges(source);
-                        preview.moving = Some(CellRange::cells(to, CellAt::new(to.row + (bottom - top), to.column + (right - left))));
+                        let moved = self.moved(source, CellAt::new(shift(at.row, offset.0), shift(at.column, offset.1)));
+                        *last = moved.top_left();
+                        edits.push(GridEdit::MoveCells { to: EditEvent::update(*id, *last) });
+                        preview.moving = Some(moved);
                     }
                 }
                 PressPhase::Release { click: false, .. } => {
                     if let Some(Grab::Move { source, last, id, .. }) = grab.take() {
-                        let (top, bottom, left, right) = edges(&source);
-                        edits.push(GridEdit::MoveCells { to: EditEvent::commit(id, Mixed::Same(CellAt::new(top, left)), last) });
-                        let moved = CellRange::cells(last, CellAt::new(last.row + (bottom - top), last.column + (right - left)));
+                        let (top, _, left, _) = edges(&source);
+                        // The sheet may be smaller than at the last move of the pointer.
+                        let moved = self.moved(&source, last);
+                        edits.push(GridEdit::MoveCells { to: EditEvent::commit(id, Mixed::Same(CellAt::new(top, left)), moved.top_left()) });
                         selection.select_range(moved, &space);
                     }
                 }
                 PressPhase::Release { pos, click: true, .. } => {
-                    selection.select(geometry.cell_at(logical(pos)), &space);
+                    let cell = geometry.cell_at(logical(pos));
+                    selection.select(cell, &space);
+                    clicked = Some(cell).filter(|cell| space.landing(cell).is_some());
                 }
                 PressPhase::Cancel { .. } => {
                     if let Some(Grab::Move { source, id, .. }) = grab.take() {
@@ -723,14 +780,15 @@ impl CellGrid<'_> {
         if let Some(Grab::Fill { last, .. }) = grab {
             preview.fill = Some(last.clone());
         }
-        (edits, swapped)
+        (edits, swapped, clicked)
     }
 
     /// A press on a column (`rows` false) or row header: selects the line, Shift+press extends the current range to it
     /// from the anchor's line, Cmd+press adds it as a new range, a drag selects several, a secondary release asks for
-    /// the header's menu.
+    /// the header's menu. In a sheet without cells it only asks for the menu.
     #[allow(clippy::too_many_arguments)]
     fn line_press(
+        &self,
         edits: &mut Vec<GridEdit>,
         selection: &mut CellSelection<u32>,
         grab: &mut Option<Grab>,
@@ -742,7 +800,7 @@ impl CellGrid<'_> {
     ) {
         let range = |a: u32, b: u32| if rows { Some(space.whole_rows(a.min(b), a.max(b))) } else { space.whole_columns(a.min(b), a.max(b)) };
         match press.phase {
-            PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+            PressPhase::Down { start, .. } if start.button == PointerButton::Primary && self.has_cells() => {
                 // Shift extends the current range from the anchor's line; Cmd adds the line as a new range (Excel).
                 let held = selection.anchor_cell().copied().map(|cell| if rows { cell.row } else { cell.column });
                 let (anchor, extend) = match held {
@@ -763,10 +821,12 @@ impl CellGrid<'_> {
             PressPhase::Drag { pos, .. } => {
                 if let Some(Grab::Lines { rows: dragging, anchor, extend }) = grab
                     && *dragging == rows
+                    && self.has_cells()
                 {
                     let at = geometry.mirror_pos(pos);
                     let to = if rows { geometry.row_at(at.y) } else { geometry.column_at(at.x) };
-                    if let Some(range) = range(*anchor, to) {
+                    let count = if rows { space.row_count() } else { space.column_count() };
+                    if let Some(range) = range((*anchor).min(count.saturating_sub(1)), to) {
                         if *extend {
                             selection.extend_current(range, space);
                         } else {
@@ -785,7 +845,10 @@ impl CellGrid<'_> {
                         let (top, bottom, left, right) = edges(held);
                         if rows { (top..=bottom).contains(&line) } else { (left..=right).contains(&line) }
                     });
-                    if !held && let Some(range) = range(line, line) {
+                    if !held
+                        && self.has_cells()
+                        && let Some(range) = range(line, line)
+                    {
                         selection.select_range(range, space);
                     }
                     let target = if rows { GridMenuTarget::RowHeader(line) } else { GridMenuTarget::ColumnHeader(line) };

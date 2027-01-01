@@ -140,6 +140,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.selection = bound_selection(comp).unwrap_or_else(|| stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0);
         self.selection_at_read = self.selection.clone();
         self.own_selection = None;
+        self.sheet = Self::selects_cells(comp);
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
@@ -527,9 +528,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some((at, asked)) = self.page_reveal.take() {
-            let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
+        if let Some((spot, asked)) = self.page_reveal.take() {
+            let shown = self.page_reveal_rect(&layout, rect, spot, rtl);
+            cx.core.reveal = shown.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
     }
 
@@ -586,7 +587,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
-        let declared = self.offset;
+        let declared = (self.offset_x, self.offset);
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
@@ -601,13 +602,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
-        if self.offset != declared {
+        if (self.offset_x, self.offset) != declared {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some((at, asked)) = self.reveal_around.take() {
-            let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
+        if let Some((spot, asked)) = self.reveal_around.take() {
+            let shown = self.page_reveal_rect(&layout, rect, spot, rtl);
+            cx.core.reveal = shown.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -770,7 +771,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     *cell = self.to_screen(&layout, rect, *cell, rtl);
                 }
                 if sheet {
-                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list(&placed, fitted, at, &columns, focused));
+                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list((comp, &layout), &placed, fitted, at, &columns, focused));
                 }
                 let column_keys: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
                 let shown_cells = cells.clone();
@@ -1587,7 +1588,7 @@ fn horizontal_scroll(view: Rect, height: f32, width: f32, offset: f64) -> (Rect,
 }
 
 /// A collection's scroll bar among `looks`, `docked` or floating.
-fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
+pub(super) fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
     if docked { looks.zooming(ScrollBarKind::Docked) } else { Cow::Borrowed(&looks.floating) }
 }
 
@@ -2112,7 +2113,7 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The scroll bars and edge marks.
     #[expect(clippy::expect_used, reason = "step 2 takes the looks before any step that measures or draws")]
-    fn scroll_look(&self) -> Arc<ScrollStyle> {
+    pub(super) fn scroll_look(&self) -> Arc<ScrollStyle> {
         Arc::clone(self.scroll_look.as_ref().expect("step 2 ran"))
     }
 
