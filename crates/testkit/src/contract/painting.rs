@@ -85,7 +85,7 @@ const CHANNEL: u8 = 24;
 const DIFFERENT: f64 = 0.002;
 
 /// How many pixels of a picture may differ more besides [`DIFFERENT`], for a small one. Parts that have none of its paint
-/// differ from it however small it is.
+/// differ from it however small or faint it is.
 const ROUNDED: f64 = 4.0;
 
 /// An app that paints scenes.
@@ -199,16 +199,12 @@ fn compared(painted: Area, bounds: Area, room: f64, frame: Option<Area>) -> Vec<
 /// pixels), and in the middle of a picture without any.
 fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Option<[usize; 4]>) -> Option<String> {
     let canvas = app.canvas();
-    let (cut_x, cut_y, channel, room) = match painted {
+    let (cut_x, cut_y) = match painted {
         // Not in the middle, where the scene can be symmetrical.
-        Some([x0, y0, x1, y1]) => {
-            let pixels = to_f64(whole.painted_pixels());
-            (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, CHANNEL, ROUNDED + pixels * DIFFERENT)
-        }
-        // A picture without paint has no edges that antialiasing could round, so no part of it may add paint.
-        None => (whole.width / 2, whole.height / 2, SEEN - 1, 0.0),
+        Some([x0, y0, x1, y1]) => (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5),
+        None => (whole.width / 2, whole.height / 2),
     };
-    let (mut different, mut first, mut in_any_part) = (0_usize, None, 0);
+    let mut parts = Vec::new();
     for (from_x, to_x) in [(0, cut_x), (cut_x, whole.width)] {
         for (from_y, to_y) in [(0, cut_y), (cut_y, whole.height)] {
             if from_x == to_x || from_y == to_y {
@@ -220,18 +216,27 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
             if let Some(what) = misshapen(&part, [to_x - from_x, to_y - from_y].map(to_f64)) {
                 return Some(format!("the part from column {from_x}, row {from_y} is {what}"));
             }
-            in_any_part += part.painted_pixels();
-            for (x, y) in (from_y..to_y).flat_map(|y| (from_x..to_x).map(move |x| (x, y))) {
-                let pair = (whole.pixel(x, y), part.pixel(x - from_x, y - from_y));
-                if !alike(pair, channel) {
-                    different += 1;
-                    first = first.or(Some((x, y, format!("{pair:?}"))));
-                }
+            parts.push((from_x, from_y, part));
+        }
+    }
+    let (channel, room) = if painted.is_some() && parts.iter().any(|(_, _, part)| part.painted_pixels() > 0) {
+        (CHANNEL, ROUNDED + to_f64(whole.painted_pixels()) * DIFFERENT)
+    } else {
+        // Antialiasing rounds the edges of paint. It does not add paint to a picture without any, or take all of it away.
+        (SEEN - 1, 0.0)
+    };
+    let (mut different, mut first) = (0_usize, None);
+    for (from_x, from_y, part) in &parts {
+        for (x, y) in (0..part.height).flat_map(|y| (0..part.width).map(move |x| (x, y))) {
+            let (column, row) = (from_x + x, from_y + y);
+            let pair = (whole.pixel(column, row), part.pixel(x, y));
+            if !alike(pair, channel) {
+                different += 1;
+                first = first.or(Some((column, row, format!("{pair:?}"))));
             }
         }
     }
-    let all_missing = painted.is_some() && in_any_part == 0;
-    let (x, y, pair) = first.filter(|_| all_missing || to_f64(different) > room)?;
+    let (x, y, pair) = first.filter(|_| to_f64(different) > room)?;
     Some(format!("{different} pixels differ, the first at column {x}, row {y}: {pair}, with the parts meeting at column {cut_x}, row {cut_y}"))
 }
 

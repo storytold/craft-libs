@@ -105,6 +105,10 @@ enum Fault {
     DotsMissingInParts,
     /// None of three such dots is.
     FewDotsMissingInParts,
+    /// The only dot is faint, and no part of the picture has it.
+    FaintDotMissingInParts,
+    /// The only dot is just strong enough to count as paint, and a part rounds it down. No fault.
+    FaintDotRoundedInParts,
     /// The four corner pixels of the square have another color in the parts. No fault.
     CornersRoundedInParts,
     /// A part of the picture ends with a row too many, which is painted.
@@ -745,6 +749,7 @@ impl Paints for Small {
         }
         let past = match self.0 {
             Fault::Hidden | Fault::HiddenOnlyInTheWhole => return None,
+            Fault::FaintDotMissingInParts | Fault::FaintDotRoundedInParts => return Some(Area::new(3.0, 3.0, 4.0, 4.0)),
             Fault::PaintOutside => -3.0,
             Fault::LargeBounds | Fault::LargeClip => 9.0,
             _ => 1.0,
@@ -758,11 +763,14 @@ impl Paints for Small {
         let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
         let whole = columns.len() == 60;
         let shade = if self.0 == Fault::PartsDiffer && !whole { 100 } else { 200 };
-        let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
-        // The alpha of one pixel of hidden art.
+        let dot = matches!(self.0, Fault::FaintDotMissingInParts | Fault::FaintDotRoundedInParts);
+        let blank = dot || matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
+        // The alpha of one pixel of hidden art, or of the faint dot.
         let faint = match self.0 {
             Fault::Hidden => 8 - u8::from(whole),
+            Fault::FaintDotRoundedInParts => 7 + u8::from(whole),
             Fault::HiddenOnlyInTheWhole if !whole => 16,
+            Fault::FaintDotMissingInParts if whole => 16,
             _ => 0,
         };
         let paints = |x: i32, y: i32| match self.dots() {
@@ -794,7 +802,7 @@ impl Paints for Small {
 
 #[test]
 fn a_sound_app_breaks_no_rule_on_painting() {
-    for sound in [Fault::None, Fault::LargeClip, Fault::Hidden, Fault::CornersRoundedInParts] {
+    for sound in [Fault::None, Fault::LargeClip, Fault::Hidden, Fault::CornersRoundedInParts, Fault::FaintDotRoundedInParts] {
         let report = painting::check(&Small(sound), Part::WHOLE);
         assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
         assert_eq!(unchecked(&report), Vec::<&str>::new(), "{sound:?}");
@@ -810,6 +818,7 @@ fn each_fault_of_a_scene_breaks_its_rule() {
         (Fault::PartsDiffer, PARTS),
         (Fault::DotsMissingInParts, PARTS),
         (Fault::FewDotsMissingInParts, PARTS),
+        (Fault::FaintDotMissingInParts, PARTS),
         (Fault::PartHasARowMore, PARTS),
         (Fault::PartHasBytesMore, PARTS),
         (Fault::HiddenOnlyInTheWhole, PARTS),
