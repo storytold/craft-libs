@@ -168,6 +168,13 @@ impl Type1Font {
         })
     }
 
+    pub(crate) fn names_blank_glyph(&self, code: u32) -> bool {
+        u8::try_from(code)
+            .ok()
+            .and_then(|c| self.code_to_ps_name(c))
+            .is_some_and(crate::font::is_blank_glyph_name)
+    }
+
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
         match &self.1 {
             Kind::Standard(s) => s.code_to_ps_name(code),

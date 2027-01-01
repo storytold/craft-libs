@@ -156,7 +156,8 @@ impl OutlineGlyph {
     /// empty outline means the font lacks it. `false` for a space, a control or another blank
     /// character, and when a multi-byte code has no Unicode value to tell.
     pub fn expects_shape(&self) -> bool {
-        shape_expected(self.as_unicode(), self.char_code.value, self.char_code.len)
+        !self.font.names_blank_glyph(self.char_code)
+            && shape_expected(self.as_unicode(), self.char_code.value, self.char_code.len)
     }
 
     /// Return the identifier of the glyph. You can use this to calculate the cache key
@@ -233,14 +234,45 @@ impl OutlineGlyph {
 
 /// Craft patch (omission reports): whether a code is a character that has a visible shape. A
 /// known Unicode value decides; without one, a one-byte code above the space and not the no-break
-/// space is taken to have one, and a longer code is not (nothing can tell).
-pub(crate) fn shape_expected(unicode: Option<hayro_cmap::BfString>, value: u32, len: u8) -> bool {
-    let visible = |c: char| !(c.is_whitespace() || c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'));
+/// space is taken to have one, and a code at or below the space or a longer code is not (nothing
+/// can tell).
+pub(crate) fn shape_expected(unicode: Option<BfString>, value: u32, len: u8) -> bool {
     match unicode {
-        Some(hayro_cmap::BfString::Char(c)) => visible(c),
-        Some(hayro_cmap::BfString::String(s)) => s.chars().any(visible),
+        Some(BfString::Char(c)) => visible_char(c),
+        Some(BfString::String(s)) => s.chars().any(visible_char),
         None => len == 1 && value > 0x20 && value != 0x7F && value != 0xA0,
     }
+}
+
+/// Whether `c` has a shape: not a space, a control, a joiner, a format mark, a filler, or the
+/// private-use space that Symbol-encoded fonts map their space to.
+fn visible_char(c: char) -> bool {
+    !(c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{F020}'
+                | '\u{F0A0}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFFC}'
+        ))
+}
+
+/// Craft patch (omission reports): a glyph name that stands for no visible character.
+pub(crate) fn is_blank_glyph_name(name: &str) -> bool {
+    matches!(name, ".notdef" | "NULL" | "CR" | "nonmarkingreturn")
 }
 
 /// A type3 glyph.
@@ -296,7 +328,8 @@ impl<'a> Type3Glyph<'a> {
     /// Craft patch (omission reports): reports `UnsupportedFont` when the glyph's procedure is
     /// lost and the glyph is not a blank character.
     pub(crate) fn report_lost(&self) {
-        if shape_expected(self.as_unicode(), self.char_code, 1) {
+        let unnamed = u8::try_from(self.char_code).is_ok_and(|c| self.font.names_no_glyph(c));
+        if !unnamed && shape_expected(self.as_unicode(), self.char_code, 1) {
             (self.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);
         }
     }

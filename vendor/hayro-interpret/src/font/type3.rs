@@ -241,6 +241,13 @@ impl<'a> Type3<'a> {
             })
     }
 
+    /// Craft patch (omission reports): whether `/Encoding` gives the code no glyph name, or
+    /// `.notdef`, so nothing was meant to draw for it.
+    pub(crate) fn names_no_glyph(&self, code: u8) -> bool {
+        self.code_to_name(code)
+            .is_none_or(crate::font::is_blank_glyph_name)
+    }
+
     /// PdfCraft patch: the glyph name `/Encoding` gives a code, as `map_code` reads it.
     fn code_to_name(&self, code: u8) -> Option<&str> {
         self.encodings

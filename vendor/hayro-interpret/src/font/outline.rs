@@ -106,6 +106,16 @@ impl OutlineFont {
         }
     }
 
+    /// Craft patch (omission reports): whether the font's encoding names the code a glyph that
+    /// stands for nothing (`.notdef`, `CR`).
+    pub(crate) fn names_blank_glyph(&self, char_code: CharCode) -> bool {
+        match self {
+            Self::Type1(t) => t.names_blank_glyph(char_code.value),
+            Self::TrueType(t) => t.names_blank_glyph(char_code.value),
+            Self::Type0(_) => false,
+        }
+    }
+
     pub(crate) fn char_code_to_unicode(&self, char_code: CharCode) -> Option<BfString> {
         match self {
             Self::Type1(t) => t.char_code_to_unicode(char_code.value),

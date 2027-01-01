@@ -10,8 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   composite or Type 3 font that can't be loaded, non-ASCII text in the fallback font, a Type 3 glyph with no readable
   procedure, and a glyph of a letter, digit or other mark that its font gives no outline. Before, the flag was never set.
 - A Type 3 glyph skipped for the nesting or paint limit sets `Diagnostics::content_truncated`.
-- Text drawn with a stand-in font (an unembedded standard font, a missing font resource with ASCII text), spaces, invisible
-  text and hidden optional content stay silent, and what is drawn does not change.
+- Text drawn with a stand-in font (an unembedded standard font, a missing font resource with ASCII text), spaces and the
+  other blank characters (including the private-use spaces of Symbol fonts and glyphs named `.notdef`), invisible and
+  clip-only text, a Type 3 code the encoding names nothing, and hidden optional content stay silent, and what is drawn does
+  not change.
 
 ### craft-pdf: a picture the renderer leaves out is reported
 

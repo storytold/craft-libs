@@ -207,11 +207,14 @@ fn show_string_pass<'a>(
 }
 
 /// Craft patch (omission reports): reports `UnsupportedFont` for text that is not drawn, when it
-/// would show: in visible optional content, in a mode that paints or clips (not 3), and when a
-/// byte is a character.
+/// would show: in visible optional content, in a mode that paints (not 3, and not 7, which only
+/// clips), and when a byte is a character.
 fn report_text_not_drawn(ctx: &Context<'_>, bytes: &[u8], is_character: impl Fn(u8) -> bool) {
     if ctx.ocg_state.is_visible()
-        && !matches!(ctx.get().text_state.render_mode, TextRenderingMode::Invisible)
+        && !matches!(
+            ctx.get().text_state.render_mode,
+            TextRenderingMode::Invisible | TextRenderingMode::Clip
+        )
         && bytes.iter().any(|b| is_character(*b))
     {
         (ctx.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);

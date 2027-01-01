@@ -91,8 +91,8 @@ pub struct Diagnostics {
     /// Text that would show is left out: it has no font or one that can't be read, it is
     /// not ASCII in the fallback font, a Type 3 glyph has no procedure, or a glyph of a letter,
     /// digit or other mark has no outline. Text drawn with a stand-in font is not reported, nor are
-    /// spaces, invisible text and hidden optional content. Whether the stand-in has the right shapes
-    /// is not known.
+    /// spaces and other blanks, invisible or clip-only text and hidden optional content. Whether the
+    /// stand-in has the right shapes is not known.
     pub unsupported_font: bool,
     /// The backend reported omitted, failed, or budget-limited content.
     pub content_truncated: bool,

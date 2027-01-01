@@ -142,3 +142,61 @@ fn text_shown_with_no_font_selected_is_drawn_in_helvetica_and_is_silent() {
     silent(page("BT 0 0 Td (Hi) Tj ET"));
     silent(page("BT 0 0 Td [(Hi) 20 (there)] TJ ET"));
 }
+
+/// A font that sends code 65 to a glyph the standard font lacks (no outline) and whose `ToUnicode`
+/// reads it as `unicode` (four hex digits).
+fn no_outline_reading_as(unicode: &str) -> String {
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def \
+         1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <{unicode}> endbfchar endcmap end end"
+    );
+    "10 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 11 0 R \
+     /Encoding << /Type /Encoding /Differences [65 /nosuchglyphname] >> >> endobj\n"
+        .to_string()
+        + &stream(11, "", &cmap)
+}
+
+#[test]
+fn a_glyph_with_no_outline_that_reads_as_a_blank_character_is_silent() {
+    for blank in ["F020", "F0A0", "2800", "034F", "115F", "3164", "180E", "202A", "2061", "2066", "FE0F", "FFFC"] {
+        silent(shown(&no_outline_reading_as(blank), "", "(A)"));
+    }
+    let d = shown(&no_outline_reading_as("0041"), "", "(A)");
+    assert!(d.unsupported_font, "{d:?}");
+}
+
+#[test]
+fn a_glyph_with_no_outline_that_the_encoding_names_as_nothing_is_silent() {
+    for name in [".notdef", "NULL", "CR", "nonmarkingreturn"] {
+        let font = format!(
+            "10 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [65 /{name}] >> >> endobj\n"
+        );
+        silent(shown(&font, "", "(A)"));
+    }
+}
+
+#[test]
+fn text_that_only_clips_is_silent_and_text_that_paints_and_clips_is_reported() {
+    silent(diagnostics(&file("", "BT 7 Tr /Nope 2 Tf 0 0 Td (\\351) Tj ET", "", "")));
+    silent(shown(CID_NO_DESCENDANT, "7 Tr", "<00410042>"));
+    let d = diagnostics(&file("", "BT 4 Tr /Nope 2 Tf 0 0 Td (\\351) Tj ET", "", ""));
+    assert!(d.unsupported_font, "{d:?}");
+    let d = shown(CID_NO_DESCENDANT, "4 Tr", "<00410042>");
+    assert!(d.unsupported_font, "{d:?}");
+}
+
+/// A Type 3 font with no procedures whose `/Encoding` gives code 97 `name` (and nothing for 98).
+fn type3_encoding(name: &str) -> String {
+    format!(
+        "10 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> \
+         /Encoding << /Type /Encoding /Differences [97 /{name}] >> /FirstChar 97 /LastChar 98 /Widths [1 1] >> endobj\n"
+    )
+}
+
+#[test]
+fn a_type3_code_that_the_encoding_names_as_nothing_is_silent() {
+    silent(shown(&type3_encoding(".notdef"), "", "(a)"));
+    silent(shown(&type3_encoding("a"), "", "(b)"));
+    let d = shown(&type3_encoding("a"), "", "(a)");
+    assert!(d.unsupported_font, "{d:?}");
+}
