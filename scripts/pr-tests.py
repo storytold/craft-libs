@@ -103,6 +103,10 @@ CANCELED = re.compile(r"\s*Cancelling due to signal\b")
 STOPPED = {"SIGTERM", "SIGKILL"}
 STARTED = re.compile(r"\s*Starting \d+ tests?\b")
 ERROR = re.compile(r"error(?:\[E\d+\])?: .+")
+# What scripts/early-tests.py prints after a run: the number of tests that said that they skip something, and an error, such
+# as the one for tests that miss what the job provides.
+EARLY = re.compile(r"(?:::group::)?Tests that passed but said that they skip something: (?P<count>\d+) of \d+")
+EARLY_ERROR = re.compile(r"::error::(?P<text>.+)")
 
 
 def clean(text, limit=DESCRIPTION):
@@ -242,6 +246,14 @@ def lint_systems(changed, members, limit=LIMIT):
             for target, rows in OTHER_SYSTEMS.items() for command, names in rows for name in names.split() if name in owned]
 
 
+def early_tests(lines):
+    """(the words for the number of tests that ended early, the error) that scripts/early-tests.py printed in `lines`. They
+    are the last ones: a test that failed can print the same."""
+    count = next((int(match["count"]) for line in reversed(lines) if (match := EARLY.fullmatch(line))), 0)
+    error = next((match["text"] for line in reversed(lines) if (match := EARLY_ERROR.fullmatch(line))), "")
+    return f"; {count:,} test{'s' * (count != 1)} ended early" if count else "", error
+
+
 def unfinished(lines, minutes):
     """`result` for a build or a test run that `timeout` stopped after `minutes`. It passes when nothing failed before.
     A test that the signal of `timeout` ended has not failed; one that a signal ended before that has."""
@@ -267,7 +279,10 @@ def unfinished(lines, minutes):
         return False, f"{len(failed):,} failed: {', '.join(failed)}; not {time}: {passed}"
     if int(counts["passed"]) + len(stopped) != int(counts["ran"]):
         return False, f"The test run failed; its log says why; not {time}: {passed}"
-    return True, f"Not {time}: {passed}, none failed; the full CI tests it"
+    early, error = early_tests(lines[summary:])
+    if error:
+        return False, f"The test run failed: {error}; not {time}: {passed}"
+    return True, f"Not {time}: {passed}, none failed; the full CI tests it{early}"
 
 
 def result(log, status, minutes, crates, left=0, note=""):
@@ -275,10 +290,11 @@ def result(log, status, minutes, crates, left=0, note=""):
     after `minutes`."""
     lines = [ANSI.sub("", line) for line in log.splitlines()]
     summaries = [(at, match) for at, line in enumerate(lines) if (match := SUMMARY.match(line))]
-    passed, failed = "", []
+    passed, failed, error = "", [], ""
     if summaries:
         at, match = summaries[-1]
-        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}"
+        early, error = early_tests(lines[at:])
+        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}{early}"
         ended = [match for line in lines[at:] if (match := ENDED.match(line))]
         failed = [match["test"] for match in ended if match["how"] not in NOT_FAILED]
     good = status == 0 and passed != "" and not failed
@@ -290,7 +306,7 @@ def result(log, status, minutes, crates, left=0, note=""):
         text = passed
     elif failed:
         text = f"{len(failed):,} failed: {', '.join(failed)}; {passed}"
-    elif error := next((line for line in lines if ERROR.match(line)), None):
+    elif error := error or next((line for line in lines if ERROR.match(line)), None):
         text = f"The test run failed: {error}"
     else:
         text = f"The test run stopped with exit status {status} and no result"

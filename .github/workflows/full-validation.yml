@@ -37,9 +37,9 @@ jobs:
       # Windows and macOS were still running the default configuration's tests after 120 minutes.
       timeout-minutes: 240
       tools: ""
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: WGPU_BACKEND=vulkan
+      linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1"
       windows-env: CRAFT_PRINT_REQUIRE_QUEUE=1
       # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |

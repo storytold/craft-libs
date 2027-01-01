@@ -91,6 +91,17 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 `scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
 
+## Tests that end early
+
+A test that needs a program, a display or a file that is not there prints a line such as `SKIPPED: qpdf is not on PATH` and returns. It then counts as passed, and nextest does not show what it printed. CI runs nextest through `scripts/early-tests.py`, which lists these tests after the run, in the log of the step, with one line for each test: its package, its name and what it printed. The list is there after a failed run too. When no test ended early, one line says so.
+
+- **What fails the step**: a test that misses something that the job itself provides. The jobs of `workspace.yml` get the craft-fonts faces, the translations, the PhotoCraft corpora and the PDF test fonts, each with its variable (`CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`, `CRAFT_PSD_CORPUS` and `CRAFT_PDF_TEST_FONT_DIR`). The error names the tests. `PROVIDED` in the script has this table, with the words by which it recognizes each input in a printed line. A job that does not set the variable only lists the test.
+- **What the script finds**: a line with the word "skipped" or "skipping", or `SKIP` in capitals. A test that returns early therefore prints a line that starts with `SKIPPED:` and names what is missing; `craft_testkit::skip` writes one. The list also names the tests of the skip helpers in craft-testkit, which print such lines without missing anything.
+- **Which jobs have the programs**: the Linux jobs of `workspace.yml` install qpdf and set `CRAFT_PDF_ORACLES_REQUIRED=1`. `audio.yml`, `media.yml` and `video.yml` install ffmpeg and set `CRAFT_MEDIA_REQUIRE_ORACLES=1`; `media.yml` also runs the tests of craft-captions and the JPEG-LS tests of craft-image-codecs. With its variable set, a test that misses the program fails.
+- **Locally**: `python scripts/early-tests.py cargo nextest run -p <crate>`. `.config/nextest.toml` has no setting for this.
+
+`scripts/test-early-tests.py` fails when a workflow runs nextest without the script. The workflows that run `cargo test` do not have the list.
+
 ## Git downloads in CI
 
 A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again, and `git` drops one that stays under 10,000 bytes a second for 60 seconds. `actions/checkout` then tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
@@ -134,7 +145,7 @@ gh workflow run pr-tests.yml -f pr=<number>
 `pr-tests.yml` checks out the pull request's head merged with the newest base, or the head alone when the two conflict, and sets two commit statuses on the head:
 
 - `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace. It also runs the tests that compare every crate with a table, whichever crate changed: the feature list of `crates/craft/Cargo.toml`, the crates that may panic (`crates/craft/tests/lints.rs`), and the design rules of the crates with a layer map (`crates/design-lint/tests/workspace.rs`). A changed crate that `OTHER_SYSTEMS` in `scripts/pr-tests.py` lists is also checked for `wasm32-unknown-unknown`, `x86_64-unknown-freebsd` or `x86_64-pc-windows-gnu`, unless more than 8 crates changed. The WASM and FreeBSD lists follow the commands of the other workflows, and `scripts/test-pr-tests.py` fails when a crate is added to only one side.
-- `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
+- `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed, and how many ended early because something was missing ([Tests that end early](#tests-that-end-early)); the log of the run names those. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
 
 A package that builds the tests of another crate, as `craft-ui-contract-tests` does, counts as an owner of that crate's files in both checks.
 

@@ -35,7 +35,7 @@ fn inter() -> Option<Vec<u8>> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/craft-pdf-test-fonts")))?;
     let font = std::fs::read(dir.join(reference::FONT_FILE)).ok();
     if font.is_none() {
-        eprintln!("skipped: no {} in {}", reference::FONT_FILE, dir.display());
+        eprintln!("SKIPPED: no {} in {}; set {} to its folder", reference::FONT_FILE, dir.display(), reference::FONT_DIR_ENV);
     }
     font
 }

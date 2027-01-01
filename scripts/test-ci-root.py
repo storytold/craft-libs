@@ -196,7 +196,7 @@ class Stage(unittest.TestCase):
             summary.touch()
             plan.write_text(json.dumps({"groups": [GROUP]}))
             program = [sys.executable, "-c", cargo]
-            stub = mock.patch.object(stage, "nextest", lambda group, root: program)
+            stub = mock.patch.object(stage, "nextest", lambda group, root: [*program, "nextest", "run"])
             env = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)})
             with stub, env, mock.patch.object(stage, "LIBRARIES", program), contextlib.redirect_stdout(io.StringIO()) as printed:
                 status = stage.main([word.replace("PLAN", str(plan)) for word in arguments])
@@ -223,6 +223,11 @@ class Stage(unittest.TestCase):
         for given in ({}, {"CRAFT_UI_AUDIT_REPLAY": "1"}):
             with self.subTest(given), mock.patch.dict(os.environ, given):
                 self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=audited)[0], 0)
+
+    def test_every_test_run_lists_the_tests_that_skip_something(self):
+        """scripts/early-tests.py runs the command, with its own settings for the report."""
+        listed = "import sys; raise SystemExit('--tool-config-file' not in sys.argv)"
+        self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=listed)[0], 0)
 
     def test_a_group_outside_the_plan_is_refused(self):
         for number in ("0", "2"):
