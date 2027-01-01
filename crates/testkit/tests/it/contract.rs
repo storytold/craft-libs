@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use craft_testkit::contract::commands::{self, FAILED, NO_CHANGE, ONE_STEP, OUT_OF_RANGE, REDO, UNDO, WRONG_TYPE};
+use craft_testkit::contract::commands::{self, FAILED, FRACTION, NO_CHANGE, ONE_STEP, OUT_OF_RANGE, REDO, UNDO, WRONG_TYPE};
 use craft_testkit::contract::painting::{self, INSIDE, PARTS, SCENE, TIGHT};
 use craft_testkit::contract::writers::{self, COMPLETE, FOREIGN, LEFTOVER, OTHERS, REFUSED, Stop, Stopped, WRITES};
 use craft_testkit::contract::{App, Area, Command, Kind, Known, Paints, Param, Part, Picture, Report, Steps, Writer, WritesFiles, unknown_rows};
@@ -19,8 +19,15 @@ enum Fault {
     NoStep,
     InexactUndo,
     InexactRedo,
+    UndoKeepsTheStep,
+    RedoAddsNoStep,
     ChangeBeforeTheCheck,
+    /// A call for a state that the document has already changes it and fails.
+    RepeatChangesAndFails,
+    /// Such a call fails with another document in front.
+    RepeatFailsElsewhere,
     WrongTypeIsADefault,
+    FractionIsRounded,
     RangeIsNotChecked,
     Panic,
     InPlace,
@@ -45,6 +52,7 @@ struct Session {
     sizes: Vec<i64>,
     undo: Vec<Vec<i64>>,
     redo: Vec<Vec<i64>>,
+    in_front: bool,
     own: Option<(PathBuf, Vec<u8>)>,
 }
 
@@ -66,7 +74,7 @@ impl App for Small {
             "one size" => vec![4],
             _ => vec![1, 2, 3],
         };
-        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], own: None }
+        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, own: None }
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -87,15 +95,23 @@ impl App for Small {
             "size.only" if s.sizes.len() == 1 => return Ok(json!(s.sizes[0])),
             _ => return Err("there are no names, or not one size".into()),
         }
-        let size = match params["size"].as_i64() {
+        let rounded = params["size"].as_f64().filter(|_| self.0 == Fault::FractionIsRounded).map(|size| size.round() as i64);
+        let size = match params["size"].as_i64().or(rounded) {
             Some(size) => size,
-            None if self.0 == Fault::WrongTypeIsADefault => 5,
+            None if self.0 == Fault::WrongTypeIsADefault && !params["size"].is_number() => 5,
             None => return Err("`size` must be a whole number".into()),
         };
         if !(0..=10).contains(&size) && self.0 != Fault::RangeIsNotChecked {
             return Err("`size` must be from 0 to 10".into());
         }
-        let after = vec![size; s.sizes.len()];
+        let (before, after) = (s.sizes.clone(), vec![size; s.sizes.len()]);
+        if before == after && !s.undo.is_empty() && matches!(self.0, Fault::RepeatChangesAndFails | Fault::RepeatFailsElsewhere) {
+            s.in_front = self.0 != Fault::RepeatFailsElsewhere;
+            if s.in_front {
+                s.sizes.truncate(1);
+            }
+            return Err("every size is that one".into());
+        }
         if self.0 == Fault::ChangeBeforeTheCheck {
             s.sizes.clone_from(&after);
         }
@@ -105,11 +121,11 @@ impl App for Small {
         let steps = match self.0 {
             Fault::StepWithoutChange => 1,
             Fault::NoStep => 0,
-            Fault::StepForEachObject => s.sizes.iter().filter(|old| **old != size).count(),
-            _ => usize::from(s.sizes != after),
+            Fault::StepForEachObject => before.iter().filter(|old| **old != size).count(),
+            _ => usize::from(before != after),
         };
         if steps > 0 {
-            s.undo.extend(std::iter::repeat_n(s.sizes.clone(), steps));
+            s.undo.extend(std::iter::repeat_n(before, steps));
             s.redo.clear();
         }
         s.sizes = after;
@@ -122,6 +138,9 @@ impl App for Small {
 
     fn undo(&self, s: &mut Session) -> Result<(), String> {
         let before = s.undo.pop().ok_or("nothing to undo")?;
+        if self.0 == Fault::UndoKeepsTheStep {
+            s.undo.push(before.clone());
+        }
         s.redo.push(std::mem::replace(&mut s.sizes, before));
         if self.0 == Fault::InexactUndo {
             s.sizes.reverse();
@@ -131,7 +150,10 @@ impl App for Small {
 
     fn redo(&self, s: &mut Session) -> Result<(), String> {
         let after = s.redo.pop().ok_or("nothing to redo")?;
-        s.undo.push(std::mem::replace(&mut s.sizes, after));
+        let before = std::mem::replace(&mut s.sizes, after);
+        if self.0 != Fault::RedoAddsNoStep {
+            s.undo.push(before);
+        }
         if self.0 == Fault::InexactRedo {
             s.sizes.push(0);
         }
@@ -145,6 +167,10 @@ impl App for Small {
     fn difference(&self, before: &Vec<i64>, after: &Vec<i64>) -> String {
         format!("{after:?} and was {before:?}")
     }
+
+    fn in_front(&self, s: &Session) -> bool {
+        s.in_front
+    }
 }
 
 /// The rules that `report` says are broken, each once, in the order of the rules.
@@ -153,6 +179,12 @@ fn rules(report: &Report) -> Vec<&'static str> {
     rules.sort_unstable();
     rules.dedup();
     rules
+}
+
+/// Those of `faults` for which the suite `check` reports another rule than the one beside them, or others with it.
+fn missed(faults: &[(Fault, &'static str)], check: fn(&Small, Part) -> Report) -> Vec<String> {
+    let found = faults.iter().map(|(fault, rule)| (fault, rule, rules(&check(&Small(*fault), Part::WHOLE))));
+    found.filter(|(_, rule, found)| *found != [**rule]).map(|(fault, rule, found)| format!("{fault:?} breaks {found:?}, not {rule:?}")).collect()
 }
 
 #[test]
@@ -165,20 +197,23 @@ fn a_sound_app_breaks_no_rule_on_commands() {
 
 #[test]
 fn each_fault_of_a_command_breaks_its_rule() {
-    for (fault, rule) in [
+    let faults = [
         (Fault::StepWithoutChange, NO_CHANGE),
         (Fault::StepForEachObject, ONE_STEP),
         (Fault::NoStep, ONE_STEP),
         (Fault::InexactUndo, UNDO),
         (Fault::InexactRedo, REDO),
+        (Fault::UndoKeepsTheStep, UNDO),
+        (Fault::RedoAddsNoStep, REDO),
         (Fault::ChangeBeforeTheCheck, FAILED),
+        (Fault::RepeatChangesAndFails, FAILED),
+        (Fault::RepeatFailsElsewhere, FAILED),
         (Fault::WrongTypeIsADefault, WRONG_TYPE),
+        (Fault::FractionIsRounded, FRACTION),
         (Fault::RangeIsNotChecked, OUT_OF_RANGE),
         (Fault::Panic, commands::PANIC),
-    ] {
-        let found = rules(&commands::check(&Small(fault), Part::WHOLE));
-        assert!(found.contains(&rule), "{fault:?} breaks {found:?}");
-    }
+    ];
+    assert_eq!(missed(&faults, commands::check), Vec::<String>::new());
 }
 
 #[test]

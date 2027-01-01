@@ -10,14 +10,16 @@ use super::{App, Part, Report, caught, detailed, short};
 pub const NO_CHANGE: &str = "a step without a change";
 /// A command that changes the document adds one undo step, however many objects it changes.
 pub const ONE_STEP: &str = "one step for a change";
-/// Undo gives the document before the command.
+/// Undo gives the document before the command, with its steps to undo and one to redo.
 pub const UNDO: &str = "undo";
-/// Redo gives the document after the command.
+/// Redo gives the document after the command, with its steps.
 pub const REDO: &str = "redo";
 /// A command that fails leaves the document and its steps as they were.
 pub const FAILED: &str = "a failed command changes nothing";
 /// A parameter of the wrong type, or a word that is none of its choices, is refused.
 pub const WRONG_TYPE: &str = "a wrong type is refused";
+/// A number with a fraction is refused where the parameter takes whole numbers only.
+pub const FRACTION: &str = "a fraction is refused";
 /// A number outside the stated range is refused.
 pub const OUT_OF_RANGE: &str = "a number out of range is refused";
 /// No command panics.
@@ -45,7 +47,7 @@ pub enum Kind {
         min: Option<f64>,
         /// The largest number.
         max: Option<f64>,
-        /// Whether it takes no fraction.
+        /// Whether it takes no fraction. `false` when the description says that the command rounds.
         whole: bool,
     },
     /// One of these words.
@@ -59,15 +61,7 @@ impl Kind {
     fn samples(&self) -> Vec<Value> {
         match self {
             Kind::Switch => vec![json!(true), json!(false)],
-            Kind::Number { min, max, whole } => {
-                let middle = match (min, max) {
-                    (Some(min), Some(max)) => f64::midpoint(*min, *max),
-                    (Some(min), None) => min + 7.0,
-                    (None, Some(max)) => max.min(7.0),
-                    (None, None) => 7.0,
-                };
-                vec![number(middle, *whole)]
-            }
+            Kind::Number { min, max, whole } => vec![number(middle(*min, *max), *whole)],
             Kind::Choice(words) => words.iter().map(|word| json!(word)).collect(),
             Kind::Other => Vec::new(),
         }
@@ -84,6 +78,17 @@ impl Kind {
         }
     }
 
+    /// A number in the range that is no whole one, for a parameter that takes whole numbers. None when the range has no
+    /// room for it.
+    fn fractions(&self) -> Vec<Value> {
+        let Kind::Number { min, max, whole: true } = self else { return Vec::new() };
+        let valid = middle(*min, *max).ceil();
+        // Large numbers have no fraction, so the lower end of a long range is tried too.
+        let mut halves = [valid - 0.5, valid + 0.5].into_iter().chain(min.map(|min| min + 0.5));
+        let fits = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
+        halves.find(fits).map(|n| json!(n)).into_iter().collect()
+    }
+
     /// Numbers below and above the range.
     fn outside(&self) -> Vec<Value> {
         let Kind::Number { min, max, whole } = self else { return Vec::new() };
@@ -91,6 +96,16 @@ impl Kind {
         let below = min.map(|min| min - far(min));
         let above = max.map(|max| max + far(max));
         below.into_iter().chain(above).map(|n| number(n, *whole)).collect()
+    }
+}
+
+/// A number between `min` and `max`.
+fn middle(min: Option<f64>, max: Option<f64>) -> f64 {
+    match (min, max) {
+        (Some(min), Some(max)) => f64::midpoint(min, max),
+        (Some(min), None) => min + 7.0,
+        (None, Some(max)) => max.min(7.0),
+        (None, None) => 7.0,
     }
 }
 
@@ -206,18 +221,12 @@ impl<A: App> Suite<'_, A> {
                 return Ok(Outcome::Changed);
             }
         };
-        let after = app.snapshot(&self.session);
-        let in_front = app.in_front(&self.session);
-        let now = if in_front { app.steps(&self.session) } else { steps };
         if let Err(why) = result {
-            if after == before && now == steps && in_front {
-                return Err(why);
-            }
-            let what = if after == before { told(steps, now) } else { app.difference(&before, &after) };
-            self.fail(FAILED, row, call, &format!("{what}; refused with: {why}"));
-            return Ok(Outcome::Changed);
+            let same = self.kept(row, call, (&before, steps), &format!("refused with: {why}"));
+            return if same { Err(why) } else { Ok(Outcome::Changed) };
         }
-        if !in_front {
+        let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
+        if !app.in_front(&self.session) {
             // Another document is in front: this one has to be as it was, and its steps are not seen.
             if after != before {
                 self.fail(ONE_STEP, row, call, &format!("changes a document that is not in front: {}", app.difference(&before, &after)));
@@ -238,6 +247,24 @@ impl<A: App> Suite<'_, A> {
         Ok(Outcome::Changed)
     }
 
+    /// Whether a call that failed kept the document, its steps and its place in front. Records the broken rule when it did
+    /// not, with `refused`, which tells how the call failed.
+    fn kept(&mut self, row: &str, call: &Value, (before, steps): (&A::Snapshot, Steps), refused: &str) -> bool {
+        let app = self.app;
+        let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
+        let what = if after != *before {
+            app.difference(before, &after)
+        } else if !app.in_front(&self.session) {
+            "another document is in front".to_string()
+        } else if now != steps {
+            told(steps, now)
+        } else {
+            return true;
+        };
+        self.fail(FAILED, row, call, &format!("{what}; {refused}"));
+        false
+    }
+
     /// Checks the step that a call added, and takes it back and repeats it.
     fn undone(&mut self, row: &str, call: &Value, (before, had): (&A::Snapshot, Steps), (after, has): (&A::Snapshot, Steps)) {
         let app = self.app;
@@ -246,12 +273,15 @@ impl<A: App> Suite<'_, A> {
             self.fail(ONE_STEP, row, call, &what);
             return;
         }
-        for (rule, step, wanted) in [(UNDO, A::undo as Step<A>, before), (REDO, A::redo as Step<A>, after)] {
+        let taken_back = Steps { undo: had.undo, redo: 1 };
+        for (rule, step, wanted, left) in [(UNDO, A::undo as Step<A>, before, taken_back), (REDO, A::redo as Step<A>, after, has)] {
+            let was = app.steps(&self.session);
             let moved = caught(|| step(app, &mut self.session)).and_then(|moved| moved);
-            let given = app.snapshot(&self.session);
+            let (given, now) = (app.snapshot(&self.session), app.steps(&self.session));
             let what = match moved {
                 Err(why) => why,
                 Ok(()) if given != *wanted => app.difference(wanted, &given),
+                Ok(()) if now != left => told(was, now),
                 Ok(()) => continue,
             };
             self.fail(rule, row, call, &what);
@@ -259,19 +289,22 @@ impl<A: App> Suite<'_, A> {
         }
     }
 
-    /// Runs the call again: when the document has that state already, no step is added.
+    /// Runs the call again: when the document has that state already, no step is added, and when the command refuses it,
+    /// nothing changes.
     fn repeated(&mut self, command: &Command, row: &str, call: &Value) {
         let app = self.app;
         let (before, steps) = (app.snapshot(&self.session), app.steps(&self.session));
         self.report.calls += 1;
         match caught(|| app.run(&mut self.session, &command.id, call)) {
             Err(panic) => self.fail(PANIC, row, call, &format!("the second time: {panic}")),
-            Ok(_) if !app.in_front(&self.session) => {}
-            Ok(result) => {
+            Ok(Err(why)) => {
+                self.kept(row, call, (&before, steps), &format!("refused the second time with: {why}"));
+            }
+            Ok(Ok(_)) if !app.in_front(&self.session) => {}
+            Ok(Ok(_)) => {
                 let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
                 if after == before && now != steps {
-                    let rule = if result.is_ok() { NO_CHANGE } else { FAILED };
-                    self.fail(rule, row, call, &format!("the second time: {}", told(steps, now)));
+                    self.fail(NO_CHANGE, row, call, &format!("the second time: {}", told(steps, now)));
                 }
             }
         }
@@ -281,7 +314,7 @@ impl<A: App> Suite<'_, A> {
     fn invalid(&mut self, command: &Command, call: &Value) {
         for param in &command.params {
             let row = detailed(&command.id, &param.name);
-            let cases = [(WRONG_TYPE, param.kind.wrong()), (OUT_OF_RANGE, param.kind.outside())];
+            let cases = [(WRONG_TYPE, param.kind.wrong()), (FRACTION, param.kind.fractions()), (OUT_OF_RANGE, param.kind.outside())];
             for (rule, value) in cases.iter().flat_map(|(rule, values)| values.iter().map(|value| (*rule, value))) {
                 let mut call = call.clone();
                 if let Value::Object(params) = &mut call {
@@ -347,4 +380,33 @@ fn valid_calls<A: App>(app: &A, session: &A::Session, command: &Command) -> Resu
         }
     }
     Ok(calls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+
+    /// What the suite tries as a fraction for whole numbers from `min` to `max`.
+    fn tried(min: Option<f64>, max: Option<f64>) -> Vec<f64> {
+        Kind::Number { min, max, whole: true }.fractions().iter().filter_map(serde_json::Value::as_f64).collect()
+    }
+
+    #[test]
+    fn the_fraction_that_is_tried_lies_in_the_range() {
+        // The middle of the last range is too large for a fraction.
+        for (min, max) in [(0.0, 10.0), (0.0, 1.0), (-1.0, 0.0), (-8.0, -3.0), (0.0, 1e300)] {
+            for (min, max) in [(Some(min), Some(max)), (Some(min), None), (None, Some(max)), (None, None)] {
+                let tried = tried(min, max);
+                let inside = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
+                assert_eq!(tried.iter().filter(|n| inside(n)).count(), 1, "{tried:?} for {min:?} to {max:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_range_without_room_for_a_fraction_gets_none() {
+        for (min, max) in [(3.0, 3.0), (1e300, 1e301)] {
+            assert_eq!(tried(Some(min), Some(max)), Vec::<f64>::new(), "{min} to {max}");
+        }
+    }
 }
