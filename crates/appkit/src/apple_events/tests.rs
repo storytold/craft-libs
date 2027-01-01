@@ -5,7 +5,7 @@ use super::{AppleEvent, Inbox, MAX_ITEMS, OpenedItem, items};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, msg_send};
-use objc2_foundation::{NSAppleEventDescriptor, NSData, NSString, NSURL};
+use objc2_foundation::{NSAppleEventDescriptor, NSArray, NSData, NSString, NSURL, NSURLFileResourceIdentifierKey};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,15 +32,27 @@ fn list(items: &[&NSAppleEventDescriptor]) -> Retained<NSAppleEventDescriptor> {
     list
 }
 
-/// A `'bmrk'` descriptor holding the bookmark data of `file`.
+/// A `'bmrk'` descriptor holding the bookmark data of `file`, which records the file's resource identifier, as the
+/// bookmark of a file opened from Finder does.
 fn bookmark(file: &Path) -> Retained<NSAppleEventDescriptor> {
+    bookmark_data(file, true)
+}
+
+/// A `'bmrk'` descriptor holding the bookmark data of `file`. With `identifier`, the data records the file's resource
+/// identifier; without it, the data records no identifier at all.
+fn bookmark_data(file: &Path, identifier: bool) -> Retained<NSAppleEventDescriptor> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().expect("test paths are UTF-8")));
+    // SAFETY: NSURLFileResourceIdentifierKey is an immutable NSString constant that Foundation initializes before any
+    // code of the app runs.
+    let key = unsafe { NSURLFileResourceIdentifierKey };
+    let keys = NSArray::from_slice(&[key]);
+    let keys = identifier.then_some(&*keys);
     // SAFETY: -[NSURL bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:] takes an
-    // NSUInteger, two nullable objects and a nullable NSError**, and returns a nullable NSData; nil keys, a nil base
-    // URL and a null error pointer are all allowed. objc2-foundation binds this selector behind its NSArray and
-    // NSError features, which this crate does not enable.
+    // NSUInteger, two nullable objects and a nullable NSError**, and returns a nullable NSData; the keys are an array of
+    // NSString keys or nil, a nil base URL and a null error pointer are all allowed. objc2-foundation binds this selector
+    // behind its NSArray and NSError features, which the crate enables.
     let data: Option<Retained<NSData>> = unsafe {
-        msg_send![&url, bookmarkDataWithOptions: 0usize, includingResourceValuesForKeys: None::<&AnyObject>,
+        msg_send![&url, bookmarkDataWithOptions: 0usize, includingResourceValuesForKeys: keys,
             relativeToURL: None::<&NSURL>, error: std::ptr::null_mut::<*mut AnyObject>()]
     };
     let data = data.expect("bookmark data");
@@ -131,9 +143,22 @@ fn a_moved_bookmark_opens_the_file_where_it_now_is() {
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
+/// A bookmark that records no file identifier cannot show that its file is the one Foundation resolved it to, so it is
+/// refused even though its file exists where it resolves.
+#[test]
+fn a_bookmark_recording_no_identifier_is_refused() {
+    let directory = scratch("no-identifier");
+    let file = directory.join("doc.pdf");
+    std::fs::write(&file, b"%PDF-1.4\n").expect("create the file");
+    let direct = bookmark_data(&file, false);
+    assert_eq!(items(&direct), Some(vec![bookmark_item(None)]));
+    assert_eq!(items(&list(&[&direct])), Some(vec![bookmark_item(None)]));
+    std::fs::remove_dir_all(&directory).expect("clean up");
+}
+
 /// A stale bookmark, whose file is gone and whose recorded path now holds another file, yields no path: the other file
-/// is never opened in its place. This is the refusal the handler relies on Foundation to give; it is checked on macOS
-/// only.
+/// is never opened in its place. Foundation may resolve it to that path, and the identifier check refuses it because
+/// the file there has a different identifier. Checked on macOS only.
 #[test]
 fn a_stale_bookmark_is_not_replaced_by_the_file_now_at_its_path() {
     let directory = scratch("stale");

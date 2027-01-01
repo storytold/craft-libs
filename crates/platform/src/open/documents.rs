@@ -16,8 +16,9 @@ pub(crate) struct DocumentItem {
 ///
 /// A file URL opens at the path it names. A bookmark opens only at the path Foundation resolved it to, and only when
 /// that names an existing file: a bookmark Foundation could not resolve is refused, and so is one that resolved to no
-/// file now. Nothing is opened at a path the bookmark did not resolve to, so a file that now sits where the bookmark
-/// recorded its file is never opened for it.
+/// file now. `craft_appkit` has already refused a bookmark whose resolved file is not the file it recorded (by file
+/// identifier), so its path arrives here as `None`. Nothing is opened at a path the bookmark did not resolve to, so a
+/// file that now sits where the bookmark recorded its file is never opened for it.
 pub(crate) fn open_paths(items: &[DocumentItem]) -> Vec<PathBuf> {
     items
         .iter()

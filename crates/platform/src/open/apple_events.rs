@@ -27,14 +27,21 @@ struct Listening {
 /// names become [`IntakeSender::open`] (an event that names no openable file queues nothing), a quit event
 /// [`IntakeSender::quit`], when the app next takes its intake.
 ///
-/// The inbox calls its wake while it holds its own borrow, so the wake only asks the UI to repaint; the events are
+/// The inbox calls its wake after it has released its borrow, so the wake only asks the UI to repaint; the events are
 /// drained on the main thread by `FileIntake::take`.
 ///
 /// Call on the main thread before the event loop starts, so the event that launched the app (a Finder double-click) is
-/// caught too. Only one listener is registered per process: a second call returns one that hears nothing.
+/// caught too. Only one listener is registered per process. A second call returns a listener that hears nothing, and it
+/// reports no error: the first listener keeps receiving events. Dropping the first listener removes the open-documents
+/// and quit handlers for the process, even if another handler has since replaced them, because the system offers no way
+/// to check. Hold the listener until the event loop returns.
 ///
 /// GetURL is not taken. The system gives that event to the process's one handler, so a listener that takes it would
 /// discard the links of every scheme the app declares. An app with its own URL schemes needs a handler for its links.
+///
+/// An open request that names more than 4096 items is refused with an error in its reply. Other refusals are silent, and
+/// send no reply error: a bookmark that does not resolve to the file it recorded, a bookmark that resolves to no existing
+/// file, and a path that is not a file.
 pub fn install(sender: IntakeSender) -> AppleEvents {
     let Some((events, inbox)) = DocumentEvents::install() else {
         return AppleEvents { _listening: None };

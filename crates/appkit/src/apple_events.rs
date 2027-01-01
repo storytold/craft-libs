@@ -8,8 +8,19 @@
 //! GetURL (`'GURL'`) is not registered. The system gives that event to the process's one handler, so taking it would
 //! take every link of a scheme the app declares, and nothing here reads links.
 //!
-//! A bookmark (`'bmrk'`) item is resolved by Foundation alone. Its recorded path is not read, so a bookmark that
-//! Foundation cannot resolve yields no path, and nothing can be opened in its place.
+//! A bookmark (`'bmrk'`) item is resolved by Foundation. Foundation falls back to the path a bookmark recorded when the
+//! recorded file is gone, so that path can name a different file. The item's path is therefore kept only when the file
+//! Foundation resolved it to carries the file resource identifier the bookmark recorded for its file. A bookmark that
+//! records no identifier, or whose resolved file has none, is refused, because nothing then shows it is the same file.
+//!
+//! Refusals are reported as follows. An open-documents event whose list is longer than [`MAX_ITEMS`] gets an error in its
+//! reply (`-50`, paramErr, with a message). Every other refusal is silent: a bookmark that does not resolve to its file, a
+//! path that is no file (which the caller checks), and an event with no direct object. The reply has already gone when
+//! the caller drains the queue, so a silent refusal cannot be reported to the sender.
+//!
+//! [`DocumentEvents`] unregisters the two handlers when it is dropped, whether or not another handler has since replaced
+//! them: NSAppleEventManager keeps no record of which handler is set, so nothing here can check. An app that sets its own
+//! open-documents or quit handler must not rely on that handler surviving the listener's drop.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -17,20 +28,28 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, ns_string};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSData, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL,
+    NSURLFileResourceIdentifierKey, ns_string,
+};
 
 /// The most items an open-documents event may carry. A longer list is refused whole, so one event never queues more
 /// than this many items.
 pub const MAX_ITEMS: usize = 4096;
 
+/// The error number that the reply of a refused open-documents event carries: `paramErr`.
+const PARAM_ERROR: i32 = -50;
+
 /// One item of an open-documents event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OpenedItem {
-    /// The path of the file the item names, as Foundation gives it. For a bookmark, the path Foundation resolved it to;
-    /// `None` when Foundation resolved nothing, or the item is no file URL.
+    /// The path of the file the item names, as Foundation gives it. For a bookmark, the path Foundation resolved it to,
+    /// kept only when it is the recorded file (see the module docs); `None` when nothing is kept, or the item is no file
+    /// URL.
     pub path: Option<PathBuf>,
     /// Whether the item is a bookmark (`'bmrk'`) rather than a file URL.
     pub bookmark: bool,
@@ -85,6 +104,8 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[ivars = Inbox]
     struct Handler;
+    // SAFETY: NSObjectProtocol is the root protocol that NSObject implements, and Handler is an NSObject subclass; the
+    // protocol adds no method that Handler must implement, so conforming is sound.
     unsafe impl NSObjectProtocol for Handler {}
     impl Handler {
         #[unsafe(method(installHandlers:))]
@@ -94,7 +115,7 @@ define_class!(
 
         // SAFETY: Apple-event selectors take two NSAppleEventDescriptor objects and return void.
         #[unsafe(method(openDocuments:withReplyEvent:))]
-        fn open(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+        fn open(&self, event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
             // SAFETY: keyDirectObject ('----') is an AEKeyword, a u32; Cocoa returns a nullable descriptor.
             let direct: Option<Retained<NSAppleEventDescriptor>> = unsafe {
                 msg_send![event, paramDescriptorForKeyword: u32::from_be_bytes(*b"----")]
@@ -102,8 +123,9 @@ define_class!(
             let Some(direct) = direct else {
                 return;
             };
-            if let Some(items) = items(&direct) {
-                self.ivars().push(AppleEvent::Open(items));
+            match items(&direct) {
+                Some(items) => self.ivars().push(AppleEvent::Open(items)),
+                None => refuse(reply, PARAM_ERROR, "too many items in one open request"),
             }
         }
 
@@ -142,7 +164,8 @@ impl Handler {
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
 /// Keeps the open-documents and quit handlers registered. Hold it until the event loop returns; dropping it unregisters
-/// them.
+/// them, and also the handlers of any other code that has since set the same two events, because the system records
+/// no owner of a handler that could be checked first (see the module docs).
 pub struct DocumentEvents(Retained<Handler>);
 
 impl DocumentEvents {
@@ -177,8 +200,11 @@ impl DocumentEvents {
 
 impl Drop for DocumentEvents {
     fn drop(&mut self) {
-        // SAFETY: unregisters the exact observer and our own two handlers before the handler is released.
-        // Four-character codes are u32.
+        // Unregisters the process's open-documents and quit handlers without checking that they are still ours: the
+        // manager has no query for the current handler, so a handler another caller set since registration is removed
+        // too. This is the limitation the module docs and `DocumentEvents` state.
+        // SAFETY: unregisters the exact observer and the two event handlers before the handler is released, which
+        // leaves no registration that calls into it. Four-character codes are u32.
         unsafe {
             NSNotificationCenter::defaultCenter().removeObserver(&self.0);
             let manager = NSAppleEventManager::sharedAppleEventManager();
@@ -205,12 +231,60 @@ fn items(direct: &NSAppleEventDescriptor) -> Option<Vec<OpenedItem>> {
     Some((1..=count).map(|index| direct.descriptorAtIndex(index).as_deref().map_or_else(nothing, item)).collect())
 }
 
-/// One item: the path of its file URL, when it has one, and whether it is a bookmark. The bookmark's data is not read.
+/// One item: the path of its file URL, when it has one, and whether it is a bookmark. A bookmark's path is kept only when
+/// it is the recorded file (see [`is_recorded_file`]).
 fn item(descriptor: &NSAppleEventDescriptor) -> OpenedItem {
-    let path = descriptor.fileURLValue().filter(|url| url.isFileURL()).and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
     // SAFETY: descriptorType returns a DescType, a four-character code with a u32 ABI.
     let descriptor_type: u32 = unsafe { msg_send![descriptor, descriptorType] };
-    OpenedItem { path, bookmark: descriptor_type == u32::from_be_bytes(*b"bmrk") }
+    let bookmark = descriptor_type == u32::from_be_bytes(*b"bmrk");
+    let path = descriptor
+        .fileURLValue()
+        .filter(|url| url.isFileURL())
+        .filter(|url| !bookmark || is_recorded_file(url, &descriptor.data()))
+        .and_then(|url| url.path())
+        .map(|path| PathBuf::from(path.to_string()));
+    OpenedItem { path, bookmark }
+}
+
+/// Whether `url` is the file that `bookmark` recorded: the file resource identifier the bookmark holds for its file is
+/// the identifier of `url`. The path is not compared, because Foundation resolves a bookmark whose file is gone to the
+/// path it recorded, which may now name another file. A bookmark that holds no identifier, or a `url` that has none, is
+/// not shown to be the recorded file, so it is refused.
+fn is_recorded_file(url: &NSURL, bookmark: &NSData) -> bool {
+    // SAFETY: NSURLFileResourceIdentifierKey is an immutable NSString constant that Foundation initializes before any
+    // code of the app runs.
+    let key = unsafe { NSURLFileResourceIdentifierKey };
+    let keys = NSArray::from_slice(&[key]);
+    let Some(recorded) = NSURL::resourceValuesForKeys_fromBookmarkData(&keys, bookmark).and_then(|values| values.objectForKey(key)) else {
+        return false;
+    };
+    let mut current: Option<Retained<AnyObject>> = None;
+    // SAFETY: getResourceValue:forKey:error: takes an id out-pointer, an NSString key and a nullable NSError** out-pointer.
+    // It writes the identifier (or nil) to `current`, and the error it may return is dropped, so it is not read.
+    if unsafe { url.getResourceValue_forKey_error(&mut current, key) }.is_err() {
+        return false;
+    }
+    let Some(current) = current else {
+        return false;
+    };
+    // SAFETY: isEqual: takes one object and returns a BOOL, which objc2's `Bool` reads; both receiver and argument are
+    // live objects held by this function.
+    let equal: Bool = unsafe { msg_send![&*recorded, isEqual: &*current] };
+    equal.as_bool()
+}
+
+/// Sets the error number and message in the reply of an open-documents event, so the sender is told it was refused.
+fn refuse(reply: &NSAppleEventDescriptor, number: i32, message: &str) {
+    let message = NSString::from_str(message);
+    let number = NSAppleEventDescriptor::descriptorWithInt32(number);
+    let text = NSAppleEventDescriptor::descriptorWithString(&message);
+    // SAFETY: setParamDescriptor:forKeyword: takes an NSAppleEventDescriptor and an AEKeyword, a four-character code
+    // with a u32 ABI. 'errn' and 'errs' are the keywords of an Apple event's error number and error string; the reply
+    // is the one the manager passed to the handler, which is live for the handler's call.
+    unsafe {
+        let _: () = msg_send![reply, setParamDescriptor: &*number, forKeyword: u32::from_be_bytes(*b"errn")];
+        let _: () = msg_send![reply, setParamDescriptor: &*text, forKeyword: u32::from_be_bytes(*b"errs")];
+    }
 }
 
 /// An item the descriptor system gave no descriptor for.
