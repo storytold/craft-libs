@@ -671,18 +671,15 @@ impl Reader {
                     return false;
                 }
                 if first_in_group {
-                    if starred {
-                        self.st.dest = Dest::Skip;
-                    } else if word != "upr" {
-                        self.st.dest = match word {
-                            "title" => Dest::Info(1),
-                            "author" => Dest::Info(2),
-                            "subject" => Dest::Info(3),
-                            "keywords" => Dest::Info(4),
-                            "doccomm" => Dest::Info(5),
-                            "creatim" => Dest::Created,
-                            _ => Dest::Skip,
-                        };
+                    match word {
+                        "title" => self.st.dest = Dest::Info(1),
+                        "author" => self.st.dest = Dest::Info(2),
+                        "subject" => self.st.dest = Dest::Info(3),
+                        "keywords" => self.st.dest = Dest::Info(4),
+                        "doccomm" => self.st.dest = Dest::Info(5),
+                        "creatim" => self.st.dest = Dest::Created,
+                        "upr" if !starred => {}
+                        _ => self.st.dest = Dest::Skip,
                     }
                 }
                 true

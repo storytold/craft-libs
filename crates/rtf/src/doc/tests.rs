@@ -3,6 +3,23 @@ use super::*;
 use craft_wordmodel::props::CharProps;
 
 #[test]
+fn starred_known_info_fields_are_kept_and_starred_upr_is_skipped() {
+    let rtf = br"{\rtf1{\info{\*\title Kept}{\*\upr{\author Dropped}}}Body\par}";
+    let f = parse(rtf).unwrap();
+    assert_eq!(f.meta.title, "Kept");
+    assert_eq!(f.meta.author, "");
+    assert_eq!(texts(&f), ["Normal:Body"]);
+}
+
+#[test]
+fn unicode_alternatives_skip_missing_and_negative_bin_lengths() {
+    for ansi in [r"bad \bin text", r"bad \bin-2 text", r"bad \bin", r"bad \bin-2"] {
+        let rtf = format!("{{\\rtf1{{\\upr{{{ansi}}}{{\\*\\ud Unicode}}}}\\par}}");
+        assert_eq!(texts(&parse(rtf.as_bytes()).unwrap()), ["Normal:Unicode"], "{ansi:?}");
+    }
+}
+
+#[test]
 fn unicode_alternatives_keep_info_unicode_skip_counts() {
     let rtf = br"{\rtf1{\info{\upr{\title ANSI}{\*\ud\uc0{\title \u915X}}}{\subject \u915?X}}Visible\u915?X\par}";
     let f = parse(rtf).unwrap();

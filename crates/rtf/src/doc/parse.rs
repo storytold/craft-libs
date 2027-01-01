@@ -68,37 +68,7 @@ fn parse_full(bytes: &[u8], marks: bool) -> Result<Parsed, String> {
                         j += 1;
                     }
                     let word = std::str::from_utf8(bytes.get(i + 1..j).unwrap_or(b"")).unwrap_or("");
-                    let mut k = j;
-                    let neg = bytes.get(k) == Some(&b'-');
-                    if neg {
-                        k += 1;
-                    }
-                    let d0 = k;
-                    while bytes.get(k).is_some_and(u8::is_ascii_digit) && k - d0 < 10 {
-                        k += 1;
-                    }
-                    let param = if k > d0 {
-                        let v = std::str::from_utf8(bytes.get(d0..k).unwrap_or(b"0")).ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-                        let v = if neg { -v } else { v };
-                        // A date (DTTM) is a 32-bit pattern some writers put unsigned.
-                        let v = if matches!(word, "revdttm" | "revdttmdel" | "crdate" | "prdate")
-                            && v > i64::from(i32::MAX)
-                            && v <= i64::from(u32::MAX)
-                        {
-                            v - (1i64 << 32)
-                        } else {
-                            v
-                        };
-                        Some(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
-                    } else {
-                        if neg {
-                            k -= 1;
-                        }
-                        None
-                    };
-                    if bytes.get(k) == Some(&b' ') {
-                        k += 1;
-                    }
+                    let (param, k) = parse_control_param(bytes, word, j);
                     i = k;
                     if word == "bin" {
                         let n = param.unwrap_or(0).max(0) as usize;
@@ -243,6 +213,39 @@ fn parse_full(bytes: &[u8], marks: bool) -> Result<Parsed, String> {
     Ok(finalize(r))
 }
 
+/// Parse an optional signed control-word parameter and trailing delimiter space, matching
+/// [`parse_full`] for both ordinary parsing and `\upr` lookahead.
+fn parse_control_param(bytes: &[u8], word: &str, mut k: usize) -> (Option<i32>, usize) {
+    let neg = bytes.get(k) == Some(&b'-');
+    if neg {
+        k += 1;
+    }
+    let d0 = k;
+    while bytes.get(k).is_some_and(u8::is_ascii_digit) && k - d0 < 10 {
+        k += 1;
+    }
+    let param = if k > d0 {
+        let v = std::str::from_utf8(bytes.get(d0..k).unwrap_or(b"0")).ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        let v = if neg { -v } else { v };
+        // A date (DTTM) is a 32-bit pattern some writers put unsigned.
+        let v = if matches!(word, "revdttm" | "revdttmdel" | "crdate" | "prdate") && v > i64::from(i32::MAX) && v <= i64::from(u32::MAX) {
+            v - (1i64 << 32)
+        } else {
+            v
+        };
+        Some(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    } else {
+        if neg {
+            k -= 1;
+        }
+        None
+    };
+    if bytes.get(k) == Some(&b' ') {
+        k += 1;
+    }
+    (param, k)
+}
+
 /// Select the second subgroup of an RTF 1.9.1 Unicode alternative (Unicode RTF, pp. 15–16).
 /// A missing, unrecognised or truncated Unicode group leaves the existing ANSI fallback path in place.
 /// Scan the discarded group without recursion; escaped braces and bin payloads
@@ -321,19 +324,13 @@ fn alternative_group_end(bytes: &[u8], mut at: usize, ends: &mut AlternativeGrou
                     at += 1;
                     let start = at;
                     if bytes.get(at)?.is_ascii_alphabetic() {
-                        while bytes.get(at).is_some_and(u8::is_ascii_alphabetic) {
+                        while bytes.get(at).is_some_and(u8::is_ascii_alphabetic) && at - start < 32 {
                             at += 1;
                         }
                         if bytes.get(start..at) == Some(b"bin") {
-                            let number = at;
-                            while bytes.get(at).is_some_and(u8::is_ascii_digit) {
-                                at += 1;
-                            }
-                            let size = std::str::from_utf8(bytes.get(number..at)?).ok()?.parse::<usize>().ok()?;
-                            if bytes.get(at) == Some(&b' ') {
-                                at += 1;
-                            }
-                            at = at.checked_add(size)?;
+                            let (param, next) = parse_control_param(bytes, "bin", at);
+                            let size = param.unwrap_or(0).max(0) as usize;
+                            at = next.checked_add(size)?;
                             if at > bytes.len() {
                                 return None;
                             }
