@@ -595,9 +595,9 @@ fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
         merges: vec![CellRange::cells(CellAt::new(0, 98), CellAt::new(1, 99))],
         ..Short::new(200, 100)
     };
-    let mut rig = rig_over(model, a1(), 1.0, |grid| grid);
+    let mut rig = rig_over(model, CellSelection::cell(CellAt::new(0, 1)), 1.0, |grid| grid);
     rig.press(key, modifiers);
-    let range = CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 99));
+    let range = CellRange::cells(CellAt::new(0, 1), CellAt::new(1, 99));
     assert_eq!(rig.state.borrow().selection.current(), Some(&range), "premise: the range ends in the hidden row");
     assert!(rig.shows(CellAt::new(0, 99)), "the end in a hidden row: {:?}", rig.state.borrow().scroll);
 }
