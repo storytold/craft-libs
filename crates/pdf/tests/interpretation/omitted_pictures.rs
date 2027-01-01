@@ -19,9 +19,14 @@ pub(super) struct Drawn {
 #[derive(Default)]
 struct Counter {
     decoded: usize,
+    /// Whether the device asks the interpreter to skip what lies outside the view, as the renderer does.
+    culls: bool,
 }
 
 impl<'a> Device<'a> for Counter {
+    fn culls_outside_view(&mut self) -> bool {
+        self.culls
+    }
     fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
     fn set_blend_mode(&mut self, _: BlendMode) {}
     fn draw_path(&mut self, _: &BezPath, _: Affine, paint: &Paint<'a>, _: &PathDrawMode) {
@@ -74,6 +79,11 @@ fn rgb_image(n: u32, extra: &str) -> String {
 
 /// Interprets the page of `bytes` once for each of `times`, with one cache throughout.
 pub(super) fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
+    draw_on(bytes, times, false)
+}
+
+/// As [`draw`], on a device that `culls` what lies outside the view or not.
+fn draw_on(bytes: &[u8], times: usize, culls: bool) -> Vec<Drawn> {
     let pdf = craft_pdf::open_slice(bytes, None).unwrap();
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
@@ -83,7 +93,7 @@ pub(super) fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
             let sink = warnings.clone();
             let settings = InterpreterSettings { warning_sink: Arc::new(move |w| sink.lock().unwrap().push(w)), ..Default::default() };
             let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), settings);
-            let mut counter = Counter::default();
+            let mut counter = Counter { culls, ..Counter::default() };
             craft_pdf::interpret_page(page, &mut context, &mut counter).unwrap();
             let warnings = std::mem::take(&mut *warnings.lock().unwrap());
             Drawn { decoded: counter.decoded, warnings }
@@ -257,12 +267,12 @@ fn an_image_with_a_zero_size_is_silent() {
 
 #[test]
 fn a_lost_picture_off_the_canvas_is_silent() {
-    // Culled before it is read: the page never shows it.
+    // Culled before it is read, as the renderer does: the page never shows it.
     let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
     let content = "q 4 0 0 2 100 100 cm /Im0 Do Q";
-    for run in draw(&file(IMAGE_RES, content, "", &image), 2) {
-        assert_eq!(run.decoded, 0);
-        assert!(run.warnings.len() <= 1, "{:?}", run.warnings);
+    for (i, run) in draw_on(&file(IMAGE_RES, content, "", &image), 2, true).iter().enumerate() {
+        assert!(run.warnings.is_empty(), "draw {i}: {:?}", run.warnings);
+        assert_eq!(run.decoded, 0, "draw {i}");
     }
 }
 
@@ -291,4 +301,87 @@ fn tiling_patterns_nested_past_the_limit_are_reported() {
     }
     let bytes = file("/Pattern << /P1 20 0 R >>", "/Pattern cs /P1 scn 0 0 4 2 re f", "", &objects);
     assert_reported(&bytes, InterpreterWarning::ContentTruncated, 0);
+}
+
+const TRUNCATED: InterpreterWarning = InterpreterWarning::ContentTruncated;
+
+/// A chain of 60 forms, each drawing the next, the last drawing a picture. Forms from `hidden_from`
+/// on carry a hidden `/OC`, those from `clipped_from` on start with a clip that leaves no area, and
+/// the form at `empty_at` holds no content.
+fn chain(hidden_from: u32, clipped_from: u32, empty_at: u32) -> Vec<u8> {
+    let mut objects = String::new();
+    for n in 0..60u32 {
+        let next = if n == 59 { "/Im0 Do".to_owned() } else { format!("/F{} Do", n + 1) };
+        let next = if n == empty_at { String::new() } else { next };
+        let clip = if n >= clipped_from { "0 0 1 1 re W n 3 0 1 1 re W n " } else { "" };
+        let oc = if n >= hidden_from { "/OC 9 0 R" } else { "" };
+        let resources = format!("/XObject << /F{} {} 0 R /Im0 10 0 R >>", n + 1, 20 + n + 1);
+        let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 4 2] {oc} /Resources << {resources} >>");
+        objects.push_str(&stream(20 + n, &dict, &format!("{clip}{next}")));
+    }
+    objects.push_str(&rgb_image(10, ""));
+    file("/XObject << /F1 21 0 R >>", "/F1 Do", "", &objects)
+}
+
+#[test]
+fn forms_past_the_limit_that_paint_nothing_are_silent() {
+    // The form that meets the limit is the 51st. Hidden, clipped away or empty, it leaves nothing out.
+    assert_reported(&chain(99, 99, 99), TRUNCATED, 0);
+    for (what, bytes) in [("hidden", chain(51, 99, 99)), ("clipped away", chain(99, 2, 99)), ("empty", chain(99, 99, 51))] {
+        for (i, run) in draw(&bytes, 2).iter().enumerate() {
+            assert!(!has(run, TRUNCATED), "{what}, draw {i}: {:?}", run.warnings);
+        }
+    }
+}
+
+#[test]
+fn a_form_with_no_box_and_nothing_to_paint_is_silent() {
+    for content in ["", "  \n ", "% nothing here\n", "q Q", "/Tx BMC EMC", "q 1 0 0 1 0 0 cm Q /OC /Hid BDC EMC"] {
+        let form = stream(10, "/Type /XObject /Subtype /Form", content);
+        assert_silent(&file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form), 0);
+        let annot = "11 0 obj << /Type /Annot /Subtype /Widget /Rect [0 0 4 2] /AP << /N 12 0 R >> >> endobj\n";
+        let appearance = stream(12, "/Type /XObject /Subtype /Form", content);
+        assert_silent(&file("", "", "/Annots [11 0 R]", &format!("{annot}{appearance}")), 0);
+    }
+}
+
+#[test]
+fn an_annotation_appearance_that_is_not_seen_is_silent() {
+    // An empty box, a box off the page, and an appearance under hidden optional content.
+    for (rect, extra) in [("0 0 0 0", ""), ("100 100 104 102", ""), ("0 0 4 2", "/OC 9 0 R")] {
+        let annot = format!("11 0 obj << /Type /Annot /Subtype /Square /Rect [{rect}] /AP << /N 12 0 R >> >> endobj\n");
+        let form = stream(12, &format!("/Type /XObject /Subtype /Form {extra}"), "0 0 4 2 re f");
+        assert_silent(&file("", "", "/Annots [11 0 R]", &format!("{annot}{form}")), 0);
+    }
+}
+
+#[test]
+fn a_do_that_names_nothing_readable_is_reported() {
+    let no_subtype = stream(10, "/Type /XObject", "0 0 4 2 re f");
+    for (what, resources, objects) in [
+        ("no such name", "/XObject << >>", String::new()),
+        ("the object is missing", "/XObject << /Im0 99 0 R >>", String::new()),
+        ("no subtype", "/XObject << /Im0 10 0 R >>", no_subtype),
+    ] {
+        let run = &draw(&file(resources, DO, "", &objects), 1)[0];
+        assert!(has(run, TRUNCATED), "{what}: {:?}", run.warnings);
+    }
+}
+
+#[test]
+fn a_do_that_names_nothing_readable_under_hidden_content_is_silent() {
+    assert_silent(&file("/XObject << >> /Properties << /Hid 9 0 R >>", &format!("/OC /Hid BDC {DO} EMC"), "", ""), 0);
+}
+
+#[test]
+fn a_subtype_that_paints_nothing_is_silent() {
+    let postscript = stream(10, "/Type /XObject /Subtype /PS", "0 0 4 2 re f");
+    assert_silent(&file("/XObject << /Im0 10 0 R >>", DO, "", &postscript), 0);
+}
+
+#[test]
+fn a_null_mask_is_silent() {
+    for key in ["/SMask null", "/Mask null"] {
+        assert_silent(&file(IMAGE_RES, DO, "", &rgb_image(10, key)), 1);
+    }
 }

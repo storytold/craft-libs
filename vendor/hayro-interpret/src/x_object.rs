@@ -34,8 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Craft patch (omission reports): what an XObject that can't be built leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lost {
-    /// Nothing to show (a zero-sized image, a subtype that paints nothing), or a loss already
-    /// reported where it happened (the page's content budget).
+    /// Nothing to show (a zero-sized image, a subtype that paints nothing, a form with no box and
+    /// nothing to paint), or a loss already reported where it happened (the page's content budget).
     Nothing,
     /// A picture that can't be read: reported as `ImageDecodeFailure`.
     Picture,
@@ -54,12 +54,16 @@ impl Lost {
 }
 
 /// Craft patch (omission reports): report `lost` for the XObject `dict`, drawn by `Do` now, when
-/// it would have been seen: outside hidden optional content, its own `/OC` included. A hidden
-/// object is left out on purpose and stays silent.
+/// it would have been seen.
 pub(crate) fn report_lost(lost: Lost, dict: &Dict<'_>, context: &mut Context<'_>) {
-    let Some(warning) = lost.warning() else {
-        return;
-    };
+    if let Some(warning) = lost.warning() {
+        report_if_seen(warning, dict, context);
+    }
+}
+
+/// Craft patch (omission reports): report `warning` for the object `dict` unless hidden optional
+/// content, its own `/OC` included, keeps it from being seen.
+fn report_if_seen(warning: InterpreterWarning, dict: &Dict<'_>, context: &mut Context<'_>) {
     if !context.ocg_state.is_visible() {
         return;
     }
@@ -71,6 +75,59 @@ pub(crate) fn report_lost(lost: Lost, dict: &Dict<'_>, context: &mut Context<'_>
     if visible {
         (context.settings.warning_sink)(warning);
     }
+}
+
+/// Craft patch (omission reports): a `Do` whose name or object can't be read leaves out a picture
+/// or a form, which one is not known: reported as `ContentTruncated` outside hidden content. A name
+/// that refers to a form being drawn is a cycle the interpreter skips, not a loss.
+pub(crate) fn report_unreadable_do(resources: &Resources<'_>, name: &[u8], context: &Context<'_>) {
+    if context.ocg_state.is_visible() && !names_form_being_drawn(resources, name) {
+        (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
+    }
+}
+
+fn names_form_being_drawn(resources: &Resources<'_>, name: &[u8]) -> bool {
+    let drawing = crate::context::forms_drawing();
+    let mut level = Some(resources);
+    while let Some(r) = level {
+        if let Some(id) = r.x_objects.get_ref(name) {
+            return drawing.contains(&id.into());
+        }
+        level = r.parent();
+    }
+    false
+}
+
+/// Craft patch (omission reports): report the appearance `dict` of an annotation at `rect` that
+/// can't be built, when it would have been seen: the box has an area on the page and no hidden
+/// optional content covers it.
+pub(crate) fn report_lost_appearance(lost: Lost, dict: &Dict<'_>, rect: Option<Rect>, context: &mut Context<'_>) {
+    let Some(rect) = rect.filter(|r| r.is_finite() && r.width() > 0.0 && r.height() > 0.0) else {
+        return;
+    };
+    if misses_view(rect, Affine::IDENTITY, context) {
+        return;
+    }
+    report_lost(lost, dict, context);
+}
+
+/// Craft patch (omission reports): whether a painting operator is in `content`. A stream of
+/// blanks, comments, state changes and empty marked content leaves nothing out. The scan stops at
+/// `MAX_SCANNED` operators and assumes the rest paints.
+fn paints(content: &[u8]) -> bool {
+    const MAX_SCANNED: usize = 4096;
+    const PAINTING: [&[u8]; 16] = [
+        b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"sh", b"Do", b"BI", b"Tj", b"TJ", b"'", b"\"",
+    ];
+    let mut iter = hayro_syntax::content::UntypedIter::new(content);
+    for _ in 0..MAX_SCANNED {
+        match iter.next() {
+            None => return false,
+            Some(instruction) if PAINTING.contains(&&**instruction.operator) => return true,
+            Some(_) => {}
+        }
+    }
+    true
 }
 
 pub(crate) enum XObject<'a> {
@@ -89,7 +146,8 @@ impl<'a> XObject<'a> {
         defaults: &DefaultColorSpaces<'_, '_>,
     ) -> Result<Self, Lost> {
         let dict = stream.dict();
-        match dict.get::<Name<'_>>(SUBTYPE).ok_or(Lost::Nothing)?.deref() {
+        // No `/Subtype` leaves a picture or a form unread.
+        match dict.get::<Name<'_>>(SUBTYPE).ok_or(Lost::Content)?.deref() {
             IMAGE => Ok(Self::ImageXObject(ImageXObject::try_new(
                 stream,
                 |_| None,
@@ -125,8 +183,9 @@ impl<'a> FormXObject<'a> {
         Self::try_new(stream).ok()
     }
 
-    /// Craft patch (omission reports): a form with no readable `/BBox` is `Lost::Content`; one the
-    /// page's content budget can't hold was reported by `decode_content`.
+    /// Craft patch (omission reports): a form with no readable `/BBox` is `Lost::Content` when its
+    /// content paints, and `Lost::Nothing` when it holds nothing to draw; one the page's content
+    /// budget can't hold was reported by `decode_content`.
     pub(crate) fn try_new(stream: &Stream<'a>) -> Result<Self, Lost> {
         let dict = stream.dict();
 
@@ -141,7 +200,9 @@ impl<'a> FormXObject<'a> {
             dict.get::<[f64; 6]>(MATRIX)
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         );
-        let bbox = dict.get::<[f32; 4]>(BBOX).ok_or(Lost::Content)?;
+        let bbox = dict.get::<[f32; 4]>(BBOX).ok_or_else(|| {
+            if paints(decoded.as_ref()) { Lost::Content } else { Lost::Nothing }
+        })?;
         let group = dict.get::<Dict<'_>>(GROUP);
         let is_transparency_group = group.is_some();
         let is_isolated = group.as_ref().and_then(|g| g.get::<bool>(I)).unwrap_or(false);
@@ -180,6 +241,12 @@ pub(crate) fn outside_view(stream: &Stream<'_>, context: &Context<'_>) -> bool {
         }
         _ => return false,
     };
+    misses_view(local, placed, context)
+}
+
+/// Whether `local`, placed by `placed` under the current matrix and widened by a pixel, misses
+/// the area in force. A position that is not finite counts as inside.
+fn misses_view(local: Rect, placed: Affine, context: &Context<'_>) -> bool {
     let device = (context.get().ctm * placed).transform_rect_bbox(local).inflate(1.0, 1.0);
     let view = context.bbox();
     let finite = [device.x0, device.y0, device.x1, device.y1, view.x0, view.y0, view.x1, view.y1]
@@ -224,6 +291,16 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
     context.leave_form(id);
 }
 
+/// Craft patch (omission reports): a form the nesting or paint limit keeps from being drawn is
+/// reported as `ContentTruncated` when it would have painted: its content draws, its clip has an
+/// area and its own `/OC` is visible.
+fn report_unentered_form(x_object: &FormXObject<'_>, context: &mut Context<'_>) {
+    let clip = context.bbox();
+    if clip.x1 > clip.x0 && clip.y1 > clip.y0 && paints(x_object.decoded.as_ref()) {
+        report_if_seen(InterpreterWarning::ContentTruncated, &x_object.dict, context);
+    }
+}
+
 fn draw_form_xobject_once<'a, 'b>(
     resources: &Resources<'a>,
     x_object: &'b FormXObject<'a>,
@@ -235,6 +312,7 @@ fn draw_form_xobject_once<'a, 'b>(
     }
 
     if !context.begin_nested_interpretation() {
+        report_unentered_form(x_object, context);
         return;
     }
 
@@ -999,8 +1077,8 @@ impl<'a> ImageXObject<'a> {
     }
 
     /// Craft patch (omission reports): whether the dictionary names a mask: an `/SMask` or
-    /// `/Mask` stream, a colour key array, or an entry that points at nothing readable (an object
-    /// that isn't there). `/SMask /None` names none.
+    /// `/Mask` stream, a colour key array, or a reference to an object that isn't there (reported
+    /// as a choice; the file means a mask). `/SMask /None` and a `null` entry name none.
     fn declares_mask(&self) -> bool {
         let dict = self.stream.dict();
         let unreadable = |key| {
@@ -1008,6 +1086,7 @@ impl<'a> ImageXObject<'a> {
                 && dict.get::<Stream<'_>>(key).is_none()
                 && dict.get::<Array<'_>>(key).is_none()
                 && dict.get::<Name<'_>>(key).is_none()
+                && dict.get::<hayro_syntax::object::Null>(key).is_none()
         };
         self.has_mask_stream() || dict.get::<Array<'_>>(MASK).is_some() || unreadable(SMASK) || unreadable(MASK)
     }

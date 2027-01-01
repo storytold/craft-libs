@@ -1503,9 +1503,7 @@ mod skipped_image_tests {
             let (pixmap, warnings) =
                 render_knockout(gray(1, BLACK, ""), (nested, images), (attributes, element), more);
             assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{element}, {refused:?}");
-            // The forms spend the nesting budget on purpose, so that is reported as a cut.
-            let pictures = warnings.iter().filter(|w| matches!(w, InterpreterWarning::ImageDecodeFailure)).count();
-            assert_eq!(pictures, usize::from(refused.is_some()), "{element}, {refused:?}");
+            assert_eq!(warnings.len(), usize::from(refused.is_some()), "{element}, {refused:?}");
             (color(&pixmap, 5, 15), color(&pixmap, 35, 15))
         };
         for left in ["/Fm2 Do", "BT /F0 1 Tf (A) Tj ET"] {

@@ -15,7 +15,7 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
-    outside_view,
+    report_lost_appearance, report_unreadable_do, outside_view,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -375,13 +375,12 @@ pub fn interpret_page<'a>(
                 }),
             };
             // Craft patch (omission reports): an appearance that is there and can't be built (no
-            // `/BBox`) leaves out what it holds.
+            // `/BBox`) leaves out what it holds, if the annotation would be seen.
             let apx = normal.and_then(|o| match FormXObject::try_new(&o) {
                 Ok(form) => Some(form),
                 Err(lost) => {
-                    if let Some(warning) = lost.warning() {
-                        (context.settings.warning_sink)(warning);
-                    }
+                    let rect = annot.get::<Rect>(RECT).map(|r| r.to_kurbo());
+                    report_lost_appearance(lost, o.dict(), rect, context);
                     None
                 }
             });
@@ -1128,9 +1127,11 @@ fn interpret_window<'a>(
                 // Craft patch (viewport cull): an XObject the device can't show is not decoded or drawn,
                 // except while inks are reported, which lists what the page uses, seen or not.
                 let cull = context.settings.ink_sink.is_none() && device.culls_outside_view();
-                let stream = resources
-                    .get_x_object(x.0)
-                    .filter(|s| !(cull && outside_view(s, context)));
+                let found = resources.get_x_object(x.0);
+                if found.is_none() {
+                    report_unreadable_do(resources, x.0, context);
+                }
+                let stream = found.filter(|s| !(cull && outside_view(s, context)));
                 if let Some(stream) = stream {
                     match XObject::try_new(
                         &stream,
