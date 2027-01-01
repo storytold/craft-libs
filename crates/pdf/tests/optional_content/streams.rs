@@ -185,3 +185,34 @@ fn a_list_an_application_stream_names_can_lose_its_last_layer() {
     assert_eq!(*doc.get(list), refs(&[]), "the list is an object of its own");
     assert_eq!(doc.get(application), before, "the stream is left as it was");
 }
+
+#[test]
+fn a_usage_category_that_is_a_stream_refuses_the_edit_that_would_change_it() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let print = doc.add(streamed(print));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Ref(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0])]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never, "read from the stream's dictionary");
+    let before = written(&doc);
+    let error = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Always), ..edit() }).unwrap_err();
+    assert!(damaged(&error), "{error:?}");
+    assert_eq!(written(&doc), before);
+}
+
+#[test]
+fn a_stream_where_a_list_belongs_is_no_list_and_an_edit_writes_an_array_in_its_place() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let stream = doc.add(streamed(Dict::new()));
+    set_config(&mut doc, "Locked", Object::Ref(stream));
+    let kept = doc.get(stream);
+    assert!(!properties(&doc, l[0]).unwrap().locked);
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().locked);
+    let config = doc.resolve(properties_dict(&doc).get(b"D").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(config.get(b"Locked"), Some(&refs(&[l[0]])), "a list of its own, not a reference to the stream");
+    assert_eq!(doc.get(stream), kept, "the stream is left as it was");
+}
