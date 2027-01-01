@@ -1,25 +1,33 @@
-//! Reading without copying ([`Look`], [`Reader`]), and the limit on what one call copies
-//! ([`Work`]).
+//! Reading without copying ([`Look`], [`Reader`]), and the limits on what one call loads, keeps and
+//! copies ([`Work`]). Each is a limit on size: a small file can list many numbers at one place of
+//! an object stream, and each number is then a large object of its own.
 
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::cos::{Dict, Document, ObjRef, Object};
+use crate::cos::{Dict, Document, ObjRef, Object, XrefEntry, held_bytes};
 
-use super::LayerError;
+use super::{LayerError, listed_layers};
 
 /// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
 pub(crate) const MAX_HOPS: usize = 32;
-/// Most objects a [`Reader`] keeps at hand.
-const MAX_HELD: usize = 4096;
-/// Most values one call copies from objects it opens again in the same pass. An object named once
-/// is never charged here, so only a file whose usage applications (or layers) share large objects
-/// can reach it. Readers read at most 65,536 groups over all the applications.
-const MAX_REPEATED: usize = 1_048_576;
-/// Most values one call opens for editing in all, counting a direct value again for each level it
-/// is opened at.
+/// Most bytes of objects a [`Store`] keeps, beside the last object larger than this.
+pub(crate) const MAX_HELD_BYTES: usize = 8 << 20;
+/// Bytes of objects one call may load from the file, one counted again each time it is loaded:
+/// this many, and for an edit as many more as its layers add, up to [`MAX_COUNTED_LAYERS`].
+const LOADED_BYTES: usize = 512 << 20;
+const LOADED_BYTES_PER_LAYER: usize = 16 << 10;
+const MAX_COUNTED_LAYERS: usize = 65_536;
+/// Most names a [`Store`] remembers, and the longest: no name this module looks for is longer.
+const MAX_NAMES: usize = 65_536;
+const MAX_NAME_BYTES: usize = 32;
+/// Values one call may open for editing (each is copied), a direct value again for each level it
+/// is opened at: this many, and as many more as the layers the file lists add, up to a total.
+const OPENED: usize = 1_048_576;
+const OPENED_PER_LAYER: usize = 128;
 const MAX_OPENED: usize = 8_388_608;
 /// Bytes of a name or a string that count as one more value.
 const BYTES_PER_VALUE: usize = 32;
@@ -43,31 +51,110 @@ impl Deref for Look<'_> {
     }
 }
 
-/// Reads one document's objects and keeps them at hand: an object too large for the document's
-/// own cache would otherwise be parsed again for every entry that names it.
+/// Objects of the file that one call has loaded, and what it may still load.
+struct Store {
+    held: HashMap<ObjRef, Arc<Object>>,
+    /// Bytes `held` keeps.
+    bytes: usize,
+    /// The last object larger than [`MAX_HELD_BYTES`]. The document's own cache keeps no object
+    /// that large for long either, and many entries may name one.
+    large: Option<(ObjRef, Arc<Object>)>,
+    /// The name each object is, `None` for one that is no name of [`MAX_NAME_BYTES`] or less: what
+    /// is asked of a large object where a name belongs, without the object.
+    names: HashMap<ObjRef, Option<Vec<u8>>>,
+    /// Bytes that may still be loaded, `None` without a limit.
+    left: Option<usize>,
+    /// Whether an object was not read because of that limit.
+    spent: bool,
+}
+
+impl Store {
+    fn new(left: Option<usize>) -> Self {
+        Self { held: HashMap::new(), bytes: 0, large: None, names: HashMap::new(), left, spent: false }
+    }
+
+    fn find(&self, at: ObjRef) -> Option<Arc<Object>> {
+        let large = self.large.as_ref().filter(|(r, _)| *r == at).map(|(_, object)| object);
+        self.held.get(&at).or(large).cloned()
+    }
+
+    /// Counts `bytes` as loaded; false when that is past the limit, after which nothing more is.
+    fn spend(&mut self, bytes: usize) -> bool {
+        let Some(left) = self.left else { return true };
+        let rest = left.checked_sub(bytes);
+        self.left = Some(rest.unwrap_or(0));
+        self.spent |= rest.is_none();
+        rest.is_some()
+    }
+
+    fn keep(&mut self, at: ObjRef, object: &Arc<Object>, bytes: usize) {
+        if bytes > MAX_HELD_BYTES {
+            self.large = Some((at, object.clone()));
+            return;
+        }
+        if self.bytes.saturating_add(bytes) > MAX_HELD_BYTES {
+            self.held.clear();
+            self.bytes = 0;
+        }
+        self.held.insert(at, object.clone());
+        self.bytes = self.bytes.saturating_add(bytes);
+        #[cfg(test)]
+        MOST_HELD.set(MOST_HELD.get().max(self.bytes));
+    }
+
+    fn remember(&mut self, at: ObjRef, name: Option<Vec<u8>>) {
+        if self.names.len() >= MAX_NAMES {
+            self.names.clear();
+        }
+        self.names.insert(at, name);
+    }
+}
+
+/// Reads one document's objects. Readers of one call share what they loaded, as the document is
+/// edited between them.
 pub(crate) struct Reader<'d> {
     doc: &'d Document,
-    held: HashMap<ObjRef, Arc<Object>>,
+    store: Rc<RefCell<Store>>,
 }
 
 impl<'d> Reader<'d> {
-    pub(crate) fn of(doc: &'d Document) -> Self {
-        Self { doc, held: HashMap::new() }
+    /// A reader with no limit on what it loads, for a caller that loads each object a fixed number
+    /// of times.
+    pub(crate) fn unlimited(doc: &'d Document) -> Self {
+        Self { doc, store: Rc::new(RefCell::new(Store::new(None))) }
     }
 
     pub(crate) fn doc(&self) -> &'d Document {
         self.doc
     }
 
+    /// Whether the object at `at` is the file's own, and so the same in every state of the
+    /// document in which this is true. An edited one is in memory and may change.
+    fn is_from_file(&self, at: ObjRef) -> bool {
+        let edited_stream = || matches!(self.doc.xref_entry(at.num), Some(XrefEntry::InStream { stream, .. }) if self.doc.is_edited(stream));
+        !self.doc.is_edited(at.num) && !edited_stream()
+    }
+
+    /// The object at `at`; null once the limit on loading is passed ([`Work::finish`]).
     pub(crate) fn get(&mut self, at: ObjRef) -> Arc<Object> {
-        if let Some(object) = self.held.get(&at) {
-            return object.clone();
+        if !self.is_from_file(at) {
+            return self.doc.get(at);
+        }
+        let Ok(mut store) = self.store.try_borrow_mut() else { return self.doc.get(at) };
+        if let Some(object) = store.find(at) {
+            return object;
+        }
+        if store.spent {
+            return Arc::new(Object::Null);
         }
         let object = self.doc.get(at);
-        if self.held.len() >= MAX_HELD {
-            self.held.clear();
+        let bytes = held_bytes(&object, self.doc.bytes(), 0);
+        #[cfg(test)]
+        LOADED.set(LOADED.get().saturating_add(bytes));
+        if !store.spend(bytes) {
+            return Arc::new(Object::Null);
         }
-        self.held.insert(at, object.clone());
+        store.keep(at, &object, bytes);
         object
     }
 
@@ -86,50 +173,107 @@ impl<'d> Reader<'d> {
     pub(crate) fn entry<'a>(&mut self, dict: &'a Dict, key: &[u8]) -> Look<'a> {
         dict.get(key).map_or(Look::Here(&NULL), |value| self.look(value))
     }
+
+    /// The name `entry` leads to; `None` for anything else, a name longer than any this module
+    /// looks for included. Once read, it is known without loading the object again.
+    pub(crate) fn name(&mut self, entry: &Object) -> Option<Vec<u8>> {
+        let Object::Ref(head) = entry else { return short_name(entry) };
+        let mut at = *head;
+        for _ in 0..=MAX_HOPS {
+            let from_file = self.is_from_file(at);
+            if from_file && let Some(known) = self.store.try_borrow().ok().and_then(|s| s.names.get(&at).cloned()) {
+                return known;
+            }
+            let object = self.get(at);
+            if let Object::Ref(next) = &*object {
+                at = *next;
+                continue;
+            }
+            let name = short_name(&object);
+            if from_file && let Ok(mut store) = self.store.try_borrow_mut() {
+                store.remember(at, name.clone());
+            }
+            return name;
+        }
+        None
+    }
+
+    /// The name at `key` ([`Self::name`]).
+    pub(crate) fn name_at(&mut self, dict: &Dict, key: &[u8]) -> Option<Vec<u8>> {
+        dict.get(key).and_then(|value| self.name(value))
+    }
 }
 
-/// What one call may still copy. It is charged with the full nested size of a value before the
-/// value is copied, so a call past the limit has not made the copy.
+fn short_name(object: &Object) -> Option<Vec<u8>> {
+    object.as_name().filter(|n| n.len() <= MAX_NAME_BYTES).map(<[u8]>::to_vec)
+}
+
+/// What one call may still load and copy. A value is charged at its full nested size before it is
+/// copied, so a call past the limit has not made the copy.
 pub(crate) struct Work {
-    repeated: Cell<usize>,
     opened: Cell<usize>,
-    /// Objects opened in this pass.
-    seen: Cell<HashSet<u32>>,
+    store: Rc<RefCell<Store>>,
 }
 
 impl Work {
-    pub(crate) fn new() -> Self {
-        Self::with_limits(MAX_REPEATED, MAX_OPENED)
+    /// For an edit of `doc`.
+    pub(crate) fn of(doc: &Document) -> Self {
+        let work = Self::with_limits(OPENED, LOADED_BYTES);
+        let listed = listed_layers(&mut work.reader(doc)).map_or(0, |listed| listed.len());
+        work.opened.set(listed.saturating_mul(OPENED_PER_LAYER).saturating_add(OPENED).min(MAX_OPENED));
+        work.allow_loading(listed.min(MAX_COUNTED_LAYERS).saturating_mul(LOADED_BYTES_PER_LAYER));
+        work
     }
 
-    fn with_limits(repeated: usize, opened: usize) -> Self {
-        Self { repeated: Cell::new(repeated), opened: Cell::new(opened), seen: Cell::default() }
+    /// For a call that only reads.
+    pub(crate) fn reading() -> Self {
+        Self::with_limits(0, LOADED_BYTES)
     }
 
-    /// Starts a pass over the file: each object may be opened once in it without counting as
-    /// repeated. What is left of the limits carries over.
-    pub(crate) fn next_pass(&self) {
-        self.seen.set(HashSet::new());
+    pub(crate) fn with_limits(opened: usize, loaded: usize) -> Self {
+        Self { opened: Cell::new(opened), store: Rc::new(RefCell::new(Store::new(Some(loaded)))) }
     }
 
-    /// Charges `value`, about to be copied or read whole; `at` is the object it is, if it is one.
-    pub(crate) fn charge(&self, at: Option<ObjRef>, value: &Object) -> Result<(), LayerError> {
-        let again = at.is_some_and(|at| {
-            let mut seen = self.seen.take();
-            let again = !seen.insert(at.num);
-            self.seen.set(seen);
-            again
-        });
-        let limit = if again { self.repeated.get().min(self.opened.get()) } else { self.opened.get() };
-        let size = values_in(value, limit).ok_or(LayerError::TooMuchWork)?;
-        #[cfg(test)]
-        CHARGED.with(|n| n.set(n.get().saturating_add(size)));
-        self.opened.set(self.opened.get().saturating_sub(size));
-        if again {
-            self.repeated.set(self.repeated.get().saturating_sub(size));
+    fn allow_loading(&self, bytes: usize) {
+        if let Ok(mut store) = self.store.try_borrow_mut() {
+            store.left = store.left.map(|left| left.saturating_add(bytes));
         }
+    }
+
+    /// A reader of `doc`, a state of the document this work is on.
+    pub(crate) fn reader<'d>(&self, doc: &'d Document) -> Reader<'d> {
+        Reader { doc, store: self.store.clone() }
+    }
+
+    /// `result`, unless the limit on loading was passed on the way: it may then rest on objects
+    /// that were not read.
+    pub(crate) fn finish<T>(&self, result: Result<T, LayerError>) -> Result<T, LayerError> {
+        if self.spent() { Err(LayerError::TooMuchWork) } else { result }
+    }
+
+    fn spent(&self) -> bool {
+        self.store.try_borrow().is_ok_and(|store| store.spent)
+    }
+
+    /// Charges `value`, about to be copied or read whole.
+    pub(crate) fn charge(&self, value: &Object) -> Result<(), LayerError> {
+        self.finish(Ok(()))?;
+        let size = values_in(value, self.opened.get()).ok_or(LayerError::TooMuchWork)?;
+        #[cfg(test)]
+        CHARGED.set(CHARGED.get().saturating_add(size));
+        self.opened.set(self.opened.get().saturating_sub(size));
         Ok(())
     }
+}
+
+/// How many values one object counts as, without what is nested in it: long text is several.
+pub(crate) fn own_values(object: &Object) -> usize {
+    let text = match object {
+        Object::Name(n) => n.len(),
+        Object::String(s) => s.bytes.len(),
+        _ => 0,
+    };
+    (text / BYTES_PER_VALUE).saturating_add(1)
 }
 
 /// How many values a copy of `root` makes at every depth, long names and strings counting as
@@ -138,16 +282,8 @@ fn values_in(root: &Object, limit: usize) -> Option<usize> {
     let mut count = 0usize;
     let mut stack = vec![root];
     while let Some(object) = stack.pop() {
-        let mut size = 1usize;
+        let mut size = own_values(object);
         let dict = match object {
-            Object::Name(n) => {
-                size = size.saturating_add(n.len() / BYTES_PER_VALUE);
-                None
-            }
-            Object::String(s) => {
-                size = size.saturating_add(s.bytes.len() / BYTES_PER_VALUE);
-                None
-            }
             Object::Dict(d) => Some(d),
             Object::Stream(s) => Some(&s.dict),
             Object::Array(items) => {
@@ -181,6 +317,10 @@ fn values_in(root: &Object, limit: usize) -> Option<usize> {
 thread_local! {
     /// Values charged on this thread, for tests of how the work of a call grows.
     pub(crate) static CHARGED: Cell<usize> = const { Cell::new(0) };
+    /// Bytes of objects readers loaded on this thread, and the most any store kept of them, the
+    /// large one left out.
+    pub(crate) static LOADED: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static MOST_HELD: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -212,24 +352,31 @@ mod tests {
     }
 
     #[test]
-    fn only_an_object_opened_again_in_one_pass_counts_as_repeated() {
-        let work = Work::with_limits(15, 1000);
-        let (a, b) = (ObjRef::new(1, 0), ObjRef::new(2, 0));
-        assert!(work.charge(Some(a), &nulls(10)).is_ok());
-        assert!(work.charge(Some(b), &nulls(10)).is_ok(), "another object");
-        assert!(work.charge(None, &nulls(10)).is_ok(), "a direct value");
-        work.next_pass();
-        assert!(work.charge(Some(a), &nulls(10)).is_ok(), "the next pass");
-        assert!(work.charge(Some(a), &nulls(10)).is_ok(), "within the limit");
-        assert_eq!(work.charge(Some(a), &nulls(10)), Err(LayerError::TooMuchWork));
+    fn everything_opened_is_held_to_one_total() {
+        let work = Work::with_limits(25, 0);
+        assert!(work.charge(&nulls(10)).is_ok());
+        assert!(work.charge(&nulls(10)).is_ok());
+        assert_eq!(work.charge(&nulls(10)), Err(LayerError::TooMuchWork));
     }
 
     #[test]
-    fn everything_opened_is_held_to_one_total() {
-        let work = Work::with_limits(1000, 25);
-        assert!(work.charge(Some(ObjRef::new(1, 0)), &nulls(10)).is_ok());
-        assert!(work.charge(None, &nulls(10)).is_ok());
-        assert_eq!(work.charge(Some(ObjRef::new(2, 0)), &nulls(10)), Err(LayerError::TooMuchWork));
+    fn an_edit_may_copy_and_load_more_for_each_layer_of_the_file_up_to_a_total() {
+        let allowed = |layers: u32| {
+            let list = (0..layers).map(|n| Object::Ref(ObjRef::new(10 + n, 0))).collect();
+            let mut ocp = Dict::new();
+            ocp.set("OCGs", Object::Array(list));
+            let mut catalog = Dict::new();
+            catalog.set("OCProperties", Object::Dict(ocp));
+            let mut doc = Document::new_empty();
+            let root = doc.add(Object::Dict(catalog));
+            doc.trailer_mut().set("Root", Object::Ref(root));
+            let work = Work::of(&doc);
+            let left = work.store.borrow().left.unwrap();
+            (work.opened.get(), left)
+        };
+        assert_eq!(allowed(0), (OPENED, LOADED_BYTES));
+        assert_eq!(allowed(1000), (OPENED + 128_000, LOADED_BYTES + (16_000 << 10)));
+        assert_eq!(allowed(100_000), (MAX_OPENED, LOADED_BYTES + (1 << 30)));
     }
 
     /// What two equal edits charge in a file of `layers` layers whose `/AS` names one View

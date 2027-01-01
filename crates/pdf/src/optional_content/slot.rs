@@ -66,10 +66,11 @@ impl Shared {
 
     /// The objects named more than once by the `/OCProperties` of `catalog`. When `/Order` is too
     /// deep to read whole, or there are too many entries to read, everything counts as shared.
-    /// When `/OCProperties` is an object something else names too, it and everything it holds count as held elsewhere, so closing a slot opened
-    /// with this writes a copy of it into the catalog and leaves the other holder's as it was.
+    /// When `/OCProperties` is an object something else names too, it and everything it holds count
+    /// as held elsewhere, so closing a slot opened with this writes a copy of it into the catalog
+    /// and leaves the other holder's as it was.
     pub(crate) fn of_catalog(doc: &Document, catalog: &Dict, counts: &RefCounts, work: &Rc<Work>) -> Self {
-        let mut holders = Holders::new(doc, counts);
+        let mut holders = Holders::new(work.reader(doc), counts);
         let entry = catalog.get(b"OCProperties");
         let ocp = holders.reader.entry(catalog, b"OCProperties");
         let held = !holders.lone(entry);
@@ -93,14 +94,9 @@ impl Shared {
         self.copied.take()
     }
 
-    /// Charges `value`, about to be copied or read whole ([`Work::charge`]).
-    pub(crate) fn charge(&self, at: Option<ObjRef>, value: &Object) -> Result<(), LayerError> {
-        self.work.charge(at, value)
-    }
-
-    /// Starts another pass over the configuration ([`Work::next_pass`]).
-    pub(crate) fn next_pass(&self) {
-        self.work.next_pass();
+    /// What the edit may still load and copy.
+    pub(crate) fn work(&self) -> &Work {
+        &self.work
     }
 
     /// Whether another entry of the configuration holds `object` too.
@@ -138,16 +134,8 @@ struct Holders<'d> {
 }
 
 impl<'d> Holders<'d> {
-    fn new(doc: &'d Document, counts: &'d RefCounts) -> Self {
-        Self {
-            reader: Reader::of(doc),
-            counts,
-            known: HashMap::new(),
-            seen: HashSet::new(),
-            shared: HashSet::new(),
-            outside: HashSet::new(),
-            left: MAX_ORDER_ENTRIES,
-        }
+    fn new(reader: Reader<'d>, counts: &'d RefCounts) -> Self {
+        Self { reader, counts, known: HashMap::new(), seen: HashSet::new(), shared: HashSet::new(), outside: HashSet::new(), left: MAX_ORDER_ENTRIES }
     }
 
     fn facts(&mut self, head: ObjRef) -> Facts {
@@ -220,7 +208,7 @@ impl<'d> Holders<'d> {
         }
         // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
         let mut nested = Vec::new();
-        let whole = config.get(b"Order").is_none_or(|order| self.order_arrays(order, 0, &mut nested));
+        let whole = config.get(b"Order").is_none_or(|order| self.order_arrays(order, &mut nested));
         let order_held = held || !self.lone(config.get(b"Order")) || nested.iter().any(|n| !self.facts(*n).lone);
         for nested in nested {
             self.note(Some(&Object::Ref(nested)), order_held);
@@ -245,22 +233,48 @@ impl<'d> Holders<'d> {
         whole
     }
 
-    /// Adds to `found` the references to arrays that `list` (the `/Order` entry, or an array nested
-    /// `depth` deep in it) holds at any depth. Whether all of it was read.
-    fn order_arrays(&mut self, list: &Object, depth: usize, found: &mut Vec<ObjRef>) -> bool {
-        let list = self.reader.look(list);
-        let mut whole = true;
-        for item in list.as_array().into_iter().flatten() {
-            if !self.read_one() {
-                return false;
-            }
-            if self.reader.look(item).as_array().is_none() {
+    /// Adds to `found` the references to arrays that `order` (the `/Order` entry) holds at any
+    /// depth. Whether all of it was read. Objects are read one after another and not one inside
+    /// the other, so one list is in memory at a time.
+    fn order_arrays(&mut self, order: &Object, found: &mut Vec<ObjRef>) -> bool {
+        let mut named = Vec::new();
+        let list = self.reader.look(order);
+        if !self.order_list(&list, 0, &mut named) {
+            return false;
+        }
+        drop(list);
+        while let Some((head, depth)) = named.pop() {
+            let entry = Object::Ref(head);
+            let list = self.reader.look(&entry);
+            if list.as_array().is_none() {
                 continue;
             }
-            found.extend(item.as_ref());
-            whole &= depth < MAX_ORDER_DEPTH && self.order_arrays(item, depth.saturating_add(1), found);
+            found.push(head);
+            if depth > MAX_ORDER_DEPTH || !self.order_list(&list, depth, &mut named) {
+                return false;
+            }
         }
-        whole
+        true
+    }
+
+    /// Reads `list`, nested `depth` deep in `/Order`, and the direct arrays in it. What they name
+    /// is added to `named` with its depth. False when not all of it was read.
+    fn order_list(&mut self, list: &Object, depth: usize, named: &mut Vec<(ObjRef, usize)>) -> bool {
+        let mut direct = vec![(list, depth)];
+        while let Some((list, depth)) = direct.pop() {
+            for item in list.as_array().into_iter().flatten() {
+                if !self.read_one() {
+                    return false;
+                }
+                match item {
+                    Object::Ref(head) => named.push((*head, depth.saturating_add(1))),
+                    Object::Array(_) if depth >= MAX_ORDER_DEPTH => return false,
+                    Object::Array(_) => direct.push((item, depth.saturating_add(1))),
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 }
 
@@ -300,9 +314,9 @@ impl Slot {
     pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Result<Self, LayerError> {
         let direct = |value| Self { target: None, value };
         Ok(match entry {
-            Some(Object::Ref(head)) => match chase(&mut Reader::of(doc), *head) {
+            Some(Object::Ref(head)) => match chase(&mut shared.work.reader(doc), *head) {
                 Some((at, before)) => {
-                    shared.charge(Some(at), &before)?;
+                    shared.work.charge(&before)?;
                     let target = Target {
                         head: *head,
                         at,
@@ -312,10 +326,13 @@ impl Slot {
                     };
                     Self { value: Object::clone(&before), target: Some(target) }
                 }
-                None => direct(Object::Null),
+                None => {
+                    shared.work.finish(Ok(()))?;
+                    direct(Object::Null)
+                }
             },
             Some(o) => {
-                shared.charge(None, o)?;
+                shared.work.charge(o)?;
                 direct(o.clone())
             }
             None => direct(Object::Null),

@@ -43,7 +43,7 @@ pub(crate) fn set_applied(
         }
         return Ok(());
     };
-    let (for_event, own) = read_applications(doc, entries, event, listed);
+    let (for_event, own) = read_applications(&mut shared.work().reader(doc), entries, event, listed);
     let mut change = Change {
         event,
         layers: layers.iter().copied().collect(),
@@ -84,19 +84,18 @@ pub(crate) fn set_applied(
 
 /// Which of `entries` are applications for `event`, and, when `listed`, the groups that readers
 /// find in one that is for the event's category alone (one past their budget does not count).
-fn read_applications(doc: &Document, entries: &[Object], event: &str, listed: bool) -> (Vec<bool>, HashSet<ObjRef>) {
-    let mut reader = Reader::of(doc);
+fn read_applications(reader: &mut Reader, entries: &[Object], event: &str, listed: bool) -> (Vec<bool>, HashSet<ObjRef>) {
     let name = event.as_bytes();
     let for_event = entries
         .iter()
         .map(|entry| {
             let application = reader.look(entry);
-            auto::is_for(&mut reader, &application, name)
+            auto::is_for(reader, &application, name)
         })
         .collect();
     let mut own = HashSet::new();
     if listed {
-        auto::walk_applied(&mut reader, entries, name, name, &OUTPUT, &mut |recommends, group| {
+        auto::walk_applied(reader, entries, name, name, &OUTPUT, &mut |recommends, group| {
             if recommends.only(name) {
                 own.insert(group);
             }
@@ -119,9 +118,8 @@ struct Change<'a> {
 /// Apply `change` to one application for its event. Whether it listed a layer and now lists
 /// nothing.
 fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
-    let mut reader = Reader::of(doc);
-    let named = app.get(b"Category");
-    shared.charge(named.and_then(Object::as_ref), &reader.entry(app, b"Category"))?;
+    let mut reader = shared.work().reader(doc);
+    shared.work().charge(&reader.entry(app, b"Category"))?;
     let mut left = usize::MAX;
     let recommends = auto::categories(&mut reader, app, &OUTPUT, &mut left);
     let own = recommends.only(change.event.as_bytes());

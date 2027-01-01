@@ -71,7 +71,7 @@ pub(crate) fn categories(reader: &mut Reader, application: &Dict, caps: &Caps, l
             }
             names.iter().take(count).fold(Recommends::default(), |all, name| match name {
                 Object::Name(n) => all.and(Recommends::from_name(n)),
-                other if !caps.direct_names => all.and(reader.look(other).as_name().map(Recommends::from_name).unwrap_or_default()),
+                other if !caps.direct_names => all.and(reader.name(other).as_deref().map(Recommends::from_name).unwrap_or_default()),
                 _ => all,
             })
         }
@@ -82,7 +82,7 @@ pub(crate) fn categories(reader: &mut Reader, application: &Dict, caps: &Caps, l
 
 /// Whether `application` is a usage application for `event`.
 pub(crate) fn is_for(reader: &mut Reader, application: &Object, event: &[u8]) -> bool {
-    application.as_dict().is_some_and(|d| reader.entry(d, b"Event").as_name() == Some(event))
+    application.as_dict().is_some_and(|d| reader.name_at(d, b"Event").as_deref() == Some(event))
 }
 
 /// Whether an application in `config`'s `/AS` for `event` with `category` among its categories
@@ -166,7 +166,7 @@ mod tests {
         let group = doc.add(Object::Dict(Dict::new()));
         let list = vec![application(&[group, group]), application(&[group, group])];
         let (mut all, mut first) = (0, 0);
-        let mut reader = Reader::of(&doc);
+        let mut reader = Reader::unlimited(&doc);
         walk_applied(&mut reader, &list, b"Print", b"Print", &OUTPUT, &mut |_, _| {
             all += 1;
             true

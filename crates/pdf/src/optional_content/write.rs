@@ -37,16 +37,17 @@ pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
     }
     // Built on a copy and kept only when the whole edit succeeds.
     let mut staged = doc.clone();
-    edit_layers(&mut staged, layers, edit, &RefCounts::of(doc), &Rc::new(Work::new()))?;
+    let work = Rc::new(Work::of(doc));
+    work.finish(edit_layers(&mut staged, layers, edit, &RefCounts::of(doc), &work))?;
     *doc = staged;
     Ok(())
 }
 
 /// Edits `layers` in `doc`, which is left half edited by an error. `counts` were read from `doc`.
-fn edit_layers(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCounts, work: &Rc<Work>) -> Result<(), LayerError> {
+pub(super) fn edit_layers(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCounts, work: &Rc<Work>) -> Result<(), LayerError> {
     let mut seen = HashSet::new();
     let layers: Vec<ObjRef> = layers.iter().copied().filter(|l| seen.insert(*l)).collect();
-    let mut reader = Reader::of(doc);
+    let mut reader = work.reader(doc);
     let listed = listed_layers(&mut reader)?;
     for layer in &layers {
         require_group(&mut reader, &listed, *layer)?;
@@ -54,21 +55,20 @@ fn edit_layers(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: 
     let before = doc.clone();
     apply(doc, &layers, edit, counts, work)?;
     if edit.sets_outputs() {
-        within_reach(doc, &layers, edit)?;
-        keeps_others(&before, doc, &seen, edit)?;
+        within_reach(&mut work.reader(doc), &layers, edit)?;
+        keeps_others(work.reader(&before), work.reader(doc), &seen, edit)?;
     }
     Ok(())
 }
 
-/// Whether the print and export states `edit` lists are applied to every one of `layers` in `doc`,
-/// as the readers read the usage applications.
-fn within_reach(doc: &Document, layers: &[ObjRef], edit: &LayerEdit) -> Result<(), LayerError> {
-    let mut reader = Reader::of(doc);
+/// Whether the print and export states `edit` lists are applied to every one of `layers` in the
+/// document of `reader`, as the readers read the usage applications.
+fn within_reach(reader: &mut Reader, layers: &[ObjRef], edit: &LayerEdit) -> Result<(), LayerError> {
     for (state, event) in [(edit.print, "Print"), (edit.export, "Export")] {
         if state.is_none_or(|s| s.state_name().is_none()) {
             continue;
         }
-        let read = applied(&mut reader, event, event.as_bytes(), &auto::OUTPUT);
+        let read = applied(reader, event, event.as_bytes(), &auto::OUTPUT);
         if !layers.iter().all(|l| read.contains(l)) {
             return Err(LayerError::OutputBeyondReaders(event));
         }
@@ -86,9 +86,9 @@ fn applied(reader: &mut Reader, event: &str, category: &[u8], caps: &auto::Caps)
 /// Whether every layer but those `edited` keeps the recommendations readers read for it: listing or
 /// unlisting a layer can push another's usage application past the budget, or free budget for one
 /// that was out of reach. Print reads the Print, View and Export categories of a Print application.
-/// The edited layers are held to the same except for the state `edit` asks to change.
-fn keeps_others(before: &Document, after: &Document, edited: &HashSet<ObjRef>, edit: &LayerEdit) -> Result<(), LayerError> {
-    let (mut old, mut new) = (Reader::of(before), Reader::of(after));
+/// The edited layers are held to the same except for the state `edit` asks to change. `old` reads
+/// the document before the edit and `new` the one after it.
+fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, edit: &LayerEdit) -> Result<(), LayerError> {
     if !with_default_config(&mut old, |_, c| c.is_some()) || !with_default_config(&mut new, |_, c| c.is_some()) {
         return Ok(());
     }
@@ -121,7 +121,6 @@ fn keeps_others(before: &Document, after: &Document, edited: &HashSet<ObjRef>, e
 /// Makes the edit: each layer's own group first, then the lists of the default configuration, each
 /// opened once.
 fn apply(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCounts, work: &Rc<Work>) -> Result<(), LayerError> {
-    work.next_pass();
     for layer in layers {
         let mut group = DictSlot::indirect(doc, *layer, work)?;
         edit_group(doc, &mut group.dict, edit, work)?;
@@ -130,7 +129,6 @@ fn apply(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCo
     if !edit.touches_config() {
         return Ok(());
     }
-    work.next_pass();
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root, work)?;
     let shared = Shared::of_catalog(doc, &catalog.dict, counts, work);
@@ -151,8 +149,8 @@ fn apply(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCo
 /// Add an empty layer named `name` with the properties `edit` gives (its name is ignored); it
 /// shows by default unless `edit` says otherwise. It is listed in `/OCGs` and at the end of the
 /// default configuration's `/Order`. A file whose `/Order` is missing gets one listing every
-/// layer (see [`layers`](super::layers)), since readers that build their list from `/Order` would otherwise show only the new
-/// one.
+/// layer (see [`layers`](super::layers)), since readers that build their list from `/Order` would
+/// otherwise show only the new one.
 pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<ObjRef, LayerError> {
     if name.is_empty() {
         return Err(LayerError::EmptyName);
@@ -168,10 +166,10 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let mut staged = doc.clone();
     let layer = staged.add(Object::Dict(group));
     let mut counts = RefCounts::of(doc);
-    let work = Rc::new(Work::new());
-    register(&mut staged, root, layer, &mut counts, &work)?;
+    let work = Rc::new(Work::of(doc));
+    work.finish(register(&mut staged, root, layer, &mut counts, &work))?;
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
-    edit_layers(&mut staged, &[layer], &rest, &counts, &work)?;
+    work.finish(edit_layers(&mut staged, &[layer], &rest, &counts, &work))?;
     *doc = staged;
     Ok(layer)
 }
@@ -185,7 +183,7 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCou
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared)?;
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared)?;
     let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared)?;
-    let earlier = earlier_layers(doc, &ocgs.value);
+    let earlier = earlier_layers(&mut work.reader(doc), &ocgs.value);
     push(&mut ocgs.value, me.clone());
     let ocgs = ocgs.close(doc)?;
     ocp.dict.set("OCGs", ocgs);
@@ -210,14 +208,13 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCou
 
 /// The groups `/OCGs` lists, each once. A membership dictionary is none, so a new `/Order` does
 /// not name it.
-fn earlier_layers(doc: &Document, ocgs: &Object) -> Vec<Object> {
+fn earlier_layers(reader: &mut Reader, ocgs: &Object) -> Vec<Object> {
     let mut seen = HashSet::new();
-    let mut reader = Reader::of(doc);
     let listed = ocgs.as_array().into_iter().flatten().filter(|o| o.as_ref().is_some_and(|r| seen.insert(r)));
     listed
         .filter(|o| {
             let group = reader.look(o);
-            !group.as_dict().is_some_and(|d| is_membership(&mut reader, d))
+            !group.as_dict().is_some_and(|d| is_membership(reader, d))
         })
         .cloned()
         .collect()
@@ -241,15 +238,14 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, work: &Rc<
     // A view auto state would override the default configuration as the file opens, so a
     // `/ViewState` the layer already has follows the new visibility; none is added.
     if let Some(visible) = edit.visible
-        && has_view_state(doc, group)
+        && has_view_state(&mut work.reader(doc), group)
     {
         states.push(("View", "ViewState", Some(if visible { "ON" } else { "OFF" })));
     }
     set_usage(doc, group, &states, work)
 }
 
-fn has_view_state(doc: &Document, group: &Dict) -> bool {
-    let mut reader = Reader::of(doc);
+fn has_view_state(reader: &mut Reader, group: &Dict) -> bool {
     let usage = reader.entry(group, b"Usage");
     let Some(usage) = usage.as_dict() else { return false };
     reader.entry(usage, b"View").as_dict().is_some_and(|v| v.get(b"ViewState").is_some())
@@ -298,7 +294,7 @@ fn set_usage(doc: &mut Document, group: &mut Dict, states: &[UsageState], work: 
 /// export usage applications in `/AS`.
 fn edit_default_config(doc: &mut Document, config: &mut Dict, layers: &[ObjRef], edit: &LayerEdit, shared: &Shared) -> Result<(), LayerError> {
     if let Some(visible) = edit.visible {
-        let base_off = Reader::of(doc).entry(config, b"BaseState").as_name() == Some(b"OFF");
+        let base_off = shared.work().reader(doc).name_at(config, b"BaseState").as_deref() == Some(b"OFF");
         set_members(doc, config, "ON", layers, visible && base_off, shared)?;
         set_members(doc, config, "OFF", layers, !visible && !base_off, shared)?;
     }
@@ -307,7 +303,6 @@ fn edit_default_config(doc: &mut Document, config: &mut Dict, layers: &[ObjRef],
     }
     for (state, event) in [(edit.print, "Print"), (edit.export, "Export")] {
         if let Some(state) = state {
-            shared.next_pass();
             set_applied(doc, config, event, layers, state.state_name().is_some(), shared)?;
         }
     }

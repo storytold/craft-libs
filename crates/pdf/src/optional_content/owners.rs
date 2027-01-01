@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::cos::{Document, ObjRef, Object};
 
-use super::work::{MAX_HOPS, Reader};
+use super::work::{MAX_HOPS, Reader, own_values};
 
 /// Most objects read to count references; a larger document counts as having no proven owner.
 const MAX_OBJECTS: usize = 200_000;
@@ -16,7 +16,7 @@ const MAX_OBJECTS: usize = 200_000;
 const MAX_NODES: usize = 8_000_000;
 
 pub(crate) struct RefCounts {
-    /// Counted over the document once.
+    /// Counted over the document once, an entry for each object it has.
     counts: HashMap<u32, u32>,
     /// Holders added since by edits that copied a shared array's references into a parent.
     extra: HashMap<u32, u32>,
@@ -30,8 +30,8 @@ impl RefCounts {
         Self::with_limits(doc, MAX_OBJECTS, MAX_NODES)
     }
 
-    /// The counts, held to at most `max_objects` objects and `max_nodes` values, which bound the
-    /// time and the map (one entry per distinct reference, so at most `max_nodes`).
+    /// The counts, held to at most `max_objects` objects, which bounds the map, and `max_nodes`
+    /// values, which bounds the time. One object is in memory at a time.
     fn with_limits(doc: &Document, max_objects: usize, max_nodes: usize) -> Self {
         #[cfg(test)]
         SCANS.with(|n| n.set(n.get() + 1));
@@ -40,7 +40,7 @@ impl RefCounts {
         if !me.complete {
             return me;
         }
-        let mut counts = HashMap::new();
+        let mut counts: HashMap<u32, u32> = numbers.into_iter().map(|num| (num, 0)).collect();
         let mut nodes = 0usize;
         me.tally(&Object::Dict(doc.trailer().clone()), &mut counts, &mut nodes);
         for (_, object) in doc.scan_objects_checked() {
@@ -59,15 +59,17 @@ impl RefCounts {
     fn tally(&mut self, root: &Object, counts: &mut HashMap<u32, u32>, nodes: &mut usize) {
         let mut stack = vec![root];
         while let Some(object) = stack.pop() {
-            *nodes = nodes.saturating_add(1);
-            if *nodes > self.max_nodes {
+            *nodes = nodes.saturating_add(own_values(object));
+            let nested = object.as_array().map_or(0, Vec::len);
+            if nodes.saturating_add(nested) > self.max_nodes {
                 self.complete = false;
                 return;
             }
             match object {
                 Object::Ref(r) => {
-                    let n = counts.entry(r.num).or_insert(0);
-                    *n = n.saturating_add(1);
+                    if let Some(n) = counts.get_mut(&r.num) {
+                        *n = n.saturating_add(1);
+                    }
                 }
                 Object::Array(items) => stack.extend(items.iter()),
                 Object::Dict(d) => stack.extend(d.iter().map(|(_, v)| v)),
@@ -86,8 +88,9 @@ impl RefCounts {
         }
     }
 
+    /// How many holders the object at `at` has; one that was not there to be counted has no proof.
     fn held(&self, at: &ObjRef) -> u32 {
-        let base = self.counts.get(&at.num).copied().unwrap_or(0);
+        let base = self.counts.get(&at.num).copied().unwrap_or(u32::MAX);
         base.saturating_add(self.extra.get(&at.num).copied().unwrap_or(0))
     }
 
@@ -160,8 +163,8 @@ mod tests {
         let (doc, array, once) = doc_with_shared_array();
         let counts = RefCounts::of(&doc);
         assert!(counts.complete());
-        assert!(!counts.lone(&mut Reader::of(&doc), array));
-        assert!(counts.lone(&mut Reader::of(&doc), once));
+        assert!(!counts.lone(&mut Reader::unlimited(&doc), array));
+        assert!(counts.lone(&mut Reader::unlimited(&doc), once));
     }
 
     #[test]
@@ -169,7 +172,7 @@ mod tests {
         let (doc, _, once) = doc_with_shared_array();
         let counts = RefCounts::with_limits(&doc, 1, MAX_NODES);
         assert!(!counts.complete());
-        assert!(!counts.lone(&mut Reader::of(&doc), once));
+        assert!(!counts.lone(&mut Reader::unlimited(&doc), once));
     }
 
     #[test]
@@ -177,7 +180,18 @@ mod tests {
         let (doc, _, once) = doc_with_shared_array();
         let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2);
         assert!(!counts.complete());
-        assert!(!counts.lone(&mut Reader::of(&doc), once));
+        assert!(!counts.lone(&mut Reader::unlimited(&doc), once));
+    }
+
+    #[test]
+    fn references_to_objects_the_file_lacks_take_no_room_in_the_counts() {
+        let (mut doc, _, once) = doc_with_shared_array();
+        let absent = (1000..3000).map(|n| Object::Ref(ObjRef::new(n, 0))).collect();
+        doc.add(Object::Array(absent));
+        let counts = RefCounts::of(&doc);
+        assert_eq!(counts.counts.len(), doc.object_numbers().len());
+        assert!(counts.lone(&mut Reader::unlimited(&doc), once));
+        assert!(!counts.lone(&mut Reader::unlimited(&doc), ObjRef::new(1000, 0)));
     }
 
     #[test]
@@ -188,7 +202,7 @@ mod tests {
         d.set("A", Object::Ref(array));
         d.set("B", Object::Ref(ObjRef::new(array.num, array.generation.wrapping_add(1))));
         doc.add(Object::Dict(d));
-        assert!(!RefCounts::of(&doc).lone(&mut Reader::of(&doc), array));
+        assert!(!RefCounts::of(&doc).lone(&mut Reader::unlimited(&doc), array));
     }
 
     #[test]

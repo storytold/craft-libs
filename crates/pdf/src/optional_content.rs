@@ -46,25 +46,32 @@
 //! (`hayro_syntax`) and `craft-pdf` depends on it, so the interpreter cannot call this module; the
 //! comparison table is what keeps the two together.
 //!
-//! # Limits on the work of an edit
+//! # Limits on the work of one call
 //!
-//! One call copies the objects it changes, at every depth of nesting, and stops before a copy that
-//! would take it past a limit (`LayerError::TooMuchWork`, the document unchanged):
-//! - 1,048,576 values copied from objects that the call opens again: several usage applications may
-//!   name one shared object and each edit makes a private copy, so the copies grow with the product
-//!   of the two. About 1,000 applications that all share one list of 1,000 groups reach it. An
-//!   object only one entry names never counts, so the number of layers in a file, in one list or in
-//!   one call has no bearing on it.
-//! - 8,388,608 values opened in all, which only a file whose layer lists hold millions of entries
-//!   reaches.
+//! A file's size does not bound the size of its objects: in a compressed object stream a few
+//! kilobytes can hold a list of a million entries, and many object numbers can name one place in
+//! it, each a list of its own. So every limit here is on what is read, kept and copied.
 //!
-//! A number, a reference or a dictionary key is one value; a name or string is one more for every
-//! 32 bytes.
+//! Loaded: at most 8 MiB of objects are kept at hand, and one larger object. [`properties`] loads
+//! at most 512 MiB in all, an object counted again each time it is loaded. An edit may load 16 KiB
+//! more for each layer the file lists, up to 65,536 layers. [`layers`] has no such total: it loads
+//! each listed entry a fixed number of times.
+//!
+//! Copied: an edit copies the objects it changes, at every depth. It may copy 1,048,576 values, and
+//! 128 more for each layer the file lists, up to 8,388,608. A number, a reference or a dictionary
+//! key is one value; a name or string is one more for every 32 bytes. An object is counted each time
+//! it is copied: several usage applications may name one shared object, and each gets its own copy.
+//!
+//! An edit past a limit returns [`LayerError::TooMuchWork`] before it makes the copy, with the
+//! document unchanged. Small files made for it can reach either limit; ordinary files of tens of
+//! thousands of layers stay below both.
 
 mod auto;
 mod outputs;
 mod owners;
 mod slot;
+#[cfg(test)]
+mod stacked;
 mod work;
 mod write;
 
@@ -73,7 +80,7 @@ use std::sync::Arc;
 
 use crate::cos::{Dict, Document, ObjRef, Object};
 
-use work::Reader;
+use work::{Reader, Work};
 
 pub use write::{add_layer, set_properties, set_properties_all};
 
@@ -147,7 +154,7 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
-    #[error("the edit would copy more of the document's layer data than one edit may")]
+    #[error("the document's layer data takes more reading or copying than one call may do")]
     TooMuchWork,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
@@ -157,7 +164,7 @@ pub enum LayerError {
 /// catalog's `/OCProperties /OCGs` and each once. An entry whose object is not a dictionary, or is a
 /// membership dictionary (`/OCMD`), is no layer and is left out. Empty for a file without layers.
 pub fn layers(doc: &Document) -> Vec<ObjRef> {
-    let mut reader = Reader::of(doc);
+    let mut reader = Reader::unlimited(doc);
     let mut seen = HashSet::new();
     let listed: Vec<ObjRef> = with_properties(&mut reader, |reader, ocp| {
         let groups = ocp.map(|ocp| reader.entry(ocp, b"OCGs"));
@@ -169,9 +176,13 @@ pub fn layers(doc: &Document) -> Vec<ObjRef> {
 
 /// The properties of `layer`, which must be listed in the catalog's `/OCProperties /OCGs`.
 pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, LayerError> {
-    let mut reader = Reader::of(doc);
-    let listed = listed_layers(&mut reader)?;
-    let group = require_group(&mut reader, &listed, layer)?;
+    let work = Work::reading();
+    work.finish(properties_with(&mut work.reader(doc), layer))
+}
+
+fn properties_with(reader: &mut Reader, layer: ObjRef) -> Result<LayerProperties, LayerError> {
+    let listed = listed_layers(reader)?;
+    let group = require_group(reader, &listed, layer)?;
     let empty = Dict::new();
     let group = group.as_dict().unwrap_or(&empty);
     // A group with no usable name is listed as "Layer", as a viewer lists it.
@@ -180,7 +191,7 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
         _ => "Layer".to_string(),
     };
     let usage = reader.entry(group, b"Usage");
-    Ok(with_default_config(&mut reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
+    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
 }
 
 /// The properties of `layer`, called `name` and with the `/Usage` `usage`, under `config`.
@@ -189,7 +200,7 @@ fn read_properties(reader: &mut Reader, name: String, usage: Option<&Dict>, conf
         let list = reader.entry(config, key);
         list.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
     };
-    let base_off = reader.entry(config, b"BaseState").as_name() == Some(b"OFF");
+    let base_off = reader.name_at(config, b"BaseState").as_deref() == Some(b"OFF");
     // `/OFF` wins over `/ON`, as in the renderer (see the module docs); `/BaseState` speaks only for a
     // layer in neither.
     let by_lists = if listed(reader, b"OFF") { false } else { listed(reader, b"ON") || !base_off };
@@ -237,7 +248,7 @@ fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key:
     let Some(usage) = usage else { return OutputState::WhenVisible };
     let sub = reader.entry(usage, category);
     let Some(sub) = sub.as_dict() else { return OutputState::WhenVisible };
-    match reader.entry(sub, key).as_name() {
+    match reader.name_at(sub, key).as_deref() {
         Some(b"ON") => OutputState::Always,
         Some(b"OFF") => OutputState::Never,
         _ => OutputState::WhenVisible,
@@ -268,5 +279,5 @@ fn require_group(reader: &mut Reader, listed: &HashSet<ObjRef>, layer: ObjRef) -
 /// Whether `dict` is a visibility membership dictionary, which is not a group even where `/OCGs`
 /// lists it.
 fn is_membership(reader: &mut Reader, dict: &Dict) -> bool {
-    reader.entry(dict, b"Type").as_name() == Some(b"OCMD")
+    reader.name_at(dict, b"Type").as_deref() == Some(b"OCMD")
 }
