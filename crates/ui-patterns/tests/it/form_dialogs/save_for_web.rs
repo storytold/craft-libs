@@ -6,8 +6,8 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, MATTE_COLOR_KEY, OptimizeAnswer, PALETTE_COLOR_KEY,
-    SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebMatte, WebPane, WebPictures, WebPreset, WebPresetEvent,
-    WebSlice, WebSlices, WebVariant,
+    SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebMatte, WebMetadata, WebPane, WebPictures, WebPreset,
+    WebPresetEvent, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -2697,6 +2697,64 @@ fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
     assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
     type_number(&mut fixture, "Amount", "-5");
     assert_eq!(current(&host).dither_amount, 0, "and at 0");
+}
+
+/// The Metadata list's accessible value and the dialog's setting.
+fn metadata_shown(host: &Rc<RefCell<DialogHost>>, fixture: &Fixture) -> (Option<String>, WebMetadata) {
+    let select = fixture.by_label("Metadata").expect("the Metadata list");
+    (fixture.tree().value_of(select.node).map(str::to_owned), current(host).metadata)
+}
+
+#[trial]
+fn the_metadata_list_steps_through_all_except_camera_info_between_contact_and_all() {
+    let mut options = SaveForWebOptions::default();
+    options.metadata = WebMetadata::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let select = fixture.by_label("Metadata").expect("the Metadata list");
+    fixture.access(AccessActionKind::Focus, &select).idle(1);
+    let mut seen = vec![metadata_shown(&host, &fixture)];
+    for _ in 0..4 {
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        seen.push(metadata_shown(&host, &fixture));
+    }
+    let expected = [
+        ("None", WebMetadata::None),
+        ("Copyright", WebMetadata::Copyright),
+        ("Copyright and Contact Info", WebMetadata::CopyrightAndContact),
+        ("All Except Camera Info", WebMetadata::AllExceptCameraInfo),
+        ("All", WebMetadata::All),
+    ]
+    .map(|(label, metadata)| (Some(label.to_owned()), metadata));
+    assert_eq!(seen, expected, "the list steps through the five entries in order");
+}
+
+#[trial]
+fn all_except_camera_info_round_trips_through_the_dialog_fields() {
+    let mut options = SaveForWebOptions::default();
+    options.metadata = WebMetadata::AllExceptCameraInfo;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    assert_eq!(
+        metadata_shown(&host, &fixture),
+        (Some("All Except Camera Info".to_owned()), WebMetadata::AllExceptCameraInfo),
+        "an opening setting of All Except Camera Info shows as its entry"
+    );
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+    assert_eq!(fields["metadata"], "allExceptCameraInfo", "the fields report the setting by its engine name");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "metadata", serde_json::json!("all")).unwrap();
+    fixture.settle();
+    assert_eq!(metadata_shown(&host, &fixture).1, WebMetadata::All);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "metadata", serde_json::json!("allExceptCameraInfo"))
+        .unwrap();
+    fixture.settle();
+    assert_eq!(
+        metadata_shown(&host, &fixture),
+        (Some("All Except Camera Info".to_owned()), WebMetadata::AllExceptCameraInfo),
+        "a field write of allExceptCameraInfo selects the entry"
+    );
 }
 
 /// Types `value` in the field named `label` and moves on with Tab.
