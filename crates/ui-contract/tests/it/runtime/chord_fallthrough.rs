@@ -21,9 +21,10 @@ use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{hold_close, root_close_requested};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
+use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::layout::allocate;
+use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
@@ -500,6 +501,127 @@ fn a_panel_scope_app_command_fires_only_while_the_keyboard_is_inside_its_contain
             context.name()
         );
     }
+}
+
+/// A control that reads none of Enter, Home, End and the page keys itself and takes the focus from a press.
+#[derive(craft_ui::contract::Component)]
+struct Still {
+    #[common]
+    common: Common,
+}
+
+impl Component for Still {
+    const ROLE: Role = Role::GROUP;
+    const INPUT: Input = Input::Display;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StillStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        BODY
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Enter and the page keys run a command of the panel around a control, not one of the whole app. The control is not
+/// used by such a press, so no focus ring comes up round it.
+#[trial]
+fn a_panel_command_on_enter_or_a_page_key_brings_up_no_focus_ring() {
+    for (chord, key) in [("Enter", Key::Enter), ("Home", Key::Home), ("End", Key::End), ("PageDown", Key::PageDown)] {
+        let scope = PANEL.scope().expect("the trial's scope name is valid");
+        let binding = Binding::parse(chord).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Panel command", scope).with_default(binding)], 1)
+            .expect("a panel-scope def is taken");
+        let shown = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("scoped").show(ui, |ui, _| {
+                let response = Still { common: Common::new() }.id_salt("still").show(ui);
+                shown.set(Some((response.id, response.rect)));
+            });
+        };
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog));
+        frames.idle(4, &mut show);
+        let (stop, rect) = shown.get().expect("the control showed");
+        click(&mut frames, rect.center(), &mut show);
+        assert!(is_focused(&frames.ctx, stop), "{chord}: the pointer focuses the control");
+        assert!(!focus_visible(&frames.ctx, stop), "{chord}: the pointer hides the ring");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(key, Modifiers::NONE)], &mut show);
+        assert_eq!(take_output(&frames.ctx).fired.len(), 1, "{chord}: the command runs");
+        assert!(!focus_visible(&frames.ctx, stop), "{chord}: the command's key");
+    }
+}
+
+/// A document canvas leaves a page key to the app's command, which brings up no focus ring round the canvas.
+#[trial]
+fn a_canvas_page_key_that_runs_a_command_brings_up_no_focus_ring() {
+    let binding = Binding::parse("PageDown").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Next page", Scope::app()).with_default(binding)], 1)
+        .expect("the trial's catalog is taken");
+    let canvas = named_id("ring_canvas");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, canvas);
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, canvas);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(is_focused(&frames.ctx, canvas), "the pointer focuses the canvas");
+    assert!(!focus_visible(&frames.ctx, canvas), "the pointer hides the ring");
+    take_output(&frames.ctx);
+    frames.frame(vec![key_press(Key::PageDown, Modifiers::NONE)], &mut show);
+    assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the command runs");
+    assert!(!focus_visible(&frames.ctx, canvas), "the command's key");
+}
+
+/// Tab is keyboard navigation whatever it runs: the ring its press brings up stays when the app's command runs, and its
+/// auto-repeat brings the ring back after a click.
+#[trial]
+fn a_tab_that_runs_a_command_still_shows_the_focus_ring() {
+    let binding = Binding::parse("Tab").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PANEL_COMMAND, "Next tool", Scope::app()).with_default(binding)], 1)
+        .expect("the trial's catalog is taken");
+    let canvas = named_id("tab_ring_canvas");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, canvas);
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, canvas);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    // Where Tab would toggle the panels, the app's binding of it runs instead.
+    let mut root = RootEnv::default();
+    root.tab_toggles_chrome = true;
+    frames.root(root);
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(is_focused(&frames.ctx, canvas), "the pointer focuses the canvas");
+    assert!(!focus_visible(&frames.ctx, canvas), "the pointer hides the ring");
+    take_output(&frames.ctx);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the command runs");
+    assert!(focus_visible(&frames.ctx, canvas), "the command's Tab");
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(!focus_visible(&frames.ctx, canvas), "the click hides the ring");
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    assert!(focus_visible(&frames.ctx, canvas), "the held Tab");
 }
 
 /// With repeats limited to the current viewport's command ids, a refused scoped winner stays

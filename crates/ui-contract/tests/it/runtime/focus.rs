@@ -270,6 +270,164 @@ fn a_cmd_chord_shows_focus_on_a_shortcut_recorder() {
     assert!(focus_visible(&frames.ctx, recorder), "the recorder's chord shows the ring");
 }
 
+/// A Space that the focused stop leaves to the app's command leaves the ring as it was, with its text and while it is
+/// held: hidden after a press, shown after the keyboard. An arrow, and a key that runs nothing, show the ring.
+#[trial]
+fn a_space_that_runs_a_command_leaves_the_focus_ring_as_it_was() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::pointer::click;
+    use egui::{Key, Modifiers};
+
+    let play = CommandDef::new("ringTrial.play", "Play", Scope::app()).with_default(Binding::parse("Space").expect("the trial's chord parses"));
+    let divider = named_id("space_ring_divider");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, divider);
+        register_stop(ui.ctx(), Stop::new(divider, KeyUse::SPLITTER));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, divider);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![play], 1).expect("the trial's catalog is taken")));
+    frames.idle(2, &mut show);
+
+    for key in [Key::ArrowRight, Key::F8] {
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, divider), "the pointer focuses the divider");
+        for (shown, before) in [(false, "after the pointer"), (true, "after the keyboard")] {
+            if shown {
+                frames.frame(vec![key_press(key, Modifiers::NONE)], &mut show);
+                frames.frame(vec![key_release(key, Modifiers::NONE)], &mut show);
+            }
+            assert_eq!(focus_visible(&frames.ctx, divider), shown, "{before}: {key:?}");
+            take_output(&frames.ctx);
+            frames.frame(vec![key_press(Key::Space, Modifiers::NONE), text(" ")], &mut show);
+            assert!(!take_output(&frames.ctx).fired.is_empty(), "{before}: Space runs the command");
+            assert_eq!(focus_visible(&frames.ctx, divider), shown, "{before}: the command's Space");
+            for _ in 0..3 {
+                frames.frame(vec![key_press(Key::Space, Modifiers::NONE), text(" ")], &mut show);
+            }
+            assert_eq!(focus_visible(&frames.ctx, divider), shown, "{before}: the held Space");
+            frames.frame(vec![key_release(Key::Space, Modifiers::NONE)], &mut show);
+            assert_eq!(focus_visible(&frames.ctx, divider), shown, "{before}: the released Space");
+        }
+    }
+}
+
+/// A click while the Space of a command is held hides the ring, and the key's auto-repeats leave it hidden: whether the
+/// ring showed already as Space went down, or the click reached the pass of the press.
+#[trial]
+fn a_held_space_that_ran_a_command_leaves_the_ring_hidden_after_a_click() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::pointer::{click, moved, press, release};
+    use egui::{Key, Modifiers};
+
+    let play = CommandDef::new("ringHeld.play", "Play", Scope::app()).with_default(Binding::parse("Space").expect("the trial's chord parses"));
+    let divider = named_id("held_space_ring_divider");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, divider);
+        register_stop(ui.ctx(), Stop::new(divider, KeyUse::SPLITTER));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, divider);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![play], 1).expect("the trial's catalog is taken")));
+    frames.idle(2, &mut show);
+    let space = || vec![key_press(Key::Space, Modifiers::NONE), text(" ")];
+
+    // The cases whose held Space brought the ring back.
+    let mut ringed = Vec::new();
+    for (name, one_pass) in [("the ring showed already", false), ("the click in the press's pass", true)] {
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, divider), "{name}: the pointer focuses the divider");
+        let at = rect.get().center();
+        take_output(&frames.ctx);
+        if one_pass {
+            frames.frame(vec![moved(at)], &mut show);
+            let mut events = space();
+            events.extend([press(at), release(at)]);
+            frames.frame(events, &mut show);
+            frames.idle(2, &mut show);
+        } else {
+            frames.frame(vec![key_press(Key::F8, Modifiers::NONE)], &mut show);
+            frames.frame(vec![key_release(Key::F8, Modifiers::NONE)], &mut show);
+            frames.frame(space(), &mut show);
+            assert!(focus_visible(&frames.ctx, divider), "{name}: the keyboard shows the ring");
+            click(&mut frames, at, &mut show);
+        }
+        assert!(!take_output(&frames.ctx).fired.is_empty(), "{name}: Space runs the command");
+        assert!(!focus_visible(&frames.ctx, divider), "{name}: the click hides the ring");
+        for _ in 0..3 {
+            frames.frame(space(), &mut show);
+        }
+        if focus_visible(&frames.ctx, divider) {
+            ringed.push(name);
+        }
+        frames.frame(vec![key_release(Key::Space, Modifiers::NONE)], &mut show);
+    }
+    assert!(ringed.is_empty(), "the held Space brings up no ring: {ringed:?}");
+}
+
+/// Presses that reach one pass together: the ring stays away when a command runs for each, an auto-repeat counts with
+/// its press, and a key that runs nothing shows it.
+#[trial]
+fn one_pass_of_keys_shows_the_ring_only_for_a_key_that_is_more_than_a_command() {
+    use craft_behavior::{Input, Sense};
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::pointer::click;
+    use egui::{Key, Modifiers};
+
+    let command = |id, chord| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"));
+    let commands = vec![command("ringPass.play", "Space"), command("ringPass.back", "Shift+Space")];
+    let control = named_id("one_pass_ring_control");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, control);
+        // A stop that reads none of these keys itself.
+        register_stop(ui.ctx(), Stop::new(control, KeyUse::of(Input::Display)));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, control);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(commands, 1).expect("the trial's catalog is taken")));
+    frames.idle(2, &mut show);
+
+    let press = |key| key_press(key, Modifiers::NONE);
+    let release = |key| key_release(key, Modifiers::NONE);
+    let back = || key_press(Key::Space, Modifiers::SHIFT);
+    let cases = [
+        ("two commands", vec![press(Key::Space), text(" "), release(Key::Space), back(), text(" ")], 2, false),
+        ("a press and its auto-repeat", vec![press(Key::Space), text(" "), press(Key::Space), text(" ")], 1, false),
+        ("a command and a key that runs nothing", vec![press(Key::Space), press(Key::F8)], 1, true),
+        ("a key that runs nothing and a command", vec![press(Key::F8), press(Key::Space)], 1, true),
+    ];
+    for (name, events, fired, shown) in cases {
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, control), "{name}: the pointer focuses the control");
+        assert!(!focus_visible(&frames.ctx, control), "{name}: the pointer hides the ring");
+        take_output(&frames.ctx);
+        frames.frame(events, &mut show);
+        assert_eq!(take_output(&frames.ctx).fired.len(), fired, "{name}: the commands that ran");
+        assert_eq!(focus_visible(&frames.ctx, control), shown, "{name}");
+        frames.frame([Key::Space, Key::F8].map(release).to_vec(), &mut show);
+    }
+}
+
 #[trial]
 fn an_ime_commit_shows_focus_after_a_modified_press() {
     use craft_behavior::{Input, Sense};

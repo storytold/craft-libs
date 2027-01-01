@@ -1005,14 +1005,28 @@ fn bare_tab(input: &KeyInput) -> bool {
 /// clipboard event that stood for it to the command. With `repeat`, the command fired for an auto-repeat of a press
 /// the dispatcher left (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
 /// the way of the press.
+///
+/// A press the focused component left to a command is no use of that component: the focus ring that such presses alone
+/// brought up (`Stage::ring_presses`: a Space that plays, say) goes again.
 pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     let held = input.physical.or(input.typed).filter(|_| !repeat);
-    current(ctx, |stage| {
+    let ring_goes = current(ctx, |stage| {
         stage.fired.push((*input, repeat));
         if let Some(key) = held.filter(|key| !stage.fired_down.contains(key)) {
             stage.fired_down.push(key);
         }
+        // Kept whether or not this press brought up the ring: a click may hide one while the key is held. The repeats
+        // of Tab and the arrows are keyboard navigation, as their press is.
+        if let Some(key) = held.filter(|key| !navigates(*key)) {
+            stage.ring_held = Some(key);
+        }
+        let Some(at) = stage.ring_presses.iter().position(|press| !repeat && *press == *input) else { return false };
+        stage.ring_presses.remove(at);
+        stage.ring_presses.is_empty()
     });
+    if ring_goes {
+        focus::take_ring_back(ctx);
+    }
 }
 
 /// The key, text and clipboard events of the running pass that nothing took, whatever has keyboard focus, in the order
@@ -1448,6 +1462,11 @@ pub(super) fn undeclared_arrow(keys: &focus::KeyUse, key: Key, mods: Mods) -> bo
 
 fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
+}
+
+/// Whether `key` is keyboard navigation for the focus ring, whatever it runs.
+pub(super) fn navigates(key: Key) -> bool {
+    key == Key::Tab || is_arrow(key)
 }
 
 fn is_vertical(mv: NavMove) -> bool {

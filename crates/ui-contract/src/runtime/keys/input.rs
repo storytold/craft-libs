@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::{layout_of, undeclared_arrow};
+use super::route::{layout_of, navigates, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -106,6 +106,46 @@ struct Arrival {
     focus_lost_next: bool,
     /// The window gets the focus back in the frame, before or after the event.
     focus_gained: bool,
+}
+
+/// The presses of one pass that alone bring up the focus ring (`Stage::ring_presses`).
+#[derive(Default)]
+struct RingPresses {
+    presses: Vec<KeyInput>,
+    /// Whether the next text is what one of them types.
+    text: bool,
+}
+
+impl RingPresses {
+    /// Reads `event` in its place among the pass's events: `sets` when it shows or hides the ring, with whether the
+    /// ring showed before it, and whether it is a press of a key still down (`held`).
+    fn note(&mut self, event: &KeyEvent, sets: bool, shown: bool, held: bool) {
+        if sets {
+            match event {
+                // An auto-repeat of a press listed already is that press.
+                KeyEvent::Press { input, .. }
+                    if held && self.presses.iter().any(|press| press.physical.or(press.typed) == input.physical.or(input.typed)) => {}
+                // Tab and an arrow are keyboard navigation whatever they run.
+                KeyEvent::Press { key, input, .. } if !navigates(*key) && (!self.presses.is_empty() || !shown) => self.presses.push(*input),
+                KeyEvent::Text(_) if self.text => {}
+                // The ring shows, or hides, for a reason of its own.
+                _ => self.presses.clear(),
+            }
+        }
+        if matches!(event, KeyEvent::Press { .. }) {
+            self.text = sets && !self.presses.is_empty();
+        }
+    }
+}
+
+/// Whether a press of `input` is an auto-repeat (`held`) of the key `ring_held` names, whose press a command fired for:
+/// it brings up no ring. A new press of that key forgets it.
+fn repeats_a_command(ring_held: &mut Option<Key>, input: &KeyInput, held: bool) -> bool {
+    let repeats = ring_held.is_some() && *ring_held == input.physical.or(input.typed);
+    if repeats && !held {
+        *ring_held = None;
+    }
+    repeats && held
 }
 
 /// The key a typed `text` stands for: one character that names a key, or the US base key of a shifted character no key
@@ -572,7 +612,8 @@ impl Strip<'_> {
     /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
     /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them,
     /// except an arrow with modifiers the stop leaves to the shortcuts (`route::undeclared_arrow`), which counts as any
-    /// other key. A chord read by a shortcut recorder shows the ring.
+    /// other key. When a press other than Tab or an arrow brings up the ring and then runs a command, the ring goes again
+    /// (`route::note_fired`). A chord read by a shortcut recorder shows the ring.
     fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
         let undeclared = self.stop_keys.is_some_and(|keys| undeclared_arrow(&keys, key, input.mods));
         let stop_key = !undeclared
@@ -588,6 +629,12 @@ impl Strip<'_> {
             }
             _ => true,
         }
+    }
+
+    /// Whether a press leaves the focus ring as it is: neither the input method's in a stop that reads typing (`ime`),
+    /// nor the chord behind an AltGr character (`altgr`), nor one that shows the ring by itself (`shows_ring`).
+    fn keeps_ring(&self, key: Key, input: &KeyInput, ime: bool, altgr: bool) -> bool {
+        !(ime && self.typed || altgr || self.shows_ring(key, input))
     }
 
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
@@ -1075,6 +1122,7 @@ pub(crate) fn input_hook(
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
+            stage.ring_presses.clear();
         });
         return (dropped.any || trimmed, Vec::new(), None);
     }
@@ -1108,6 +1156,7 @@ pub(crate) fn input_hook(
         && window_shortcuts.iter().any(|(key, chord)| matches!(key, WindowShortcut::Chrome(_)) && *chord == tab)
         && commands::runs_now(ctx, viewport, &tab);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
+    let ring_shown = focus::ring_shown(ctx, viewport);
     let (batch, (keyed, visible), later, split) = with(ctx, viewport, |stage| {
         let primary_drag_escape = stage
             .primary_drag_escape
@@ -1159,6 +1208,7 @@ pub(crate) fn input_hook(
         // chord is AltGr's, which is typing.
         let mut quiet_text = false;
         let mut deferred_text = false;
+        let mut ring = RingPresses::default();
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -1237,10 +1287,12 @@ pub(crate) fn input_hook(
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
             let ime_next = ime_presses.contains(&arrived.event);
             let press_next = press_next.get(batch.place).copied().unwrap_or(false);
+            let held = repeats(&read, &stage.down, cmd_hides_releases);
             let quiet = match &read {
                 KeyEvent::Press { key, input, .. } => {
                     let command_mod = input.mods.cmd || input.mods.ctrl;
-                    let quiet = !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
+                    let quiet =
+                        repeats_a_command(&mut stage.ring_held, input, held) || strip.keeps_ring(*key, input, ime_next, deferred_text && command_mod);
                     quiet_text = quiet && !command_mod;
                     quiet
                 }
@@ -1263,6 +1315,7 @@ pub(crate) fn input_hook(
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
                 _ => None,
             };
+            ring.note(&read, by_keys.is_some() && !quiet, visible.unwrap_or(ring_shown), held);
             if by_keys.is_some() {
                 keyed = by_keys;
                 if !quiet {
@@ -1295,10 +1348,12 @@ pub(crate) fn input_hook(
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
+            ring.text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
         });
         stage.pointer = pointer;
+        stage.ring_presses = ring.presses;
         // `leftover_events` places each clip back and ends a fired key's hold among the events egui still holds, so a
         // pass that leaves a clip or ends a hold keeps them (`Batch::passed`).
         if !batch.left_clips.is_empty() || !stage.hold_ends.is_empty() {
@@ -1481,6 +1536,11 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 pub(super) fn still_held(down: &[(Key, KeyInput)], input: &KeyInput, cmd_hides_releases: bool) -> bool {
     let key = input.physical.or(input.typed);
     down.iter().any(|(held, pressed)| Some(*held) == key && !(cmd_hides_releases && (input.mods.cmd || pressed.mods.cmd)))
+}
+
+/// Whether `event` is a press of a key held since an earlier press ([`still_held`]). It changes nothing.
+fn repeats(event: &KeyEvent, down: &[(Key, KeyInput)], cmd_hides_releases: bool) -> bool {
+    matches!(event, KeyEvent::Press { input, .. } if still_held(down, input, cmd_hides_releases))
 }
 
 /// Whether `event` is a press of a key held since an earlier press ([`still_held`]), by the keys `down` before it. Where
