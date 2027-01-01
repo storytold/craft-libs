@@ -13,6 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - With nothing focused, the arrows and Tab go into an open egui menu or popup of the app again. Before, they did nothing
   until something had the focus.
+- Tab and Shift+Tab go round in an open egui menu, submenu or popup of the app. Before, they went on to the controls behind
+  it. Escape gives the focus back to what opened it.
 
 ### craft-behavior: row heights of a long list that change, come and go one at a time
 

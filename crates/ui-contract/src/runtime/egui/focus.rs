@@ -56,6 +56,27 @@ pub(crate) fn focused_keeps_tab(ctx: &Context) -> bool {
     ctx.memory(|memory| memory.focus_lock_filter()).is_some_and(|filter| filter.tab)
 }
 
+/// The direction of a Tab that the running pass left in egui's input for the widget with the focus to move on: none when that
+/// widget keeps Tab.
+pub(crate) fn tab_in_input(ctx: &Context) -> Option<bool> {
+    let tab = ctx.input(|input| {
+        input.events.iter().rev().find_map(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.any() => Some(true),
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.shift_only() => Some(false),
+            _ => None,
+        })
+    });
+    tab.filter(|_| !focused_keeps_tab(ctx))
+}
+
+/// The widgets of `layer` that took focus in the last pass, in the order they were drawn.
+pub(crate) fn focusable_in(ctx: &Context, layer: egui::LayerId) -> Vec<Id> {
+    ctx.viewport(|viewport| {
+        let widgets = viewport.prev_pass.widgets.get_layer(layer);
+        widgets.filter(|widget| widget.enabled && widget.sense.is_focusable()).map(|widget| widget.id).collect()
+    })
+}
+
 /// Whether egui holds a label text selection, which egui copies on a copy or cut event.
 pub(crate) fn label_selection(ctx: &Context) -> bool {
     ctx.with_plugin::<egui::text_selection::LabelSelectionState, _>(|state| state.has_selection()).unwrap_or(false)

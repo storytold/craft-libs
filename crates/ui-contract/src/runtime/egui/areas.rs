@@ -1016,6 +1016,34 @@ pub(crate) fn popup_open(ctx: &Context) -> bool {
     egui::Popup::is_any_open(ctx)
 }
 
+/// The layers of the app's own egui popup that is open and of the submenus open in it, outermost first: as the running pass
+/// has shown them so far, or as the last pass did. Empty when none is open.
+pub(crate) fn popup_layers(ctx: &Context, in_last_pass: bool) -> Vec<LayerId> {
+    let mut shown: Vec<(LayerId, Id)> = ctx.viewport(|viewport| {
+        let pass = if in_last_pass { &viewport.prev_pass } else { &viewport.this_pass };
+        pass.layers.iter().flat_map(|(from, layer)| layer.open_popups.iter().map(|popup| (*from, *popup))).collect()
+    });
+    let mut layers = Vec::new();
+    let mut next = shown.iter().position(|(_, popup)| egui::Popup::is_id_open(ctx, *popup));
+    while let Some(at) = next {
+        let layer = LayerId::new(egui::PopupKind::Popup.order(), shown.swap_remove(at).1);
+        layers.push(layer);
+        next = shown.iter().position(|(from, _)| *from == layer);
+    }
+    layers
+}
+
+/// The widget that opened the app's egui popup `popup` in the running pass: the one egui names it after, else the one that
+/// was clicked, else the one with the focus. `None` when that one takes no focus.
+pub(crate) fn popup_opener(ctx: &Context, popup: Id, focused: Option<Id>) -> Option<Id> {
+    ctx.viewport(|viewport| {
+        let widgets = &viewport.this_pass.widgets;
+        let named = widgets.layers().flat_map(|(_, widgets)| widgets).find(|widget| widget.id.with("popup") == popup).map(|widget| widget.id);
+        let takes_focus = |id: &Id| widgets.get(*id).is_some_and(|widget| widget.sense.is_focusable() && widget.layer_id.id != popup);
+        [named, viewport.interact_widgets.clicked, focused].into_iter().flatten().find(takes_focus)
+    })
+}
+
 /// A host's own egui popup `id` at `at`, shown while egui's memory holds it open.
 #[cfg(feature = "suite")]
 pub(crate) fn host_popup(ui: &Ui, id: egui::Id, at: Pos2) {
@@ -1032,6 +1060,42 @@ pub(crate) fn host_menu(ui: &Ui, id: Id, rect: Rect, entries: &[Id]) -> bool {
             let (_, rect) = ui.allocate_space(HOST_LIST_ENTRY);
             let _ = ui.interact(rect, entry, Sense::click());
         }
+    });
+    menu.is_some()
+}
+
+/// A host's own egui drop-down at `rect` with `entries`, whose list a click opens. Returns the id of its button, and whether
+/// the list shows.
+#[cfg(feature = "suite")]
+pub(crate) fn host_drop_down(ui: &mut Ui, rect: Rect, entries: &[Id]) -> (Id, bool) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let shown = egui::ComboBox::from_id_salt("host drop-down").width(rect.width()).show_ui(&mut ui, |ui| {
+        for &entry in entries {
+            let (_, rect) = ui.allocate_space(HOST_LIST_ENTRY);
+            let _ = ui.interact(rect, entry, Sense::click());
+        }
+    });
+    (shown.response.id, shown.inner.is_some())
+}
+
+/// As [`host_menu`], with a last entry `sub` that opens a menu of `entries_of_sub`.
+#[cfg(feature = "suite")]
+pub(crate) fn host_nested_menu(ui: &Ui, id: Id, rect: Rect, entries: &[Id], sub: Id, entries_of_sub: &[Id]) -> bool {
+    let entry = |ui: &mut Ui, id: Id| {
+        let (_, rect) = ui.allocate_space(HOST_LIST_ENTRY);
+        ui.interact(rect, id, Sense::click())
+    };
+    let button = ui.interact(rect, id, Sense::click());
+    let menu = egui::Popup::menu(&button).show(|ui| {
+        for &id in entries {
+            let _ = entry(ui, id);
+        }
+        let button = entry(ui, sub);
+        egui::containers::menu::SubMenu::new().show(ui, &button, |ui| {
+            for &id in entries_of_sub {
+                let _ = entry(ui, id);
+            }
+        });
     });
     menu.is_some()
 }

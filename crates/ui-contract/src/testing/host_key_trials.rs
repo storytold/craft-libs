@@ -845,6 +845,130 @@ fn a_menu_of_the_app_opened_by_the_mouse_takes_the_keys() {
     }
 }
 
+/// What is around an app's own popup.
+#[derive(Clone, Copy, Debug)]
+enum Around {
+    Window,
+    /// The app's own modal area.
+    Modal,
+    /// The focus trap of a dialog of the library.
+    Dialog,
+}
+
+/// Shows the app's `content` in `around`, before and after other controls of the window.
+fn show_around(ui: &mut Ui, around: Around, mut content: impl FnMut(&mut Ui)) {
+    let other = |ui: &mut Ui, name: &'static str, left: f32| {
+        fixture::host_button(ui, named_id(name), Rect::from_min_max(Pos2::new(left, 300.0), Pos2::new(left + 80.0, 330.0)));
+    };
+    other(ui, "host before", 20.0);
+    match around {
+        Around::Window => content(ui),
+        Around::Modal => areas::show_modal(ui.ctx(), "app modal", |ui| content(ui)),
+        Around::Dialog => {
+            push_scope(ui.ctx(), named_id("dialog"), FocusPolicy::DIALOG, Some(Arc::from("Dialog")));
+            other(ui, "dialog before", 120.0);
+            content(ui);
+            pop_scope(ui.ctx());
+        }
+    }
+    other(ui, "host after", 220.0);
+}
+
+/// Opens an app's popup by a click on its opener at `rect`, or by Enter on it. `opener` is the button's id.
+fn open_popup(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), by_mouse: bool, opener: Id, rect: Rect) {
+    frames.idle(3, &mut *show);
+    if by_mouse {
+        pointer::click(frames, rect.center(), &mut *show);
+    } else {
+        request(&frames.ctx, FocusTarget::Id(opener));
+        frames.idle(2, &mut *show);
+        press_key(frames, &mut *show, Key::Enter);
+    }
+    frames.idle(3, &mut *show);
+}
+
+/// Tab and Shift+Tab stay in an app's open menu or drop-down and go round in it, and Escape gives the focus back to what
+/// opened it, whether the mouse or the keyboard did, also above a modal dialog.
+#[trial]
+fn tab_goes_round_an_open_popup_of_the_app_and_escape_returns_to_its_opener() {
+    let (button, first, second) = (named_id("host opener"), named_id("host entry 1"), named_id("host entry 2"));
+    let all = [Around::Window, Around::Modal, Around::Dialog].into_iter();
+    let cases = all.flat_map(|around| [(around, true, true), (around, true, false), (around, false, true), (around, false, false)]);
+    for (around, is_menu, by_mouse) in cases {
+        let case = format!("{around:?}, menu {is_menu}, by the mouse {by_mouse}");
+        let (is_open, opener, place) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(button)), Rc::new(Cell::new(Rect::NOTHING)));
+        let (shown, shown_opener, shown_at) = (Rc::clone(&is_open), Rc::clone(&opener), Rc::clone(&place));
+        let mut show = move |ui: &mut Ui| {
+            show_around(ui, around, |ui| {
+                let at = ui.max_rect().min;
+                let rect = Rect::from_min_max(at, Pos2::new(at.x + 80.0, at.y + 20.0));
+                shown_at.set(rect);
+                if is_menu {
+                    shown.set(areas::host_menu(ui, button, rect, &[first, second]));
+                } else {
+                    let (id, is_open) = areas::host_drop_down(ui, rect, &[first, second]);
+                    shown_opener.set(id);
+                    shown.set(is_open);
+                }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        open_popup(&mut frames, &mut show, by_mouse, opener.get(), place.get());
+        assert!(is_open.get(), "{case}: it opens");
+        let forward: Vec<Option<Id>> = (0..3).map(|_| tab_with(&mut frames, &mut show, Modifiers::NONE)).collect();
+        assert_eq!(forward, [Some(first), Some(second), Some(first)], "{case}: Tab");
+        let back: Vec<Option<Id>> = (0..2).map(|_| tab_with(&mut frames, &mut show, Modifiers::SHIFT)).collect();
+        assert_eq!(back, [Some(second), Some(first)], "{case}: Shift+Tab");
+        assert!(is_open.get(), "{case}: it stays open");
+        press_key(&mut frames, &mut show, Key::Escape);
+        frames.idle(2, &mut show);
+        assert_eq!((is_open.get(), egui_focused(&frames.ctx)), (false, Some(opener.get())), "{case}: Escape");
+
+        // From outside it, Shift+Tab goes to the last entry.
+        open_popup(&mut frames, &mut show, by_mouse, opener.get(), place.get());
+        assert_eq!((is_open.get(), tab_with(&mut frames, &mut show, Modifiers::SHIFT)), (true, Some(second)), "{case}: Shift+Tab first");
+    }
+}
+
+/// Tab stays in the submenu that the focus is in, and goes into the innermost one from nowhere.
+#[trial]
+fn tab_goes_round_the_open_submenu_of_an_app_s_menu() {
+    let (button, entry, sub) = (named_id("host opener"), named_id("host entry 1"), named_id("host submenu"));
+    let (first, second) = (named_id("host sub-entry 1"), named_id("host sub-entry 2"));
+    let rect = Rect::from_min_max(Pos2::new(300.0, 100.0), Pos2::new(380.0, 130.0));
+    for by_mouse in [true, false] {
+        let (is_open, place) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(Rect::NOTHING)));
+        let (shown, shown_at) = (Rc::clone(&is_open), Rc::clone(&place));
+        let mut show = move |ui: &mut Ui| {
+            show_around(ui, Around::Window, |ui| {
+                shown.set(areas::host_nested_menu(ui, button, rect, &[entry], sub, &[first, second]));
+                shown_at.set(ui.ctx().read_response(sub).map_or(Rect::NOTHING, |response| response.rect));
+            });
+        };
+        let mut frames = Frames::new();
+        open_popup(&mut frames, &mut show, by_mouse, button, rect);
+        if by_mouse {
+            pointer::click(&mut frames, place.get().center(), &mut show);
+            frames.idle(3, &mut show);
+            assert_eq!(egui_focused(&frames.ctx), None, "the click focuses nothing");
+            assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), Some(first), "Tab goes into the submenu");
+        } else {
+            let menu: Vec<Option<Id>> = (0..3).map(|_| tab_with(&mut frames, &mut show, Modifiers::NONE)).collect();
+            assert_eq!(menu, [Some(entry), Some(sub), Some(entry)], "Tab goes round the menu");
+            assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), Some(sub));
+            press_key(&mut frames, &mut show, Key::ArrowRight);
+            frames.idle(3, &mut show);
+            assert_eq!(egui_focused(&frames.ctx), Some(first), "the arrow opens the submenu");
+        }
+        let inside: Vec<Option<Id>> = (0..3).map(|_| tab_with(&mut frames, &mut show, Modifiers::NONE)).collect();
+        assert_eq!(inside, [Some(second), Some(first), Some(second)], "by the mouse {by_mouse}: Tab goes round the submenu");
+        press_key(&mut frames, &mut show, Key::Escape);
+        frames.idle(2, &mut show);
+        assert_eq!((is_open.get(), egui_focused(&frames.ctx)), (false, Some(button)), "by the mouse {by_mouse}: Escape");
+    }
+}
+
 /// What the window shows before the app's own egui buttons.
 #[derive(Clone, Copy)]
 enum Before {

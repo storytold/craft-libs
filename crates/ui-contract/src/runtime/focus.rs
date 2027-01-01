@@ -432,6 +432,8 @@ pub(crate) struct State {
     /// The widget the runtime gave egui's focus, under its own press rule, until the end hook settles it
     /// (`settle_given`): the focus of an app's own widget is left to egui's rule there.
     given: Option<Id>,
+    /// The app's own egui popup that is open, with the widget that opened it, which Escape gives the focus back to.
+    app_popup: Option<(Id, Option<Id>)>,
     /// The app's document canvas whose focus is off egui's press rule (`hold_canvas_focus`).
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
@@ -2155,9 +2157,57 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         egui_focus::clear_directional_focus(ctx);
     }
     hold_canvas_focus(ctx, focused);
+    let moves = !acts.is_empty();
     apply(ctx, acts);
+    if !moves {
+        tab_in_popup(ctx, focused);
+    }
     for text in announcements {
         crate::runtime::frame::announce(ctx, text);
+    }
+}
+
+/// Moves the focus of a Tab among the widgets of an app's own egui popup while one is open, round from the last to the first:
+/// in the menu or submenu that holds `focused`, and from anywhere else into the innermost one. egui itself would go on to the
+/// widgets behind it.
+fn tab_in_popup(ctx: &Context, focused: Option<Id>) {
+    let layers = crate::runtime::egui::areas::popup_layers(ctx, true);
+    let Some((innermost, forward)) = layers.last().copied().zip(egui_focus::tab_in_input(ctx)) else { return };
+    egui_focus::clear_directional_focus(ctx);
+    let holds = focused.and_then(|id| egui_focus::last_widget(ctx, id)).map(|widget| widget.layer_id).filter(|layer| layers.contains(layer));
+    let entries = egui_focus::focusable_in(ctx, holds.unwrap_or(innermost));
+    let (last, at) = (entries.len().saturating_sub(1), focused.and_then(|id| entries.iter().position(|entry| *entry == id)));
+    let next = match (at, forward) {
+        (Some(at), true) if at < last => at + 1,
+        (Some(at), false) if at > 0 => at - 1,
+        (_, true) => 0,
+        (_, false) => last,
+    };
+    if let Some(next) = entries.get(next).copied() {
+        let acts = with(ctx, |state| state.tab_in_popup(next, forward));
+        apply(ctx, acts);
+    }
+}
+
+/// Remembers what opened an app's own egui popup, and gives it the focus back when Escape closed the popup.
+fn follow_popup(ctx: &Context) {
+    let open = crate::runtime::egui::areas::popup_layers(ctx, false).first().map(|layer| layer.id);
+    let before = with(ctx, |state| state.app_popup);
+    if before.map(|(popup, _)| popup) == open {
+        return;
+    }
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| state.app_popup = None);
+    if let Some(popup) = open {
+        let opener = crate::runtime::egui::areas::popup_opener(ctx, popup, focused);
+        with(ctx, |state| state.app_popup = Some((popup, opener)));
+    } else if let Some((_, Some(opener))) = before
+        && focused.is_none()
+        && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        && egui_focus::drawn_widget(ctx, opener).is_some_and(|widget| widget.enabled && widget.sense.is_focusable())
+    {
+        let acts = with(ctx, |state| state.focus_root(opener, FocusOrigin::Returned));
+        apply(ctx, acts);
     }
 }
 
@@ -2248,6 +2298,7 @@ pub(crate) fn end(ctx: &Context) {
         drop_hidden_focus(ctx, id);
     }
     take_app_widgets(ctx, None);
+    follow_popup(ctx);
     report_undrawn_canvases(ctx);
     // A field held a pass for the scope it sits in lets go now, unless that scope is going away with focus in the field:
     // nav::end below then gives the focus back to the scope's opener from where the field holds it.

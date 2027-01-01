@@ -1212,6 +1212,22 @@ impl State {
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
     }
 
+    /// A Tab inside an app's own popup, which moves the focus to the widget `root` in it.
+    pub(super) fn tab_in_popup(&mut self, root: Id, forward: bool) -> Vec<Act> {
+        self.press.by_keys = true;
+        self.press.tabbed = Some(forward);
+        self.press.tabbed_from = self.focus_now.map(|from| (from, forward));
+        self.focus_root(root, FocusOrigin::Request)
+    }
+
+    /// Moves the focus to the egui widget `root`, whichever stop it is.
+    pub(super) fn focus_root(&mut self, root: Id, origin: FocusOrigin) -> Vec<Act> {
+        match self.stop_by_root(root) {
+            Some(rec) => self.focus_stop_from(rec, origin),
+            None => self.apply_target(FocusTarget::Id(root), origin),
+        }
+    }
+
     /// Whether the scope `scope` of this pass, or one around it, is a layer playing its exit: its stops take no focus.
     fn fading(&self, scope: Option<Id>) -> bool {
         let mut at = scope;
