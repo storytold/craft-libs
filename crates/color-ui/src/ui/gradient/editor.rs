@@ -115,8 +115,9 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// `StopFields::Opacity`, both stop rows always show, the opacity stop's above the colour stop's (one colour stop row under
 /// `Combined`); the row of the selected stop is live, the other greyed, with its fields empty and its well without a
 /// colour, so selecting a stop moves nothing. The editor's own selection starts empty, and the Delete button leaves
-/// nothing selected, the focus on the bar. Each row's Location field and Delete button are named for its row ("Color
-/// stop location", "Delete opacity stop"). A selected midpoint shows its Midpoint field as without it.
+/// nothing selected, the focus on the bar. Each row's Location field and Delete button are named for its row, the
+/// field's name starting with its visible label ("Location of color stop", "Delete opacity stop"). A selected midpoint
+/// shows its Midpoint field as without it.
 ///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
 /// own: the first colour stop until set.

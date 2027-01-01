@@ -37,9 +37,9 @@ craft_ui::words! {
         /// The Delete button's accessible name and tooltip: "Delete stop".
         delete: "gradient.deleteStop" = "Delete stop";
         /// A colour stop's Location field's accessible name under `stops_group`.
-        color_location: "gradient.colorStopLocation" = "Color stop location";
+        color_location: "gradient.colorStopLocation" = "Location of color stop";
         /// An opacity stop's Location field's accessible name under `stops_group`.
-        opacity_location: "gradient.opacityStopLocation" = "Opacity stop location";
+        opacity_location: "gradient.opacityStopLocation" = "Location of opacity stop";
         /// A colour stop's Delete button's accessible name and tooltip under `stops_group`.
         delete_color: "gradient.deleteColorStop" = "Delete color stop";
         /// An opacity stop's Delete button's accessible name and tooltip under `stops_group`.

@@ -10,7 +10,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   selected and gives the focus to the bar. Under the Opacity form both stop rows always show, the opacity stop's above
   the colour stop's: the row of the selected stop is live, the other greyed with empty fields and a well without a
   colour, so selecting a stop moves nothing. The rows' Location fields and Delete buttons are named for their row
-  ("Color stop location", "Delete opacity stop"). It is off by default.
+  ("Location of color stop", "Delete opacity stop"). It is off by default.
 
 ### craft-menu: Rename keeps to the shortcut set its form was opened for
 

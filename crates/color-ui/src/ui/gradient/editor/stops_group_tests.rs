@@ -13,8 +13,8 @@ use egui::{Key, Modifiers, Rect};
 use crate::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopRef, StopRows, StopRules};
 
 /// The fields of the opacity row, then of the colour row, by accessible name.
-const OPACITY_ROW: [&str; 3] = ["Opacity", "Opacity stop location", "Delete opacity stop"];
-const COLOR_ROW: [&str; 3] = ["Color", "Color stop location", "Delete color stop"];
+const OPACITY_ROW: [&str; 3] = ["Opacity", "Location of opacity stop", "Delete opacity stop"];
+const COLOR_ROW: [&str; 3] = ["Color", "Location of color stop", "Delete color stop"];
 
 fn color(at: f32, color: Srgba) -> ColorStop {
     ColorStop::new(at, color)
@@ -114,7 +114,7 @@ fn selecting_a_stop_enables_only_its_row_and_moves_nothing() {
     assert_eq!(rig.selected(), Some(StopRef::Color(1)));
     rig.assert_live(COLOR_ROW, "colour stop selected");
     assert!(rig.value("Color").contains('#'), "the well shows the stop's colour: {:?}", rig.value("Color"));
-    assert!(rig.value("Color stop location").starts_with("50"), "the colour stop's location: {:?}", rig.value("Color stop location"));
+    assert!(rig.value("Location of color stop").starts_with("50"), "the colour stop's location: {:?}", rig.value("Location of color stop"));
     assert!(!rig.disabled("Delete color stop"), "three colour stops: Delete is live");
     rig.assert_blank(OPACITY_ROW, "colour stop selected");
     assert_eq!(rig.rects(), before, "selecting a colour stop moves no field");
@@ -124,7 +124,7 @@ fn selecting_a_stop_enables_only_its_row_and_moves_nothing() {
     assert_eq!(rig.selected(), Some(StopRef::Opacity(1)));
     rig.assert_live(OPACITY_ROW, "opacity stop selected");
     assert!(rig.value("Opacity").starts_with("40"), "the opacity stop's opacity: {:?}", rig.value("Opacity"));
-    assert!(rig.value("Opacity stop location").starts_with("30"), "the opacity stop's location: {:?}", rig.value("Opacity stop location"));
+    assert!(rig.value("Location of opacity stop").starts_with("30"), "the opacity stop's location: {:?}", rig.value("Location of opacity stop"));
     rig.assert_blank(COLOR_ROW, "opacity stop selected");
     assert_eq!(rig.rects(), before, "selecting an opacity stop moves no field");
 }
@@ -184,7 +184,7 @@ fn the_two_location_fields_and_delete_buttons_have_names_of_their_own() {
     for (k, a) in nodes.iter().enumerate() {
         assert!(nodes[k + 1..].iter().all(|b| b != a), "each field is its own node: {nodes:?}");
     }
-    for name in ["Color stop location", "Opacity stop location"] {
+    for name in ["Location of color stop", "Location of opacity stop"] {
         assert!(rig.fixture.tree().numeric_of(rig.target(name).node).is_some(), "{name} names a number field");
     }
     let shared = rig.fixture.by_label("Location").filter(|label| rig.fixture.tree().numeric_of(label.node).is_some());
@@ -197,7 +197,7 @@ fn without_the_stops_group_the_editor_selects_the_first_colour_stop_and_shows_it
     let mut rig = rig(three_and_three(), false);
     assert_eq!(rig.selected(), Some(StopRef::Color(0)), "the first colour stop is selected at the start");
     assert!(rig.fixture.by_label("Location").is_some() && rig.fixture.by_label("Delete stop").is_some(), "one Location and one Delete");
-    assert!(rig.fixture.by_label("Opacity").is_none() && rig.fixture.by_label("Color stop location").is_none(), "no opacity row");
+    assert!(rig.fixture.by_label("Opacity").is_none() && rig.fixture.by_label("Location of color stop").is_none(), "no opacity row");
     let marker = rig.target("Color stop 2 of 3");
     rig.fixture.click(&marker).settle();
     let delete = rig.target("Delete stop");
@@ -218,8 +218,8 @@ fn a_combined_bar_shows_one_colour_stop_row_with_its_opacity() {
         let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(StopRows::Combined)).stops_group(true).show(ui);
     });
     fixture.settle();
-    assert!(fixture.by_label("Opacity stop location").is_none(), "no opacity row");
-    for name in ["Color", "Opacity", "Color stop location", "Delete color stop"] {
+    assert!(fixture.by_label("Location of opacity stop").is_none(), "no opacity row");
+    for name in ["Color", "Opacity", "Location of color stop", "Delete color stop"] {
         let field = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is in the colour row"));
         assert!(fixture.tree().is_disabled_key(field.node), "nothing selected: {name} is greyed");
     }
