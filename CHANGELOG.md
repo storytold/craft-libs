@@ -51,6 +51,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
   scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+- `Report::unchecked` names what a suite could not check: a command that takes no call, a destination in a folder that
+  cannot be locked, a write that cannot be stopped, and a writer or a scene whose check ended early. A listed fault in
+  such a row is not reported as one that no longer fails.
 
 ### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
 
@@ -66,6 +69,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   in the last column when its own is past it. `fitted_active` is the cell that is selected in place of an active cell
   whose column left, which `toggle` takes out. `nearest` is the cell in the last row or column for a position past it, or
   the first cell of a merged cell there.
+- `CellSelection::add`, `add_range` and `toggle` keep the rest of the selection: the other ranges, the cell selected in
+  place of a lost one, and the cells that Cmd/Ctrl+click took out. Before, Cmd/Ctrl+click on a second cell selected the
+  cells again that were taken out, and it dropped the other ranges when the active cell was not in the current one.
+  `extend`, `extend_to` and `extend_current` keep the cells taken out of the other ranges too.
 - `CellGrid` fits the selection of its `GridState` to the model in each pass. An open cell that leaves the sheet closes,
   and its text is not reported. An arrow moves the reference of a formula on from the last row or column when its own
   left, and the text of the formula stays as it is until then. A fill, a move or a resize by dragging is canceled with
@@ -80,6 +87,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   host's selection stays as it is until then.
 - An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
   moved the lead and selected nothing.
+
+### craft-ui-contract: a fast double click counts when another button goes down after it
+
+- A double click on a window's title bar, a dock group's header or a tab strip counts when its second press comes in one
+  frame with the release before it and the secondary or middle button goes down elsewhere in the next frame. Before, the
+  second press did nothing.
 
 ### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
 

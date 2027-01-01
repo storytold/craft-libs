@@ -152,11 +152,12 @@ pub(crate) struct Memory {
     /// The latest press of any button, until it moves past slop: where, when, its place in the click run and the
     /// modifiers held with it.
     last_press: Option<(Pos2, f64, u32, Mods)>,
-    /// The latest primary press, kept also once it moves past slop: where it went down in the viewport, and when
-    /// ([`press_viewport_origin`]).
-    latest_press: Option<(Pos2, f64)>,
-    /// The latest press of the click run that went down on a target that acts on double clicks ([`double_pressed_on`]);
-    /// none once a press starts a new run.
+    /// The number of the click run that `last_press` is in: one more for each press that starts a run.
+    click_run: u32,
+    /// The latest primary press, kept also once it moves past slop and while presses of other buttons follow.
+    latest_press: Option<PrimaryPress>,
+    /// The latest press that went down on a target that acts on double clicks ([`double_pressed_on`]). Only a press of
+    /// the same click run is the second one of a double click with it.
     target_press: Option<TargetPress>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
@@ -482,6 +483,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             }
         }
         memory.position_changed = position_changed.then_some(pass_nr);
+        if read.primary_pressed || other_pressed {
+            memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
+        }
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -491,13 +495,13 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                     let press_mods = press_mods.unwrap_or(mods);
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
                     if counted == 1 {
-                        memory.target_press = None;
+                        memory.click_run = memory.click_run.wrapping_add(1);
                     }
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
                     memory.press_origin = Some(*pos);
                     if *button == PointerButton::Primary {
-                        memory.latest_press = Some((*pos, *time));
+                        memory.latest_press = Some(PrimaryPress { at: *pos, time: *time, run: memory.click_run, targets: memory.press_targets });
                         // H0 ends this pass's input at its first press, so no later button can replace this down's modifiers.
                         memory.primary_press_mods = Some(press_mods);
                         *clicks = counted;
@@ -515,9 +519,6 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 }
                 _ => {}
             }
-        }
-        if read.primary_pressed || other_pressed {
-            memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
             memory.release_mods.keep(released.button, released.mods);
@@ -741,19 +742,42 @@ pub(crate) fn primary_press_in(ctx: &Context, layer: Layer, rect: egui::Rect) ->
         .filter(|press| press.button == PointerButton::Primary && areas::lies_in(ctx, layer, rect, press.origin))
 }
 
-/// A primary press that went down on a target that acts on double clicks, and whether it was the second press of one.
+/// A primary press: where it went down in the viewport, when, the number of its click run and egui's widgets there.
+#[derive(Clone, Copy)]
+struct PrimaryPress {
+    at: Pos2,
+    time: f64,
+    run: u32,
+    targets: PressTargets,
+}
+
+/// A primary press that went down on a target that acts on double clicks, the number of its click run, and whether it was
+/// the second press of a double click.
 #[derive(Clone, Copy)]
 struct TargetPress {
     target: Id,
     start: PressStart,
+    run: u32,
     double: bool,
+}
+
+/// The running viewport's latest primary press when `start` is that one. A press that comes in one frame with the release
+/// before it reports its `Down` a frame later, when a press of another button can have followed.
+fn primary_press_of(ctx: &Context, start: PressStart) -> Option<PrimaryPress> {
+    let latest = PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.latest_press);
+    latest.filter(|press| start.button == PointerButton::Primary && press.time == start.time)
 }
 
 /// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
 /// body's own coordinates. A press that is not the viewport's latest primary one gives its `origin` as it is.
 pub(crate) fn press_viewport_origin(ctx: &Context, start: PressStart) -> Pos2 {
-    let latest = PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.latest_press);
-    latest.filter(|(_, time)| *time == start.time).map_or(start.origin, |(at, _)| at)
+    primary_press_of(ctx, start).map_or(start.origin, |press| press.at)
+}
+
+/// egui's click and drag widgets where `start` went down. A press that is not the viewport's latest primary one gives those
+/// of the latest press of any button.
+pub(crate) fn targets_of(ctx: &Context, start: PressStart) -> PressTargets {
+    primary_press_of(ctx, start).map_or_else(|| pass_pointer(ctx).press_targets, |press| press.targets)
 }
 
 /// Whether `press` is the second press of a double click on `target`: it goes down there, and so did the press before it
@@ -770,7 +794,7 @@ pub fn double_pressed_on(ctx: &Context, target: Id, press: &craft_behavior::Pres
     if start.button != PointerButton::Primary {
         return false;
     }
-    let targets = pass_pointer(ctx).press_targets;
+    let targets = targets_of(ctx, start);
     if foreign_drag_only(ctx, targets) {
         return false;
     }
@@ -778,14 +802,16 @@ pub fn double_pressed_on(ctx: &Context, target: Id, press: &craft_behavior::Pres
     if top.is_some_and(|(winner, _)| idle_control(ctx, &winner)) {
         return false;
     }
+    let run = primary_press_of(ctx, start).map(|press| press.run);
     PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| {
-        let double = match memory.target_press.filter(|before| before.target == target) {
+        let run = run.unwrap_or(memory.click_run);
+        let double = match memory.target_press.filter(|before| before.target == target && before.run == run) {
             // A measuring run reads the press before the real run does: both get the same answer.
             Some(read) if read.start == start => read.double,
             Some(before) => start.clicks == before.start.clicks.saturating_add(1),
             None => false,
         };
-        memory.target_press = Some(TargetPress { target, start, double });
+        memory.target_press = Some(TargetPress { target, start, run, double });
         double
     })
 }

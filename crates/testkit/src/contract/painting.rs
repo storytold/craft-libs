@@ -64,6 +64,11 @@ impl Picture {
         }
         found
     }
+
+    /// How many pixels have at least [`SEEN`] of alpha.
+    fn painted_pixels(&self) -> usize {
+        self.rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] >= SEEN).count()
+    }
 }
 
 /// The least alpha that counts as paint. Fainter pixels are the last bit of a blur or of an antialiased edge.
@@ -78,6 +83,10 @@ const CHANNEL: u8 = 24;
 /// How many pixels of a picture may differ more, as a share of the painted ones: edges that antialiasing rounds another
 /// way where the parts meet.
 const DIFFERENT: f64 = 0.002;
+
+/// How many pixels of a picture may differ more besides [`DIFFERENT`], for a small one. Less than all of its paint, so that
+/// parts without any paint are found.
+const ROUNDED: f64 = 4.0;
 
 /// An app that paints scenes.
 pub trait Paints {
@@ -113,15 +122,19 @@ pub trait Paints {
 }
 
 /// Paints the scenes of `part` and compares each picture with the reported bounds and with the same picture drawn in
-/// parts.
+/// parts. A scene whose picture cannot be compared is in [`Report::unchecked`] too.
 pub fn check<P: Paints>(app: &P, part: Part) -> Report {
     let names: Vec<String> = app.scenes().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, name)| name).collect();
     let mut report = Report::new(names.iter().cloned());
     for name in &names {
         report.calls += 1;
-        match caught(|| problems(app, name)) {
-            Ok(found) => found.into_iter().for_each(|(rule, what)| report.fail(rule, name, "", what)),
-            Err(panic) => report.fail(PANIC, name, "", short(&panic)),
+        let found = caught(|| problems(app, name)).unwrap_or_else(|panic| vec![(PANIC, short(&panic))]);
+        for (rule, what) in found {
+            // After these two the other rules are not checked.
+            if rule == SCENE || rule == PANIC {
+                report.unchecked.insert(name.clone(), format!("{rule}: {what}"));
+            }
+            report.fail(rule, name, "", what);
         }
     }
     report
@@ -189,8 +202,8 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
     let (cut_x, cut_y, channel, room) = match painted {
         // Not in the middle, where the scene can be symmetrical.
         Some([x0, y0, x1, y1]) => {
-            let area = to_f64((x1 - x0) * (y1 - y0));
-            (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, CHANNEL, 4.0 + area * DIFFERENT)
+            let pixels = to_f64(whole.painted_pixels());
+            (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, CHANNEL, (ROUNDED + pixels * DIFFERENT).min(pixels - 1.0))
         }
         // A picture without paint has no edges that antialiasing could round, so no part of it may add paint.
         None => (whole.width / 2, whole.height / 2, SEEN - 1, 0.0),
@@ -235,7 +248,7 @@ fn alike(pair: (Option<&[u8]>, Option<&[u8]>), most: u8) -> bool {
 
 /// A number of pixels as a length.
 fn to_f64(n: usize) -> f64 {
-    #[expect(clippy::cast_precision_loss, reason = "the side of a picture")]
+    #[expect(clippy::cast_precision_loss, reason = "the side of a picture, or its pixels")]
     let n = n as f64;
     n
 }

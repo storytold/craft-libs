@@ -18,9 +18,10 @@ pub const LEFTOVER: &str = "no temporary file stays";
 pub const OTHERS: &str = "other files stay";
 /// A version of the document's file that another program wrote is not replaced.
 pub const FOREIGN: &str = "another program's version stays";
-/// No writer panics. One that panics in an empty folder is not checked further.
+/// No writer panics. One that panics in an empty folder is not checked further, and is in [`Report::unchecked`] too.
 pub const PANIC: &str = "no panic";
-/// The writer writes to a folder that holds nothing else, without which nothing else can be checked.
+/// The writer writes to a folder that holds nothing else, without which nothing else can be checked. A writer that does not is
+/// in [`Report::unchecked`] too.
 pub const WRITES: &str = "writes to an empty folder";
 
 /// A way to write a file.
@@ -115,7 +116,8 @@ pub enum Stop {
 pub enum Stopped {
     /// It came to the step. The result is what the app reported.
     Here(Result<(), String>),
-    /// It was done before, or has no such step. When files changed, they are checked like those of a write that is done.
+    /// It was done before, or has no such step. When files changed, they are checked like those of a write that is done. When
+    /// none did at the first step, the row is in [`Report::unchecked`].
     Before,
 }
 
@@ -192,11 +194,20 @@ pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
     let mut report = Report::new(writers.iter().map(|w| w.name.clone()));
     for writer in &writers {
         let mut suite = Suite { app, writer, report: &mut report };
-        if let Err(why) = suite.writer() {
-            suite.fail(WRITES, "", &why);
+        if let Err((rule, why)) = suite.writer() {
+            suite.fail(rule, "", &why);
+            report.unchecked.insert(writer.name.clone(), short(&format!("{rule}: {why}")));
         }
     }
     report
+}
+
+/// The rule that ends the check of a writer, with what was wrong.
+type Ended = (&'static str, String);
+
+/// The end of a check at a file that cannot be made or read.
+fn ended(error: impl ToString) -> Ended {
+    (WRITES, error.to_string())
 }
 
 /// The suite for one writer.
@@ -204,6 +215,17 @@ struct Suite<'a, A> {
     app: &'a A,
     writer: &'a Writer,
     report: &'a mut Report,
+}
+
+/// How far a write came that was to stop at a step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Came {
+    /// To the step.
+    Here,
+    /// To its end, without that step.
+    ToTheEnd,
+    /// It has no such step, and it changed no file.
+    Nowhere,
 }
 
 /// A place for one write: the folder, and the paths in it.
@@ -263,23 +285,30 @@ impl<A: WritesFiles> Suite<'_, A> {
         self.report.fail(rule, row, "", short(what));
     }
 
-    /// Checks the writer. An error tells why it cannot write to an empty folder.
-    fn writer(&mut self) -> Result<(), String> {
-        let Some(whole) = self.written_whole()? else { return Ok(()) };
+    /// Checks the writer. An error tells why it cannot be checked to the end.
+    fn writer(&mut self) -> Result<(), Ended> {
+        let whole = self.written_whole()?;
         for &state in Destination::ALL {
-            self.state(state, &whole).map_err(|e| format!("{}: {e}", state.name()))?;
+            self.state(state, &whole).map_err(|e| ended(format!("{}: {e}", state.name())))?;
         }
-        self.stopped_at_steps("canceled", Stop::Canceled, &whole).map_err(|e| e.to_string())?;
+        self.stopped_at_steps("canceled", Stop::Canceled, &whole).map_err(ended)?;
         for (kind, name) in self.app.failures().iter().enumerate() {
-            self.stopped_at_steps(&format!("failure-{name}"), |at| Stop::Failure { kind, at }, &whole).map_err(|e| e.to_string())?;
+            self.stopped_at_steps(&format!("failure-{name}"), |at| Stop::Failure { kind, at }, &whole).map_err(ended)?;
         }
         Ok(())
     }
 
     /// Stops a write at each of [`STEPS`], up to the first one that it does not come to. The rows call the reason `what`.
+    /// A write that has none of the steps and changes no file is unchecked.
     fn stopped_at_steps(&mut self, what: &str, stop: impl Fn(usize) -> Stop, whole: &Tree) -> io::Result<()> {
-        for at in STEPS {
-            if !self.stopped(&format!("{what}-at-{at}"), stop(at), whole)? {
+        for (number, at) in STEPS.into_iter().enumerate() {
+            let state = format!("{what}-at-{at}");
+            let came = self.stopped(&state, stop(at), whole)?;
+            if number == 0 && came == Came::Nowhere {
+                let row = detailed(&self.writer.name, &state);
+                self.report.unchecked.insert(row, "the write has no such step and changes no file".to_string());
+            }
+            if came != Came::Here {
                 break;
             }
         }
@@ -287,20 +316,14 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// The files that the writer writes to an empty folder, by their path in the place. A file that was there before is none
-    /// of them, and neither is a temporary one or one outside the folder. None when the writer panics, which is recorded.
-    fn written_whole(&mut self) -> Result<Option<Tree>, String> {
-        let place = Place::new(self.writer).map_err(|e| e.to_string())?;
+    /// of them, and neither is a temporary one or one outside the folder.
+    fn written_whole(&mut self) -> Result<Tree, Ended> {
+        let place = Place::new(self.writer).map_err(ended)?;
         let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
-        let before = place.tree().map_err(|e| e.to_string())?;
+        let before = place.tree().map_err(ended)?;
         self.report.calls += 1;
-        match caught(|| self.app.write(&mut session, self.writer, &place.to)) {
-            Ok(result) => result?,
-            Err(panic) => {
-                self.fail(PANIC, "", &panic);
-                return Ok(None);
-            }
-        }
-        let mut after = place.tree().map_err(|e| e.to_string())?;
+        caught(|| self.app.write(&mut session, self.writer, &place.to)).map_err(|panic| (PANIC, panic))?.map_err(ended)?;
+        let mut after = place.tree().map_err(ended)?;
         for path in before.iter().filter(|(path, bytes)| after.get(*path) != Some(bytes)).map(|(path, _)| path) {
             let what = if after.contains_key(path) { "changed" } else { "is gone" };
             self.fail(OTHERS, "", &format!("{} {what}", path.display()));
@@ -312,10 +335,12 @@ impl<A: WritesFiles> Suite<'_, A> {
             self.fail(LEFTOVER, "", &format!("{} stays", path.display()));
         }
         after.retain(|path, _| counts(path));
-        if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
-            return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
+        // A folder with the name of the file to write is not that file.
+        let is_file = |path: &Path| after.get(path).is_some_and(Option::is_some);
+        if after.values().all(Option::is_none) || given.is_some_and(|file| !is_file(&file)) {
+            return Err(ended(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display())));
         }
-        Ok(Some(after))
+        Ok(after)
     }
 
     /// Writes to a destination in `state`. `whole` is what the writer writes to an empty folder.
@@ -370,9 +395,8 @@ impl<A: WritesFiles> Suite<'_, A> {
         Ok(place.beside().join(OWN))
     }
 
-    /// Writes over a file of another document and stops at `stop`, which the rows call `state`. `false` when the write has no
-    /// such step.
-    fn stopped(&mut self, state: &str, stop: Stop, whole: &Tree) -> io::Result<bool> {
+    /// Writes over a file of another document and stops at `stop`, which the rows call `state`.
+    fn stopped(&mut self, state: &str, stop: Stop, whole: &Tree) -> io::Result<Came> {
         let place = Place::new(self.writer)?;
         for path in whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path)) {
             path.parent().map_or(Ok(()), fs::create_dir_all)?;
@@ -385,10 +409,11 @@ impl<A: WritesFiles> Suite<'_, A> {
             Ok(Stopped::Before) => {
                 let after = place.tree()?;
                 // An app without such a step need not write.
-                if after != before {
-                    self.compare(state, &Ok(()), (&before, &after), whole);
+                if after == before {
+                    return Ok(Came::Nowhere);
                 }
-                return Ok(false);
+                self.compare(state, &Ok(()), (&before, &after), whole);
+                return Ok(Came::ToTheEnd);
             }
             Ok(Stopped::Here(result)) => {
                 let after = place.tree()?;
@@ -400,7 +425,7 @@ impl<A: WritesFiles> Suite<'_, A> {
             }
             Err(panic) => self.fail(PANIC, state, &panic),
         }
-        Ok(true)
+        Ok(Came::Here)
     }
 
     /// Checks the files of a stopped write that changed some: each one is as before or complete. A writer of several
