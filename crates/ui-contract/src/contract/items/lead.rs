@@ -240,6 +240,38 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// The lead of a sheet goes to the active cell of its selection when that is at another place than the lead last went
+    /// with (the host or the sheet itself moved it, or its row or column left or came back), with no report. A lead that
+    /// a key moved alone stays, in the last column when the sheet lost the lead's own. A bound keyboard lead keeps its
+    /// row and takes the column of an active cell in that row.
+    pub(super) fn follow_active_cell(&mut self, comp: &C) {
+        let Some(layout) = self.layout.clone() else { return };
+        let active = self.active_cell(comp, &layout);
+        if active.as_ref().map(|(_, cell)| cell) != self.lead.active.as_ref() {
+            let bound = comp.items().keyboard_lead.is_some();
+            let led = active.filter(|(_, cell)| !bound || self.lead.key.as_ref() == Some(&cell.row));
+            if let Some((at, cell)) = &led {
+                self.lead.key = Some(cell.row.clone());
+                (self.lead.at, self.lead.column) = (*at, cell.column as usize);
+            }
+            self.lead.active = led.map(|(_, cell)| cell);
+        }
+        if Self::selects_cells(comp) {
+            self.lead.column = self.lead.column.min(layout.column_count().saturating_sub(1));
+        }
+    }
+
+    /// Notes that the lead goes with the active cell of the sheet's selection when it is on it, as it is after a key or a
+    /// press of this pass. The next pass follows an active cell that the host does not keep.
+    pub(super) fn note_active_cell(&mut self, comp: &C) {
+        if let Some((_, cell)) = self.layout.as_deref().and_then(|layout| self.active_cell(comp, layout))
+            && self.lead.key.as_ref() == Some(&cell.row)
+            && self.lead.column == cell.column as usize
+        {
+            self.lead.active = Some(cell);
+        }
+    }
+
     /// The item the collection asks the lead to move to (`Collection::lead_to`), with no scroll and no report. A bound
     /// keyboard lead, set or cleared, takes precedence and the request is ignored.
     pub(super) fn requested_lead(&mut self, comp: &C) {

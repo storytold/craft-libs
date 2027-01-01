@@ -415,18 +415,24 @@ impl CellGrid<'_> {
         let focused = cx.is_focused();
         let order = Positions::new(self.model.rows().count());
         let shown = geometry.mirror_rect(geometry.cells());
+        let (row_count, column_count) = (geometry.rows().count(), geometry.columns().count());
         for merge in self.model.merges() {
-            let rect = geometry.mirror_rect(geometry.range_rect(merge));
+            let (top, bottom, left, right) = edges(merge);
+            if top >= row_count || left >= column_count {
+                continue;
+            }
+            let (bottom, right) = (bottom.min(row_count - 1), right.min(column_count - 1));
+            let merge = CellRange::cells(CellAt::new(top, left), CellAt::new(bottom, right));
+            let rect = geometry.mirror_rect(geometry.range_rect(&merge));
             if !rect.intersects(shown) {
                 continue;
             }
-            let (top, bottom, left, right) = edges(merge);
             let held = |cell: &CellAt<u32>| (top..=bottom).contains(&cell.row) && (left..=right).contains(&cell.column);
             let mut flags = Flags::empty();
             flags.set(Flags::SELECTED, selection.contains_cell(RowAt::new(&top, top as usize, &order), left));
             flags.set(Flags::LEAD, focused && selection.active().is_some_and(held));
             let state = StateSet::new(State::Rest, flags, StateMix::REST);
-            for pane in geometry.range_panes(merge) {
+            for pane in geometry.range_panes(&merge) {
                 ui.clipped(geometry.mirror_rect(pane), |ui| cells.paint(ui, CellAt::new(top, left), rect, &state));
             }
         }
