@@ -206,6 +206,7 @@ fn a_refusal_names_the_path_the_access_and_the_roots() {
     assert_eq!(error.access(), Access::Write);
     assert_eq!(error.roots().len(), 1);
     assert!(error.to_string().contains("write"));
+    assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
 }
 
 /// Agent construction requires both root lists.
@@ -259,4 +260,5 @@ fn a_read_only_configuration_uses_its_read_root_for_relative_paths() {
     let confinement = Confinement::new(std::slice::from_ref(&layout.read), &[]).expect("read-only configuration");
     confinement.open_read("notes.txt").expect("readable file");
     assert!(is_outside(refusal(confinement.open_write("notes.txt")).reason()));
+    assert_eq!(fs::read_to_string(layout.read.join("notes.txt")).expect("read-root file"), "readable");
 }

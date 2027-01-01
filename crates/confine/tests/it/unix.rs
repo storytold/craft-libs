@@ -213,4 +213,5 @@ fn other_unix_platforms_refuse_every_confined_open_as_unsupported() {
     assert!(matches!(refusal(confinement.open_read(layout.read.join("note.txt"))).reason(), Reason::Unsupported));
     assert!(matches!(refusal(confinement.open_write(layout.write.join("note.txt"))).reason(), Reason::Unsupported));
     assert_eq!(fs::read_to_string(layout.read.join("note.txt")).expect("read file"), "keep");
+    assert_eq!(fs::read_to_string(layout.write.join("note.txt")).expect("write file"), "keep");
 }
