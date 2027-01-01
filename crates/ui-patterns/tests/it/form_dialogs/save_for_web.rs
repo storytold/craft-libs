@@ -1807,6 +1807,149 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
 }
 
+/// The keys of the Preset list's `[Unnamed]` rows that report a selected state (list rows, not the field's text).
+fn unnamed_rows(fixture: &Fixture) -> Vec<NodeKey> {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("[Unnamed]") && tree.selected_of(*key).is_some()).collect()
+}
+
+/// Opens the Preset list.
+fn open_presets(fixture: &mut Fixture) {
+    let select = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&select).settle();
+}
+
+/// `[Unnamed]` is a row of the Preset list after the presets, checked, only while the settings match no preset; a
+/// change after a pick brings it back, and choosing it changes nothing.
+#[trial]
+fn the_unnamed_row_is_listed_and_checked_only_while_no_preset_matches() {
+    let preset = WebPreset::new("GIF 16", gif(16));
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![preset.clone()]));
+
+    open_presets(&mut fixture);
+    let rows = unnamed_rows(&fixture);
+    assert_eq!(rows.len(), 1, "settings that match no preset list one [Unnamed] row");
+    let tree = fixture.tree();
+    assert_eq!(tree.selected_of(rows[0]), Some(true), "the [Unnamed] row is the checked one");
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    let unnamed = tree.bounds_of(rows[0]).expect("the [Unnamed] row is shown");
+    assert!(unnamed.top() > entry.rect.bottom(), "[Unnamed] {unnamed:?} follows the presets {:?}", entry.rect);
+    fixture.click(&entry).settle();
+    assert!(preset.is_set_in(&current(&host)), "the preset applied");
+
+    open_presets(&mut fixture);
+    assert!(unnamed_rows(&fixture).is_empty(), "no [Unnamed] row while a named preset is current");
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    assert_eq!(fixture.tree().selected_of(entry.node), Some(true), "the current preset is the checked one");
+    fixture.click(&entry).settle();
+
+    let colors = fixture.by_label("Colors").expect("the Colors field");
+    fixture.click(&colors).key(Key::ArrowUp, Modifiers::NONE).settle();
+    let changed = current(&host);
+    assert!(!preset.is_set_in(&changed), "a change leaves the preset");
+    open_presets(&mut fixture);
+    let rows = unnamed_rows(&fixture);
+    assert_eq!(rows.len(), 1, "a change after a pick lists [Unnamed] again");
+    assert_eq!(fixture.tree().selected_of(rows[0]), Some(true), "and checks it");
+    let row = fixture.target(rows[0]).expect("the [Unnamed] row");
+    fixture.click(&row).settle();
+    assert_eq!(current(&host), changed, "choosing [Unnamed] changes no setting");
+    assert!(unnamed_rows(&fixture).is_empty(), "choosing [Unnamed] closes the list");
+}
+
+/// Picks `name` in the Format list.
+fn pick_format(fixture: &mut Fixture, name: &str) {
+    let select = fixture.by_label("Format").expect("the Format list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label(name).expect("the format entry");
+    fixture.click(&entry).settle();
+}
+
+/// A switch of the Format list lands on the preset the host named for a switch from the old format, by the list and by
+/// automation; a switch from any other format changes only the format.
+#[trial]
+fn a_format_switch_lands_on_the_preset_named_for_it() {
+    let mut medium = SaveForWebOptions::default();
+    medium.format = WebFormat::Jpeg;
+    medium.quality = 30;
+    let preset = WebPreset::new("JPEG Medium", medium).switched_from([WebFormat::Gif]);
+    let mut start = gif(8);
+    start.format = WebFormat::Png24;
+    start.quality = 60;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start).presets(vec![preset.clone()]));
+
+    pick_format(&mut fixture, "JPEG");
+    let from_png = current(&host);
+    assert_eq!(from_png.format, WebFormat::Jpeg, "the format changed");
+    assert_eq!(from_png.quality, 60, "a switch from a format the preset does not name keeps the quality");
+
+    pick_format(&mut fixture, "GIF");
+    assert_eq!(current(&host).format, WebFormat::Gif);
+    pick_format(&mut fixture, "JPEG");
+    assert!(preset.is_set_in(&current(&host)), "GIF to JPEG lands on the named preset");
+
+    pick_format(&mut fixture, "GIF");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 60.into()).unwrap();
+    assert_ne!(current(&host).quality, preset.options.quality, "the quality left the preset's");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "jpeg".into()).unwrap();
+    assert!(preset.is_set_in(&current(&host)), "automation's GIF to JPEG lands on the named preset too");
+}
+
+/// A switch that lands on a preset is a pick of it: the host is told to swap in the preset's colour table, after the
+/// restore of the switch's own change, by the Format list and by automation.
+#[trial]
+fn a_format_switch_that_lands_on_a_preset_asks_for_its_color_table() {
+    let preset = WebPreset::new("GIF 16", gif(16)).switched_from([WebFormat::Png24]);
+    let mut start = gif(8);
+    start.format = WebFormat::Png24;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start.clone()).presets(vec![preset.clone()]));
+    let picked = (ColorTableEdit::Preset("GIF 16".into()), Vec::new());
+
+    pick_format(&mut fixture, "GIF");
+    assert!(preset.is_set_in(&current(&host)), "PNG-24 to GIF lands on the named preset");
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "the switch asks for the preset's colour table last: {events:?}");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "png24".into()).unwrap();
+    fixture.settle();
+    let _ = table_events(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "gif".into()).unwrap();
+    fixture.settle();
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "automation's switch asks for it too: {events:?}");
+}
+
+/// A refused batch leaves every setting as it was: writing the old format back is a format switch, which must not
+/// land on the preset the host named for that switch. Nor does it tell the host to drop the colour table's edits.
+#[trial]
+fn a_refused_batch_keeps_the_settings_a_format_switch_back_would_change() {
+    let back = WebPreset::new("GIF 16", gif(16)).switched_from([WebFormat::Jpeg]);
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![back]));
+    let before = current(&host);
+
+    let batch = [("format".to_owned(), "jpeg".into()), ("quality".to_owned(), "high".into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "a text is no quality");
+    assert_eq!(current(&host), before, "the refused batch changed no setting");
+    let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_table_events();
+    assert!(events.is_empty(), "the refused batch queued no colour table event: {events:?}");
+}
+
+/// A refused batch leaves the destination unset and queues nothing for the next pass: Save still asks for a file, and
+/// the Optimize rows the batch asked for do not open.
+#[trial]
+fn a_refused_batch_keeps_no_destination_and_opens_nothing() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    let before = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+
+    let batch = [("path".to_owned(), "poster.gif".into()), ("optimizeOpen".to_owned(), true.into()), ("quality".to_owned(), "high".into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "a text is no quality");
+    fixture.advance(1.0).settle();
+    let after = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+    assert_eq!(after, before, "the refused batch set no destination and opened no Optimize rows");
+}
+
 /// Types `text` in the number field named `label` and moves on with Tab.
 fn type_number(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture

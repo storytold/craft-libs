@@ -743,6 +743,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Text that is no number is an invalid entry ([`NumberOutput::invalid_entry`]): the field lets it go when focus
     /// leaves it or Enter commits it, and the value goes back.
     invalid_entries: bool,
+    /// A typed fraction is an invalid entry ([`NumberField::invalid_fractions`]).
+    invalid_fractions: bool,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -948,6 +950,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             explicit_plus: false,
             strict_decimal: false,
             invalid_entries: false,
+            invalid_fractions: false,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
@@ -1026,6 +1029,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub fn invalid_entries(mut self) -> Self {
         self.invalid_entries = true;
         self.options.cancel_rejected_submit = true;
+        self
+    }
+
+    /// The field takes whole numbers only, as [`whole_only`](Self::whole_only) does, and a typed number with a fraction
+    /// is an invalid entry: it commits cut toward zero to the whole number (12.5 keeps 12), held to the whole numbers
+    /// in the range, and is reported in [`NumberOutput::invalid_entry`] with the typed number, not in
+    /// [`NumberOutput::out_of_range`]. A number past the range is still clamped and reported there. The Enter that
+    /// commits either stays with the field, as with `whole_only`.
+    ///
+    /// A number typed with a unit the field converts ("1 cm" in a length field that shows pixels) is not a typed
+    /// fraction: it commits as the nearest whole number of the shown unit with no report, unless that lies past the
+    /// range. So does a number typed without a unit where the field reads those in another unit than it shows
+    /// (`LengthUnits::bare_in`). A fraction typed with the shown unit's own spelling ("12.5 px") is an invalid entry
+    /// like a bare one. An expression that ends without a unit of its own ("25/2", "1 cm*2", "12.5 px*1") counts as a
+    /// number typed without a unit, whatever units it names before.
+    #[must_use]
+    pub fn invalid_fractions(mut self) -> Self {
+        self.whole_only = true;
+        self.invalid_fractions = true;
         self
     }
 
@@ -1582,6 +1604,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
+            invalid_fractions: self.invalid_fractions,
+            shown_unit: self.shown_kind(),
+            // The lengths' bare unit is the length reader's, which reads a bare number in it only where it converts to
+            // the shown unit; a codec of the field's own reads a bare number as shown.
+            bare_unit: self.lengths.filter(|_| self.fallback_length_unit.is_none() && self.codec.is_none()).and_then(|lengths| {
+                let bare = lengths.bare?;
+                env.units().length_scale(LengthUnits::new(bare, lengths.shown, lengths.pixels_per_inch)).map(|_| bare)
+            }),
             mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -1606,7 +1636,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !ruled.applies_as_typed(&draft) {
             return None;
         }
-        ruled.parse_tagged(&draft, current).ok()?.1.held.map(|typed| self.range_alert(typed, self.shown_number(cx.value())))
+        // A fraction that is an invalid entry is no range report: the commit reports it.
+        let held = ruled.parse_tagged(&draft, current).ok()?.1.held.filter(|typed| !self.is_invalid_fraction(*typed))?;
+        Some(self.range_alert(held, self.shown_number(cx.value())))
+    }
+
+    /// Whether `held`, a typed number the rule held, is a fraction inside the range of a field where such a fraction
+    /// is an invalid entry ([`NumberField::invalid_fractions`]) and not a number past the range.
+    fn is_invalid_fraction(&self, held: f64) -> bool {
+        self.invalid_fractions && self.rule().bounds().contains(&held)
     }
 
     /// The chevrons after the text, in order, with their parts and accessible names. A slider chevron that is a focus
@@ -2722,10 +2760,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let invalid = text.is_some_and(|outcome| outcome.invalid);
         let committed = text.and_then(|outcome| outcome.committed);
         let kept = self.shown_number(cx.value());
-        let out_of_range = committed
-            .filter(|note| !note.wrong_decimal)
-            .and_then(|note| note.held)
-            .map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
+        let held = committed.filter(|note| !note.wrong_decimal).and_then(|note| note.held);
+        // A fraction cut in a field where it is an invalid entry is reported as one, below.
+        let cut_fraction = held.filter(|typed| self.is_invalid_fraction(*typed));
+        let out_of_range = held.filter(|_| cut_fraction.is_none()).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
         // The binding's check has run: a value it refused canceled the run, and one it fixed is the commit's.
         if let Some(ended) = self.wheel_ended
@@ -2748,6 +2786,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let invalid_entry = committed
             .filter(|note| note.wrong_decimal)
             .map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept))
+            .or_else(|| cut_fraction.map(|typed| self.range_alert(typed, kept)))
             .or_else(|| (refused || unreadable).then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
