@@ -6,7 +6,7 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::apply_preset;
+use super::options::{apply_preset, switch_format};
 use super::{
     BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, EYEDROPPER_KEY, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPane,
     WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
@@ -410,7 +410,7 @@ impl HostedSaveForWeb {
     }
 
     /// Drops the edits of the generated table when the field changes the palette's reduction.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
         if self.options.reduction() != before {
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
@@ -584,6 +584,17 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            "format" => {
+                let format: WebFormat = parsed(field, &value)?;
+                let landed = switch_format(&mut self.options, &self.presets, format);
+                self.options.clamp_exact_size(self.size);
+                self.restore_if_reduced(before);
+                if let Some(name) = landed {
+                    self.inputs.push(WebInput::Preset(Some(name.clone())));
+                    self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+                }
+                Ok(())
+            }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
@@ -655,6 +666,19 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.size = None;
                 Ok(())
             }
+            // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
+            "colors" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.auto_colors = false;
+                self.restore_if_reduced(before);
+                Ok(())
+            }
+            "colorTable" => {
+                let table = parsed(field, &value)?;
+                self.options.pick_color_table(table);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             _ => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
@@ -664,14 +688,21 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
-    /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
-    /// [`json_fields`](StackDialog::json_fields) does not list.
+    /// A refused batch also leaves the options, the path, the table events and the queued inputs as they were, and the
+    /// presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields) lists or not. They are
+    /// put back wholesale, not field by field: putting fields back one by one would run each field's side effect again
+    /// (a count turns the automatic count off, a reduction change files a Restore, replaying the old format can apply a
+    /// preset), cannot put back "no path" (replaying an unset destination is refused), and takes back no input.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
         let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
         if set.is_err() {
-            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
+            self.options = options;
+            self.path = path;
+            (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
             self.inputs.truncate(filed.0);
             self.table_events.truncate(filed.1);
             self.output_settings_pressed = filed.2;

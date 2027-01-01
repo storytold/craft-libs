@@ -3373,6 +3373,46 @@ fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> 
     }
 }
 
+/// The button let go with Space still down ends Add Anchor's drag: ⌥ held then breaks the pair, as it does when Space is
+/// let go first, and one let go before the button does not. The handles stay where Space moved them.
+#[trial]
+fn a_release_under_space_breaks_the_pair_only_for_an_alt_still_held() {
+    let space_down = egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for keep_alt in [true, false] {
+        let mut h = harness_with(vec![path_a(), path_b()], true);
+        h.update(|st| {
+            st.tool = BezierTool::AddAnchor;
+            st.canvas_tool = Some(PathTool::AddAnchor);
+            st.momentary = Some(Momentary::new(NavigationOptions::default()));
+        });
+        let at = h.screen(p(110.0, 60.0));
+        let pulled_at = at + vec2(0.0, 60.0);
+        h.press_at(at);
+        h.move_to(at + vec2(0.0, 30.0));
+        h.move_to(pulled_at);
+        h.fixture.frame(vec![space_down.clone()]);
+        let moved_at = pulled_at + vec2(30.0, 20.0);
+        h.fixture.hold(egui::Modifiers::ALT);
+        h.move_to(moved_at);
+        let moved = h.state.borrow().paths[0].subpaths[0].knots[1];
+        assert!(moved.smooth && moved.out_ctrl != moved.anchor, "CONTROL: Space moves the whole pair: {moved:?}");
+        if !keep_alt {
+            h.fixture.hold(egui::Modifiers::NONE).frame(Vec::new());
+        }
+        h.release_at(moved_at);
+        let st = h.state.borrow();
+        let committed = st.paths[0].subpaths[0].knots[1];
+        assert_eq!(committed, Knot::new(moved.anchor, moved.in_ctrl, moved.out_ctrl, !keep_alt), "⌥ held at the release: {keep_alt}");
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+}
+
 // Space during Convert Point's drag moves the converted anchor with its handles; letting it go
 // resumes pulling the handles from there. With ⌥ at the press the handle that stays travels along too.
 #[trial]

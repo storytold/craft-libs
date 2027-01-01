@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -297,7 +298,7 @@ class Workspace(unittest.TestCase):
         return status, out.getvalue(), err.getvalue()
 
     def test_every_test_target_is_planned_once_on_every_system(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"RUNNER_TEMP": folder}):
             file = Path(folder, "plan.json")
             for system in tg.SYSTEMS:
                 with self.subTest(system=system):
@@ -309,6 +310,11 @@ class Workspace(unittest.TestCase):
             status, _, log = self.run_script("check", "--system", system, "--tests", "some", "--skip", "craft-geom", "--plan", str(file))
             self.assertEqual(status, 1)
             self.assertIn("craft-geom is planned and should not run", log)
+            # Without $RUNNER_TEMP the plan is in the checkout.
+            for plan, temporary in ((ROOT / tg.WEIGHTS, folder), (ROOT.parent / "plan.json", "")):
+                with self.subTest(plan=plan), patch.dict(os.environ, {"RUNNER_TEMP": temporary}), \
+                        self.assertRaisesRegex(SystemExit, "--plan takes a file in"):
+                    self.run_script("check", "--system", system, "--plan", str(plan))
 
     def test_a_plan_for_some_crates_leaves_out_the_skipped_ones(self):
         skipped = ["craft-menu", "craft-image-codecs", "craft-zip"]
