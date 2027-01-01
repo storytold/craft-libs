@@ -434,9 +434,6 @@ impl ControlChannel {
     /// run, except one that lost steps to a withdrawal the host has not reported yet. None counts
     /// while a released drag's drop is on its way: a reply must not go out before the drop.
     fn note_ran(&mut self, host: &WindowHost) {
-        if let Some(request) = host.injected_running_request() {
-            self.note_started(request);
-        }
         if host.drop_pending() {
             return;
         }
@@ -497,6 +494,13 @@ impl ControlChannel {
         }
         if self.held.is_some() {
             host.repaint_in(egui::ViewportId::ROOT, -1.0);
+        }
+        if let Some(request) = host.injected_running_request() {
+            self.note_started(request);
+        }
+        // The rerun draws what this pass's input did and answers, also what a withdrawal reported by now cancels.
+        if host.injected_pass_reruns() {
+            return;
         }
         let gone = host.take_injected_gone();
         // Before the withdrawal is taken and answered: a request whose last step this pass carries has run, and the host

@@ -466,6 +466,12 @@ impl WindowHost {
         injected::idle_at_pass_end(&self.ctx)
     }
 
+    /// Whether egui runs the running pass again: a reply to injected input waits for the rerun, which draws what the
+    /// input did. False outside a pass.
+    pub fn injected_pass_reruns(&self) -> bool {
+        injected::pass_reruns(&self.ctx)
+    }
+
     /// Whether request `request` ([`injected_last_request`](Self::injected_last_request)) lost a step to a withdrawal
     /// since the last [`take_injected_withdrawn`](Self::take_injected_withdrawn): it has not run to its end.
     pub fn injected_request_withdrawn(&self, request: u64) -> bool {

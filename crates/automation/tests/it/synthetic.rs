@@ -373,6 +373,37 @@ fn a_pass_run_again_leaves_the_answer_to_its_rerun() {
     assert_eq!(passes, vec![false, true], "the rerun answers, the discarded pass does not");
 }
 
+/// A withdrawal of another request does not answer in a pass egui runs again either: the rerun answers both requests.
+#[trial]
+fn a_withdrawal_in_a_pass_run_again_is_answered_by_its_rerun() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let params = json!({"key": "A", "hold": true});
+    let (req, reply) = ControlRequest::new("ui.key", params.clone());
+    let reply = Rc::new(reply);
+    let start = Rc::new(Cell::new(usize::MAX));
+    let first = start.clone();
+    let (mut fx, answered) = polling_fixture(channel.clone(), reply, move |pass| pass == first.get());
+    fx.idle(2);
+    start.set(answered.borrow().len());
+    let host = WindowHost::of(fx.ctx());
+    input_method("ui.key", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let key = host.injected_last_request();
+    channel.borrow_mut().settle(req, Reply::after_input_request(key), None, 0.0);
+    let click = json!({"x": 20, "y": 20});
+    input_method("ui.click", &click, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let (req, dropped) = ControlRequest::new("ui.click", click);
+    channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+    host.withdraw_injected(ViewportId::ROOT);
+    fx.frame(Vec::new());
+    assert_eq!(fx.passes(), 2, "egui ran the discarded pass again");
+    let passes: Vec<bool> = answered.borrow()[start.get()..].iter().map(|(done, _)| *done).collect();
+    assert_eq!(passes, vec![false, true], "the rerun answers the key, the discarded pass does not");
+    assert_eq!(dropped.try_recv().expect("the click is answered")["ok"], false);
+}
+
 /// The payload the delivery trial's tile drags.
 struct Tile(u32);
 
@@ -1198,6 +1229,33 @@ fn a_rest_that_ends_in_the_withdrawal_s_pass_keeps_its_reply() {
     assert_eq!(rested.try_recv().expect("the move is answered"), json!({"ok": true, "result": null}));
     let answer = dropped.try_recv().expect("the click is answered");
     assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+}
+
+/// A focus loss that drops a queued request also cancels the move whose rest it cuts short; a rest that had passed by
+/// then keeps its reply.
+#[trial]
+fn a_rest_cut_short_by_a_focus_loss_is_cancelled() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    for passed in [false, true] {
+        let (_transport, requests) = std::sync::mpsc::channel();
+        let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+        let (mut rig, _) = refusing_rig(&channel, &[]);
+        rig.fx.settle();
+        let host = rig.host();
+        let params = json!({"x": 50, "y": 50, "rest": 0.5});
+        input_method("ui.move", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, rested) = ControlRequest::new("ui.move", params);
+        channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+        let dropped = queue_key(&rig, &channel, "A");
+        rig.fx.frame(Vec::new());
+        assert!(rested.try_recv().is_err(), "the reply waits for the rest");
+        if passed {
+            rig.fx.advance(1.0);
+        }
+        rig.fx.frame(vec![Event::WindowFocused(false)]);
+        assert_eq!(rested.try_recv().expect("the move is answered")["ok"], passed, "the rest passed: {passed}");
+        assert_eq!(dropped.try_recv().expect("the key is answered")["ok"], false);
+    }
 }
 
 /// A request that started and lost its remaining steps to a focus loss has not run: it is cancelled.

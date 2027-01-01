@@ -611,7 +611,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
                 withdraw_flight(injected, viewport, &mut input.events);
             } else if let Some(lane) = injected.lanes.remove(&viewport).filter(|lane| !lane.queue.is_empty()) {
                 injected.withdrawn = true;
-                injected.withdrawn_requests.extend(lane.queue.iter().map(|step| step.request));
+                // A step whose rest the focus loss cuts short, or whose events are still held, is not done either.
+                let unfinished =
+                    |flight: &&Flight| flight.until.is_some_and(|until| input.time.is_none_or(|now| now < until)) || flight.step.held_back(&held);
+                let cut = lane.flight.as_ref().filter(unfinished).map(|flight| &flight.step);
+                injected.withdrawn_requests.extend(cut.into_iter().chain(&lane.queue).map(|step| step.request));
             }
             injected.held.remove(&viewport);
             return false;
@@ -1264,6 +1268,11 @@ pub(crate) fn idle(ctx: &Context) -> bool {
 pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
     let ending = crate::runtime::frame::running(ctx).filter(|_| !ctx.will_discard()).map(|facts| facts.viewport);
     settled(ctx, ending)
+}
+
+/// Whether egui runs the running pass again (`request_discard`), so the pass after it draws what an injected step did.
+pub(crate) fn pass_reruns(ctx: &Context) -> bool {
+    crate::runtime::frame::running(ctx).is_some() && ctx.will_discard()
 }
 
 /// Settles the steps whose pass has run, `ending`'s running pass included, and says whether nothing is left. A drag
