@@ -12,6 +12,7 @@ mod shared;
 mod verify;
 
 use shared::SharedReader;
+pub use verify::{OfferedEntry, VerifySink};
 
 /// Why an indexed seekable archive exceeded its caller's limits.
 #[derive(Debug, thiserror::Error)]
@@ -237,8 +238,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
     }
 
-    /// The entry names in the archive's order, folders included. Non-UTF-8 names and names
-    /// containing path-traversal components are omitted.
+    /// The entry names in the archive's order, folders included. A name that is not UTF-8 is
+    /// read as code page 437. Names containing path-traversal components are omitted.
     pub fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.zip.file_names().filter_map(Result::ok).filter(|name| !has_traversal_component(name))
     }

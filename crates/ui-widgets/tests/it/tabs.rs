@@ -1007,7 +1007,8 @@ fn a_spaced_mark_sits_one_space_after_the_title() {
     assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
 }
 
-/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
+/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab. One on the
+/// tab's close button asks once, as one on the name does.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -1027,6 +1028,11 @@ fn a_middle_click_closes_a_closable_document_tab() {
     middle_click(&mut fixture, "Two");
     assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(1)], "the middle-clicked tab closes and is not shown");
     seen.borrow_mut().clear();
+    for (name, document) in [("Close Two", 1), ("Close One", 0)] {
+        middle_click(&mut fixture, name);
+        assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(document)], "a middle click on the button {name}");
+        seen.borrow_mut().clear();
+    }
     middle_click(&mut fixture, "Combine");
     assert!(!seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::CloseRequested(_))), "{:?}", seen.borrow());
 }

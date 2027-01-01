@@ -3,19 +3,137 @@
 //! Reading an entry checks that entry. A caller that installs or replaces something from an archive
 //! wants to know about the entries it would pass over too: one that is damaged says that the download
 //! is, whatever the others look like. Nothing unpacked is kept, so memory use does not follow the
-//! archive's size.
+//! archive's size. A [`VerifySink`] gets the unpacked bytes in the same pass.
 
 use std::io::{ErrorKind, Read, Seek};
 use std::ops::ControlFlow;
 
 use zip::CompressionMethod;
+use zip::read::ZipFile;
 
 use super::SeekableArchive;
 use super::descriptor::Streamed;
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_is_dir};
 use crate::{Budget, Error};
 
 /// Bytes unpacked between two calls of the caller's `progress`, at most.
 const CHUNK: usize = 64 * 1024;
+
+/// An entry that [`SeekableArchive::verify_into`] offers to its [`VerifySink`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OfferedEntry<'a> {
+    /// The entry's position in the archive, as [`SeekableArchive::entry_name`] counts.
+    pub index: usize,
+    /// The name, as [`SeekableArchive::entry_name`] returns it: bytes that are not UTF-8 are read as code
+    /// page 437. It has no path-traversal component.
+    pub name: &'a str,
+    /// The unpacked length the entry declares. The sink gets at most this many bytes.
+    pub size: u64,
+    /// Whether the entry is a directory, by the rules of [`SeekableArchive::entry_is_dir`].
+    pub is_dir: bool,
+}
+
+/// What takes the unpacked entries from [`SeekableArchive::verify_into`].
+///
+/// For each offered entry, [`Self::begin`] comes first. When it returns `true`, the entry's bytes follow
+/// in calls of [`Self::block`], and [`Self::end`] comes once all of them have passed the check. Entries
+/// come one after another, in the archive's order. An error from any method ends the pass, and no method
+/// is called again.
+pub trait VerifySink {
+    /// The error of the pass: the sink's own, and the archive's through `From`.
+    type Error: From<Error>;
+
+    /// Gets the bytes unpacked so far and the total declared, before the first entry and at least every
+    /// 64 KiB, for the entries that the sink does not want too. Does nothing unless implemented.
+    fn progress(&mut self, done: u64, total: u64) -> Result<(), Self::Error> {
+        let _ = (done, total);
+        Ok(())
+    }
+
+    /// Whether the sink wants the bytes of `entry`. An entry that it does not want is checked all the same.
+    fn begin(&mut self, entry: &OfferedEntry<'_>) -> Result<bool, Self::Error>;
+
+    /// Gets the next bytes of the entry begun last: at least one and at most 64 KiB. Their checksum has not
+    /// been compared yet. An empty entry has no blocks.
+    fn block(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+
+    /// The entry begun last is complete, and its length and checksum are right. A later entry can still
+    /// refuse the archive.
+    fn end(&mut self) -> Result<(), Self::Error>;
+}
+
+/// The sink of [`SeekableArchive::verify`]: it wants no entry and passes the progress on.
+struct Watch<F>(F);
+
+/// Why a pass with a [`Watch`] ended early.
+enum Stopped {
+    Refused(Error),
+    ByCaller,
+}
+
+impl From<Error> for Stopped {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl<F: FnMut(u64, u64) -> ControlFlow<()>> VerifySink for Watch<F> {
+    type Error = Stopped;
+
+    fn progress(&mut self, done: u64, total: u64) -> Result<(), Stopped> {
+        if (self.0)(done, total).is_break() { Err(Stopped::ByCaller) } else { Ok(()) }
+    }
+
+    fn begin(&mut self, _: &OfferedEntry<'_>) -> Result<bool, Stopped> {
+        Ok(false)
+    }
+
+    fn block(&mut self, _: &[u8]) -> Result<(), Stopped> {
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Stopped> {
+        Ok(())
+    }
+}
+
+/// Why checking one entry ended early.
+enum Fault<E> {
+    /// The entry is damaged or cannot be checked.
+    Entry(String),
+    /// The sink returned an error.
+    Sink(E),
+}
+
+impl<E> From<String> for Fault<E> {
+    fn from(msg: String) -> Self {
+        Self::Entry(msg)
+    }
+}
+
+/// Ask `sink` whether it wants the entry at `index`. An entry whose name is unsafe is not offered.
+fn offer<R: Read, S: VerifySink + ?Sized>(sink: &mut S, index: usize, file: &ZipFile<'_, R>) -> Result<bool, Fault<S::Error>> {
+    if has_traversal_component_bytes(file.name_raw()) {
+        return Ok(false);
+    }
+    let name = file.name().map_err(|e| e.to_string())?;
+    if has_traversal_component(&name) {
+        return Ok(false);
+    }
+    sink.begin(&OfferedEntry { index, name: &name, size: file.size(), is_dir: zip_file_is_dir(file) }).map_err(Fault::Sink)
+}
+
+/// Unpack the next bytes of `entry` into `chunk`, and return how many there are. The call that returns 0
+/// compares the checksum.
+fn unpack(entry: &mut impl Read, chunk: &mut [u8]) -> Result<usize, String> {
+    loop {
+        match entry.read(chunk) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            read => return read.map_err(|e| e.to_string()),
+        }
+    }
+}
 
 impl<R: Read + Seek> SeekableArchive<R> {
     /// Check every entry, whatever its name or kind, and refuse the archive at the first fault:
@@ -46,7 +164,76 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// its length before opening it.
     ///
     /// The limit is the check's own. Nothing is charged to [`Self::budget`], because nothing is kept.
-    pub fn verify(&mut self, max_total_bytes: u64, mut progress: impl FnMut(u64, u64) -> ControlFlow<()>) -> Result<ControlFlow<()>, Error> {
+    ///
+    /// [`Self::verify_into`] makes this check too and hands out the unpacked entries on the way, so that a
+    /// caller that wants both unpacks the archive only once.
+    pub fn verify(&mut self, max_total_bytes: u64, progress: impl FnMut(u64, u64) -> ControlFlow<()>) -> Result<ControlFlow<()>, Error> {
+        let (total, starts) = self.verify_headers(max_total_bytes)?;
+        match self.verify_entries(total, &starts, &mut Watch(progress)) {
+            Ok(()) => Ok(ControlFlow::Continue(())),
+            Err(Stopped::ByCaller) => Ok(ControlFlow::Break(())),
+            Err(Stopped::Refused(error)) => Err(error),
+        }
+    }
+
+    /// Check every entry as [`Self::verify`] does, and hand the entries that `sink` wants to it while they
+    /// are unpacked for the check.
+    ///
+    /// Use nothing that the sink has taken before this method has returned `Ok`. Until then a later entry
+    /// can still refuse the archive, so write to a staging folder, publish it after `Ok`, and delete it after
+    /// an error.
+    ///
+    /// The limit, the headers, the names that two entries share and the overlaps are checked before the first
+    /// call of the sink. Two entries whose stored names differ but decode to the same text, one from UTF-8 and
+    /// one from code page 437, refuse the archive here, while [`Self::verify`] accepts them.
+    ///
+    /// An entry is offered once its data descriptor is checked and its first bytes are unpacked, so an
+    /// encrypted entry or one with an unknown compression method refuses the archive without being offered.
+    /// An entry whose name has a path-traversal component is checked but not offered, and the result does not
+    /// tell. [`Self::has_traversal_component`] is for a caller that refuses such an archive.
+    ///
+    /// The sink gets at most `max_total_bytes` bytes in all. They are not charged to [`Self::budget`]. An
+    /// error that the sink returns ends the pass and is returned: the archive is not verified.
+    pub fn verify_into<S: VerifySink + ?Sized>(&mut self, max_total_bytes: u64, sink: &mut S) -> Result<(), S::Error> {
+        let (total, starts) = self.verify_headers(max_total_bytes)?;
+        self.verify_decoded_names()?;
+        self.verify_entries(total, &starts, sink)
+    }
+
+    /// Refuse two entries whose stored names differ but decode to the same text. Code page 437 gives every
+    /// byte its own character, so one of the two is UTF-8 and is found by the decoded name of the other.
+    fn verify_decoded_names(&self) -> Result<(), Error> {
+        for (index, raw) in self.zip.file_names_raw().enumerate() {
+            if std::str::from_utf8(raw).is_ok() {
+                continue;
+            }
+            let name = self.name_for_error(index);
+            if self.zip.index_for_name_raw(name.as_bytes()).is_some() {
+                return Err(Error::Entry { name, msg: "another entry has the same name in another encoding".into() });
+            }
+        }
+        Ok(())
+    }
+
+    /// The part of the check that unpacks. `total` and `starts` are what [`Self::verify_headers`] returned.
+    fn verify_entries<S: VerifySink + ?Sized>(&mut self, total: u64, starts: &[u64], sink: &mut S) -> Result<(), S::Error> {
+        let mut done = 0;
+        sink.progress(done, total)?;
+        let mut chunk = vec![0; CHUNK];
+        for index in 0..self.zip.len() {
+            self.verify_descriptor(index, starts).map_err(|msg| self.entry_error(index, msg))?;
+            match self.verify_entry(index, &mut chunk, sink, (done, total)) {
+                Ok(read) => done += read,
+                Err(Fault::Entry(msg)) => return Err(self.entry_error(index, msg).into()),
+                Err(Fault::Sink(error)) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// The part of the check that unpacks nothing. Returns the bytes that the entries declare together, and
+    /// where each local header and the central directory start, in order.
+    fn verify_headers(&mut self, max_total_bytes: u64) -> Result<(u64, Vec<u64>), Error> {
         let mut declared = Budget::new("archive", max_total_bytes);
         for index in 0..self.zip.len() {
             let size = self.zip.by_index_raw(index).map(|raw| raw.size()).map_err(|e| self.entry_error(index, e.to_string()))?;
@@ -62,21 +249,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
             starts.push(self.zip.by_index_data(index).map_err(|e| self.entry_error(index, e.to_string()))?.header_start());
         }
         starts.sort_unstable();
-
-        let (total, mut done) = (declared.used(), 0);
-        if progress(done, total).is_break() {
-            return Ok(ControlFlow::Break(()));
-        }
-        let mut chunk = vec![0; CHUNK];
-        for index in 0..self.zip.len() {
-            self.verify_descriptor(index, &starts).map_err(|msg| self.entry_error(index, msg))?;
-            match self.verify_entry(index, &mut chunk, &mut |read| progress(done + read, total)) {
-                Ok(ControlFlow::Continue(read)) => done += read,
-                Ok(ControlFlow::Break(())) => return Ok(ControlFlow::Break(())),
-                Err(msg) => return Err(self.entry_error(index, msg)),
-            }
-        }
-        Ok(ControlFlow::Continue(()))
+        Ok((declared.used(), starts))
     }
 
     /// Compare what follows a streamed entry's data with the central directory. `starts` is where each
@@ -99,14 +272,16 @@ impl<R: Read + Seek> SeekableArchive<R> {
         entry.check_descriptor(&self.reader)
     }
 
-    /// Unpack the entry at `index` into `chunk` over and over, and return its length. `progress` gets
-    /// the bytes of this entry unpacked so far.
-    fn verify_entry(
+    /// Unpack the entry at `index` into `chunk` over and over, and return its length. `sink` gets each
+    /// filled `chunk` if it wants the entry. `done` and `total` are the bytes unpacked before this entry and
+    /// the bytes that all entries declare.
+    fn verify_entry<S: VerifySink + ?Sized>(
         &mut self,
         index: usize,
         chunk: &mut [u8],
-        progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
-    ) -> Result<ControlFlow<(), u64>, String> {
+        sink: &mut S,
+        (done, total): (u64, u64),
+    ) -> Result<u64, Fault<S::Error>> {
         {
             // Some writers mark an empty file or folder as deflated and store nothing for it, not even
             // the two bytes of an empty DEFLATE stream. There is nothing to unpack. An empty entry that
@@ -114,32 +289,36 @@ impl<R: Read + Seek> SeekableArchive<R> {
             let raw = self.zip.by_index_raw(index).map_err(|e| e.to_string())?;
             let readable = !raw.encrypted() && matches!(raw.compression(), CompressionMethod::Stored | CompressionMethod::Deflated);
             if readable && raw.size() == 0 && raw.compressed_size() == 0 && raw.crc32() == 0 {
-                return Ok(ControlFlow::Continue(0));
+                if offer(sink, index, &raw)? {
+                    sink.end().map_err(Fault::Sink)?;
+                }
+                return Ok(0);
             }
         }
         let mut entry = self.zip.by_index(index).map_err(|e| e.to_string())?;
+        // The decoder is made by the first read, so only that tells whether there is one for the method.
+        let mut n = unpack(&mut entry, chunk)?;
+        let wanted = offer(sink, index, &entry)?;
         let declared = entry.size();
         let mut read = 0u64;
-        loop {
-            // The read that finds the end is the one that compares the checksum.
-            let n = match entry.read(chunk) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.to_string()),
-            };
+        while n > 0 {
             read += n as u64;
             if read > declared {
-                return Err(format!("entry exceeds declared size of {declared} bytes"));
+                return Err(format!("entry exceeds declared size of {declared} bytes").into());
             }
-            if progress(read).is_break() {
-                return Ok(ControlFlow::Break(()));
+            if wanted {
+                sink.block(&chunk[..n]).map_err(Fault::Sink)?;
             }
+            sink.progress(done + read, total).map_err(Fault::Sink)?;
+            n = unpack(&mut entry, chunk)?;
         }
         if read != declared {
-            return Err(format!("entry ended after {read} bytes, declared {declared}"));
+            return Err(format!("entry ended after {read} bytes, declared {declared}").into());
         }
-        Ok(ControlFlow::Continue(read))
+        if wanted {
+            sink.end().map_err(Fault::Sink)?;
+        }
+        Ok(read)
     }
 
     fn entry_error(&self, index: usize, msg: String) -> Error {
