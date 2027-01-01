@@ -92,7 +92,7 @@ struct Strip<'a> {
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
     /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input, or a request made between
-    /// passes waits for the next begin hook: focus is elsewhere when the presses are routed, so the chords a capture
+    /// passes waits to move focus to another component at the next begin hook: focus is elsewhere when the presses are routed, so the chords a capture
     /// releases then (`Claims::unless_tabbed`) are not claimed.
     focus_moved: std::cell::Cell<bool>,
 }
@@ -1100,7 +1100,8 @@ pub(crate) fn input_hook(
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     // A request made between passes moves focus at the next pass's begin hook, before any press of this input is routed.
-    let focus_pending = focus::request_pending_in(ctx, viewport);
+    // One for the component that has the focus moves nothing, so a held key's claim stays.
+    let focus_pending = focus::request_moves_in(ctx, viewport);
     let tab = Chord::plain(Key::Tab);
     let tab_shows_panels = !record.tab_in_egui
         && focus::canvas_empty(ctx, viewport)
@@ -1349,8 +1350,9 @@ struct Claims {
     /// The ones the key target declares (`KeyUse::claims`) when it is an app's own egui widget (`Stop::host`): egui
     /// keeps their presses, where the app reads them.
     host: Vec<Chord>,
-    /// The chords of the captures that a Tab earlier in the same input releases (`claims::capture_unless_tabbed`); the
-    /// other captures' are in `framework`.
+    /// The chords of the captures that a Tab or pane key earlier in the same input, or a focus request waiting for the
+    /// next pass, releases to the control the focus lands on (`claims::capture_unless_tabbed`); the other captures' are
+    /// in `framework`.
     unless_tabbed: Vec<Chord>,
 }
 
