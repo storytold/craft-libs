@@ -2086,7 +2086,7 @@ mod tests {
     /// The contents of a channel definition box: the type and association of each channel.
     fn definitions(channels: &[[u8; 2]]) -> Vec<u8> {
         let mut out = alloc::vec![0, channels.len() as u8];
-        for (channel, &[kind, association]) in (0u8..).zip(channels) {
+        for (channel, &[kind, association]) in (0..=u8::MAX).zip(channels) {
             out.extend_from_slice(&[0, channel, 0, kind, 0, association]);
         }
         out
