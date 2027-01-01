@@ -455,10 +455,10 @@ pub struct RichListStyle {
 /// when what it shows changes; where the list gets another width all are laid out anew, around the first one in view.
 ///
 /// Fonts that are read when a text needs them ([`OnDemandFaces`](crate::fonts::OnDemandFaces)) are waited for: a row that
-/// comes into view while one is on its way is a bubble for up to a quarter of a second. A font that comes later changes no row
-/// that is in view. Such a row keeps the look it has, with other fonts or boxes for the characters that had none, until it is
-/// out of view; its height in [`RichListState::list`] is that of this look, and not the one its plan has with the fonts of
-/// now. [`RowWindow`] has the rules in full.
+/// comes into view while some are on their way is a bubble until they are there, for up to a second, and a new message at the
+/// end comes that much later. A font that comes later changes no row that is in view. Such a row keeps the look it has, with
+/// other fonts or boxes for the characters that had none, until it is out of view; its height in [`RichListState::list`] is
+/// that of this look, and not the one its plan has with the fonts of now. [`RowWindow`] has the rules in full.
 ///
 /// The app keeps a [`RichListState`] for each list, and gives it an [`ExtentStore`] where the heights shall outlive the app.
 #[derive(crate::contract::Component, crate::contract::Props)]

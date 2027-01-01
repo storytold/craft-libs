@@ -438,7 +438,7 @@ fn a_conversation_opens_with_its_fonts() {
         while rig.seen.is_empty() {
             rig.frame(Vec::new());
             waited += usize::from(rig.state.is_waiting() && rig.state.is_measuring());
-            assert!(waited < 60, "it never opens");
+            assert!(waited < 90, "it never opens");
         }
         assert!(waited > 0);
         let before = rig.seen.clone();
@@ -958,6 +958,32 @@ fn a_message_in_a_new_script_is_seen_with_its_font_only() {
         let own = rig.own_height(ARABIC);
         assert!(rig.faces.loaded > 0 && !found.is_empty(), "{way}: the font was not read or the message not shown");
         assert!(found.iter().all(|height| *height == own), "{way}: {found:?} and not {own}");
+    }
+}
+
+/// A new message in two scripts is seen once, with both fonts, where these are read one after the other and each takes its time.
+#[trial]
+fn a_message_in_two_new_scripts_is_seen_with_both_fonts() {
+    for frames in [6, 9, 18] {
+        let (mut rig, jobs) = read_list(RichListState::at_end(), 300);
+        rig.rows.insert(300, 300..301);
+        let text = |text: &str| PlanBlock::Text(TextSpec::new(text));
+        let plan = RowPlan::new(vec![text("from 300"), text("العربي 漢文名称 العربي"), text("to 300"), PlanBlock::Gap(TAIL)]);
+        let content = plan.content_hash();
+        rig.rows.plans.insert(300, (Arc::new(plan), content, 0));
+        let (mut found, mut loaded) = (Vec::new(), Vec::new());
+        rig.watch(&[300], |rig, step| {
+            if step % frames == frames - 1 {
+                jobs.run_all();
+            }
+            found.extend(rig.height_of(300).map(|height| (height, rig.faces.loaded)));
+            loaded.push(rig.faces.loaded);
+            step < 2 * frames
+        });
+        loaded.dedup();
+        assert_eq!(loaded, [0, 1, 2], "the fonts come one after the other");
+        let own = rig.own_height(300);
+        assert!(!found.is_empty() && found.iter().all(|found| *found == (own, 2)), "{frames} frames each: {found:?} and not {own}");
     }
 }
 

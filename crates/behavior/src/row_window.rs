@@ -159,9 +159,10 @@ struct Spent {
 ///   now gives. The same holds however many faces come. It takes the new faces while it is seen only where it is laid out
 ///   anew anyway: its content changes, or all rows get another width, scale or measure.
 /// - A row that would be seen for the first time while a face that it needs is on its way
-///   ([`awaits_faces`](ItemSource::awaits_faces)) waits for it, for a quarter of a second at most, and so do the new rows past
-///   it. Then it shows with the faces at hand, and keeps that look as above. A placeholder stands for it. Where it came into
-///   the view by a change of the list, as a message that is added, the last frame stays instead, for eight frames at most.
+///   ([`awaits_faces`](ItemSource::awaits_faces)) waits for it, and so do the new rows past it: until no face is on its way for
+///   them, however many come one after the other, and for one second at most. Then it shows with the faces at hand, and keeps
+///   that look as above. A placeholder stands for it. Where it came into the view by a change of the list, as a message that
+///   is added, and not by the person, the last frame stays instead for that time, unless a row in it changes.
 /// - All other rows that rest on the faces are measured again.
 ///
 /// # Changes of the source
@@ -443,11 +444,11 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let again = ran_out.then_some(now).or(self.face_wait_ends());
         let shows_enough = !moved || (known.rows.is_empty() && last_shows);
         let mut arranged = if shows_enough
-            && self.can_hold(since, now)
+            && let Some(until) = self.holds_until(since, moved, now)
             && let Some(held) = self.held()
         {
             self.is_holding = true;
-            Arranged { wake: Some(again.map_or(since + HOLD, |again| again.min(since + HOLD))), ..held }
+            Arranged { wake: Some(again.map_or(until, |again| again.min(until))), ..held }
         } else {
             let placeholders =
                 gaps.iter().flat_map(|gap| self.placeholders(gap.range.clone(), gap.top, f64::from(view))).take(MOST_PLACEHOLDERS).collect();
@@ -489,13 +490,18 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         found
     }
 
-    /// Whether the last frame may stay on screen for rows that wait since `since`: only for a moment, not where a row in it
+    /// Until when the last frame may stay on screen for rows that wait since `since`, `None` if it may not: only for a moment,
+    /// and where the person moved nothing, as `moved` says, also for as long as the rows wait for faces. Not where a row in it
     /// shows something else by now, which would not fit in its place, and not one with placeholders, which give way to each
     /// row as it comes.
-    fn can_hold(&self, since: f64, now: f64) -> bool {
+    fn holds_until(&self, since: f64, moved: bool, now: f64) -> Option<f64> {
         let is_as_it_was = |(row, stamp): (&(K, f64, f32), &u64)| self.list.stamp(&row.0).is_none_or(|now| now == *stamp);
-        let holds = |frame: &Frame<K>| !frame.has_placeholders && frame.rows.iter().zip(&frame.stamps).all(is_as_it_was);
-        now < since + HOLD && self.held < MOST_HELD && self.frame.as_ref().is_some_and(holds)
+        let holds = |frame: &&Frame<K>| !frame.has_placeholders && frame.rows.iter().zip(&frame.stamps).all(is_as_it_was);
+        self.frame.as_ref().filter(holds)?;
+        let moment = (self.held < MOST_HELD).then_some(since + HOLD);
+        // And a moment for the rows that are measured with the last of them.
+        let faces = self.face_wait().filter(|_| !moved).map(|ends| ends + HOLD);
+        moment.into_iter().chain(faces).reduce(f64::max).filter(|until| now < *until)
     }
 
     /// The last frame again, as far as its rows are still there: at the places and in the size it had.
@@ -543,7 +549,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             let earlier = self.earlier.clone();
             let stamps = built.rows.iter().map(|row| row.stamp).collect();
             self.frame = Some(Frame { rows, stamps, has_placeholders, width: arranged.width, view: self.list.view(), faces, earlier });
-            self.waited_for_faces();
+            self.waited_for_faces(arranged.showing == Showing::Rows);
         }
         is_known
     }

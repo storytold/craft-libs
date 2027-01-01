@@ -9,13 +9,17 @@ use crate::row_plan::{FacesNow, Reliance};
 use std::collections::HashSet;
 use std::hash::Hash;
 
-/// How long, in seconds, rows that would show for the first time wait for a face.
-const WAIT: f64 = 0.25;
+/// How long, in seconds, rows wait for the faces that are on their way for them, from the first of these on: a few fonts that
+/// are read one after the other are all there by then, and a person does not take it for a list that hangs.
+pub(super) const WAIT: f64 = 1.0;
 
-/// Rows that are measured and do not show yet, as a face is on its way for one of them.
+/// Rows that are measured and do not show yet, as a face is on its way for one of them. It goes on from one face to the next,
+/// also while rows are measured with the one that came.
 #[derive(Clone, Debug)]
 pub(super) struct FaceWait<K> {
     since: f64,
+    /// When rows waited last.
+    last: f64,
     /// What they were measured by.
     key: ExtentKey,
     rows: Vec<RowEntry<K>>,
@@ -106,12 +110,13 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// Holds back the rows that would be seen for the first time while a face is on its way for one of them, and those past
     /// it, which would move when it is measured again. Rows that are seen never give way to that, and it is only for a moment.
     pub(super) fn wait_for_faces(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, now: f64) {
+        // One that ended long ago, while rows were measured all the time, says nothing of the faces of now.
+        self.waits_for_face.take_if(|wait| now > wait.last + WAIT);
         let since = self.waits_for_face.as_ref().map_or(now, |wait| wait.since);
         // Also when the rows are arranged again before a frame shows them.
         if now >= since + WAIT {
             return;
         }
-        self.waits_for_face = None;
         let WindowRows::Ready { rows, .. } = self.list.window() else { return };
         let view = self.list.view();
         let shows = |row: &&PlacedRow<K>| row.top < view && row.top + f64::from(row.extent) > 0.0;
@@ -120,6 +125,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let is_new: Vec<bool> = in_view.iter().map(|row| !seen.contains(row)).collect();
         let waits: Vec<bool> = in_view.iter().zip(&is_new).map(|(row, is_new)| *is_new && self.awaits_face(source, key, row)).collect();
         if !waits.contains(&true) {
+            self.waits_for_face = None;
             return;
         }
         // Before the first row that is seen, all up to the last one that waits; after it, all from the first one on.
@@ -134,23 +140,28 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let stay: Vec<K> = in_view.iter().filter(|row| seen.contains(row)).cloned().collect();
         let rows: Vec<RowEntry<K>> = held.iter().filter_map(|row| self.list.entry(row)).collect();
         self.list.mark_pending(&held);
-        self.waits_for_face = Some(FaceWait { since, key: *key, rows });
+        self.waits_for_face = Some(FaceWait { since, last: now, key: *key, rows });
         if let WindowRows::NotReady { known, moved, last_shows, .. } = self.list.window() {
             let since = self.waits_since.unwrap_or(now);
             let is_held = self.frame.as_ref().is_some_and(|frame| !frame.rows.is_empty())
-                && self.can_hold(since, now)
+                && self.holds_until(since, moved, now).is_some()
                 && (!moved || (known.rows.is_empty() && last_shows));
             let all_stay = stay.iter().all(|row| known.rows.iter().any(|known| known.key == *row));
             if !is_held && !all_stay {
                 self.go_on(key);
-                self.waits_for_face = Some(FaceWait { since: f64::NEG_INFINITY, key: *key, rows: Vec::new() });
+                self.waits_for_face = Some(FaceWait { since: f64::NEG_INFINITY, last: now, key: *key, rows: Vec::new() });
             }
         }
     }
 
-    /// Rows that waited too long are on screen now.
-    pub(super) fn waited_for_faces(&mut self) {
-        self.waits_for_face.take_if(|wait| wait.rows.is_empty());
+    /// A frame is on screen that shows every row in view if `is_whole`: none waits any more then.
+    pub(super) fn waited_for_faces(&mut self, is_whole: bool) {
+        self.waits_for_face.take_if(|wait| wait.rows.is_empty() && (is_whole || wait.since == f64::NEG_INFINITY));
+    }
+
+    /// When the wait ends that goes on, also while none waits as the rows are measured with a face that came.
+    pub(super) fn face_wait(&self) -> Option<f64> {
+        self.waits_for_face.as_ref().map(|wait| wait.since + WAIT)
     }
 
     /// When rows that wait for a face are shown without it.

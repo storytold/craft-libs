@@ -438,7 +438,7 @@ fn a_new_row_is_seen_with_the_face_it_waits_for() {
         };
         let first = painted_with(&mut window, &rows, 1, LATER);
         assert_ne!(first.showing, Showing::Rows, "{way}");
-        assert!(first.wake.is_some_and(|wake| wake <= LATER + 0.3), "{way}");
+        assert!(first.wake.is_some_and(|wake| wake <= LATER + 1.1), "{way}");
         let is_new = |row: u64| waits(row) && shows(&before, &rows, row).is_none();
         assert!(!seen(&first, &rows).iter().any(|row| is_new(row.0)), "{way}: {:?}", seen(&first, &rows));
         if way == "append" {
@@ -457,6 +457,47 @@ fn a_new_row_is_seen_with_the_face_it_waits_for() {
     }
 }
 
+/// A row that needs several faces, which come one after the other, is seen once, with all of them, however long each takes
+/// while they take a second together at most; also where the worker has to measure it anew for each. After a second it is seen
+/// with those that are there, and keeps them.
+#[test]
+fn a_new_row_waits_for_all_the_faces_it_needs() {
+    for (faces, each) in [(2, 0.1), (3, 0.1), (2, 0.15), (3, 0.15), (2, 0.3), (3, 0.3), (3, 0.45)] {
+        for is_measured_in_frame in [true, false] {
+            let context = format!("{faces} faces, each after {each}, in the frame {is_measured_in_frame}");
+            let mut rows = Rows::new(501);
+            rows.in_frame = is_measured_in_frame;
+            rows.keys.pop();
+            let mut window = window();
+            window.list_mut().follow_end();
+            for at in 0..20 {
+                painted_with(&mut window, &rows, 0, f64::from(at) * FRAME);
+                work(&mut window, &rows, 100);
+            }
+            rows.keys.push(500);
+            let mut heights: Vec<f32> = Vec::new();
+            let mut is_shown = false;
+            for at in 0..120 {
+                let since = f64::from(at) * FRAME;
+                let there = (((since + 1e-6) / each) as u64).min(faces);
+                rows.loading.set(there < faces);
+                let shown = painted_with(&mut window, &rows, there, LATER + since);
+                let now = shows(&shown, &rows, 500).filter(|_| shown.placeholders.iter().all(|row| row.at != 500) && shown.showing != Showing::Held);
+                assert!(!is_shown || now.is_some(), "{context}: it is gone again after {since}");
+                is_shown = now.is_some();
+                heights.extend(now);
+                if !is_shown {
+                    assert!(since < 1.1 && since < faces as f64 * each + 0.1, "{context}: nothing after {since}");
+                }
+                work(&mut window, &rows, 100);
+            }
+            heights.dedup();
+            let with = if faces as f64 * each <= 1.0 { faces } else { (1.0 / each) as u64 };
+            assert_eq!(heights, [rows.height(500, 400.0) + with as f32], "{context}");
+        }
+    }
+}
+
 /// A face that does not come is not waited for longer than a moment. The row then keeps the look it was given, whatever comes
 /// later and however often, until it is out of the view.
 #[test]
@@ -469,11 +510,11 @@ fn a_row_that_was_seen_without_its_face_keeps_that_look() {
     rows.loading.set(true);
     rows.keys.push(500);
     let mut shown = painted_with(&mut window, &rows, 1, LATER);
-    for at in 1..60 {
+    for at in 1..90 {
         shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
         let waited = f64::from(at) * FRAME;
         assert_eq!(shown.showing == Showing::Rows, shows(&shown, &rows, 500).is_some());
-        assert!(waited < 0.25 || shown.showing == Showing::Rows, "after {waited}");
+        assert!(waited < 1.0 || shown.showing == Showing::Rows, "after {waited}");
     }
     let old = rows.height(500, 400.0) + 1.0;
     for face in 2..5 {
