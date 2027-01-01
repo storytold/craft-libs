@@ -575,7 +575,11 @@ impl StackDialog for HostedNewGuideDialog {
     fn reset(&mut self, ctx: &egui::Context) -> bool {
         self.recall(ctx);
         self.ok_enabled = true;
-        self.reset.reset(ctx, &mut self.values)
+        let reset = self.reset.reset(ctx, &mut self.values);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
     }
 
     fn id(&self) -> DialogId {

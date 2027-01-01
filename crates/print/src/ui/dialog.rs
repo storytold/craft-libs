@@ -19,8 +19,8 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormDialog, FormReset, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, set_color_field,
-    set_param_field,
+    DialogFields, FieldValue, FormDialog, FormReset, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, open_fields,
+    set_color_field, set_param_field,
 };
 use craft_ui::patterns::presets::{
     NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetPicker, PresetRow, PresetSource, PresetState,
@@ -925,6 +925,11 @@ fn name_row(ui: &mut Ui, words: &PrintDialogWords, check: Option<&NameRefuses<'_
     usable_name(&shown, check.and_then(|check| check(&shown)))
 }
 
+/// The rows of each section, then those of the header.
+fn section_rows<'p>(sections: &'p [PrintSection], header: &'p [Param]) -> impl Iterator<Item = &'p [Param]> {
+    sections.iter().map(|section| section.params.as_slice()).chain([header])
+}
+
 /// The rows that show `Settings` key `key` (`copies`, `duplex`, `grayscale`) in place of the printer panel: in the
 /// sections layout the panel shows only the printer, and an app's section or header row with the key is the one the user
 /// sees, so automation sets and lists that row.
@@ -932,23 +937,31 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
     if layout != PrintLayout::Sections || !matches!(key, "copies" | "duplex" | "grayscale") {
         return None;
     }
-    let mut rows = sections.iter().map(|section| section.params.as_slice()).chain([header]);
-    rows.find(|params| params.iter().any(|param| param.key == key))
+    section_rows(sections, header).find(|params| params.iter().any(|param| param.key == key))
 }
 
-/// Runs `set` on the sections' values. The app fills them until the first pass, so the first set that changes one before
-/// that pass is an edit of the values the app filled: `reset` restores those.
-fn edit_fields(
+/// Runs `set` on the sections' values. The first edit before the first pass saves the values the app filled in,
+/// with the defaults of the rows it left out, for Reset.
+fn edit_fields<'p>(
     reset: &mut FormReset<DialogFields>,
     fields: &mut DialogFields,
+    rows: impl IntoIterator<Item = &'p [Param]>,
     set: impl FnOnce(&mut DialogFields) -> Result<(), String>,
 ) -> Result<(), String> {
-    let filled = reset.opening().is_none().then(|| fields.clone());
-    let done = set(fields);
-    if let Some(filled) = filled.filter(|filled| *filled != *fields) {
+    if reset.opening().is_some() {
+        return set(fields);
+    }
+    let mut filled = fields.clone();
+    for params in rows {
+        open_fields(params, &mut filled);
+    }
+    let mut edited = filled.clone();
+    set(&mut edited)?;
+    if edited != filled {
         *reset = FormReset::new(filled);
     }
-    done
+    *fields = edited;
+    Ok(())
 }
 
 /// `params` as rows over `values`; the colour, path and eyedropper requests they file go to `requests`.
@@ -1228,10 +1241,16 @@ impl<'a> PrintDialog<'a> {
             if finish_held && !craft_ui::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
             }
+            // Every section fills its missing defaults on open, including hidden sections.
+            if form.first() {
+                for params in section_rows(sections, header) {
+                    open_fields(params, values);
+                }
+            }
             for answer in form.take_answers() {
                 match answer {
                     HostAnswer::Color { key, color } | HostAnswer::Eyedropper { key, color } => {
-                        for params in sections.iter().map(|section| section.params.as_slice()).chain([header]) {
+                        for params in section_rows(sections, header) {
                             set_color_field(params, values, &key, color);
                         }
                     }
@@ -2081,7 +2100,9 @@ impl StackDialog for HostedPrint {
 
     /// Before the first pass the values are the ones the app filled until a set changes one: there is nothing to restore.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        self.reset.reset(ctx, &mut self.fields);
+        if self.reset.reset(ctx, &mut self.fields) {
+            self.requests.drop_answers();
+        }
         true
     }
 
@@ -2138,7 +2159,9 @@ impl StackDialog for HostedPrint {
     /// section parameter's set is recorded as an edit of its row, as the user's is ([`HostRequests::set_field`]).
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if let Some(params) = row_of_setting(self.layout, &self.sections, &self.header, field) {
-            return edit_fields(&mut self.reset, &mut self.fields, |fields| set_param_field(params, fields, field, value));
+            return edit_fields(&mut self.reset, &mut self.fields, section_rows(&self.sections, &self.header), |fields| {
+                set_param_field(params, fields, field, value)
+            });
         }
         match field {
             "printer" => {
@@ -2205,7 +2228,9 @@ impl StackDialog for HostedPrint {
                     self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
                 let section = section.ok_or_else(|| FieldRefusal::Unknown.message(field))?;
                 let params = &section.params;
-                return edit_fields(&mut self.reset, &mut self.fields, |fields| self.requests.set_field(params, fields, field, value));
+                return edit_fields(&mut self.reset, &mut self.fields, section_rows(&self.sections, &self.header), |fields| {
+                    self.requests.set_field(params, fields, field, value)
+                });
             }
         }
         Ok(())

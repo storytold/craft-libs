@@ -15,7 +15,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Label, Scale};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, check_reset_drops_answer, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
 use craft_color_ui::ui::{PanelSession, SystemPanel};
@@ -2465,6 +2465,14 @@ fn a_reset_of_the_host_returns_to_the_opening_color_with_its_typed_values() {
         assert_eq!(colors(), (current, opening), "after {passes} passes: the next ones keep it");
         assert!(!dialogs.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
     }
+}
+
+#[trial]
+fn a_reset_drops_an_eyedropper_answer() {
+    check_reset_drops_answer(
+        |_| ColorPickerDialog::new("fill", "Fill", Srgba::rgb(0.0, 0.0, 0.0)),
+        |dialog| dialog.requests().answer_eyedropper("fill", SWATCH_BLUE),
+    );
 }
 
 /// A typed hex goes through the host's constraint once when it commits: a constraint that halves red gives f00 (a

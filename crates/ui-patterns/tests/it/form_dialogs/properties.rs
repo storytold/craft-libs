@@ -2,9 +2,10 @@
 //! values as the fields automation reads and sets.
 
 use craft_host::target::Os;
+use craft_theme::Srgba;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows, TabLayout,
 };
@@ -363,6 +364,62 @@ fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
         assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
     }
     assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
+}
+
+#[trial]
+fn a_reset_drops_a_waiting_properties_footer_flip() {
+    for layout in [TabLayout::Strip, TabLayout::List] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::measured_fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+            let grid = Param::new("grid", "Show Grid", ParamKind::bool(false)).in_footer("Hide Grid");
+            let tabs = vec![PropertiesTab::new("Appearance", Vec::new())];
+            PropertiesDialog::new("properties", "Properties", tabs, values).tab_layout(layout).shared(vec![PropertyRow::field(grid)])
+        }));
+        fixture.idle(6);
+        let grid = || listed(&host, id)["grid"].clone();
+        let button = fixture.by_label("Show Grid").expect("the shared footer button");
+        fixture.press(&button).release(&button);
+        assert_eq!(grid(), json!(false), "{layout:?}: the flip waits for the next pass");
+
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{layout:?}: the properties dialog has a Reset");
+        fixture.idle(4);
+        assert_eq!(grid(), json!(false), "{layout:?}: Reset keeps the opening value");
+        assert!(!host.borrow().can_reset_by_id(id), "{layout:?}: nothing is left to reset");
+
+        let button = fixture.by_label("Show Grid").expect("the shared footer button");
+        fixture.click(&button).idle(4);
+        assert_eq!(grid(), json!(true), "{layout:?}: a press after Reset flips the value");
+    }
+}
+
+#[trial]
+fn resetting_one_tab_drops_its_answer_and_applies_the_shared_answer() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+        let tab = PropertyRow::field(Param::new("fill", "Fill", ParamKind::color(Some([1.0; 3]))));
+        let shared = PropertyRow::field(Param::new("outline", "Outline", ParamKind::color(Some([0.0; 3]))));
+        let tabs = vec![PropertiesTab::new("Appearance", vec![tab]).resettable()];
+        PropertiesDialog::new("properties", "Properties", tabs, values).shared(vec![shared])
+    }));
+    fixture.idle(6);
+    let opening = listed(&host, id);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "fill", json!([0.0, 0.0, 0.0])), Ok(()));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedPropertiesDialog>().expect("the dialog is open");
+        let picked = Srgba::rgb(1.0, 0.0, 1.0);
+        dialog.answer_color("fill", picked);
+        dialog.answer_color("outline", picked);
+        assert!(dialog.reset_tab(), "Reset Panel restores the edited fill");
+    }
+    fixture.idle(4);
+    let after = listed(&host, id);
+    assert_eq!(after["fill"], opening["fill"], "Reset Panel keeps the tab row at its opening default");
+    assert_eq!(after["outline"], json!([1.0, 0.0, 1.0]), "the shared row applies its answer");
 }
 
 /// The host's Reset covers the rows of every tab, with the row that opened without a value and the one that opened mixed. A

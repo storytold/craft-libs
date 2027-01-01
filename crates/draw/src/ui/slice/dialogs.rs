@@ -448,7 +448,11 @@ impl StackDialog for SliceOptionsDialog {
     }
 
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        self.reset.reset(ctx, &mut self.options)
+        let reset = self.reset.reset(ctx, &mut self.options);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
     }
 
     fn confirms_accepted(&self) -> bool {

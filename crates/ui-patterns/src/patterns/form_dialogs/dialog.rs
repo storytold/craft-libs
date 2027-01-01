@@ -538,6 +538,9 @@ pub struct ParamDialog<'a> {
     /// The host's answers to the requests of earlier passes; the dialog writes them into its values first.
     #[prop]
     answers: Vec<HostAnswer>,
+    /// Whether this pass drops a footer flip queued before a host Reset.
+    #[prop(vis = "pub(crate)")]
+    drop_footer_flip: bool,
     /// Marks the bound values as opened by the host with `opening`, so the first pass doesn't open them again and
     /// Reset restores `opening`.
     #[prop(vis = "pub(crate)")]
@@ -666,6 +669,7 @@ impl<'a> ParamDialog<'a> {
             below: None,
             shaped: None,
             answers: Vec::new(),
+            drop_footer_flip: false,
             values_opened: None,
             centre: None,
             preview_colors: Vec::new(),
@@ -834,6 +838,7 @@ impl<'a> ParamDialog<'a> {
             below,
             shaped,
             answers,
+            drop_footer_flip,
             values_opened,
             centre,
             preview_colors,
@@ -1006,7 +1011,7 @@ impl<'a> ParamDialog<'a> {
                 }
             }
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
-            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values, drop_footer_flip);
             if let Some(presets) = &presets {
                 let mut memory = std::mem::take(cx.memory::<PresetMemory>());
                 // A hosted dialog's applied preset stands in for the memory's while the row shows.
@@ -1457,10 +1462,11 @@ fn footer_flips<R>(ctx: &Context, f: impl FnOnce(&mut FooterFlips) -> R) -> R {
 }
 
 impl FooterToggles {
-    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields) {
-        if !rows.is_empty()
+    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields, drop_flip: bool) {
+        if (!rows.is_empty() || drop_flip)
             && !crate::runtime::measure::active(ctx)
             && let Some(flip) = footer_flips(ctx, |flips| flips.ready.remove(&owner))
+            && !drop_flip
             && let Some(param) = rows.iter().find(|param| param.key == flip && param.visible(values) && param.enabled(values))
         {
             let before = values.get(&flip).cloned();
@@ -2105,6 +2111,8 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    /// A Reset ran since the last pass: the next one drops a press of a footer row that waits for it.
+    drop_footer_flip: bool,
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
     /// host gives one.
     drawn_colors: Option<Option<DrawnColors>>,
@@ -2278,6 +2286,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drop_footer_flip: false,
             drawn_colors: None,
             row_alert: None,
             previews,
@@ -2903,6 +2912,7 @@ impl StackDialog for HostedParamDialog {
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
             .answers(answers)
+            .drop_footer_flip(!measuring && std::mem::take(&mut self.drop_footer_flip))
             .preview_colors(self.requests.previewed_colors().to_vec())
             .field_refusals(self.field_refusals.clone());
         if let Some(drawn) = &self.drawn_colors {
@@ -3068,6 +3078,8 @@ impl StackDialog for HostedParamDialog {
         let Some(goal) = self.reset_goal() else { return false };
         self.retire_drafts(ctx);
         self.fields = goal;
+        self.requests.drop_answers();
+        self.drop_footer_flip = true;
         true
     }
 

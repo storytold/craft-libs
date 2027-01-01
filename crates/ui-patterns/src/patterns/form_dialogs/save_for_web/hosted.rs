@@ -8,8 +8,8 @@ use super::model::{
 };
 use super::options::{apply_preset, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, Last, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures,
-    WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, Last, OPENING_SPEED, PALETTE_COLOR_KEY, SaveForWebDialog, WEB_SPEEDS, WebInput,
+    WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
@@ -415,6 +415,16 @@ impl HostedSaveForWeb {
         }
     }
 
+    /// Drops answers superseded by Reset and keeps a pending table edit when the palette reduction stays the same.
+    /// A successful Optimize answer closes the rows without applying its settings or showing a result.
+    fn drop_reset_answers(&mut self, same_palette: bool) {
+        self.requests.drop_answers_to(|key| !same_palette || key != PALETTE_COLOR_KEY);
+        if let Some(Ok(found)) = &mut self.optimize_answer {
+            found.options = None;
+            self.optimize_forget = true;
+        }
+    }
+
     /// The Optimize rows' fields only take a value while the rows are open.
     fn rows_open(&self, field: &str) -> Result<(), String> {
         if self.optimize_state.is_some() { Ok(()) } else { Err(format!("{field}: the Optimize rows are not open")) }
@@ -719,6 +729,10 @@ impl StackDialog for HostedSaveForWeb {
         self.recall(ctx);
         let before = self.options.reduction();
         let reset = self.reset.reset(ctx, &mut self.options);
+        if reset {
+            let same_palette = self.options.reduction() == before;
+            self.drop_reset_answers(same_palette);
+        }
         self.restore_if_reduced(before);
         reset
     }

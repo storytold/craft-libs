@@ -738,7 +738,11 @@ impl StackDialog for HostedGuideLayoutDialog {
 
     /// Restores the layout and the color. The Preview box stays as it is.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        self.reset.reset(ctx, &mut self.values)
+        let reset = self.reset.reset(ctx, &mut self.values);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
     }
 
     fn id(&self) -> DialogId {

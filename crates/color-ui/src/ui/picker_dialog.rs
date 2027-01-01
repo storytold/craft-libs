@@ -1107,6 +1107,8 @@ impl StackDialog for ColorPickerDialog {
             retire_drafts(ctx, scope, None);
         }
         self.restore_opening();
+        self.requests.drop_answers();
+        self.sample = None;
         true
     }
 

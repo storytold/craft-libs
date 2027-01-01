@@ -1158,6 +1158,7 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
     fn reset(&mut self, ctx: &egui::Context) -> bool {
         let reset = self.reset.reset(ctx, &mut self.options);
         if reset {
+            self.requests.drop_answers();
             self.memory = S::Memory::default();
         }
         reset

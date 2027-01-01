@@ -238,6 +238,9 @@ pub struct PropertiesDialog<'a> {
     /// The host's answers to the requests of earlier passes; the dialog writes them into the shown tab's values first.
     #[prop]
     answers: Vec<HostAnswer>,
+    /// Whether this pass drops a footer flip queued before a host Reset.
+    #[prop(vis = "pub(crate)")]
+    drop_footer_flip: bool,
     /// The Preview check box; the host previews while it is on.
     #[prop]
     preview: Option<Bind<'a, bool>>,
@@ -298,6 +301,7 @@ impl<'a> PropertiesDialog<'a> {
             tab_layout: TabLayout::default(),
             tab: None,
             answers: Vec::new(),
+            drop_footer_flip: false,
             preview: None,
             canvas: None,
             ok_enabled: true,
@@ -339,6 +343,7 @@ impl<'a> PropertiesDialog<'a> {
             collection_body,
             drawn_colors,
             values_opened,
+            drop_footer_flip,
             ..
         } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
@@ -349,6 +354,7 @@ impl<'a> PropertiesDialog<'a> {
             .read_only(read_only)
             .values(values)
             .extra_buttons(extra_buttons)
+            .drop_footer_flip(drop_footer_flip)
             .drawn_colors(drawn_colors);
         if let Some(collection_body) = collection_body {
             dialog = dialog.collection_body(collection_body);
@@ -403,6 +409,7 @@ impl<'a> PropertiesDialog<'a> {
             tab_layout,
             tab: mut tab_bind,
             answers,
+            drop_footer_flip,
             preview,
             canvas,
             ok_enabled,
@@ -489,7 +496,7 @@ impl<'a> PropertiesDialog<'a> {
                 let active: Vec<Param> = shared.iter().chain(per_tab.get(current).into_iter().flatten()).cloned().collect();
                 apply_answers(&active, fields, answers);
             }
-            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, fields);
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, fields, drop_footer_flip);
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
@@ -643,6 +650,8 @@ pub struct HostedPropertiesDialog {
     build: Box<Build>,
     /// The colour requests the rows made, and the host's answers to them.
     requests: HostRequests,
+    /// A Reset ran since the last pass: the next one drops a press of a footer row that waits for it.
+    drop_footer_flip: bool,
     rows_can_confirm: bool,
     scope: Option<egui::Id>,
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
@@ -682,6 +691,7 @@ impl HostedPropertiesDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drop_footer_flip: false,
             rows_can_confirm: true,
             scope: None,
             drawn_colors: None,
@@ -784,6 +794,8 @@ impl HostedPropertiesDialog {
     pub fn reset_tab(&mut self) -> bool {
         let tabs = self.tabs();
         let Some(tab) = tabs.get(self.tab).filter(|tab| tab.resettable) else { return false };
+        let params = tab.params(self.tab);
+        self.requests.drop_answers_to(|key| params.iter().any(|param| param.key == key));
         let before = self.fields.clone();
         PropertiesDialog::reset_tab(tab, self.tab, &mut self.fields);
         self.fields != before
@@ -842,6 +854,7 @@ impl StackDialog for HostedPropertiesDialog {
             .values_opened(self.opening.clone())
             .tab(Bind::bound(&mut self.tab))
             .answers(answers)
+            .drop_footer_flip(!measuring && std::mem::take(&mut self.drop_footer_flip))
             .hold_ok(self.hold)
             .finish_held(finish);
         if self.previews {
@@ -958,6 +971,8 @@ impl StackDialog for HostedPropertiesDialog {
             crate::contract::retire_drafts(ctx, scope, None);
         }
         self.fields = self.opening.clone();
+        self.requests.drop_answers();
+        self.drop_footer_flip = true;
         // The rows show their values again, so none has text that OK refuses.
         self.rows_can_confirm = true;
         true

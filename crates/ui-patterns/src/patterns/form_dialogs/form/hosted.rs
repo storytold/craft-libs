@@ -57,6 +57,7 @@ impl<V: Value> FormReset<V> {
     /// Sets `value` to the opening one and drops what was typed into the form's fields and is not in the value yet. The
     /// form's next pass restores what its body keeps. Returns what `StackDialog::reset` answers: whether there is an
     /// opening value to restore, also when `value` is that one already.
+    /// A dialog with `HostRequests` also calls `HostRequests::drop_answers` when it restores the value.
     pub fn reset(&mut self, ctx: &Context, value: &mut V) -> bool {
         let Some(opening) = self.opening.clone() else { return false };
         self.reset_to(ctx, value, opening);

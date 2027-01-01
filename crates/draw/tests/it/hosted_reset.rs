@@ -3,11 +3,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_color_ui::ui::ColorChoice;
 use craft_draw::ui::slice::{DivideBy, DivideSlices, DivideSlicesDialog, SliceOptions, SliceOptionsDialog};
 use craft_draw::ui::{PatternFillDialog, PatternFillOptions, PatternSwatch};
-use craft_ui::dialog::{DialogHost, DialogId};
+use craft_theme::Srgba;
+use craft_ui::dialog::{DialogHost, DialogId, StackDialog as _};
 use craft_ui::runtime::measure;
-use craft_ui::testing::{Fixture, check_host_reset, trial};
+use craft_ui::testing::{Fixture, check_host_reset, check_reset_drops_answer, trial};
 use egui::{Context, UiBuilder, Vec2};
 use serde_json::{Value, json};
 
@@ -27,6 +29,14 @@ fn the_host_resets_each_dialog_to_the_values_it_opened_with() {
     check_host_reset(
         |_| DivideSlicesDialog::new(DivideSlices::new(Some(DivideBy::Count(2)), Some(DivideBy::Count(3)))),
         &[("rows", json!(5)), ("columns", Value::Null), ("columnsBy", json!("size"))],
+    );
+}
+
+#[trial]
+fn a_reset_drops_a_slice_background_answer() {
+    check_reset_drops_answer(
+        |_| SliceOptionsDialog::new(SliceOptions::default()),
+        |dialog| dialog.answer_color(ColorChoice::CUSTOM_KEY, Srgba::rgb(1.0, 0.0, 1.0)),
     );
 }
 

@@ -39,7 +39,7 @@ pub mod testing {
     mod host_reset;
 
     pub use craft_ui_widgets::testing::*;
-    pub use host_reset::check_host_reset;
+    pub use host_reset::{check_host_reset, check_reset_drops_answer};
 
     pub mod internals {
         //! Crate-private logic the trials check without a frame.

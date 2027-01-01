@@ -593,6 +593,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         self.edited |= self.can_reset();
         let target = self.reset_target();
         self.reset.reset_to(ctx, &mut self.value, target);
+        // Reset clears the footer press waiting for the next pass.
+        self.pressed = None;
         true
     }
 

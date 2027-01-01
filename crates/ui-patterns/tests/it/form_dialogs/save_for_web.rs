@@ -9,6 +9,7 @@ use craft_ui::patterns::form_dialogs::{
     SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices,
     WebVariant,
 };
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, check_host_reset, pointer, trial};
@@ -607,6 +608,63 @@ fn a_reset_restores_the_settings_and_the_generated_table_once() {
     }
 }
 
+#[trial]
+fn a_reset_applies_a_waiting_table_color_only_when_the_reduction_stays() {
+    for (field, value, expected) in [
+        ("interlaced", true.into(), (ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]])),
+        ("colors", 16.into(), (ColorTableEdit::Restore, Vec::new())),
+    ] {
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+        show_palette(&host, &mut fixture);
+        let cell = fixture.by_label("1 #00ff00").expect("the Color Table lists the palette");
+        fixture.click(&cell).key(Key::Enter, Modifiers::NONE).idle(4);
+        let (id, request) = host.borrow_mut().take_color_request().expect("opening a cell asks for its color");
+        assert_eq!(request.key, PALETTE_COLOR_KEY);
+        assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, field, value), Ok(()));
+        let _ = table_events(&host);
+
+        host.borrow_mut().answer_color(id, PALETTE_COLOR_KEY, Srgba::rgb(1.0, 0.0, 1.0));
+        assert!(host.borrow().can_reset_by_id(id), "{field}: the setting changed");
+        assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "{field}: Reset restores the setting");
+        fixture.idle(4);
+        assert_eq!(table_events(&host), [expected], "{field}: Reset reports one table edit");
+    }
+}
+
+#[trial]
+fn a_reset_closes_optimize_without_applying_its_waiting_settings_or_showing_a_result() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).optimize());
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow().get::<HostedSaveForWeb>().expect("the dialog is open").id();
+    let opening = current(&host);
+    let mut found = opening.clone();
+    found.quality = opening.quality + 10;
+    let answer = OptimizeAnswer::new(Some(found.clone()), 317, 519, true);
+    let give_answer = || host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").answer_optimize(Ok(answer.clone()));
+    let units = Env::of_root(&ctx).units();
+    let (size, target) = (units.file_size(answer.bytes), units.file_size(answer.target_bytes));
+    let result_shows = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text.contains(&size) && text.text.contains(&target));
+
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "quality", (opening.quality - 10).into()), Ok(()));
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "optimizeOpen", true.into()), Ok(()));
+    fixture.idle(4);
+    let rows_open =
+        || host.borrow().get::<HostedSaveForWeb>().and_then(StackDialog::json_fields).is_some_and(|fields| fields.get("optimizeK").is_some());
+    assert!(rows_open(), "the Optimize rows are open while the answer waits");
+    give_answer();
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Reset restores the opening settings");
+    fixture.idle(4);
+    assert_eq!(current(&host), opening, "the waiting answer leaves the restored settings");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+    assert!(!rows_open(), "the waiting answer closes the Optimize rows");
+    assert!(!result_shows(&fixture), "the waiting answer shows no result line");
+
+    give_answer();
+    fixture.idle(4);
+    assert_eq!(current(&host), found, "the answer after Reset applies its settings");
+    assert!(result_shows(&fixture), "the answer after Reset shows its result line");
+}
+
 /// The footer's Reset files the `Restore` of the generated table in the pass in which it restores the number of colors, so an
 /// OK right after that pass answers with both.
 #[trial]
@@ -818,6 +876,21 @@ fn a_preset_with_the_same_settings_drops_the_pending_variant() {
     fixture.advance(1.0).settle();
     assert_eq!(current(&host).format, WebFormat::Png24, "the variant is not adopted");
     assert_eq!(table_events(&host), [(ColorTableEdit::Preset("Same".into()), Vec::new())]);
+}
+
+/// A Reset of the host clears a pending variant selection, also when it changes no setting.
+#[trial]
+fn a_reset_drops_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let id = host.borrow().get::<HostedSaveForWeb>().expect("the dialog is open").id();
+    let opening = current(&host);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    assert_eq!(current(&host), opening, "the click waits for a second one");
+    assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "the dialog has a Reset");
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host), opening, "the variant is not adopted");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
 }
 
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved

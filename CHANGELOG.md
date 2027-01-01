@@ -53,8 +53,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `HostedPropertiesDialog::refuse` keeps OK off for the refused values alone. When a Reset of the host or automation
   sets other values between two passes, `confirm_by_id` answers at once and the next pass draws OK enabled. Before,
   `confirm_by_id` answered nothing until the next pass, and that pass still drew OK disabled.
-- `craft_ui::testing::check_host_reset` is new. A test gives it a hosted dialog and values for its fields, and it checks
-  that a Reset of the host restores every listed field and keeps the dialog open.
+- A Reset of the host drops the answers that the app gave and the dialog has not applied yet: a color, a path, the files
+  of a folder, an eyedropper sample and the settings that Optimize to File Size found. It also drops a press of a footer
+  row or of an adjustment's own footer button that waits for the next pass. `HostedPropertiesDialog::reset_tab` drops
+  the answers for the rows of its tab. Before, the next pass of a `HostedParamDialog` or a `HostedPropertiesDialog`
+  applied them over the restored values. A dialog type of an app that holds `HostRequests` calls the new
+  `HostRequests::drop_answers` in its `StackDialog::reset`.
+- The rows of a print dialog that the app gives no value have their defaults from the first pass on, in every section,
+  and Print answers with them. Before, a section of `PrintLayout::Sections` got its defaults when it was shown first,
+  which enabled Reset with nothing edited.
+- `craft_ui::testing::check_host_reset` and `check_reset_drops_answer` are new. A test gives the first one a hosted
+  dialog and values for its fields, and it checks that a Reset of the host restores every listed field and keeps the
+  dialog open. The second one takes an answer of the app and checks that a Reset right after it drops it.
 
 ### craft-table, craft-ui-contract: a sheet builds only the rows it shows
 

@@ -3,17 +3,20 @@
 
 use super::hosted::{PICTURE, canvas_size, fixture, guide_layout, guide_units, image_size, listed, measured_fixture, new_guide, painted};
 use craft_behavior::Axis;
+use craft_theme::Srgba;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Remember as _, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, DocumentOptions, ExportOptions, ExportOptionsKind, FormDialog, FormReset, FormatOptions, HostedExportAs, HostedFormatOptions,
-    HostedImageSize, HostedNewDocument, HostedNewGuideDialog, HostedParamDialog, ImageSize, ImageSizeValues, JpegOptions, NewDocumentDialog,
-    NewGuideDialog, NewGuideValues, Param, ParamDialog, Resample,
+    BACKGROUND_COLOR_KEY, DialogFields, DocumentOptions, ExportOptions, ExportOptionsKind, FieldValue, FormDialog, FormReset, FormatOptions,
+    GUIDE_LAYOUT_COLOR_KEY, HostedExportAs, HostedFormatOptions, HostedImageSize, HostedNewDocument, HostedNewGuideDialog, HostedParamDialog,
+    HostedPropertiesDialog, HostedSaveForWeb, ImageSize, ImageSizeValues, JpegOptions, MATTE_COLOR_KEY, NEW_GUIDE_COLOR_KEY, NewDocumentDialog,
+    NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, Resample,
 };
 use craft_ui::runtime::env::RootEnv;
-use craft_ui::testing::{Fixture, check_host_reset, input, trial};
+use craft_ui::runtime::requests::PathKind;
+use craft_ui::testing::{Fixture, check_host_reset, check_reset_drops_answer, input, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Context, Event, Key, Modifiers, Pos2, Rect, Ui, ViewportId, ViewportInfo, vec2};
 use serde_json::{Value, json};
@@ -51,6 +54,79 @@ fn the_host_resets_each_form_to_the_values_it_opened_with() {
         |_| HostedExportAs::new("Poster", PICTURE, ExportOptions::default()),
         &[("format", json!("jpg")), ("transparency", json!(false))],
     );
+}
+
+const PICKED: Srgba = Srgba::rgb(1.0, 0.0, 1.0);
+
+#[trial]
+fn a_reset_drops_a_guide_layout_color_answer() {
+    check_reset_drops_answer(|_| guide_layout(), |dialog| dialog.requests().answer_color(GUIDE_LAYOUT_COLOR_KEY, PICKED));
+}
+
+#[trial]
+fn a_reset_drops_a_new_guide_color_answer() {
+    check_reset_drops_answer(|_| new_guide(), |dialog| dialog.requests().answer_color(NEW_GUIDE_COLOR_KEY, PICKED));
+}
+
+#[trial]
+fn a_reset_drops_a_new_document_background_answer() {
+    check_reset_drops_answer(
+        |ctx| HostedNewDocument::new(ctx, DocumentOptions::default(), |values| NewDocumentDialog::new(Bind::bound(values))),
+        |dialog| dialog.set_color(BACKGROUND_COLOR_KEY, PICKED),
+    );
+}
+
+#[trial]
+fn a_reset_drops_a_properties_color_answer() {
+    check_reset_drops_answer(
+        |_| {
+            HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+                let color = PropertyRow::field(Param::new("fill", "Fill", ParamKind::color(Some([1.0; 3]))));
+                let tabs = vec![PropertiesTab::new("Appearance", vec![color])];
+                PropertiesDialog::new("properties", "Properties", tabs, values)
+            })
+        },
+        |dialog| dialog.answer_color("fill", PICKED),
+    );
+}
+
+#[trial]
+fn a_reset_drops_a_save_for_web_matte_answer() {
+    check_reset_drops_answer(
+        |_| HostedSaveForWeb::new("poster.psd", PICTURE, egui::load::SizedTexture::new(egui::TextureId::Managed(1), vec2(200.0, 100.0))),
+        |dialog| dialog.answer_color(MATTE_COLOR_KEY, PICKED),
+    );
+}
+
+fn parameter_answers(ctx: &Context) -> HostedParamDialog {
+    let fields = DialogFields::from_pairs([
+        ("sources.folder", FieldValue::Text("images".into())),
+        ("sources.useFolder", FieldValue::Bool(true)),
+        ("sources.folderFiles", FieldValue::List(vec![FieldValue::Text("images/opening.png".into())])),
+    ]);
+    HostedParamDialog::new(ctx, "answers", fields, |values| {
+        let rows = vec![
+            Param::new("fill", "Fill", ParamKind::color(Some([1.0; 3]))),
+            Param::new("path", "Path", ParamKind::text("")).browse(PathKind::Folder),
+            Param::files("sources", "Sources").folder_mode(true),
+        ];
+        ParamDialog::new("answers", "Answers", rows).values(Bind::bound(values))
+    })
+}
+
+#[trial]
+fn a_reset_drops_a_parameter_color_answer() {
+    check_reset_drops_answer(parameter_answers, |dialog| dialog.answer_color("fill", PICKED));
+}
+
+#[trial]
+fn a_reset_drops_a_parameter_path_answer() {
+    check_reset_drops_answer(parameter_answers, |dialog| dialog.answer_path("path", "other".into()));
+}
+
+#[trial]
+fn a_reset_drops_a_parameter_folder_listing() {
+    check_reset_drops_answer(parameter_answers, |dialog| dialog.answer_listing("sources", vec!["images/added.png".into()]));
 }
 
 /// The Preview box of New Guide Layout is no part of the layout: it is nothing to reset, and a Reset leaves it off.

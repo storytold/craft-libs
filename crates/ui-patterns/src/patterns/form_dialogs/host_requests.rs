@@ -169,6 +169,21 @@ impl HostRequests {
         std::mem::take(&mut self.answers)
     }
 
+    /// Drops the answers that the dialog has not applied yet. The requests stay. A dialog calls this when a Reset of the
+    /// host restores its values, because those answers came before the Reset.
+    pub fn drop_answers(&mut self) {
+        self.answers.clear();
+    }
+
+    /// Drops the waiting answers to the request keys for which `dropped` is true.
+    pub(super) fn drop_answers_to(&mut self, mut dropped: impl FnMut(&str) -> bool) {
+        self.answers.retain(|answer| match answer {
+            HostAnswer::Color { key, .. } | HostAnswer::Path { key, .. } | HostAnswer::Eyedropper { key, .. } | HostAnswer::Listing { key, .. } => {
+                !dropped(key)
+            }
+        });
+    }
+
     /// Moves the requests and answers of `other` in; its requests replace the ones not taken yet.
     pub fn extend(&mut self, other: HostRequests) {
         let HostRequests {
