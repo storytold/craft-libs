@@ -5,7 +5,8 @@
 use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Validity};
 use craft_ui::runtime::env::{Message, RootEnv};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, NumberLook, NumberOutput, NumberPick, StepArrows};
@@ -422,6 +423,28 @@ fn a_set_number_ends_text_that_waits_for_enter_unless_it_is_refused() {
     }
 }
 
+/// A number that the binding refuses is no edit. Where a set number or a step that it refuses comes in the pass in which
+/// the text is deleted, the field says that its text is empty, so each number has its own value again.
+#[trial]
+fn a_refused_edit_in_the_pass_of_the_deletion_leaves_the_field_empty() {
+    let refusing: ShowField = |ui, value| {
+        let value = value.check(|number| match number {
+            Some(number) if *number > START => Validity::Refuse(Message::new("Too high")),
+            _ => Validity::Ok,
+        });
+        NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).show(ui)
+    };
+    for action in [AccessActionKind::SetValue(90.0), AccessActionKind::Increment] {
+        let (mut fixture, pair) = pair_of(NumberLook::default(), first, refusing);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        assert_eq!(pair.borrow().seen(), ([7.0; 2], false), "the typed number goes to both");
+        let field = fixture.by_label("Opacity").expect("the field");
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), access_request_on(action, &field)]);
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{action:?}: each number has its own value again");
+    }
+}
+
 /// The edit of a deleted text ends as a cancel in the pass in which an assistive tool sets a number, before the set
 /// number: a host of several numbers gives each its own back and then sets all of them.
 #[trial]
@@ -448,31 +471,35 @@ fn a_set_number_over_an_empty_field_cancels_the_typing_first() {
 }
 
 /// An Up key over the empty text of a field whose value cannot be blank cancels the typing and then sets the stepped
-/// number: one edit, and no commit of the number from before the typing.
+/// number: one edit, and no commit of the number from before the typing. In the inline look the unit stays in the text,
+/// and the unit alone counts as empty.
 #[trial]
 fn a_key_step_over_an_empty_field_that_cannot_be_blank_is_one_edit() {
-    let value = Rc::new(Cell::new(START));
-    let seen: Rc<RefCell<Vec<EditEvent<f64>>>> = Rc::default();
-    let (held, events) = (value.clone(), seen.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        let mut now = held.get();
-        let field = NumberField::named("Opacity", Bind::bound(&mut now)).id_salt("opacity").range(0.0..=100.0);
-        let out = field.popup_slider(0.0..=100.0).step_from_typed().show(ui);
-        events.borrow_mut().extend(out.edit.events.iter().cloned());
-        held.set(now);
-    });
-    fixture.settle();
-    focus(&mut fixture);
-    select_digits(&mut fixture, 2);
-    fixture.type_text("7").settle();
-    fixture.key(Key::Backspace, Modifiers::NONE).settle();
-    assert_eq!(value.get(), START, "the empty field puts the value back");
-    seen.borrow_mut().clear();
-    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
-    assert!(value.get() > 0.0 && value.get() < START, "the step goes up from blank: {}", value.get());
-    assert!(
-        matches!(seen.borrow().as_slice(), [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }, EditEvent::Set { .. }]),
-        "a cancel, then the stepped number: {:?}",
-        seen.borrow()
-    );
+    for look in [NumberLook::default(), NumberLook::Inline] {
+        let value = Rc::new(Cell::new(START));
+        let seen: Rc<RefCell<Vec<EditEvent<f64>>>> = Rc::default();
+        let (held, events) = (value.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::named("Opacity", Bind::bound(&mut now)).id_salt("opacity").range(0.0..=100.0).unit("pt");
+            let out = field.popup_slider(0.0..=100.0).step_from_typed().show(ui);
+            events.borrow_mut().extend(out.edit.events.iter().cloned());
+            held.set(now);
+        });
+        fixture.root_value(look);
+        fixture.settle();
+        focus(&mut fixture);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(value.get(), START, "{look:?}: the empty field puts the value back");
+        seen.borrow_mut().clear();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!(value.get() > 0.0 && value.get() < START, "{look:?}: the step goes up from blank: {}", value.get());
+        assert!(
+            matches!(seen.borrow().as_slice(), [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }, EditEvent::Set { .. }]),
+            "{look:?}: a cancel, then the stepped number: {:?}",
+            seen.borrow()
+        );
+    }
 }

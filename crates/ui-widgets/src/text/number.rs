@@ -818,6 +818,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// The wheel proposed this pass's value.
+    wheeled: bool,
     /// The wheel run that ended in this pass while the field had no focus: `finish` announces its value.
     wheel_ended: Option<GestureId>,
     /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
@@ -992,6 +994,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
+            wheeled: false,
             wheel_ended: None,
             step_ran: false,
             slid: false,
@@ -1988,6 +1991,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.stepper = stepper;
             // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
+            self.wheeled |= next.is_some();
             match (drafting, next) {
                 (true, next) => {
                     if let Some(next) = next.as_ref().and_then(NumberValue::number) {
@@ -2061,10 +2065,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             };
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
-            let (invalid, empty) = cx
-                .text(&text_part::<V>())
-                .filter(|_| !dropped)
-                .map_or((false, false), |outcome| (outcome.invalid, outcome.draft.as_deref().is_some_and(|draft| draft.trim().is_empty())));
+            let (invalid, empty) =
+                cx.text(&text_part::<V>()).filter(|_| !dropped).map_or((false, false), |outcome| (outcome.invalid, outcome.blank.is_some()));
             if invalid && !from_typed {
                 continue;
             }
@@ -2149,9 +2151,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Whether the text is deleted and the field holds the value from before the typing, as the binding's check leaves
     /// it. A step, the wheel, the popup slider, a picked preset and an accessibility edit give the field a value in a
     /// pass in which the text part still has the empty draft, also where that value is the one from before the typing.
+    /// An edit that the field or its binding refuses gives it none.
     fn has_empty_draft(&mut self, cx: &Cx<'_, Self>, events: &EditEvents<V>) -> bool {
         let Some(start) = cx.text(&text_part::<V>()).and_then(|outcome| outcome.blank.as_ref()) else { return false };
-        if self.stepped || self.slid || events.committed().is_some() {
+        if self.wheeled || self.slid || self.drafted.is_some() || events.committed().is_some() {
             return false;
         }
         let Some(value) = cx.value() else { return true };

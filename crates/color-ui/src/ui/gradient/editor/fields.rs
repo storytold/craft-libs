@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::ui::{ColorPicker, ColorPopover, PickedColor, ScreenPickGesture, ShownSpace};
-use craft_behavior::{EditEvent, GestureId, IconId, Mixed};
+use craft_behavior::{EditEvent, EditEvents, GestureId, GesturePhase, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Swatch;
@@ -28,29 +28,34 @@ pub(super) const FIRST_FIELD: &str = "first-field";
 pub(super) type PickerSetup<'a> = Box<dyn for<'b> Fn(ColorPicker<'b>) -> ColorPicker<'b> + 'a>;
 
 /// Which number field of the fields row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Number {
     Opacity,
+    /// 100 % less the opacity.
+    Transparency,
     Location,
     Midpoint,
 }
 
 /// A number field of one stop: which field, in which row, of which stop.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct At {
     field: Number,
     row: StopRow,
     i: usize,
 }
 
-/// The Location field's run under way: the stops as it began and the stop's index in them. Every value of the run
-/// moves that stop from there, as a drag edits the stops at its press, so a run that passes a neighbour and comes
-/// back leaves the stops as they were.
-#[derive(Clone, Debug, Default)]
-struct LocationRun {
-    run: Option<(Option<GestureId>, StopRow, usize)>,
+/// A run of a number field: its gesture, and the stops as it began with the stop's place in them.
+#[derive(Clone, Debug)]
+struct FieldRun {
+    id: Option<GestureId>,
+    at: At,
     base: GradientStops,
 }
+
+/// The run under way of one number field; each field has its own.
+#[derive(Clone, Debug, Default)]
+struct Running(Option<FieldRun>);
 
 /// Whether the colour popover is open.
 #[derive(Clone, Debug, Default)]
@@ -97,32 +102,58 @@ fn label(word: &str) -> Label {
     Label::from(word.to_owned())
 }
 
-/// What `field` of stop `i` of `row` shows, in percent.
-fn field_value(field: Number, stops: &GradientStops, row: StopRow, i: usize) -> f64 {
-    percent(match (field, row) {
-        (Number::Opacity, StopRow::Color) => stops.color[i].color.a,
-        (Number::Opacity, StopRow::Opacity) => stops.opacity_stops()[i].opacity,
-        (Number::Location, _) => locations(stops, row)[i],
-        (Number::Midpoint, _) => midpoint(stops, row, i),
-    })
+impl At {
+    /// What the field shows, in percent.
+    fn value(self, stops: &GradientStops) -> f64 {
+        let Self { field, row, i } = self;
+        match (field, row) {
+            (Number::Opacity, StopRow::Color) => percent(stops.color[i].color.a),
+            (Number::Opacity, StopRow::Opacity) => percent(stops.opacity_stops()[i].opacity),
+            (Number::Transparency, _) => 100.0 - Self { field: Number::Opacity, ..self }.value(stops),
+            (Number::Location, _) => percent(locations(stops, row)[i]),
+            (Number::Midpoint, _) => percent(midpoint(stops, row, i)),
+        }
+    }
+
+    /// `stops` with the field at `v` percent, and the field with the stop's index in them.
+    fn set(self, stops: &GradientStops, v: f64, rules: &StopRules) -> Option<(GradientStops, Self)> {
+        let Self { field, row, i } = self;
+        let share = (v / 100.0) as f32;
+        let (out, i) = match (field, row) {
+            (Number::Opacity, StopRow::Color) => {
+                let mut out = stops.clone();
+                out.color[i].color.a = share;
+                (out, i)
+            }
+            (Number::Opacity, StopRow::Opacity) => {
+                let mut out = GradientStops::with_opacity(stops.color.clone(), stops.opacity_stops().into_owned());
+                out.opacity[i].opacity = share;
+                (out, i)
+            }
+            (Number::Transparency, _) => {
+                let (out, opacity) = Self { field: Number::Opacity, ..self }.set(stops, 100.0 - v, rules)?;
+                (out, opacity.i)
+            }
+            (Number::Location, _) => stops::move_to(stops, row, i, share, rules)?,
+            (Number::Midpoint, _) => stops::set_midpoint(stops, row, i, share, rules)?,
+        };
+        Some((out, Self { i, ..self }))
+    }
 }
 
-/// `stops` with `field` of stop `i` of `row` at `v` percent, and the stop's index after it.
-fn set_field(field: Number, stops: &GradientStops, row: StopRow, i: usize, v: f64, rules: &StopRules) -> Option<(GradientStops, usize)> {
-    let v = (v / 100.0) as f32;
-    match (field, row) {
-        (Number::Opacity, StopRow::Color) => {
-            let mut out = stops.clone();
-            out.color[i].color.a = v;
-            Some((out, i))
-        }
-        (Number::Opacity, StopRow::Opacity) => {
-            let mut out = GradientStops::with_opacity(stops.color.clone(), stops.opacity_stops().into_owned());
-            out.opacity[i].opacity = v;
-            Some((out, i))
-        }
-        (Number::Location, _) => stops::move_to(stops, row, i, v, rules),
-        (Number::Midpoint, _) => stops::set_midpoint(stops, row, i, v, rules),
+impl FieldRun {
+    /// The stops with the run's field at `v` percent, and the field as it is in them. `now` are the stops before this
+    /// value and `at` is the field in them.
+    ///
+    /// A location moves its stop from where the run began, as a drag edits the stops at its press, so a run that passes
+    /// a neighbor and comes back leaves the stops as they were. The other fields edit `now`. The number that the run
+    /// began with gives the stops back exactly as they were, also where the field shows that number rounded, unless
+    /// another edit changed them since.
+    fn edited(&self, now: &GradientStops, at: At, v: f64, rules: &StopRules) -> (GradientStops, At) {
+        let (over, of) = if at.field == Number::Location { (&self.base, self.at) } else { (now, at) };
+        let Some((stops, to)) = of.set(over, v, rules) else { return (now.clone(), at) };
+        let began = v == self.at.value(&self.base) && self.at.set(&self.base, v, rules).is_some_and(|(base, _)| base == stops);
+        if began { (self.base.clone(), self.at) } else { (stops, to) }
     }
 }
 
@@ -174,7 +205,7 @@ fn number(
         .show(ui)
         .edit
     });
-    shown.inner.unwrap_or_else(|| craft_ui::contract::EditResponse::lifted(shown.output, craft_behavior::EditEvents::new(), None))
+    shown.inner.unwrap_or_else(|| craft_ui::contract::EditResponse::lifted(shown.output, EditEvents::new(), None))
 }
 
 impl Row<'_, '_> {
@@ -259,19 +290,46 @@ impl Row<'_, '_> {
             StopFields::Transparency => {
                 self.number(ui, cx, now, location, report);
                 if let Some(opacity) = opacity {
-                    self.transparency(ui, cx, now, opacity, report);
+                    self.transparency(ui, cx, now, At { field: Number::Transparency, ..opacity }, report);
                 }
                 self.delete(ui, now, row, i, report);
             }
         }
     }
 
-    /// The transparency slider of `at`'s opacity: 100 % less the opacity, each edit mapped onto the stops.
+    /// Maps the edits of the number field `at` onto the stops, each over the stops that the edit before it leaves. The
+    /// selection follows a moved stop past a neighbor, and back when a cancel restores its location.
+    fn edits(&self, cx: &mut BodyCx<'_>, now: &GradientStops, mut at: At, events: EditEvents<f64>, report: &mut Report) {
+        if events.is_empty() {
+            return;
+        }
+        let mut now = now.clone();
+        for event in events {
+            let id = event.id();
+            let slot = &mut cx.memory_at::<Running>(at.field).0;
+            let run = slot.clone().filter(|run| id.is_some() && run.id == id).unwrap_or_else(|| FieldRun { id, at, base: now.clone() });
+            match event.phase() {
+                Some(GesturePhase::Begin | GesturePhase::Update) => *slot = Some(run.clone()),
+                Some(_) => *slot = None,
+                // A `Set` belongs to no gesture, so it ends none.
+                None => {}
+            }
+            let edited = event.map(|v| run.edited(&now, at, v, self.rules));
+            if let Some((stops, to)) = edited.landed().cloned() {
+                if to.field == Number::Location {
+                    report.select = Some(Some(StopRef::stop(to.row, to.i)));
+                }
+                (now, at) = (stops, to);
+            }
+            report.events.push(edited.map(|(stops, _)| stops));
+        }
+    }
+
+    /// The transparency slider of a stop, and its edit mapped onto the stops.
     fn transparency(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
-        let At { field, row, i } = at;
         let name = label(self.words.transparency.as_str());
-        let shown = 100.0 - field_value(field, now, row, i);
-        let first = (row == StopRow::Opacity).then(|| cx.key(FIRST_FIELD));
+        let shown = at.value(now);
+        let first = (at.row == StopRow::Opacity).then(|| cx.key(FIRST_FIELD));
         let enabled = self.enabled;
         let edit = Field::new(name.clone())
             .show(ui, |ui, _| {
@@ -288,16 +346,15 @@ impl Row<'_, '_> {
                 .edit
             })
             .inner;
-        let rules = self.rules.clone();
-        for event in edit.into_iter().flat_map(|edit| edit.events) {
-            report.events.push(event.map(|v| set_field(field, now, row, i, 100.0 - v, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
+        if let Some(edit) = edit {
+            self.edits(cx, now, at, edit.events, report);
         }
     }
 
     /// The range and decimals of `field`, in percent.
     fn range(&self, field: Number) -> (RangeInclusive<f64>, usize) {
         match field {
-            Number::Opacity => (0.0..=100.0, 0),
+            Number::Opacity | Number::Transparency => (0.0..=100.0, 0),
             Number::Location => (0.0..=100.0, self.location_decimals),
             Number::Midpoint => (percent(*self.rules.midpoint.start())..=percent(*self.rules.midpoint.end()), 0),
         }
@@ -306,9 +363,10 @@ impl Row<'_, '_> {
     /// The number field `field` of stop `i` of `row`, and its edit mapped onto the stops. A field left empty keeps the
     /// stops: its edit ends as a cancel.
     fn number(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
-        let At { field, row, i } = at;
+        let At { field, row, .. } = at;
         let name = match field {
             Number::Opacity => self.words.opacity.as_str(),
+            Number::Transparency => self.words.transparency.as_str(),
             Number::Location => match self.stop_fields {
                 StopFields::Opacity => self.words.location.as_str(),
                 StopFields::Transparency => self.words.position.as_str(),
@@ -317,31 +375,8 @@ impl Row<'_, '_> {
         };
         let (range, decimals) = self.range(field);
         let id = (field != Number::Location && !(row == StopRow::Color && field == Number::Opacity)).then(|| cx.key(FIRST_FIELD));
-        let shown = number(ui, id, name, field_value(field, now, row, i), range, decimals, self.enabled);
-        let rules = self.rules.clone();
-        for event in shown.events.filter_map(|number| number) {
-            if field != Number::Location {
-                report.events.push(event.map(|v| set_field(field, now, row, i, v, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
-                continue;
-            }
-            // Each value of a run moves the stop from where the run began; the selection follows it past a neighbour, and
-            // back when a cancel restores the location.
-            let run = cx.memory::<LocationRun>();
-            let id = event.id();
-            if run.run.map(|(id, ..)| id) != Some(id) {
-                *run = LocationRun { run: Some((id, row, i)), base: now.clone() };
-            }
-            let (base, from) = (run.base.clone(), run.run.map_or(i, |(_, _, from)| from));
-            if let Some(v) = event.landed().copied()
-                && let Some((_, j)) = stops::move_to(&base, row, from, (v / 100.0) as f32, &rules)
-            {
-                report.select = Some(Some(StopRef::stop(row, j)));
-            }
-            if event.phase().is_none_or(|phase| matches!(phase, craft_behavior::GesturePhase::Commit | craft_behavior::GesturePhase::Cancel)) {
-                *cx.memory::<LocationRun>() = LocationRun::default();
-            }
-            report.events.push(event.map(|v| stops::move_to(&base, row, from, (v / 100.0) as f32, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
-        }
+        let shown = number(ui, id, name, at.value(now), range, decimals, self.enabled);
+        self.edits(cx, now, at, shown.events.filter_map(|number| number), report);
     }
 
     /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the

@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior, craft-draw, craft-pages, craft-ui-contract, craft-ui-widgets: a number field left empty keeps its value
+### craft-behavior, craft-color-ui, craft-draw, craft-pages, craft-ui-contract, craft-ui-widgets: a number field left empty keeps its value
 
 - `EditEvent::filter_map` and `EditEvents::filter_map` keep a gesture complete. A `Commit` that the function gives no
   value for ends the gesture as a `Cancel` with `CancelReason::Unchanged`, which restores the value from before the
@@ -31,6 +31,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and Escape closed the popover.
 - Deleting the page typed into From of `PageRangeOptions`, or Escape in that field, puts From and To back. Before, To
   kept the page that From had raised it to, and Escape put neither back.
+- Deleting the number typed into a field of `GradientEditor`, or Escape in that field, gives the stops back exactly as
+  they were. Before, the stop got the rounded number that the field had shown, a midpoint outside the range of the rules
+  moved into it, and a gradient without opacity stops got two.
 - `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
 
 ### craft-draw: artboard Size preset groups and the stored preset
