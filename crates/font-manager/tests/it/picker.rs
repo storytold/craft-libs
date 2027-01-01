@@ -1347,6 +1347,10 @@ fn an_interface_prefers_the_family_name_of_its_own_tag_and_then_of_its_region() 
         ("sr", [0x1C1A, 0x281A], "Second"),
         ("sr_Latn", [0x181A, 0x241A], "Second"),
         ("sr.UTF-8@latin", [0x181A, 0x241A], "Second"),
+        ("sr_RS@latin", [0x281A, 0x241A], "Second"),
+        // Mongolian is written in Mongolian script in China.
+        ("mn-CN", [0x0450, 0x0850], "Second"),
+        ("mn-MN", [0x0850, 0x0450], "Second"),
     ] {
         let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(ids[0], "First"), (ids[1], "Second")]);
         assert_eq!(shown_in(&catalog_of(&[&face]), language), shown, "{language}");
@@ -1366,14 +1370,20 @@ fn an_interface_shows_the_family_name_written_for_its_language_without_a_region(
     // Kurdish without a region is in Latin script. Its one Windows ID stands for Arabic script, so the writer keeps the
     // tag.
     let kurdish = [("ku", "Malbat")];
-    for (names, tags) in [(&spanish[..], &["es-MX", "es-ES"][..]), (&kurdish, &["ku"])] {
+    // Both names are in Mongolian script, which the region says for the first, whose tag the writer keeps.
+    let mongolian = [("mn-CN-x-foundry", "China"), ("mn-Mong-MN", "Mongolia")];
+    for (names, tags, shown) in [
+        (&spanish[..], &["es-MX", "es-ES"][..], &spanish[..]),
+        (&kurdish, &["ku"], &kurdish),
+        (&mongolian, &["mn-Mong-MN", "mn-CN-x-foundry"], &[("mn-CN", "China")]),
+    ] {
         let localized = |&(tag, text): &(&str, &str)| LocalizedName { language: tag.to_owned(), field: NameField::Family, text: text.to_owned() };
         let table = write_name_table(&defaults, &names.iter().map(localized).collect::<Vec<_>>()).expect("a name table");
         let catalog = catalog_of(&[&face_of(table, 400, [0; 10])]);
         let faces = catalog.faces();
         let read = faces[0].localized_families.iter().filter_map(|name| name.language.as_deref()).filter(|tag| !tag.starts_with("en"));
         assert_eq!(read.collect::<Vec<_>>(), tags, "the tags that the catalog reads");
-        for (language, text) in names {
+        for (language, text) in shown {
             assert_eq!(shown_in(&catalog, language), *text, "{language}");
         }
     }
@@ -1426,6 +1436,10 @@ fn a_repeated_english_family_name_is_no_name_in_the_language() {
     assert_eq!(shown_in(&catalog_of(&[&repeated, &bold]), "ja"), "テストゴシック");
     let shouting = translated_face("TEST GOTHIC", "Black", "TestGothic-Black", 900, [0; 10], &[(JA, "TEST GOTHIC")]);
     assert_eq!(shown_in(&catalog_of(&[&repeated, &shouting]), "ja"), "Test Gothic", "the catalog's spelling of the family");
+
+    // The tags of the two names are `mn-Mong-CN` and `mn-Mong-MN`, both in the script that `mn-CN` is written in.
+    let mongolian = translated_face("Test Gothic", "Regular", "TestGothic", 400, [0; 10], &[(0x0850, "Test Gothic"), (0x0C50, "Own Name")]);
+    assert_eq!(shown_in(&catalog_of(&[&mongolian]), "mn-CN"), "Own Name");
 }
 
 /// A system face that the platform's complete list of available fonts leaves out is not in the picker's family list,
