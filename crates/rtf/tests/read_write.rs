@@ -157,6 +157,21 @@ fn code_pages() {
     assert_eq!(text(rtf), "α б ł α α");
 }
 
+/// storytold/wordcraft#6198: a font that names the ANSI charset (`\fcharset0`) reads in the
+/// document's code page when selected, even when the default font names another page; a
+/// font naming no charset keeps the default font's page (see `code_pages`).
+#[test]
+fn an_ansi_font_reads_in_the_document_code_page() {
+    let rtf = br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Arial;}}\'e9 \f1\'e9 \plain\'e9}";
+    assert_eq!(text(rtf), "й é й");
+    let doc = read(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Caf\'e9 Sans;}}\f1 caf\'e9}").unwrap();
+    let Some(Block::Para(p)) = doc.blocks.first() else { panic!("{doc:?}") };
+    assert_eq!(p.text(), "café");
+    assert_eq!(p.runs[0].fmt.font.as_deref(), Some("Café Sans"));
+    let rtf = br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0\cpg1251 A;}{\f1\cpg1251\fcharset0 B;}{\f2\fcharset204\cpg1253 C;}{\f3\cpg1253\fcharset204 D;}}\f0 \'c4 \f1 \'c4 \f2 \'c4 \f3 \'c4}";
+    assert_eq!(text(rtf), "Д Д Δ Δ", "an explicit \\cpg wins over \\fcharset in either order");
+}
+
 #[test]
 fn the_oem_font_charset_decodes_multilingual_dos_text() {
     let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset255 OEM;}{\f1\fcharset254 PC;}{\f2\fcharset255\cpg437 Named;}{\f3\cpg437\fcharset255 Other;}}\'9b\f1\'9b\f2\'9b\f3\'9b}";

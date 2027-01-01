@@ -188,6 +188,8 @@ impl Reader {
                 self.st.chg_c = FmtRevSt::default();
                 self.st.hidden = false;
                 self.st.ch_brdr = false;
+                // The default font is current again, and its code page with it.
+                self.st.cp = self.font_cps.get(&self.deff).copied();
             }
             "pard" => {
                 let field = self.st.field;
@@ -600,12 +602,19 @@ impl Reader {
                 self.font_name.clear();
                 self.font_cp_cur = None;
                 self.font_cpg_named = false;
+                self.font_cp_named = false;
             }
-            "fcharset" if !self.font_cpg_named => self.font_cp_cur = crate::codepage::charset_code_page(value),
+            "fcharset" => {
+                self.font_cp_named = true;
+                if !self.font_cpg_named {
+                    self.font_cp_cur = crate::codepage::charset_code_page(value);
+                }
+            }
             "cpg" => {
                 if let Some(cp) = u16::try_from(value).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
                     self.font_cp_cur = Some(cp);
                     self.font_cpg_named = true;
+                    self.font_cp_named = true;
                 }
             }
             _ => {}

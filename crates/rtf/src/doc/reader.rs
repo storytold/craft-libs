@@ -26,6 +26,10 @@ pub(super) struct Reader {
     pub(super) font_cp_cur: Option<u16>,
     /// This font entry has a valid explicit `\cpg` that takes precedence over `\fcharset`.
     pub(super) font_cpg_named: bool,
+    /// This font entry named a charset or code page at all, including `\fcharset0`, whose page
+    /// is the document's: selecting the font then reads at a known page instead of falling
+    /// back to the default font's (storytold/wordcraft#6198).
+    pub(super) font_cp_named: bool,
     /// The document's code page (`\ansicpg`); 0 until it names one (Windows-1252 then).
     pub(super) ansicpg: u16,
     /// The default font (`\deff`), whose charset applies before any `\f`.
