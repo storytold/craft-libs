@@ -2612,8 +2612,9 @@ impl Walk {
     }
 
     /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is
-    /// one found in a folder a lister named. A file in one of the font store's working folders is left out, also one the
-    /// font service found through a link.
+    /// one found in a folder a lister named. Such a file inside the font store is the store's, also one in a folder too
+    /// deep for the walk. A file in one of the font store's working folders is left out, also one the font service found
+    /// through a link.
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool, found: Found) {
         let real = real_path(&path);
         let confined = self.confined(&real);
@@ -2625,8 +2626,12 @@ impl Walk {
             return;
         }
         let first = self.first.iter().any(|dir| key.starts_with(dir));
+        let mut source = source;
         if by_name || found.named {
             self.named_files.insert(key.clone());
+            if self.store_key.as_ref().is_some_and(|store| key.starts_with(store)) {
+                source = Source::Store;
+            }
         }
         if by_name {
             self.explicitly_named_files.insert(key.clone());

@@ -440,6 +440,26 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
     assert_eq!(cat.scanned_faces().iter().filter(|f| f.family == "Copied Sans").count(), 2);
 }
 
+/// A font the font service names in a folder of the store too deep for the walk is the store's, whether the service names
+/// the file or its folder. One beside the store is the system's.
+#[test]
+fn a_named_font_deep_in_the_store_is_the_stores() {
+    let root = temp("store-deep");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let deep = (0..14).fold(store.clone(), |dir, _| dir.join("d"));
+    let (file, folder, beside) = (deep.join("file/File.ttf"), deep.join("folder"), root.join("craft-fonts-beside/Beside.ttf"));
+    write(&file, font(&spec("Deep File", "Regular", 400)));
+    write(&folder.join("Folder.ttf"), font(&spec("Deep Folder", "Regular", 400)));
+    write(&beside, font(&spec("Beside", "Regular", 400)));
+    let named = vec![file, folder, beside];
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || named.clone()));
+    cat.rescan();
+    for (family, source) in [("Deep File", Source::Store), ("Deep Folder", Source::Store), ("Beside", Source::System)] {
+        assert_eq!(cat.styles(family).iter().map(|f| f.source).collect::<Vec<_>>(), [source], "{family}");
+    }
+}
+
 #[test]
 fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
     let root = temp("store-builds");

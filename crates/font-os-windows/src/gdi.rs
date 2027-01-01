@@ -39,7 +39,7 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
 
 /// The path of `file`, when it is a local file.
 #[allow(unsafe_code)]
-fn file_path(file: &IDWriteFontFile) -> Option<PathBuf> {
+pub(crate) fn file_path(file: &IDWriteFontFile) -> Option<PathBuf> {
     // SAFETY: the key DirectWrite hands back stays valid while `file` (which owns it) lives, and is
     // passed back with its own size; the path buffer is sized from DirectWrite's answer plus the
     // terminating NUL.
