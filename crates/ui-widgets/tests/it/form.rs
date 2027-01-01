@@ -1005,11 +1005,37 @@ fn a_unit_beside_a_slider_field_has_the_room_of_its_translation() {
     fixture.settle();
     let field = spin(&fixture, "Size");
     let texts = fixture.texts();
-    let unit = texts.iter().find(|run| run.text == TRANSLATED).expect("the unit is written whole, on one line");
+    let unit = texts.iter().find(|run| run.text == TRANSLATED).expect("the unit is written");
+    assert!(!unit.elided, "the unit is written whole where the line has room for it");
     let after = texts.iter().find(|run| run.text == "after").expect("the text after the slider field");
     assert!(unit.rect.min.x >= field.rect.max.x, "the unit stands after the field: {:?} after {:?}", unit.rect, field.rect);
     assert!(unit.rect.center().y > field.rect.min.y && unit.rect.center().y < field.rect.max.y, "the unit is on the field's line");
     assert!(unit.rect.max.x <= after.rect.min.x, "the unit ends inside the slider field: {:?} before {:?}", unit.rect, after.rect);
+}
+
+/// A unit longer than the room of its column stays on the field's line: it is cut there, and ends inside the column.
+#[trial]
+fn a_unit_beside_a_slider_field_too_long_for_its_column_is_cut_on_one_line() {
+    const UNIT: &str = "hundredths of the whole amount that the slider stands for in this document";
+    const COLUMN: f32 = 240.0;
+    let edges: Rc<Cell<f32>> = Rc::default();
+    let seen = edges.clone();
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(COLUMN);
+        seen.set(ui.max_rect().left() + COLUMN);
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).unit_beside(UNIT).show(ui);
+        Text::new("Below").show(ui);
+    });
+    fixture.settle();
+    let field = spin(&fixture, "Size");
+    let texts = fixture.texts();
+    let unit = texts.iter().find(|run| run.text == UNIT).expect("the unit is written");
+    let below = texts.iter().find(|run| run.text == "Below").expect("the text below the slider field");
+    assert!(unit.elided, "the unit is cut");
+    assert!(unit.rect.height() < below.rect.height() * 1.5, "the unit is on one line: {:?} beside {:?}", unit.rect, below.rect);
+    assert!(unit.rect.min.x >= field.rect.max.x, "the unit stands after the field: {:?} after {:?}", unit.rect, field.rect);
+    assert!(unit.rect.max.x <= edges.get() + 0.5, "the unit ends inside the column: {:?} before {}", unit.rect, edges.get());
 }
 
 /// The unit beside a slider field is still the number field's unit: the field reports it with its value as it does a

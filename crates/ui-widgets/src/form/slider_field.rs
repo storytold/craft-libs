@@ -7,7 +7,7 @@ use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
     PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
-use crate::display::Text;
+use crate::display::{Elide, Text};
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
@@ -241,7 +241,8 @@ pub struct SliderField<'a> {
     /// A unit written after the number field, outside its box, at the end of the stacked layout's caption line
     /// (`Density: [25] %`): the field then draws no unit of its own, as with `UnitPlacement::After`, and still reads
     /// the unit's spellings in typed text and reports the unit with its value to assistive technology. Beside a blank or
-    /// mixed field the unit is not written. The inline layout ignores it.
+    /// mixed field the unit is not written. The unit stays on one line: where the caption and the number field leave it
+    /// less room than it needs, it is cut with an ellipsis and shows whole in a tooltip. The inline layout ignores it.
     #[prop(into)]
     unit_beside: Option<Label>,
     /// Which part of the track is filled.
@@ -314,8 +315,8 @@ pub struct SliderField<'a> {
     field_size: Vec2,
     /// How many of this pass's events are the slider's, which `finish` reports.
     slid_events: usize,
-    /// The width `unit_beside` takes with its gap, from this pass's measure; zero without one.
-    unit_beside_width: f32,
+    /// The widths `unit_beside` shares the caption line by, from this pass's measure; zero without one.
+    unit_room: UnitRoom,
     /// The field's range alert of this pass, which `finish` reports.
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
@@ -433,7 +434,7 @@ impl<'a> SliderField<'a> {
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
             slid_events: 0,
-            unit_beside_width: 0.0,
+            unit_room: UnitRoom::default(),
             out_of_range: None,
             rejected: false,
             invalid: false,
@@ -925,15 +926,17 @@ impl Component for SliderField<'_> {
                 let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
                 let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
                 let caption = icon + cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
-                // The unit is measured as the text `paint` shows: in its language and its type role.
-                self.unit_beside_width = self
-                    .unit_beside
-                    .as_ref()
-                    .map_or(0.0, |unit| cx.style.inline_gap + cx.child("unit", &mut Text::new(unit.clone()), Proposal::Ideal).x);
-                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 // The line gives a number field sized to its content the whole number cell.
-                let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number) + self.unit_beside_width).max(least_slider.x);
-                let ideal = slider.x.max(cx.style.width).max(least);
+                let before = caption + cx.style.caption_gap + field.x.max(cx.style.number);
+                // The unit is measured as the text `paint` shows: in its language and its type role, on its one line.
+                self.unit_room = self.unit_beside.as_ref().map_or_else(UnitRoom::default, |unit| {
+                    let whole = cx.child("unit", &mut beside_text(unit.clone()), Proposal::Ideal).x;
+                    let least = cx.child("unit.least", &mut beside_text(unit.clone()), Proposal::Min).x.min(whole);
+                    UnitRoom { before, whole: cx.style.inline_gap + whole, least: cx.style.inline_gap + least }
+                });
+                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let least = (before + self.unit_room.least).max(least_slider.x);
+                let ideal = slider.x.max(cx.style.width).max(before + self.unit_room.whole).max(least);
                 let width = match (cx.proposal, cx.room) {
                     (Proposal::Min, _) => least,
                     (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
@@ -1049,13 +1052,13 @@ impl Component for SliderField<'_> {
                     None => slider,
                 };
                 // A unit beside the field takes the line's end, and the caption and field the rest.
-                let (line, unit) = split_end(field, self.unit_beside_width);
+                let (line, unit) = split_end(field, self.unit_room.taken(field.width()));
                 let typed = ui.labelled("field", place(line), cx.label(), side, field_view);
                 // As the field's own unit, it is written only beside a number: its room stays, so the row does not shift.
                 let numbered = !look.blank && cx.value().is_some_and(|value| value.is_finite());
                 if let Some(text) = self.unit_beside.clone().filter(|_| numbered) {
                     let gap = cx.style.inline_gap.min(unit.width());
-                    let _ = ui.child("unit", place(unit.with_min_x(unit.min.x + gap)), Text::new(text));
+                    let _ = ui.child("unit", place(unit.with_min_x(unit.min.x + gap)), beside_text(text));
                 }
                 (typed, ui.child("slider", place(track), slider))
             }
@@ -1120,6 +1123,32 @@ impl Component for SliderField<'_> {
             invalid_entry: self.invalid_entry,
         }
     }
+}
+
+/// The widths of a caption line with a unit beside its number field; `whole` and `least` include the unit's gap.
+#[derive(Clone, Copy, Default)]
+struct UnitRoom {
+    /// What the caption and the number field take.
+    before: f32,
+    /// What the whole unit takes.
+    whole: f32,
+    /// What the unit takes cut to its readable least.
+    least: f32,
+}
+
+impl UnitRoom {
+    /// What the unit takes at the end of a line `width` wide: all it needs, else what the caption and the number field
+    /// leave, down to its least.
+    fn taken(self, width: f32) -> f32 {
+        let left = width - self.before;
+        // The half point keeps rounding of the line's width from cutting a unit that fits.
+        if left + 0.5 >= self.whole { self.whole } else { left.max(self.least) }
+    }
+}
+
+/// The text of a unit beside the number field, as `measure` sizes it and `paint` shows it.
+fn beside_text(unit: Label) -> Text {
+    Text::new(unit).elide(Elide::End)
 }
 
 /// The value the children show: none while the binding is mixed.

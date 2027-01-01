@@ -2633,7 +2633,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   are unchanged.
 - New option `SliderField::unit_beside` (and `AdjustField::unit_beside`): the stacked layout writes the unit after the
   number field, at the end of the caption line, and the field draws none but still reports the unit with its value to
-  assistive technology. Beside a blank or mixed field the unit is not written. The inline layout ignores it.
+  assistive technology. Beside a blank or mixed field the unit is not written. A unit the caption line has no room for
+  stays on one line, cut with an ellipsis and shown whole in a tooltip. The inline layout ignores it.
 
 ### craft-font-info: the numeric Windows IDs of languages convert to tags and back
 
