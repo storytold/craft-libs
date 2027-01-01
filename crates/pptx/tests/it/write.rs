@@ -535,4 +535,9 @@ fn a_moved_slide_has_its_new_number() {
         let xml = common::part(&bytes, &format!("ppt/{name}.xml"));
         assert!(xml.contains(&format!("<a:t>{n}</a:t></a:fld>")), "{name}: {xml}");
     }
+    // The first number is cut to what a file can hold, and the fields go on from there.
+    p.first_slide_number = 20_000;
+    let bytes = common::export(&p);
+    assert!(common::part(&bytes, "ppt/presentation.xml").contains("firstSlideNum=\"9999\""));
+    assert!(common::part(&bytes, "ppt/slides/slide2.xml").contains("<a:t>10000</a:t></a:fld>"));
 }
