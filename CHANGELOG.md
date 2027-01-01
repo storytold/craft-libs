@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: the task bar's More menu refuses a wrapped dock row in a debug build
+
+- `TaskBar::more_rows` panics in a debug build on a dock row (`PanelRow::Item`) under `PanelRow::Keyed`,
+  `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
+  wrapped one did nothing. Give the menu a command row instead.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
