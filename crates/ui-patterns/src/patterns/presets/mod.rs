@@ -28,6 +28,7 @@ pub use event::{PresetEvent, PresetOutput};
 pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequest, PresetFiles};
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};
 pub use manager::{HostedPresetManager, PresetManager, PresetManagerOutput, PresetManagerTaken, PresetManagerView};
+pub(crate) use model::same_name;
 pub use model::{
     CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetListStyle,
     PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,

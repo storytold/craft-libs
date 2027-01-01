@@ -343,6 +343,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Automation can turn the link between the bleed sides off (`bleedLinked`). A write to `bleed`, a preset and Reset turn it
   on when the sides are equal and off when they differ. New `PdfExportDialog::bleed_linked` binds it.
 - The preset and the artboards that automation sets before the dialog is first drawn stay.
+- Automation sets `preset` by a name in any letter case, and the app's default preset by `default`. A preset of exactly
+  that name comes first. Before, only the exact name of the list was taken.
+- New… and Rename… of the Preset row refuse `default` in any letter case, which names the app's default preset, and a
+  listed name that differs only in the case of an accented letter. Before, the dialog filed the event and had the name as
+  its chosen preset.
+- `DialogHost::reset_by_id` answers `true` for every `HostedParamDialog` that has a Reset, also when its values are the
+  ones Reset sets; before, it answered `false` there. A read-only dialog, and one with `alt_resets(false)` and no Reset
+  button, have no Reset: it answers `false` and keeps their values, which it reset before.
 - **Breaking:** `patterns::form_dialogs::summary_text` has been removed. Call `HostedPdfExport::summary_text`, or take
   `PdfExportOutput::save_summary`.
 

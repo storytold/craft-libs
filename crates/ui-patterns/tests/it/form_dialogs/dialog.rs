@@ -3731,7 +3731,8 @@ fn a_run_only_remember_reopens_with_its_values_and_stores_nothing() {
 }
 
 // A host's reset restores the opening values with `reset_to` over them, keeps the dialog open and answers false for an
-// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it.
+// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it. A
+// reset of values that are at the target answers true and changes nothing.
 #[trial]
 fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
@@ -3749,7 +3750,34 @@ fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let fields = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog stays open");
     assert_eq!((fields.number("radius"), fields.bool("smooth")), (Some(10.0), Some(true)), "the opening values with reset_to over them");
     assert!(!host.borrow().can_reset_by_id(id), "at the reset target there is nothing to reset");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset there too");
+    fixture.idle(4);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(fields), "which changes no value");
     assert!(!host.borrow_mut().reset_by_id(&ctx, dialog_id("unknown")), "an unknown id answers false");
+}
+
+// A host's reset of a dialog whose footer never shows Reset answers false and changes no value: a read-only dialog, and
+// one whose Cancel stays Cancel while Alt is held. With a Reset button, such a dialog has a Reset.
+#[trial]
+fn a_dialog_without_a_reset_keeps_its_values_when_the_host_resets_it() {
+    for (read_only, alt_resets, button, resets) in
+        [(true, true, true, false), (false, false, false, false), (false, false, true, true), (false, true, false, true)]
+    {
+        let case = format!("read-only: {read_only}, Alt: {alt_resets}, button: {button}");
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), move |fields| {
+            let dialog = blur(fields).reset_to(DialogFields::from_pairs([("smooth", true)]));
+            dialog.read_only(read_only).alt_resets(alt_resets).reset_button(button)
+        }));
+        fixture.idle(6);
+        assert_eq!(host.borrow().can_reset_by_id(id), resets, "{case}: Smooth opened off its reset target");
+        assert_eq!(host.borrow_mut().reset_by_id(&ctx, id), resets, "{case}");
+        fixture.idle(4);
+        let smooth = on_dialog(&host, |dialog| dialog.fields().bool("smooth")).expect("the dialog stays open");
+        assert_eq!(smooth, Some(resets), "{case}: Smooth opens off");
+    }
 }
 
 /// Escape with the focus in a form's text field, plain or masked (a password), cancels the dialog at once, typed text or

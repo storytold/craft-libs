@@ -10,10 +10,10 @@ use crate::contract::{Bind, retire_drafts};
 use crate::dialog::{
     DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
-use crate::patterns::presets::PresetError;
+use crate::patterns::presets::{PresetError, same_name};
 use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::overlay::CloseReason;
-use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_preset, builtin_presets, default_preset_name};
 use egui::{Context, Ui};
 use serde_json::Value;
 use std::sync::Arc;
@@ -303,6 +303,15 @@ impl HostedPdfExport {
         presets
     }
 
+    /// The preset that `name` names: the listed one of exactly this name, else a built-in one, then a saved one, in any
+    /// letter case. `default` is the app's default preset unless a listed preset has exactly that name.
+    fn preset_named(&self, name: &str) -> Option<PdfPreset> {
+        let listed = self.presets();
+        let exact = listed.iter().find(|preset| preset.name == name).cloned();
+        let typed = name.trim();
+        exact.or_else(|| builtin_preset(typed, &self.app)).or_else(|| listed.into_iter().find(|preset| same_name(&preset.name, typed)))
+    }
+
     /// Puts a preset's `settings` in the dialog. The password check boxes are then off, the bleed link is read from the
     /// sides again, and the preset's flattener preset takes the place of custom options.
     fn fill(&mut self, settings: PdfSettings) {
@@ -514,14 +523,14 @@ impl StackDialog for HostedPdfExport {
     /// Sets one of the fields `json_fields` lists, else a settings field, or one of the two passwords, which the settings
     /// never serialise and `json_fields` never lists; a write to a disabled setting is refused. A write to the bleed
     /// turns the link on when the sides are equal and off when they differ, and `flattenerPreset` takes the place of
-    /// custom flattener options, as a pick in the list does.
+    /// custom flattener options, as a pick in the list does. `preset` takes a name in any letter case, and `default` for
+    /// the app's default preset.
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
             "section" => self.section = value.as_str().and_then(section_of).ok_or_else(rejects)?,
             "preset" => {
-                let name = value.as_str().ok_or_else(rejects)?;
-                let preset = self.presets().into_iter().find(|preset| preset.name == name).ok_or_else(rejects)?;
+                let preset = value.as_str().and_then(|name| self.preset_named(name)).ok_or_else(rejects)?;
                 self.fill(preset.settings);
                 self.chosen = Some(preset.name);
             }

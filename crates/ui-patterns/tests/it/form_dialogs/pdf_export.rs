@@ -3,11 +3,12 @@
 use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard, builtin_preset, default_preset_name};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExportMode, PdfExportWords, PdfSection, differences};
-use craft_ui::patterns::presets::PresetError;
+use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExportMode, PdfExportWords, PdfPresetEvent, PdfSection, differences};
+use craft_ui::patterns::presets::{PresetError, PresetWords};
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Rect, Vec2};
+use egui::{Context, Key, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,6 +18,11 @@ pub(super) fn mine() -> PdfPreset {
     let mut settings = PdfSettings { compatibility: Compatibility::Pdf15, ..PdfSettings::default() };
     settings.marks.trim = true;
     PdfPreset { name: "Mine".to_owned(), description: String::new(), settings }
+}
+
+/// A saved preset `name` with the settings of [`mine`].
+fn named(name: &str) -> PdfPreset {
+    PdfPreset { name: name.to_owned(), ..mine() }
 }
 
 /// A dialog that opens on `Mine` with its settings, over four artboards.
@@ -90,6 +96,35 @@ fn the_hosted_dialog_takes_the_automation_fields() {
     assert_eq!(set(&mut host, "bleedLinked", json!(true)), Ok(()));
     assert_eq!(listed(&host, id, "bleed.right"), json!(3.0));
     assert_eq!(listed(&host, id, "bleedLinked"), json!(true));
+}
+
+/// Automation names a preset in any letter case, with spaces around it, and the app's default preset as `default`. The
+/// dialog then has the preset's listed name and its settings. An exact name finds its own preset, also beside one whose
+/// name differs only in its letter case, and when the preset is named `Default`.
+#[trial]
+fn automation_names_a_preset_in_any_letter_case() {
+    let mut twin = named("mine");
+    twin.settings.marks.trim = false;
+    let default = builtin_preset("default", "VectorCraft").expect("the app's default preset");
+    let cases = [
+        ("Mine", mine()),
+        ("mine", twin.clone()),
+        (" MINE ", mine()),
+        ("épreuve", named("Épreuve")),
+        ("Default", named("Default")),
+        ("default", default.clone()),
+        (default.name.as_str(), default.clone()),
+    ];
+    for (typed, expected) in cases {
+        let ctx = Context::default();
+        let mut host = DialogHost::new();
+        let id = host.open(dialog().saved_presets(vec![mine(), twin.clone(), named("Épreuve"), named("Default")]));
+        assert_eq!(write_field(&mut host, &ctx, id, "compatibility", json!("1.3")), Ok(()), "{typed:?}");
+        assert_eq!(write_field(&mut host, &ctx, id, "preset", json!(typed)), Ok(()), "{typed:?}");
+        assert_eq!(listed(&host, id, "preset"), json!(expected.name), "{typed:?}");
+        let pdf = host.get_mut_by_id::<HostedPdfExport>(id).expect("open");
+        assert_eq!(pdf.settings(), &expected.settings, "{typed:?}");
+    }
 }
 
 #[trial]
@@ -301,6 +336,50 @@ fn ok_in_the_preset_editor_files_nothing_for_a_refused_name() {
         host.confirm_by_id(&ctx, id);
         let filed = host.get_mut_by_id::<HostedPdfExport>(id).expect("open").take_ok();
         assert_eq!(filed.is_some(), files, "{name:?}");
+    }
+}
+
+/// New… and Rename… of the preset row refuse a name that finds a preset already: a listed preset's, and `default`, which
+/// names the app's default preset, in any letter case. The prompt shows why, no event is filed and the chosen preset
+/// stays. Another name is filed and becomes the chosen one.
+#[trial]
+fn the_preset_row_refuses_a_name_that_finds_a_preset() {
+    let words = PresetWords::default();
+    let (taken, invalid) = (words.name_taken.as_str(), words.name_invalid.as_str());
+    let cases =
+        [("press quality", Some(taken)), ("vectorcraft default", Some(taken)), ("épreuve", Some(taken)), ("Default", Some(invalid)), ("Fresh", None)];
+    for rename in [false, true] {
+        for (typed, refusal) in cases {
+            let case = format!("{typed:?}, rename: {rename}");
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let id = host.borrow_mut().open(dialog().saved_presets(vec![mine(), named("Épreuve")]));
+            let shown = Rc::clone(&host);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.window(Vec2::new(1400.0, 1000.0));
+            fixture.settle();
+            if rename {
+                let picker = fixture.by_label(PdfExportWords::default().preset.as_str()).expect("the preset list");
+                fixture.access(AccessActionKind::Focus, &picker).settle();
+                fixture.key(Key::F2, Modifiers::NONE).settle();
+            } else {
+                let new = fixture.by_label("New…").expect("the button after the preset list");
+                fixture.click(&new).settle();
+            }
+            fixture.type_text(typed).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+
+            let painted: Vec<_> = [taken, invalid].into_iter().filter(|why| fixture.texts().iter().any(|run| run.text == *why)).collect();
+            assert_eq!(painted, Vec::from_iter(refusal), "{case}");
+            let events = host.borrow_mut().get_mut_by_id::<HostedPdfExport>(id).expect("open").take_preset_events();
+            let filed = match events.as_slice() {
+                [PdfPresetEvent::Saved(preset)] if !rename => Some(preset.name.as_str()),
+                [PdfPresetEvent::Renamed { from, to, .. }] if rename && from == "Mine" => Some(to.as_str()),
+                [] => None,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(filed, refusal.is_none().then_some(typed), "{case}");
+            assert_eq!(listed(&host.borrow(), id, "preset"), json!(filed.unwrap_or("Mine")), "{case}");
+        }
     }
 }
 

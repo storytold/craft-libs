@@ -25,7 +25,7 @@ use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::presets::{
     NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
-    PresetState, PresetWords,
+    PresetState, PresetWords, same_name,
 };
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, Message, UnitKind};
@@ -34,7 +34,7 @@ use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
 use craft_pdf::settings::{
-    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
+    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_preset, builtin_presets, default_preset_name,
 };
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
@@ -354,7 +354,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///
 /// - **Presets.** The row lists the built-in presets and the app's `saved_presets`. Choosing one fills every row; a
 ///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
-///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`.
+///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`. New
+///   and Rename refuse the name of a listed preset and `default`, the app's default preset, in any letter case.
 /// - **Standard.** A standard sets the PDF version it allows and turns off what its files can't have (editing data,
 ///   passwords, PDF layers and tags in PDF/X-1a and PDF/X-3).
 /// - **Tags.** With `tagging`, for an app that writes tagged PDFs, General has a row that asks for one. PDF 1.3 files
@@ -648,10 +649,15 @@ impl<'a> PdfExportDialog<'a> {
                     if modified {
                         picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
                     }
+                    let listed: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
                     NamedPresetRow::new(words.preset.clone(), picker)
                         .suggest_name(words.new_preset_name.as_str().to_owned())
-                        .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
-                            names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+                        .check_name(NameCheck::new((listed, app.as_str()), |(listed, app), typed| {
+                            if listed.iter().any(|name| same_name(name, typed)) {
+                                return Some(PresetError::NameTaken);
+                            }
+                            // `default`, in any letter case, names the app's default preset.
+                            builtin_preset(typed, app).is_some().then_some(PresetError::InvalidName)
                         }))
                         .built_in(|key| built_in.contains(key))
                         .show(ui)
