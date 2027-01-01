@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cms: light tints stay light with the Perceptual and Saturation intents in the built-in ink spaces
+
+- This is about the models of `press_generic` and `measured`: the SWOP-like one, FOGRA51 and FOGRA52. With the Perceptual
+  and Saturation intents, a light tint or a light gray prints about as light as its source, and a ramp to white has no step
+  back in lightness. Before, such colors could print as a middle gray.
+- A strong blue or violet that the press cannot print keeps looking blue or violet with every intent. Before, it turned
+  purple. The correction fades out for light tints and for dark colors that take up to 30% black or more. Printable
+  colors, grays and other hues keep their inks with the two colorimetric intents, and `gamut_error` does not change.
+- The ICC profiles in `builtin` come from another model and do not change. An app that stored inks or tables computed
+  with `GenericCmyk::from_lab` or `from_srgb` has to compute them again to get the new inks.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
