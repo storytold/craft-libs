@@ -291,6 +291,7 @@ fn clipboard_keys_only_become_clipboard_events_while_typing() {
         menu.take_clicks(ui.ctx());
     });
     let commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default();
+    out.textures_delta.clear();
     assert!(commands.contains(&egui::ViewportCommand::RequestPaste));
 }
 
