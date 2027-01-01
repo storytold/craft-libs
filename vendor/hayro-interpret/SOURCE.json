@@ -308,7 +308,7 @@
       "path": "src/font/true_type.rs",
       "source_sha256": "278fed0cddcc43cc7d616200dcefb45720db9d560f54e41a82c281c3163b411d",
       "source_git_blob": "b36266985942b4d7e2970f9edf7329c4edbcfa11",
-      "sha256": "20303eb567fd2bfcf4065e90a9c434d59453696827adb74dc5e720002f2e7f81"
+      "sha256": "6894dfede9bc39e8d1fc27654cef98cdef7d7b3b893846c2169c414856b87999"
     },
     {
       "path": "src/font/type1.rs",
@@ -380,7 +380,7 @@
       "path": "src/interpret/text.rs",
       "source_sha256": "35eafa80147aea635bdef127c33ace20e1695e11e87c7bfe1e035c886806ff30",
       "source_git_blob": "ddec0400ea7a639c14769ac9ee7e137d000b3efd",
-      "sha256": "48b6c7cf6d53f0dbf7a977378c06eabf4f6749e8bf8319526e55c1bce8c51bf7"
+      "sha256": "fac2e59673160bb65ad491743c415067de37b71e5af729e21f23e3cee6187b3c"
     },
     {
       "path": "src/jpx_opacity_tests.rs",

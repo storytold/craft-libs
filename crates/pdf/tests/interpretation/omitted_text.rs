@@ -212,3 +212,45 @@ fn a_type3_code_that_the_encoding_names_as_nothing_is_silent() {
     let d = shown(&type3_encoding("a"), "", "(a)");
     assert!(d.unsupported_font, "{d:?}");
 }
+
+#[test]
+fn a_blank_in_the_fallback_font_is_silent_and_any_character_beside_it_is_reported() {
+    let page = |text: &str| diagnostics(&file("", &format!("BT /Nope 2 Tf 0 0 Td {text} Tj ET"), "", ""));
+    silent(page("(\\240)"));
+    silent(page("(\\240 \\240\\t)"));
+    silent(page("<A0A0>"));
+    // With no font selected at all.
+    silent(diagnostics(&file("", "BT 0 0 Td (\\240) Tj ET", "", "")));
+    for text in ["(A\\240)", "(\\240A)", "(\\240 \\351)", "<A041>"] {
+        let d = page(text);
+        assert!(d.unsupported_font, "{text}: {d:?}");
+    }
+}
+
+/// A font of `subtype` that is drawn with the standard stand-in, sends code 65 to the glyph `name`
+/// and reads it as `A`.
+fn standard_naming(subtype: &str, name: &str) -> String {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def \
+                1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap end end";
+    format!(
+        "10 0 obj << /Type /Font /Subtype /{subtype} /BaseFont /Helvetica /ToUnicode 11 0 R \
+         /Encoding << /Type /Encoding /Differences [65 /{name}] >> >> endobj\n"
+    ) + &stream(11, "", cmap)
+}
+
+#[test]
+fn a_glyph_the_encoding_names_as_nothing_is_silent_in_a_standard_true_type_font_too() {
+    for subtype in ["Type1", "TrueType"] {
+        for name in [".notdef", "NULL", "CR", "nonmarkingreturn"] {
+            let d = shown(&standard_naming(subtype, name), "", "(A)");
+            assert!(!d.unsupported_font && !d.content_truncated, "{subtype} /{name}: {d:?}");
+        }
+        let d = shown(&standard_naming(subtype, "nosuchglyphname"), "", "(A)");
+        assert!(d.unsupported_font, "{subtype}: {d:?}");
+        // Named a space and given no reading of its own, it is a space.
+        let plain = format!(
+            "10 0 obj << /Type /Font /Subtype /{subtype} /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [65 /space] >> >> endobj\n"
+        );
+        silent(shown(&plain, "", "(A)"));
+    }
+}

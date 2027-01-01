@@ -197,6 +197,8 @@ impl TrueTypeFont {
             (Kind::Embedded(e), Ok(c)) => e
                 .code_to_unicode_name(c)
                 .is_some_and(crate::font::is_blank_glyph_name),
+            // Craft patch (omission reports): the stand-in reads the name as a Type 1 font does.
+            (Kind::Standard(s), Ok(c)) => s.code_to_ps_name(c).is_some_and(crate::font::is_blank_glyph_name),
             _ => false,
         }
     }

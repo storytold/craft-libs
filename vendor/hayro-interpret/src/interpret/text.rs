@@ -165,7 +165,7 @@ fn show_string_pass<'a>(
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
         // Craft patch (omission reports): the text is not drawn.
-        report_text_not_drawn(ctx, bytes.iter().any(|b| *b > 0x20 && *b != 0x7F));
+        report_text_not_drawn(ctx, shows_a_character(bytes));
 
         return;
     };
@@ -181,8 +181,8 @@ fn show_string_pass<'a>(
         report_text_not_drawn(ctx, unreadable_shows_text(bytes, type3));
     } else if !show_glyphs {
         // Craft patch (omission reports): non-ASCII text in the fallback font advances but is
-        // not drawn. A byte that is not ASCII is a character, but the no-break space.
-        report_text_not_drawn(ctx, bytes.iter().any(|b| *b >= 0x80 && *b != 0xA0));
+        // not drawn. Any byte is checked, not only the non-ASCII ones.
+        report_text_not_drawn(ctx, shows_a_character(bytes));
     }
 
     let mut cur_idx = 0;
@@ -206,6 +206,12 @@ fn show_string_pass<'a>(
     }
 }
 
+/// Craft patch (omission reports): whether text has a character: a byte is a blank if it
+/// is a control, a space or the no-break space.
+fn shows_a_character(bytes: &[u8]) -> bool {
+    bytes.iter().any(|b| *b > 0x20 && *b != 0x7F && *b != 0xA0)
+}
+
 /// Craft patch (omission reports): whether text in a font that could not be read has a character.
 /// A Type 3 font reads a byte a code, and a byte is a blank only if it is a control, a space or the
 /// no-break space. A Type 0 font reads two bytes a code (a last single byte is a code of its own),
@@ -213,7 +219,7 @@ fn show_string_pass<'a>(
 /// font, even a small one, so it is reported.
 fn unreadable_shows_text(bytes: &[u8], type3: bool) -> bool {
     if type3 {
-        return bytes.iter().any(|b| *b > 0x20 && *b != 0x7F && *b != 0xA0);
+        return shows_a_character(bytes);
     }
     bytes.chunks(2).any(|code| {
         let value = code.iter().fold(0u16, |v, b| (v << 8) | u16::from(*b));
@@ -397,7 +403,7 @@ pub(crate) enum TextRenderingMode {
 
 #[cfg(test)]
 mod unreadable_text_tests {
-    use super::unreadable_shows_text;
+    use super::{shows_a_character, unreadable_shows_text};
 
     #[test]
     fn only_known_blank_codes_of_an_unreadable_font_are_silent() {
@@ -411,5 +417,13 @@ mod unreadable_text_tests {
         // Type 3: one byte a code, and a control or a space is blank.
         assert!(unreadable_shows_text(&[0x41], true));
         assert!(!unreadable_shows_text(&[0, 1, 0x1F, 0x20, 0x7F, 0xA0], true));
+    }
+
+    #[test]
+    fn a_no_break_space_alone_shows_no_character() {
+        assert!(!shows_a_character(&[0xA0]));
+        assert!(!shows_a_character(&[0xA0, 0x20, 0x09, 0x7F, 0]));
+        assert!(shows_a_character(&[b'A', 0xA0]));
+        assert!(shows_a_character(&[0xA0, 0xE9]));
     }
 }
