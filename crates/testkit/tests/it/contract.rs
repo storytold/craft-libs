@@ -1,8 +1,7 @@
 //! The suites of `contract` on a small app: a sound one breaks no rule, and each fault breaks the rule about it.
 
-use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use craft_testkit::contract::commands::{self, FAILED, FRACTION, NO_CHANGE, ONE_STEP, OUT_OF_RANGE, REDO, UNDO, WRONG_TYPE};
 use craft_testkit::contract::painting::{self, INSIDE, PARTS, SCENE, TIGHT};
@@ -33,10 +32,27 @@ enum Fault {
     InPlace,
     HalfFile,
     TemporaryFileStays,
+    /// Each write leaves a file with the same hidden name.
     HiddenFileStays,
+    /// Each write leaves a file with the same name that ends in `.part`.
+    PartFileStays,
     NotCompared,
     OldFileRemoved,
     WritesNothing,
+    /// The name of the file to write has a folder in it.
+    FileInAFolder,
+    /// A save under another name writes the document's own file too.
+    OwnFileRewritten,
+    /// A package leaves out the file that is there already.
+    OldFileStays,
+    /// A package with a file that is there already leaves out another one.
+    FileIsMissing,
+    /// The short file of such a package is empty.
+    ShortFileIsEmpty,
+    /// A package gives a file another name when its own is taken. No fault.
+    OtherNames,
+    /// The files of a package are put in their places one after the other.
+    InTurn,
     PaintOutside,
     LargeBounds,
     /// The same bounds as with [`Fault::LargeBounds`], around a shape that clips the square. No fault.
@@ -252,7 +268,8 @@ impl WritesFiles for Small {
     type Saved = Session;
 
     fn writers(&self) -> Vec<Writer> {
-        vec![Writer { name: "save".into(), file: Some("art.sizes".into()) }, Writer { name: "package".into(), file: None }]
+        let file = if self.0 == Fault::FileInAFolder { "data/art.sizes" } else { "art.sizes" };
+        vec![Writer { name: "save".into(), file: Some(file.into()) }, Writer { name: "package".into(), file: None }]
     }
 
     fn saved(&self, own: &Path, _beside: &Path, _writer: &Writer) -> Session {
@@ -275,73 +292,135 @@ impl WritesFiles for Small {
         if !matches!(stop, Stop::Canceled(0..=1 | usize::MAX)) {
             return Stopped::Before;
         }
-        let to = if writer.file.is_some() { to.to_path_buf() } else { to.join("sizes.txt") };
-        let stopped = self.written(s, &to, stop);
-        if stop == Stop::Canceled(usize::MAX) && stopped.is_ok() { Stopped::Before } else { Stopped::Here(stopped) }
+        let files = self.files(s, writer, to);
+        let written = match self.0 {
+            Fault::InTurn => files.chunks(1).try_for_each(|file| self.written(s, file, stop)),
+            _ => self.written(s, &files, stop),
+        };
+        let written = written.map_err(|e| e.to_string());
+        if stop == Stop::Canceled(usize::MAX) && written.is_ok() { Stopped::Before } else { Stopped::Here(written) }
     }
 }
 
+/// The files of a write, with their content.
+type Files = [(PathBuf, Vec<u8>)];
+
+/// The name that a file has until it is whole.
+fn part(file: &Path) -> PathBuf {
+    file.with_extension("part")
+}
+
 impl Small {
-    fn written(&self, s: &Session, to: &Path, stop: Stop) -> Result<(), String> {
-        let bytes = content(s);
+    /// What `writer` writes. A package has a short list of names, and the sizes in a folder of their own.
+    fn files(&self, s: &Session, writer: &Writer, to: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        if writer.file.is_some() {
+            return vec![(to.to_path_buf(), content(s))];
+        }
+        let names = (to.join("names.txt"), b"one, two, three".to_vec());
+        let sizes = (to.join("data").join("sizes.txt"), content(s));
+        let taken = sizes.0.exists();
+        match self.0 {
+            Fault::OldFileStays if taken => vec![names],
+            Fault::FileIsMissing if taken => vec![sizes],
+            Fault::ShortFileIsEmpty if taken => vec![(names.0, vec![]), sizes],
+            Fault::OtherNames if taken => vec![names, (sizes.0.with_file_name("sizes 2.txt"), sizes.1)],
+            _ => vec![names, sizes],
+        }
+    }
+
+    /// Writes all of `files` or none.
+    fn written(&self, s: &Session, files: &Files, stop: Stop) -> io::Result<()> {
         if self.0 == Fault::WritesNothing {
             return Ok(());
         }
-        let changed = |(own, was): &(PathBuf, Vec<u8>)| {
-            let now = fs::read(own).unwrap_or_default();
-            now != *was && fs::read(to).is_ok_and(|there| there == now)
-        };
-        if self.0 != Fault::NotCompared && s.own.as_ref().is_some_and(changed) {
-            return Err("another program changed the file".into());
+        let (own, was) = s.own.as_ref().expect("a saved document");
+        let now = fs::read(own)?;
+        let changed = now != *was && files.iter().any(|(to, _)| fs::read(to).is_ok_and(|there| there == now));
+        if changed && self.0 != Fault::NotCompared {
+            return Err(io::Error::other("another program changed the file"));
         }
-        if stop == Stop::Canceled(0) {
-            return Err("canceled".into());
+        if stop == Stop::Canceled(0) || files.iter().any(|(to, _)| to.is_dir()) {
+            return Err(io::Error::other("canceled, or the name is that of a folder"));
         }
-        if self.0 == Fault::OldFileRemoved && to.is_file() {
-            fs::remove_file(to).map_err(|e| e.to_string())?;
+        if let (Fault::InPlace, [(to, bytes)]) = (self.0, files) {
+            return fs::write(to, bytes);
         }
-        if self.0 == Fault::InPlace {
-            return fs::write(to, bytes).map_err(|e| e.to_string());
-        }
-        let temporary = to.with_extension("part");
-        let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
-        let end = if self.0 == Fault::HalfFile && to.is_file() { 500 } else { bytes.len() };
-        file.write_all(&bytes[..end]).map_err(|e| e.to_string())?;
-        let placed = if stop == Stop::Canceled(1) { Err("canceled".to_string()) } else { fs::rename(&temporary, to).map_err(|e| e.to_string()) };
+        let placed = self.placed(files, stop);
         if placed.is_err() && self.0 != Fault::TemporaryFileStays {
-            fs::remove_file(temporary).map_err(|e| e.to_string())?;
+            files.iter().map(|(to, _)| part(to)).filter(|file| file.exists()).try_for_each(fs::remove_file)?;
         }
-        if self.0 == Fault::HiddenFileStays {
-            // Under another name for each write, as a temporary file has: the name of the test's own folder.
-            let folder = to.parent().and_then(Path::parent).and_then(Path::file_name).expect("a folder of its own");
-            let hidden = to.with_file_name(format!(".{}.txt", folder.to_string_lossy()));
-            fs::write(hidden, b"half").map_err(|e| e.to_string())?;
+        placed?;
+        match (self.0, files) {
+            (Fault::HiddenFileStays, [(to, _), ..]) => fs::write(to.with_file_name(".half.txt"), b"half"),
+            (Fault::PartFileStays, [(to, _), ..]) => fs::write(part(to), b"half"),
+            (Fault::OwnFileRewritten, [_]) => fs::write(own, content(s)),
+            _ => Ok(()),
         }
-        placed
+    }
+
+    /// Writes each file under another name, and renames them once all are whole.
+    fn placed(&self, files: &Files, stop: Stop) -> io::Result<()> {
+        for (to, bytes) in files {
+            fs::create_dir_all(to.parent().expect("a folder"))?;
+            let end = if self.0 == Fault::HalfFile && to.is_file() { bytes.len() / 2 } else { bytes.len() };
+            if self.0 == Fault::OldFileRemoved && to.is_file() {
+                fs::remove_file(to)?;
+            }
+            fs::write(part(to), &bytes[..end])?;
+        }
+        if stop == Stop::Canceled(1) {
+            return Err(io::Error::other("canceled"));
+        }
+        files.iter().try_for_each(|(to, _)| fs::rename(part(to), to))
     }
 }
 
 #[test]
 fn a_sound_app_breaks_no_rule_on_writers() {
-    let report = writers::check(&Small(Fault::None), Part::WHOLE);
-    assert_eq!(report.problems(&[]), Vec::<String>::new());
-    assert_eq!(report.rows().iter().collect::<Vec<_>>(), ["package", "save"]);
+    for sound in [Fault::None, Fault::OtherNames] {
+        let report = writers::check(&Small(sound), Part::WHOLE);
+        assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
+        assert_eq!(report.rows().iter().collect::<Vec<_>>(), ["package", "save"]);
+    }
 }
 
 #[test]
 fn each_fault_of_a_writer_breaks_its_rule() {
-    for (fault, rule) in [
+    let faults = [
         (Fault::InPlace, OTHERS),
         (Fault::HalfFile, COMPLETE),
         (Fault::TemporaryFileStays, LEFTOVER),
         (Fault::HiddenFileStays, LEFTOVER),
+        (Fault::PartFileStays, LEFTOVER),
         (Fault::NotCompared, FOREIGN),
         (Fault::OldFileRemoved, REFUSED),
         (Fault::WritesNothing, WRITES),
-    ] {
-        let found = rules(&writers::check(&Small(fault), Part::WHOLE));
-        assert!(found.contains(&rule), "{fault:?} breaks {found:?}");
+        (Fault::FileInAFolder, WRITES),
+        (Fault::OwnFileRewritten, OTHERS),
+        (Fault::OldFileStays, COMPLETE),
+        (Fault::FileIsMissing, COMPLETE),
+        (Fault::ShortFileIsEmpty, COMPLETE),
+        (Fault::InTurn, LEFTOVER),
+    ];
+    assert_eq!(missed(&faults, writers::check), Vec::<String>::new());
+}
+
+#[test]
+fn the_folder_of_a_file_is_the_one_that_is_locked() {
+    let report = writers::check(&Small(Fault::InTurn), Part::WHOLE);
+    for row in ["package / locked-folder", "package / file-in-locked-folder"] {
+        // The names are written beside the folder in which the sizes cannot be made.
+        let found = report.failures().iter().any(|f| f.rule == LEFTOVER && f.row == row);
+        assert!(found || report.unchecked.contains_key(row), "{row} is not in {:?}", report.failures());
     }
+}
+
+#[test]
+fn a_part_of_a_short_file_is_not_the_whole_one() {
+    let (app, whole) = (Small(Fault::None), b"one, two, three");
+    let complete = |written: &[u8]| app.is_complete(&app.writers()[0], whole, written);
+    let parts: Vec<usize> = (0..=whole.len()).filter(|end| complete(&whole[..*end])).collect();
+    assert!(parts.iter().all(|end| *end > whole.len() / 2) && complete(whole), "{parts:?}");
 }
 
 impl Paints for Small {

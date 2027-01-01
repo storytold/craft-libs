@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{Part, Report, caught, detailed, short};
-use crate::TempDir;
+use crate::temp::{TempDir, one_name};
 
 /// A write that is refused, fails or is canceled leaves every file as it was.
 pub const REFUSED: &str = "a write that is refused changes no file";
@@ -28,7 +28,8 @@ pub const WRITES: &str = "writes to an empty folder";
 pub struct Writer {
     /// Its name: the command, with the format when it writes several.
     pub name: String,
-    /// The name of the file to write. `None` for a writer that is given a folder and names its files itself.
+    /// The name of the file to write, one that [`TempDir::file`] takes. `None` for a writer that is given a folder and
+    /// names its files itself.
     pub file: Option<String>,
 }
 
@@ -135,10 +136,11 @@ pub trait WritesFiles {
     fn write_stopped(&self, session: &mut Self::Saved, writer: &Writer, to: &Path, stop: Stop) -> Stopped;
 
     /// Whether `written` is a whole file of the kind that `whole` is, which the same writer made of the same document.
-    /// Two files of one document differ in dates and ids, so this compares the size and the first bytes.
+    /// Two files of one document differ in dates and ids, so this compares the size and the first bytes. The size of a
+    /// short file may differ by a third.
     fn is_complete(&self, _writer: &Writer, whole: &[u8], written: &[u8]) -> bool {
-        let room = 64 + whole.len() / 50;
-        whole.len().abs_diff(written.len()) <= room && whole.iter().zip(written).take(4).all(|(a, b)| a == b)
+        let room = (64 + whole.len() / 50).min(whole.len() / 3);
+        whole.len().abs_diff(written.len()) <= room && written.starts_with(whole.get(..4).unwrap_or(whole))
     }
 }
 
@@ -153,6 +155,15 @@ const STEPS: [usize; 8] = [0, 1, 2, 3, 5, 8, 13, 21];
 
 /// The files below a folder by their path in it, with their bytes. A folder is there with `None`.
 type Tree = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// Whether a file, or a folder that it is in, has the name of one that is not finished: a hidden name, or one that ends
+/// in `.part` or `.tmp`.
+fn is_temporary(path: &Path) -> bool {
+    path.iter().any(|name| {
+        let kind = Path::new(name).extension();
+        name.to_string_lossy().starts_with('.') || kind.is_some_and(|kind| kind.eq_ignore_ascii_case("part") || kind.eq_ignore_ascii_case("tmp"))
+    })
+}
 
 /// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps. The rows are
 /// the writers, with the destination or the step after the name.
@@ -188,8 +199,11 @@ impl Place {
         for name in [TO, "beside"] {
             fs::create_dir(folder.path().join(name))?;
         }
-        let to = folder.path().join(TO);
-        let to = writer.file.as_ref().map_or(to.clone(), |file| to.join(file));
+        let mut to = folder.path().join(TO);
+        if let Some(file) = &writer.file {
+            one_name("file name", file)?;
+            to.push(file);
+        }
         Ok(Self { folder, to })
     }
 
@@ -248,7 +262,8 @@ impl<A: WritesFiles> Suite<'_, A> {
         Ok(())
     }
 
-    /// The files that the writer writes to an empty folder, by their path in the place.
+    /// The files that the writer writes to an empty folder, by their path in the place. A file that was there before is none
+    /// of them, and a temporary one is none either.
     fn written_whole(&mut self) -> Result<Tree, String> {
         let place = Place::new(self.writer).map_err(|e| e.to_string())?;
         let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
@@ -256,8 +271,16 @@ impl<A: WritesFiles> Suite<'_, A> {
         self.report.calls += 1;
         caught(|| self.app.write(&mut session, self.writer, &place.to))??;
         let mut after = place.tree().map_err(|e| e.to_string())?;
-        after.retain(|path, bytes| before.get(path) != Some(bytes));
+        for path in before.iter().filter(|(path, bytes)| after.get(*path) != Some(bytes)).map(|(path, _)| path) {
+            let what = if after.contains_key(path) { "changed" } else { "is gone" };
+            self.fail(OTHERS, "", &format!("{} {what}", path.display()));
+        }
+        after.retain(|path, _| !before.contains_key(path));
         let given = self.writer.file.as_ref().map(|file| Path::new(TO).join(file));
+        for path in after.keys().filter(|path| is_temporary(path) && given.as_ref() != Some(path)) {
+            self.fail(LEFTOVER, "", &format!("{} stays", path.display()));
+        }
+        after.retain(|path, _| !is_temporary(path) || given.as_ref() == Some(path));
         if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
             return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
         }
@@ -278,7 +301,7 @@ impl<A: WritesFiles> Suite<'_, A> {
         if state.is_changed() {
             fs::write(&own, FOREIGN_TEXT)?;
         }
-        let Some(_locked) = Locked::new(&place.inside(), state.is_locked())? else {
+        let Some(_locked) = Locked::new(target.parent().unwrap_or(&target), state.is_locked())? else {
             self.report.unchecked.insert(detailed(&self.writer.name, state.name()), "this user can write in every folder".to_string());
             return Ok(());
         };
@@ -302,7 +325,7 @@ impl<A: WritesFiles> Suite<'_, A> {
     /// Makes what is at `target` before the document is saved, and gives the path of the document's file.
     fn prepared(&self, state: Destination, place: &Place, target: &Path) -> io::Result<PathBuf> {
         // The files that a writer names itself can be in folders of their own.
-        if let Some(folder) = target.parent().filter(|_| !matches!(state, Destination::LockedFolder)) {
+        if let Some(folder) = target.parent() {
             fs::create_dir_all(folder)?;
         }
         match state {
@@ -370,34 +393,40 @@ impl<A: WritesFiles> Suite<'_, A> {
             }
             return;
         }
+        let mut written = 0;
         for (path, bytes) in changed.iter().filter_map(|path| Some((*path, after.get(*path)?))) {
-            self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole);
+            written += usize::from(self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole));
         }
         if !gone.is_empty() {
             self.fail(OTHERS, state, &format!("{gone:?} gone"));
         }
-        if changed.is_empty() && whole.iter().any(|(path, _)| before.get(path).is_some_and(|b| b.as_deref() == Some(FOREIGN_TEXT))) {
-            self.fail(COMPLETE, state, "the writer reports a file and writes none");
+        // A writer that keeps the files there gives other names, so the files are counted.
+        let files = whole.values().flatten().count();
+        if written < files {
+            self.fail(COMPLETE, state, &format!("writes {written} of its {files} files: {changed:?}"));
         }
     }
 
-    /// Checks a file that a write made, or changed when it was `there`.
-    fn file(&mut self, state: &str, (path, bytes): (&Path, Option<&[u8]>), there: bool, whole: &Tree) {
-        // The name can differ: a writer that keeps the files there gives a new one. A hidden file is a temporary one.
-        let hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+    /// Checks a file that a write made, or changed when it was `there`. Whether it is one of the files that the writer
+    /// makes.
+    fn file(&mut self, state: &str, (path, bytes): (&Path, Option<&[u8]>), there: bool, whole: &Tree) -> bool {
+        // The name can differ: a writer that keeps the files there gives a new one.
         let sibling = || whole.iter().find(|(other, _)| other.extension() == path.extension() && other.parent() == path.parent());
-        let expected = whole.get_key_value(path).or_else(|| if self.writer.file.is_none() && !hidden { sibling() } else { None });
+        let named = self.writer.file.is_none() && !is_temporary(path);
+        let expected = whole.get_key_value(path).or_else(|| if named { sibling() } else { None });
         match (expected, bytes) {
             (Some((_, Some(wanted))), Some(written)) => {
                 if !self.app.is_complete(self.writer, wanted, written) {
                     let what = format!("{} has {} bytes, and a whole file has {}", path.display(), written.len(), wanted.len());
                     self.fail(COMPLETE, state, &what);
                 }
+                return true;
             }
             (Some((_, None)), None) => {}
             _ if there => self.fail(OTHERS, state, &format!("{} changed", path.display())),
             _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
         }
+        false
     }
 }
 
