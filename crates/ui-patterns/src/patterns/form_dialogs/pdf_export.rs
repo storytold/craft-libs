@@ -795,6 +795,10 @@ impl<'a> PdfExportDialog<'a> {
                     || linked != bleed_opens_linked(&settings, document_bleed)
                     || (custom_flattener && !presses.flattener_preset)
             });
+            // A preset with the settings that the dialog has changes none of them.
+            if presses.flattener_preset {
+                cx.check_values();
+            }
             if presses.save_summary {
                 summary = Some(page.text(&words));
             }

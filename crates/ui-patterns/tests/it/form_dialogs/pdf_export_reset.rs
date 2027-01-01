@@ -278,14 +278,19 @@ fn a_refused_pdf_reset_keeps_the_custom_flattener_and_bleed_link() {
     }
 }
 
-/// A preset picked in a dialog without a host replaces the custom flattener options when the settings take it. When their
-/// check refuses it or keeps the settings in its place, the options stay.
+/// A preset picked in a dialog without a host replaces the custom flattener options when the settings take it, also when
+/// they are the settings that the dialog has. When their check refuses it or keeps the settings in its place, the options
+/// stay.
 #[trial]
 fn a_refused_preset_keeps_the_custom_flattener_options() {
     let words = PdfExportWords::default();
-    for (answer, check, taken) in answers() {
+    let [takes, _, keeps, refuses] = answers();
+    let over_mine = [(takes, true), (keeps, false), (refuses, true)].map(|(answer, trim)| (mine().settings, answer, trim));
+    let cases = answers().map(|answer| (PdfSettings::default(), answer, answer.2)).into_iter().chain(over_mine);
+    for (bound, (answer, check, taken), trim) in cases {
+        let what = format!("a check that {answer} the preset, over settings with trim marks {}", bound.marks.trim);
         let presets = [mine()];
-        let state = Rc::new(RefCell::new((PdfSettings::default(), false)));
+        let state = Rc::new(RefCell::new((bound, false)));
         let shown = Rc::clone(&state);
         let mut fixture = Fixture::new(move |ui| {
             let (settings, replaced) = &mut *shown.borrow_mut();
@@ -300,11 +305,7 @@ fn a_refused_preset_keeps_the_custom_flattener_options() {
             fixture.click(&target).settle();
         }
         let (settings, replaced) = &*state.borrow();
-        assert_eq!(
-            (settings.marks.trim, *replaced),
-            (taken, taken),
-            "a check that {answer} the preset: its trim marks, and whether it replaces the options"
-        );
+        assert_eq!((settings.marks.trim, *replaced), (trim, taken), "{what}: its trim marks, and whether it replaces the options");
     }
 }
 

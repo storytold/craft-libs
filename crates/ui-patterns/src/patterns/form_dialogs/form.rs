@@ -129,6 +129,7 @@ pub struct FormCx<'a, 'b> {
     answers: Vec<HostAnswer>,
     requests: &'a mut HostRequests,
     accept: bool,
+    checks: bool,
 }
 
 impl FormCx<'_, '_> {
@@ -155,6 +156,12 @@ impl FormCx<'_, '_> {
     /// none.
     pub fn accept(&mut self) {
         self.accept = true;
+    }
+
+    /// Something was picked that can leave the values as they are: [`FormOutput::values_refused`] tells about them in this
+    /// pass also when the body did not change them.
+    pub(super) fn check_values(&mut self) {
+        self.checks = true;
     }
 }
 
@@ -191,7 +198,8 @@ pub struct FormOutput<V> {
     /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
     pub value: Option<V>,
     /// The bind's check refuses the values that the body left in this pass: a bind that writes through keeps its own. With
-    /// [`FormDialog::whole_values`] also when the check puts the values before them in their place.
+    /// [`FormDialog::whole_values`] also when the check puts the values before them in their place. Values that the body did
+    /// not change are checked only after [`FormCx::check_values`].
     pub(super) values_refused: bool,
     /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
     pub(super) ok_refused: bool,
@@ -815,7 +823,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 }
             }
             let history_revision = if history { *cx.memory::<HistoryRevision>() } else { HistoryRevision::default() };
-            let (ok, running, activated) = {
+            let (ok, running, activated, checks) = {
                 let mut requests = requests.borrow_mut();
                 let mut form = FormCx {
                     cx: &mut *cx,
@@ -823,6 +831,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     answers: if measuring { Vec::new() } else { std::mem::take(&mut answers) },
                     requests: &mut requests,
                     accept: false,
+                    checks: false,
                 };
                 let ctx = ui.ctx().clone();
                 let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || {
@@ -834,7 +843,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         |ui| body(ui, &mut form, &mut values),
                     )
                 });
-                (ok, running, form.accept && !measuring && !no_ok)
+                (ok, running, form.accept && !measuring && !no_ok, form.checks)
             };
             match &opening {
                 Some(opening) if !measuring => cx.memory::<Opened<V>>().0 = Some(opening.clone()),
@@ -872,8 +881,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 changed_since_open
             };
             ResetFooter::report_reset(cx, changed_since_open, resets, can_accept);
-            if values != before || first {
-                values_refused.set(taken_value(&mut held, values.clone(), &before, whole_values).is_none());
+            let changes = values != before || first;
+            if (changes || checks) && taken_value(&mut held, values.clone(), &before, whole_values).is_none() {
+                values_refused.set(true);
+            }
+            if changes {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
                 *changed.borrow_mut() = Some(values.clone());
             }
