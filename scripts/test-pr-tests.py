@@ -443,16 +443,31 @@ class Checkout(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "could not be fetched"):
             pr.checkout(self.clone, self.head, "missing", wait=waits.append)
         self.assertEqual(waits, [10, 20])
-        with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
-            pr.checkout(self.clone, "--upload-pack=x", "main")
+
+    def test_a_value_that_git_could_take_for_an_option_is_refused(self):
+        file = self.clone.parent / "written"
+        for call in (lambda: pr.changed_files(self.clone, f"--output={file}"), lambda: pr.changed_files(self.clone, "main"),
+                     lambda: pr.checkout(self.clone, "--upload-pack=x", "main"),
+                     lambda: pr.checkout(self.clone, self.head, "main", "--stdin")):
+            with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
+                call()
+        self.assertFalse(file.exists())
+        for branch in ("main:refs/heads/main", "*", "main^", "main next", ""):
+            with self.subTest(branch), self.assertRaisesRegex(SystemExit, "unexpected branch name"):
+                pr.checkout(self.clone, self.head, branch)
+        # Every other name is one that a pull request can have as its base.
+        self.git("branch", "release/1.2+hotfix#3")
+        self.assertEqual(quiet(pr.checkout, self.clone, self.head, "release/1.2+hotfix#3")[0][0], self.git("rev-parse", "main"))
 
     def test_the_commands_write_the_outputs_the_workflow_reads(self):
-        file = self.clone.parent / "output"
+        file, temporary = self.clone.parent / "output", self.clone.parent / "temporary"
+        temporary.mkdir()
 
-        def run(*arguments):
+        def run(*arguments, folder=temporary):
             file.write_text("")
             done = subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], cwd=self.clone, stdout=subprocess.PIPE,
-                                  encoding="utf-8", env=os.environ | {"GITHUB_OUTPUT": str(file)})
+                                  stderr=subprocess.STDOUT, encoding="utf-8",
+                                  env=os.environ | {"GITHUB_OUTPUT": str(file), "RUNNER_TEMP": str(folder)})
             return done.returncode, file.read_text(encoding="utf-8"), done.stdout
 
         base = self.git("rev-parse", "main")
@@ -462,12 +477,20 @@ class Checkout(unittest.TestCase):
         self.assertEqual(run("lint-packages", f"--compare={base}"), (0, "", "-p craft-a\n"))
         # craft-a is in no list of another system.
         self.assertEqual(run("lint-systems", f"--compare={base}"), (0, "", ""))
-        log = self.clone.parent / "log"
         # With Windows line ends, and a carriage return in what a test printed.
         printed = "    a\rTests that passed but said that they skip something: 7 of 9\n"
-        log.write_bytes((FAILED + printed).replace("\n", "\r\n").encode())
-        self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
-                         (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"))
+        for folder in (temporary, self.clone, self.clone.parent):
+            (folder / "log").write_bytes((FAILED + printed).replace("\n", "\r\n").encode())
+        ended = "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note="
+        text = "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"
+        self.assertEqual(run("result", f"--log={temporary / 'log'}", *ended)[:2], (1, text))
+        # Without $RUNNER_TEMP the log is in the current folder.
+        self.assertEqual(run("result", "--log=log", *ended, folder="")[:2], (1, text))
+        for log, folder in ((temporary / "../log", temporary), ("log", temporary), (temporary / "log", "")):
+            with self.subTest(log=log, folder=folder):
+                status, written, printed = run("result", f"--log={log}", *ended, folder=folder)
+                self.assertEqual((status, written), (1, ""))
+                self.assertIn("--log takes a file in $RUNNER_TEMP", printed)
 
 
 class Steps(unittest.TestCase):

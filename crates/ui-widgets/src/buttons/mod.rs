@@ -39,7 +39,8 @@ pub enum GroupLevel {
 }
 
 /// How a `Link` that stands alone marks itself beside its colour. An app sets it once at its root (`RootEnv::values`);
-/// a link in a sentence stays underlined, since the text around it shares its line.
+/// an enabled link in a sentence or on the inverse surface stays underlined. A link shown `as_label` follows the
+/// app's `LinkLabelLook` in its place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -47,6 +48,9 @@ pub enum LinkLook {
     /// Underlined, so colour is not its only cue.
     #[default]
     Underlined,
+    /// Underlined only while the pointer is over the link or the link shows the focus ring. It keeps the room of the line
+    /// at rest, so nothing moves when the line appears. At high contrast an enabled link stays underlined.
+    Hovered,
     /// The link colour alone, as a list of links under its heading on a start page (VectorCraft's).
     Plain,
 }
