@@ -35,6 +35,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
   region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
 
+### craft-design-lint: `test-lint` compares the files of vendored copies with their recorded hashes
+
+- New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
+  `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- Git keeps the line endings of the files in `vendor` as committed on every system.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
