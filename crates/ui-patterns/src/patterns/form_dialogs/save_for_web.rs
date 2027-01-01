@@ -365,7 +365,8 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
-    /// The settings Remember stored while the dialog is open: Reset returns to them instead of the opening ones.
+    /// The settings Remember stored while the dialog is open: Reset returns to them instead of the opening ones. The
+    /// footer writes them here after the body of the pass (`show`), under the dialog's owner, so they end with it.
     remembered: Option<SaveForWebOptions>,
 }
 
@@ -842,12 +843,6 @@ impl<'a> SaveForWebDialog<'a> {
             let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
-            // The settings a Remember of the last pass stored, which the footer reported after that pass's body.
-            if !measuring
-                && let Some(stored) = with_shown(ui.ctx(), cx.id, remembered_slot(cx.id), |slot: &mut Option<SaveForWebOptions>| slot.take())
-            {
-                live.remembered = Some(stored);
-            }
             if let Some(held) = view_held.as_mut()
                 && let Some(bound) = held.read(&mut **cx)
             {
@@ -1103,9 +1098,12 @@ impl<'a> SaveForWebDialog<'a> {
         // Remember stores the settings for the next passes' Reset and reports them; the dialog stays open.
         let remembered = match body_id {
             Some(body) if remembers => {
-                // A Done that finishes in this pass closes the dialog: no later pass reads the slot.
+                // A Done that finishes in this pass closes the dialog: no later pass reads the settings.
                 if !matches!(action, Some(FinishAction::Done)) {
-                    with_shown(ui.ctx(), body, remembered_slot(body), |slot: &mut Option<SaveForWebOptions>| *slot = Some(finished.clone()));
+                    // The footer reports its pick after the body, so the settings go into the body's `Live` slot, which
+                    // the body wrote back this pass. Its owner is the dialog's component, as the body's own write-back
+                    // records it, so the settings go with the dialog when it is removed, read or not.
+                    with_shown(ui.ctx(), shown.response.id, body, |live: &mut Live| live.remembered = Some(finished.clone()));
                     crate::runtime::frame::request_repaint(ui.ctx());
                 }
                 Some(result_of(finished.clone(), None, pixels, live.view, remember.clone()))
@@ -1138,11 +1136,6 @@ impl<'a> SaveForWebDialog<'a> {
             selection: live.selected_colors(palette),
         }
     }
-}
-
-/// The slot under a dialog's body `body` where Remember leaves the settings for the next pass.
-fn remembered_slot(body: egui::Id) -> egui::Id {
-    crate::runtime::memory::sub(body, "save-for-web-remembered")
 }
 
 /// The answer of a confirmed dialog: the settings, the file (none for Done), the output size, and what the next open

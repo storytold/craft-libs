@@ -1942,6 +1942,31 @@ fn cancel_after_remember_keeps_the_remembered_settings_for_the_next_opening() {
     assert_eq!(current(&host).quality, 40, "the next opening shows the remembered settings, not the edit Escape dropped");
 }
 
+/// What Remember stored belongs to the dialog that was open: a dialog removed right after it leaves nothing for the
+/// next opening, whose Reset targets its own opening settings and is not offered at them.
+#[trial]
+fn remembered_settings_end_with_the_dialog() {
+    let (host, mut fixture) = open(remembering(80));
+    set_quality(&host, &mut fixture, 40);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "remember", true.into())
+        .expect("Remember is settable");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(matches!(host.borrow_mut().take::<HostedSaveForWeb>(), Some(DialogResult::Cancel)), "Escape cancels");
+
+    host.borrow_mut().open(remembering(60));
+    fixture.settle();
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    assert!(fixture.tree().is_disabled_key(reset.node), "the untouched opening has nothing to reset");
+    set_quality(&host, &mut fixture, 50);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!(current(&host).quality, 60, "Reset goes back to the opening settings, not the earlier dialog's");
+}
+
 #[trial]
 fn alt_done_closes_a_dialog_without_the_remember_button() {
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(jpeg(80)));
