@@ -46,6 +46,14 @@ fn a_corrected_picture_keeps_its_original() {
     let saved = export(&import(&export(&p)));
     assert!(part(&saved, SLIDE).contains(effects), "{}", part(&saved, SLIDE));
     assert!(part(&saved, rels_part).contains(photo));
+    // Another prefix for the same namespace.
+    let other = rewrite(
+        &pptx,
+        |_, data| Some(String::from_utf8(data.to_vec()).map_or(data.to_vec(), |s| s.replace("a14:", "fx:").replace(":a14=", ":fx=").into_bytes())),
+        &[],
+    );
+    let xml = part(&export(&import(&other)), SLIDE);
+    assert!(xml.contains("<fx:artisticBlur radius=\"7\"/>"), "{xml}");
 
     let other = p.media.iter().find(|m| m.name.ends_with(".wdp")).unwrap().id;
     let slide = std::sync::Arc::make_mut(&mut p.slides[0]);

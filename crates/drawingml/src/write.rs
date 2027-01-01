@@ -509,8 +509,15 @@ pub(crate) fn valid_effects(raw: &str) -> Option<(&str, Option<String>)> {
         return None;
     }
     let wrap = format!("<r xmlns:a14=\"{}\">{raw}</r>", crate::ns::NS_A14);
-    let doc = crate::xmlx::parse(wrap.as_bytes()).ok()?;
-    let ours = |e: &craft_xml::El| e.prefix() == "a14" && !crate::xmlx::has_rel_refs(e);
+    // It is written as it is, so nothing in it may need repairing.
+    let strict = crate::xmlx::options().strict();
+    if crate::xmlx::has_rel_refs(&strict.parse(wrap.as_bytes()).ok()?) {
+        return None;
+    }
+    // Whatever prefix the file has for the namespace.
+    let names = craft_xml::Canonical::new(&[("a14", crate::ns::NS_A14)]);
+    let doc = craft_xml::Options { names: craft_xml::Names::Canonical(&names), ns_decls: false, ..strict }.parse(wrap.as_bytes()).ok()?;
+    let ours = |e: &craft_xml::El| e.prefix() == "a14";
     let whole = doc.elements().count() == doc.children.len() && doc.elements().all(|e| e.local() == "imgEffect" && ours(e) && e.elements().all(ours));
     let artistic = doc.elements().flat_map(|e| e.elements()).map(|e| e.local().to_string()).find(|n| n.starts_with("artistic"));
     whole.then_some((raw, artistic))
@@ -915,6 +922,18 @@ pub fn has_math(tb: &TextBody) -> bool {
 mod tests {
     use super::*;
     use crate::color::Rgba;
+
+    #[test]
+    fn effects_are_kept_only_when_they_can_be_written_as_they_are() {
+        let fx = format!(r#"<fx:imgEffect xmlns:fx="{}"><fx:artisticBlur radius="7"/></fx:imgEffect>"#, crate::ns::NS_A14);
+        for raw in [r#"<a14:imgEffect><a14:artisticBlur radius="7"/></a14:imgEffect>"#, &fx] {
+            assert_eq!(valid_effects(raw), Some((raw, Some("artisticBlur".into()))));
+        }
+        let other = fx.replace(crate::ns::NS_A14, "urn:x");
+        for raw in ["</r>", "<a14:imgEffect/></r>", "</r><r>", "<a14:imgEffect>", "<a14:imgEffect/>&x;", "<fx:imgEffect/>", &other] {
+            assert_eq!(valid_effects(raw), None, "{raw}");
+        }
+    }
 
     #[test]
     fn unknown_preset_and_system_names_save_as_black_and_window_text() {
