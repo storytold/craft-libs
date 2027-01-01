@@ -3974,6 +3974,13 @@ fn a_window_an_app_modal_in_another_window_blocks_takes_no_wheel() {
     }
 }
 
+/// How often the app's Paste ran since the last call.
+fn pastes_run(windows: &Windows) -> usize {
+    use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+    let fired = craft_ui::runtime::frame::take_output(&windows.ctx).fired;
+    fired.iter().filter(|fired| fired.command.id == EditCommands::Paste.id()).count()
+}
+
 /// A window that a modal in another window blocks takes no paste, whichever way it comes: a middle click pastes the
 /// primary selection into the field under it, which needs no focus for that, and an image comes as an event of its own.
 #[trial]
@@ -3981,21 +3988,22 @@ fn a_window_an_app_modal_in_another_window_blocks_takes_no_paste() {
     let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
     for open in [false, true] {
         let windows = Windows::new();
-        let (text, field, images) = (RefCell::new(String::new()), Cell::new(Rect::NOTHING), Cell::new(0));
+        let (text, field, read) = (RefCell::new(String::new()), Cell::new(Rect::ZERO), Cell::new(0));
         let frame = |events: Vec<Event>| {
             windows.frame(events, vec![], |ui| {
                 field.set(ui.text_edit_singleline(&mut *text.borrow_mut()).rect);
-                images.set(images.get() + ui.input(|input| input.events.iter().filter(|event| **event == image).count()));
+                read.set(read.get() + ui.input(|input| input.events.iter().filter(|event| **event == image).count()));
                 if open {
                     modal_in_a_child_window(ui, |_| {});
                 }
             })
         };
         after_frames(4, || frame(vec![moved(field.get().center())]));
-        frame(vec![Event::MiddleClickPaste { pos: field.get().center(), text: "selection".to_owned() }]);
         frame(vec![image.clone()]);
-        let expected = if open { ("", 0) } else { ("selection", 1) };
-        assert_eq!((text.borrow().as_str(), images.get()), expected, "modal open {open}: the field's text and the images that came");
+        // An image reaches the window as the app's Paste, or as the event its own code reads.
+        assert_eq!(pastes_run(&windows) + read.get(), usize::from(!open), "modal open {open}: the images the window gets");
+        frame(vec![Event::MiddleClickPaste { pos: field.get().center(), text: "selection".to_owned() }]);
+        assert_eq!(*text.borrow(), if open { "" } else { "selection" }, "modal open {open}: the field's text");
     }
 }
 
@@ -16629,28 +16637,37 @@ fn a_middle_click_paste_in_a_menu_above_a_palette_reaches_its_owner() {
     }
 }
 
-/// Text and an image pasted while the window of a menu above a palette has the focus reach its owner, as they do in the
-/// owner's own window. Without the focus the window hands on no paste.
+/// Text and an image pasted while the window of a popover above a palette has the focus run the app's Paste, as they do
+/// in the window of the popover's owner. Without the focus the popover's window hands on neither.
 #[trial]
-fn a_paste_in_a_menu_above_a_palette_reaches_its_owner() {
+fn a_paste_in_a_popover_above_a_palette_reaches_its_owner() {
     let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
     for paste in [Event::Paste("text".to_owned()), image] {
-        let pastes = |to: Option<bool>| {
-            let bed = MenuUnderPalette::open();
-            let window = bed.window();
-            if to == Some(true) {
-                bed.windows.focus(window);
-            }
-            bed.events.borrow_mut().clear();
-            if to.is_some() {
-                bed.windows.send(window, vec![paste.clone()]);
-            }
-            bed.frame(if to.is_none() { vec![paste.clone()] } else { vec![] });
-            bed.frame(vec![]);
-            let events = bed.events.borrow();
-            events.iter().filter(|event| **event == paste).count()
+        let windows = on_x11();
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(main), ..ViewportInfo::default() });
+        let frame = |events: Vec<Event>| {
+            let place = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0)));
+            windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+            windows.frame(events, vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::popover())));
+                Modal { common: Common::new(), props }.id_salt("popover").show(ui, |_, _| {});
+            })
         };
-        assert_eq!([None, Some(true), Some(false)].map(pastes), [1, 1, 0], "{paste:?} in the owner, the focused menu and the menu without the focus");
+        let Some((popover, _)) = MenuUnderPalette::lifted(&after_frames(4, || frame(vec![]))) else {
+            panic!("the popover shows in a window above the palette")
+        };
+        frame(vec![paste.clone()]);
+        assert_eq!(pastes_run(&windows), 1, "CONTROL: {paste:?} in the owner's own window runs Paste");
+        for focused in [false, true] {
+            if focused {
+                windows.focus(popover);
+            }
+            windows.send(popover, vec![paste.clone()]);
+            after_frames(2, || frame(vec![]));
+            assert_eq!(pastes_run(&windows), usize::from(focused), "{paste:?} in the popover's window with the focus {focused}");
+        }
     }
 }
 

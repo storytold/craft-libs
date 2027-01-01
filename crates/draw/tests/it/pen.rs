@@ -1026,8 +1026,11 @@ fn space_during_a_pull_uses_the_current_alt_state_on_release() {
         pen.move_to(from + vec2(40.0, 50.0), before_space);
         let pulled = pen.draft().knots[1];
         pen.space(true);
-        pen.move_to(from + vec2(50.0, 50.0), during[0]);
-        pen.release(from + vec2(50.0, 50.0), during[1]);
+        let end = from + vec2(50.0, 50.0);
+        pen.move_to(end, during[0]);
+        // ⌥ goes down or up in a frame of its own: a release that names no modifier carries the ones held.
+        pen.move_to(end, during[1]);
+        pen.release(end, during[1]);
         let by = DocVec::new(10.0, 0.0);
         let moved = Knot::new(pulled.anchor + by, pulled.in_ctrl + by, pulled.out_ctrl + by, smooth);
         assert_eq!(pen.draft().knots[1], moved, "{before_space:?} before Space, {during:?} with it");

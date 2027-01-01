@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a new anchor is a corner when Alt is held with Space at the release
+
+- With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
+  that drag moves the anchor with its handles. Before, a button let go with both keys held left the anchor smooth. It is
+  now a corner, with its handles where Space moved them. Alt let go before the button leaves the anchor smooth.
+- A drag of Add Anchor Point (`BezierTool::AddAnchor`) does the same.
+
+### craft-ui-contract: pinches, rotations and pastes follow the rules of the wheel and of text
+
+- A window that a dialog in another window blocks takes no pinch, no rotation, no pasted image and no paste by a middle
+  click. Before, it dropped presses, keys, the wheel and pasted text alone.
+- A canvas that a dialog keeps open (`Sampler::keep_view_open`, `Sampler::pass_canvas_gesture`) is open in its own window
+  alone. Before, a press or a wheel turn in another window that the dialog blocks got through at the place the canvas has
+  in its own, and an eyedropper's pick there got no press.
+- Alt let go after a pinch or a rotation is no press of Alt alone any more, as it is none after a wheel turn.
+- A pinch right after a switch back to a window goes to what is under the pointer, as a wheel turn does. Before, it found
+  no pointer until the mouse moved.
+- An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
+  it, as pasted text does.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
