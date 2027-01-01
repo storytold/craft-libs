@@ -308,9 +308,10 @@ class Results(unittest.TestCase):
         self.assertEqual((passed, text), (False, f"The test run failed: {MISSED}; not finished in 50 minutes"[:137] + "..."))
 
     def test_what_a_failed_test_prints_is_not_taken_for_the_list_or_its_error(self):
-        """nextest shows it when the test ends and again after the summary, and indents it by four spaces."""
+        """nextest shows it when the test ends and again after the summary, and indents each line by four spaces. It does not
+        indent what follows another character that can end a line."""
         head = "Tests that passed but said that they skip something:"
-        printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n"
+        printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n    a\r{head} 7 of 9\n    a\u2028::error::{MISSED}\n"
         for early, words in (("", ""), (f"{head} none of 5\n", ""),
                              (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test skipped something")):
             with self.subTest(early):
@@ -461,7 +462,9 @@ class Checkout(unittest.TestCase):
         # craft-a is in no list of another system.
         self.assertEqual(run("lint-systems", f"--compare={base}"), (0, "", ""))
         log = self.clone.parent / "log"
-        log.write_text(FAILED, encoding="utf-8")
+        # With Windows line ends, and a carriage return in what a test printed.
+        printed = "    a\rTests that passed but said that they skip something: 7 of 9\n"
+        log.write_bytes((FAILED + printed).replace("\n", "\r\n").encode())
         self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
                          (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"))
 

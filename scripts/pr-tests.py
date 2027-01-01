@@ -288,7 +288,8 @@ def unfinished(lines, minutes):
 def result(log, status, minutes, crates, left=0, note=""):
     """(whether the run passed, the text for the status) from nextest's output and the exit status. `timeout` stops a run
     after `minutes`."""
-    lines = [ANSI.sub("", line) for line in log.splitlines()]
+    # Not splitlines(): it also splits at a character that a test prints, such as U+2028, and nextest indents only real lines.
+    lines = [ANSI.sub("", line) for line in re.split(r"\r?\n", log)]
     summaries = [(at, match) for at, line in enumerate(lines) if (match := SUMMARY.match(line))]
     passed, failed, error = "", [], ""
     if summaries:
@@ -346,8 +347,9 @@ def main():
         for command in lint_systems(changed_files(root, arguments.compare), workspace(root)):
             print(command)
     else:
-        passed, text = result(arguments.log.read_text(encoding="utf-8", errors="replace"), arguments.status,
-                              arguments.minutes, arguments.crates, arguments.left, arguments.note)
+        # Not read_text(): it turns a carriage return that a test prints into a new line.
+        log = arguments.log.read_bytes().decode("utf-8", errors="replace")
+        passed, text = result(log, arguments.status, arguments.minutes, arguments.crates, arguments.left, arguments.note)
         output(text=text)
         return 0 if passed else 1
     return 0

@@ -299,7 +299,7 @@ fn test_hostile_inputs_never_panic() {
 fn test_ffmpeg_mov_text_oracle() {
     let Some(ff) = craft_media_testkit::ffmpeg() else { return };
     if !craft_media_testkit::ffmpeg_has_encoder(&ff, "mov_text") {
-        craft_media_testkit::skip::<()>("mov_text oracle: ffmpeg was built without mov_text");
+        craft_media_testkit::skip::<()>("mov_text oracle: ffmpeg does not start, or was built without mov_text");
         return;
     }
     let temp_dir = std::env::temp_dir().join("craft_mov_text_test");
