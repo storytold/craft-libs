@@ -117,7 +117,7 @@ pub enum Stopped {
     /// It came to the step. The result is what the app reported.
     Here(Result<(), String>),
     /// It was done before, or has no such step. When files changed, they are checked like those of a write that is done. When
-    /// none did at the first step, the row is in [`Report::unchecked`].
+    /// none did at the first step, the rows of all steps are in [`Report::unchecked`].
     Before,
 }
 
@@ -299,14 +299,15 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// Stops a write at each of [`STEPS`], up to the first one that it does not come to. The rows call the reason `what`.
-    /// A write that has none of the steps and changes no file is unchecked.
+    /// A write that does not come to the first one and changes no file is unchecked at all of them.
     fn stopped_at_steps(&mut self, what: &str, stop: impl Fn(usize) -> Stop, whole: &Tree) -> io::Result<()> {
+        let state = |at: usize| format!("{what}-at-{at}");
         for (number, at) in STEPS.into_iter().enumerate() {
-            let state = format!("{what}-at-{at}");
-            let came = self.stopped(&state, stop(at), whole)?;
+            let came = self.stopped(&state(at), stop(at), whole)?;
             if number == 0 && came == Came::Nowhere {
-                let row = detailed(&self.writer.name, &state);
-                self.report.unchecked.insert(row, "the write has no such step and changes no file".to_string());
+                let why = "the write has no such step and changes no file";
+                let rows = STEPS.map(|at| (detailed(&self.writer.name, &state(at)), why.to_string()));
+                self.report.unchecked.extend(rows);
             }
             if came != Came::Here {
                 break;

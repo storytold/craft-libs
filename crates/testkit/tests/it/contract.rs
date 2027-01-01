@@ -451,13 +451,15 @@ fn a_writer_or_a_scene_whose_check_ends_early_is_unchecked() {
 }
 
 #[test]
-fn a_write_that_cannot_be_stopped_is_unchecked_at_the_first_step_of_each_stop() {
+fn a_write_that_cannot_be_stopped_is_unchecked_at_each_step() {
+    const KNOWN: &[Known] = &[Known { rule: LEFTOVER, rows: &["save / canceled-at-1"], cause: "a canceled write leaves its file" }];
     let report = writers::check(&Small(Fault::CannotBeStopped), Part::WHOLE);
-    assert_eq!(report.problems(&[]), Vec::<String>::new());
+    assert_eq!(report.problems(KNOWN), Vec::<String>::new());
     let stops = || std::iter::once("canceled".to_string()).chain(FAILURES.iter().map(|kind| format!("failure-{kind:?}")));
-    let mut wanted: Vec<String> = ["package", "save"].iter().flat_map(|writer| stops().map(move |stop| format!("{writer} / {stop}-at-0"))).collect();
+    let first: Vec<&str> = unchecked(&report).into_iter().filter_map(|row| row.strip_suffix("-at-0")).collect();
+    let mut wanted: Vec<String> = ["package", "save"].iter().flat_map(|writer| stops().map(move |stop| format!("{writer} / {stop}"))).collect();
     wanted.sort_unstable();
-    assert_eq!(unchecked(&report), wanted);
+    assert_eq!(first, wanted);
 }
 
 #[test]

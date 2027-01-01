@@ -772,12 +772,12 @@ fn commands_keep_the_rules_1() {
   has the wrong size or panics. Such a row also has a failure that says why.
 - A known fault in an unchecked row, or in a row with a new failure, is not reported as one that no longer
   fails.
-- For `writers::check` there is also `save / canceled-at-0` for a writer `save` that cannot be canceled and
-  writes nothing then, and the same for each failure of `WritesFiles::failures`.
+- For `writers::check` there are also `save / canceled-at-0` and the later steps for a writer `save` that
+  cannot be canceled and writes nothing then, and the same for each failure of `WritesFiles::failures`.
 - For `writers::check` there are also the two destinations in a locked folder, `save / locked-folder` and
-  `save / file-in-locked-folder`, when the user of the tests can write there all the
-  same: a superuser, or any user on Windows. Print them, and run the suite as an ordinary user on Linux or
-  macOS too:
+  `save / file-in-locked-folder`, when the user of the tests can write there all
+  the same: a superuser, or any user on Windows. Print them, and run the suite as an ordinary user on Linux
+  or macOS too:
 
   ```rust
   let report = writers::check(&MyApp::new(), Part::WHOLE);
@@ -802,8 +802,9 @@ fn commands_keep_the_rules_1() {
   same ending. A file with a hidden name, or one that ends in `.part` or `.tmp`, counts as a temporary one.
 - Put many kinds of objects in one document of `App::fixtures`, with some of them turned, in groups, hidden
   and locked, and leave a step to redo: a command that changes nothing has to keep it.
-- `commands::check` opens the document again for each call, so `App::open` has to be quick. A selection or a
-  tool that one call leaves behind has no part in the next one.
+- `commands::check` opens the document again for each call, so `App::open` has to be quick and
+  give the same ids each time. A selection or a tool that one call leaves behind has no part in the next
+  one.
 - No suite reads a clock, and none compares exact pixels.
 
 ## Origin

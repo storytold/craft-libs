@@ -62,7 +62,8 @@ pub trait App {
         Vec::new()
     }
 
-    /// A session with the document `fixture` in front. Each call gives the same content. A step that can be
+    /// A session with the document `fixture` in front. Each call gives the same content with the same ids, since the values
+    /// that [`App::calls`] and [`App::values`] take from one session are used in others. A step that can be
     /// redone shows whether a command that changes nothing keeps it.
     fn open(&self, fixture: &str) -> Self::Session;
 
@@ -180,8 +181,8 @@ pub struct Report {
     /// The rows that could not be checked, with the reason. They are no failure: the test decides how many it accepts.
     ///
     /// - A command that took none of the calls made for it.
-    /// - A writer with a locked folder in which this user can write, or with the first step of a stop that the write does
-    ///   not have, when it writes nothing then.
+    /// - A writer with a locked folder in which this user can write, or with each step at which it was to stop, when it
+    ///   does not come to the first one and writes nothing.
     /// - A writer or a scene whose check ended early, with the failure that says why.
     pub unchecked: BTreeMap<String, String>,
 }
