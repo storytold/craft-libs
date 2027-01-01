@@ -1485,6 +1485,9 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         }
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+        assert!(!host.borrow().can_reset_by_id(id), "the dialog closes with the accepted answer, so it has no Reset");
+        assert!(!host.borrow_mut().reset_by_id(fixture.ctx(), id), "a Reset after the acceptance does not run");
+        assert_eq!(current(&host).format, WebFormat::Gif, "and it leaves the settings");
         assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
         host.borrow_mut().set_json_field(fixture.ctx(), id, "colors", 4.into()).expect("a color count is valid");
         if confirm_again {
@@ -1498,6 +1501,30 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         let edits: Vec<_> = result.table_events.into_iter().map(|event| event.edit).collect();
         assert_eq!(edits, [ColorTableEdit::Restore], "the result has the event of the adopted variant and not the later one");
     }
+}
+
+/// The host cancels its requests after the dialog accepted a deferred Done: the dialog stays open and has its Reset again.
+#[trial]
+fn a_canceled_acceptance_gives_the_dialog_its_reset_again() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    let id = {
+        let mut host = host.borrow_mut();
+        let id = host.get::<HostedSaveForWeb>().expect("open").id();
+        host.set_json_field(fixture.ctx(), id, "choice", "done".into()).unwrap();
+        assert!(!host.confirm_by_id(fixture.ctx(), id), "Done waits for the variant");
+        id
+    };
+    fixture.advance(1.0).frame(Vec::new());
+    assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+    assert_eq!(current(&host).format, WebFormat::Gif, "the dialog has the settings of the variant");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").cancel_requests();
+    assert_eq!(host.borrow().held_state(id), None, "no answer is left to close with");
+    assert!(host.borrow().can_reset_by_id(id), "the format can be reset");
+    assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "the Reset runs");
+    assert_eq!(current(&host).format, WebFormat::Png24);
 }
 
 #[trial]

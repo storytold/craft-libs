@@ -745,6 +745,17 @@ impl HostedPropertiesDialog {
         self.refusal = reason.map(|reason| (reason, self.fields.clone()));
     }
 
+    /// Ends each refusal whose values are no longer the ones the dialog has. A pass changes them, and so does a Reset or a
+    /// set between two passes.
+    fn end_stale_refusals(&mut self) {
+        if self.held.refusal().is_some_and(|(_, refused)| *refused != self.fields) {
+            self.held.clear_refusal();
+        }
+        if self.refusal.as_ref().is_some_and(|(_, refused)| *refused != self.fields) {
+            self.refusal = None;
+        }
+    }
+
     /// The dialog has the Preview check box, starting on.
     #[must_use]
     pub fn previews(mut self) -> Self {
@@ -822,6 +833,7 @@ impl StackDialog for HostedPropertiesDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<DialogFields>> {
+        self.end_stale_refusals();
         let measuring = crate::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let finish = self.held.is_accepted();
@@ -856,12 +868,7 @@ impl StackDialog for HostedPropertiesDialog {
         if let Some(action) = shown.footer_action {
             self.requests.push_action(action);
         }
-        if self.held.refusal().is_some_and(|(_, refused)| *refused != self.fields) {
-            self.held.clear_refusal();
-        }
-        if self.refusal.as_ref().is_some_and(|(_, refused)| *refused != self.fields) {
-            self.refusal = None;
-        }
+        self.end_stale_refusals();
         if let Some(answer) = shown.held {
             self.held.file(answer);
         }
@@ -959,6 +966,7 @@ impl StackDialog for HostedPropertiesDialog {
     /// answer for the host, as its button does, and answers none; once the host accepted the held answer, it answers
     /// that.
     fn confirm(&mut self, ctx: &Context) -> Option<DialogFields> {
+        self.end_stale_refusals();
         if self.held.is_accepted() {
             return self.held.finish();
         }

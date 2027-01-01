@@ -1298,9 +1298,13 @@ impl DialogHost {
         }
     }
 
-    /// Runs the reset of the open dialog `id`; `false` for an unknown id or a dialog without a Reset.
+    /// Runs the reset of the open dialog `id`; `false` for an unknown id, a dialog without a Reset, or one that closes with
+    /// the answer the app accepted ([`HeldOk::Accepted`]).
     pub fn reset_by_id(&mut self, ctx: &Context, id: DialogId) -> bool {
         let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) else { return false };
+        if dialog.held_state() == Some(HeldOk::Accepted) {
+            return false;
+        }
         let done = dialog.reset(ctx);
         if done {
             ctx.request_repaint();
@@ -1308,11 +1312,11 @@ impl DialogHost {
         done
     }
 
-    /// Whether the open dialog `id` has a Reset to run now ([`StackDialog::can_reset`]); `false` for an unknown id. A hosted
-    /// form answers `false` also while its values are the ones that Reset sets. Text typed into a field and not in the
-    /// values yet does not count.
+    /// Whether the open dialog `id` has a Reset to run now ([`StackDialog::can_reset`]); `false` for an unknown id, and for a
+    /// dialog that closes with the answer the app accepted ([`HeldOk::Accepted`]). A hosted form answers `false` also while
+    /// its values are the ones that Reset sets. Text typed into a field and not in the values yet does not count.
     pub fn can_reset_by_id(&self, id: DialogId) -> bool {
-        self.open.iter().find(|dialog| dialog.id() == id).is_some_and(|dialog| dialog.can_reset())
+        self.open.iter().find(|dialog| dialog.id() == id).is_some_and(|dialog| dialog.held_state() != Some(HeldOk::Accepted) && dialog.can_reset())
     }
 
     /// The open dialog `id` ([`dialog_id`](super::dialog_id) of its key) as `Any`, for an app with

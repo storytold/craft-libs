@@ -3663,6 +3663,55 @@ fn hidden_confirmation_keeps_its_key_env_when_retried() {
     assert!(!host.borrow().is_open::<ConfirmEnv<1>>());
 }
 
+/// A dialog whose Reset sets its value to 0. Its held OK stands where the test puts it.
+struct Resettable {
+    value: u32,
+    held: Option<craft_ui::dialog::HeldOk>,
+}
+
+impl StackDialog for Resettable {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id("resettable")
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        None
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        self.held.clone()
+    }
+
+    fn can_reset(&self) -> bool {
+        self.value != 0
+    }
+
+    fn reset(&mut self, _: &egui::Context) -> bool {
+        self.value = 0;
+        true
+    }
+}
+
+/// The host resets an open dialog until the app accepts its answer: then the dialog closes with that answer, and the host
+/// leaves its values alone.
+#[trial]
+fn the_host_resets_a_dialog_until_its_answer_is_accepted() {
+    use craft_ui::dialog::HeldOk;
+
+    let ctx = egui::Context::default();
+    let refused = HeldOk::Refused(Label::from("Try again"));
+    for (held, resets) in [(None, true), (Some(HeldOk::Waiting), true), (Some(refused), true), (Some(HeldOk::Accepted), false)] {
+        let mut host = DialogHost::new();
+        let id = host.open(Resettable { value: 5, held: held.clone() });
+        assert_eq!(host.can_reset_by_id(id), resets, "{held:?}: whether the dialog has a Reset to run");
+        assert_eq!(host.reset_by_id(&ctx, id), resets, "{held:?}: whether the Reset ran");
+        let value = host.get_by_id::<Resettable>(id).map(|dialog| dialog.value);
+        assert_eq!(value, Some(if resets { 0 } else { 5 }), "{held:?}: the value the open dialog has now");
+    }
+}
+
 /// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set
 /// its look apart. `key_env("recovery")` still reaches it through its look key, and without that call it keeps the
 /// root's look.

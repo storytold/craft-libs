@@ -4,10 +4,11 @@
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogId};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows, TabLayout,
 };
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::sampler;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Vec2};
@@ -400,6 +401,71 @@ fn a_reset_of_the_host_restores_every_tab_and_the_mixed_marks() {
     assert_eq!(mixed(), Some(true), "Title is mixed again");
     fixture.settle();
     assert_eq!(mixed(), Some(true), "the next passes keep the mark");
+}
+
+/// The reason a host gives in the two tests below.
+const TOO_LARGE: &str = "Too large";
+
+/// Whether the dialog's OK is drawn disabled, and whether the reason of the host's refusal shows.
+fn refusal_drawn(fixture: &Fixture) -> (bool, bool) {
+    let ok = fixture.by_label("OK").expect("the OK button");
+    (fixture.tree().is_disabled_key(ok.node), fixture.by_label(TOO_LARGE).is_some())
+}
+
+/// A refusal of the host ends when a Reset or a set between two passes changes the values: OK answers with them before the
+/// next pass, and the next pass draws it enabled.
+#[trial]
+fn a_change_between_two_passes_ends_the_refusal_of_the_host() {
+    for (case, reset, size) in [("a Reset", true, 12.0), ("a set", false, 30.0)] {
+        for confirmed in [true, false] {
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let mut fixture = super::hosted::fixture(&host);
+            let ctx = fixture.ctx().clone();
+            let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+                PropertiesDialog::new("properties", "Properties", tabs(), values)
+            }));
+            fixture.idle(6);
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
+            host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
+            fixture.idle(4);
+            assert_eq!(refusal_drawn(&fixture), (true, true), "{case}: the refusal shows and keeps OK off");
+            assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "{case}: OK does not answer with the refused values");
+
+            if reset {
+                assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
+            } else {
+                assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(size)), Ok(()), "{case}");
+            }
+            if confirmed {
+                assert!(host.borrow_mut().confirm_by_id(&ctx, id), "{case}: OK answers before the next pass");
+                let answer = host.borrow_mut().take::<HostedPropertiesDialog>().and_then(DialogResult::ok).expect("OK answers the values");
+                assert_eq!(answer.number("size"), Some(size), "{case}: the answer has the changed value");
+            } else {
+                fixture.frame(Vec::new());
+                assert_eq!(refusal_drawn(&fixture), (false, false), "{case}: the next pass draws OK enabled and no reason");
+            }
+        }
+    }
+}
+
+/// A refusal of the values that the dialog opened with holds through a Reset, which sets the same ones.
+#[trial]
+fn a_reset_to_the_refused_values_keeps_the_refusal_of_the_host() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog =
+        HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values));
+    let id = host.borrow_mut().open(dialog);
+    fixture.idle(6);
+    host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the size is reset");
+    for passes in [0, 1] {
+        fixture.idle(passes);
+        assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "after {passes} passes: OK does not answer with the refused values");
+    }
+    assert_eq!(refusal_drawn(&fixture), (true, true), "the reason shows and OK stays off");
 }
 
 #[trial]

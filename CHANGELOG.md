@@ -27,9 +27,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-print` and `craft-timeline`. Before, they
   worked on a `HostedParamDialog` alone. The hosted save PDF dialog has no Reset of the host yet.
 - `can_reset_by_id` tells whether the dialog has a Reset to run now. A hosted form answers false also while its values
-  are the ones that Reset sets. `reset_by_id` answers true for a dialog with a Reset, also when it has nothing to change,
-  and false for a dialog without one. A parameter dialog has none when it is read-only or turns its Reset off
+  are the ones that Reset sets. `reset_by_id` answers true for a dialog with a Reset, also when it has nothing to
+  change, and false for a dialog without one. A parameter dialog has none when it is read-only or turns its Reset off
   (`alt_resets(false)` without `reset_button(true)`).
+- Once the app has accepted the answer of a dialog that holds OK, the dialog closes with that answer, and both methods
+  answer false for it. Before, a Reset then changed the values of a `HostedParamDialog` and `reset_by_id` answered true,
+  while the answer stayed as it was.
 - `FormReset` holds the values that a hosted form opened with. A dialog gives it to its form with
   `FormDialog::hosted_reset` and answers `StackDialog::can_reset` and `StackDialog::reset` from it. The host's Reset and
   the form's own Reset restore the same values.
@@ -47,6 +50,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   answered with the last valid value.
 - `PatternFillDialog::changed` and `ContourEditorDialog::changed` tell of a change between two passes, such as a Reset
   of the host, at once and in the next pass. Before, the next pass dropped it.
+- A refusal that an app gives to `HostedPropertiesDialog::refuse` ends as soon as a Reset of the host or automation
+  changes the values. Before, `confirm_by_id` answered nothing until the next pass, and that pass still drew OK
+  disabled.
 
 ### craft-table, craft-ui-contract: a sheet builds only the rows it shows
 
