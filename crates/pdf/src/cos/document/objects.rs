@@ -306,7 +306,12 @@ impl Document {
         generations
     }
 
-    pub(super) fn try_get_reference(&self, r: ObjRef) -> Result<Arc<Object>, CosError> {
+    /// The object a reference names, as [`Self::get`] reads it but telling a load failure from a
+    /// reference that names nothing. `Ok` of null when the reference names nothing: its
+    /// generation is not one the slot accepts (see [`Self::accepted_generations`]), or the slot
+    /// is free or unknown. `Err` when the generation matches and the object would not load.
+    /// Follows no further references.
+    pub fn try_get_reference(&self, r: ObjRef) -> Result<Arc<Object>, CosError> {
         if !self.reference_matches(r) {
             // An edit of `r.num` can make it match, so a load that read null here read it too;
             // with `r.num` edited (freed, or set at another generation) the null is the edit's.
