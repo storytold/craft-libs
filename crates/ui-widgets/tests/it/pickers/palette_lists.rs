@@ -534,10 +534,10 @@ fn a_key_held_in_the_palette_leaves_a_press_in_the_lists_window_alone() {
         let space = vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)];
         let click = vec![access_request(AccessActionKind::Click, toggle)];
         for (events, on) in [(space, true), (click, false)] {
-            let lead = bed.held.borrow_mut().lead.take();
+            bed.held.borrow_mut().lead = None;
             bed.windows.send(bed.palette.get(), vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]);
             bed.send(popup, events);
-            assert_ne!(bed.held.borrow().lead, lead, "{os:?}: the held key leads the list");
+            assert!(bed.held.borrow().lead.is_some(), "{os:?}: the held key leads the list");
             assert_eq!(bed.held.borrow().toggle, on, "{os:?}: the press in the list's window turns the toggle");
         }
     }
