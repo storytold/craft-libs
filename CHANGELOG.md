@@ -39,6 +39,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
   selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
 
+### craft-text: signs such as ≥ have a mirror image in right-to-left text
+
+- `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of
+  21 pairs, such as `≥`, `∽` and `⊣`.
+- craft-libs' own `clippy.toml` disallows `unicode_bidi_mirroring::get_mirrored`, which does not find these 21
+  characters. An app can add the same entry.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
