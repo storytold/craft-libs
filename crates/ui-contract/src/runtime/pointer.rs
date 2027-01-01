@@ -485,20 +485,20 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
+        memory.target_presses.retain(|before| before.run != TargetRun::Over);
         for event in &mut events {
             match event {
                 PointerEvent::Pressed { button, pos, time, clicks, .. } => {
                     let press_mods = press_mods.unwrap_or(mods);
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
-                    if *button != PointerButton::Primary {
-                        // A primary press that is still held keeps its count until its release.
-                        if counted == 1 {
-                            memory.target_presses.iter_mut().for_each(|before| before.ended = true);
+                    // The release of an earlier primary press can come in this pass, or after another button's press: its
+                    // count stays readable until then.
+                    for before in &mut memory.target_presses {
+                        if *button == PointerButton::Primary && (counted == 1 || before.run == TargetRun::Ended) {
+                            before.run = TargetRun::Over;
+                        } else if counted == 1 {
+                            before.run = TargetRun::Ended;
                         }
-                    } else if counted == 1 {
-                        memory.target_presses.clear();
-                    } else {
-                        memory.target_presses.retain(|before| !before.ended);
                     }
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
@@ -754,8 +754,18 @@ struct TargetPress {
     target: Id,
     start: PressStart,
     count: u32,
-    /// Another button started a new run since: the next primary press drops this one.
-    ended: bool,
+    run: TargetRun,
+}
+
+/// Whether a later press can follow a [`TargetPress`] in its run of clicks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetRun {
+    /// The next press of the run can.
+    Open,
+    /// None can: another button started a new run. The primary button can still be down.
+    Ended,
+    /// None can, and the primary button went down again in this pass: the next pass drops the count.
+    Over,
 }
 
 /// How many presses in a row of the running click run went down on `target`, the primary press `start` included: 1 for a
@@ -771,13 +781,23 @@ pub(crate) fn presses_on(ctx: &Context, target: Id, start: PressStart) -> u32 {
             // A measuring run and the real run, or a later phase of the same press, get the same answer. Only the origin can
             // differ, in a body with a transform.
             Some(read) if read.start.time == start.time && read.start.clicks == start.clicks => return read.count,
-            Some(before) if start.clicks == before.start.clicks.saturating_add(1) => before.count.saturating_add(1),
+            Some(before) if before.run == TargetRun::Open && start.clicks == before.start.clicks.saturating_add(1) => before.count.saturating_add(1),
             _ => 1,
         };
         // Only the press right before this one in the run can still be followed by one on its target.
         memory.target_presses.retain(|before| before.target != target && before.start.clicks.saturating_add(1) >= start.clicks);
-        memory.target_presses.push(TargetPress { target, start, count, ended: false });
+        memory.target_presses.push(TargetPress { target, start, count, run: TargetRun::Open });
         count
+    })
+}
+
+/// Whether the secondary release of this pass is one the host added because it lost the button, which ends a press and is
+/// no click.
+#[doc(hidden)]
+pub fn secondary_lost(ctx: &Context) -> bool {
+    with_pass_raw(ctx, |pass| {
+        let releases = pass.frame.as_ref().map_or(&[][..], |frame| frame.releases.as_slice());
+        releases.iter().rfind(|up| up.button == PointerButton::Secondary).is_some_and(|up| up.synthesized)
     })
 }
 

@@ -3591,6 +3591,54 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     assert!(!picked.get(), "a secondary click shows no tab");
 }
 
+/// A secondary press on the tab that peeks out whose release the window never got is no click on the tab: the host ends the
+/// press when it finds the button up.
+#[trial]
+fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+    for lost in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        let (strip, hovered) = (Cell::new(Rect::NOTHING), Cell::new(None));
+        let clicks = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            ui.set_max_width(900.0);
+            let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+            let out =
+                with_env(ui, |env| _ = env.values.set(DocumentTabLook::Fitting), |ui| DocumentTabs::new("Documents", &tabs).selected(0).show(ui));
+            strip.set(out.response.rect);
+            hovered.set(out.hovered);
+            clicks.borrow_mut().extend(
+                out.events.iter().filter_map(|event| if let DocumentTabsEvent::ContextMenu(request) = event { Some(request.click) } else { None }),
+            );
+        };
+        frames.idle(3, &mut show);
+        // The tab that peeks out is the last one before the overflow button: the first tab found from the strip's end.
+        let mut at = strip.get().right_center();
+        while hovered.get().is_none() {
+            at.x -= 4.0;
+            assert!(at.x > strip.get().left(), "some tab is under the pointer");
+            frames.frame(vec![moved(at)], &mut show);
+        }
+        system.set_buttons_held(Some(HeldButtons::SECONDARY));
+        frames.frame(vec![secondary(at, true)], &mut show);
+        let events = if lost {
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![secondary(at, false)]
+        };
+        frames.frame(events, &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(clicks.borrow().contains(&true), !lost, "lost: {lost}, the requests: {:?}", clicks.borrow());
+    }
+}
+
 /// A click on the tab that peeks out picks the tab the press went down on: where another tab has taken its place by the
 /// release, nothing is picked.
 #[trial]

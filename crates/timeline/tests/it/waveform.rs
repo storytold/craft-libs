@@ -814,6 +814,17 @@ fn a_click_on_the_grip_beside_resets_no_grip() {
     assert_eq!((grips.moved(), grips.values.borrow()[2]), (vec![2], RESET), "the double click resets its own grip");
 }
 
+/// The release of a double click on a grip resets it, also when the next press goes down elsewhere in the same pass.
+#[trial]
+fn a_double_click_resets_its_grip_when_the_next_press_comes_in_the_pass_of_its_release() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let (at, elsewhere) = (grips.at(0.5), grips.at(0.2));
+    grips.fixture.click_at(at).frame(vec![pointer::press(at)]);
+    grips.fixture.frame(vec![pointer::release(at), pointer::moved(elsewhere), pointer::press(elsewhere)]);
+    grips.fixture.frame(vec![pointer::release(elsewhere)]).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "the release of the second press resets the grip");
+}
+
 /// The second press of a double click on a grip resets it at its release, also when it is held past the time of a double
 /// click and another button is clicked meanwhile.
 #[trial]

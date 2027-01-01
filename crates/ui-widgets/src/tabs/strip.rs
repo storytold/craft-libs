@@ -1346,7 +1346,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let to_screen = cx.response.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default();
         let mut request = ContextMenuRequest::new(key, to_screen * rect.left_bottom());
         request.pointer = by_pointer.then(|| to_screen * at);
-        request.click = by_pointer && clicked && same;
+        request.click = by_pointer && clicked && same && !crate::runtime::pointer::secondary_lost(&cx.core.ctx);
         self.peek_menu = Some(request);
     }
 
