@@ -835,7 +835,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     let mut cp = cp_start;
     let mut marks = MarkWalk::new(ctx.marks, cp_start, ctx.work);
     // Field assembly state: instruction characters are swallowed, the result is kept until
-    // the end character, then emitted as one object (hyperlinks keep their result text).
+    // the end character, then emitted as one object. A hyperlink's result is written as linked
+    // text instead, there and at each paragraph or cell mark it spans.
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
     while cp < cp_end {
@@ -999,12 +1000,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         }
         cp = cp.saturating_add(units);
     }
-    // A hyperlink left unfinished at the end of the walk still writes the boundaries and objects
-    // it kept, so no bookmark loses its start or its end and no picture is lost. This comes before
-    // `close_open`, so a start kept here is written before the end that closes it.
-    for (_, props, obj) in field.and_then(|f| f.sep).map(|r| r.objects).unwrap_or_default() {
-        push_object(&mut pb, obj, props);
-    }
+    // A hyperlink left unfinished at the end of the walk still writes what it kept. This comes
+    // before `close_open`, so a start kept here is written before the end that closes it.
+    flush_link_result(&mut pb, field.as_mut(), ctx.work);
     marks.close_open(&mut pb, &mut out);
     if !pb.text.is_empty() {
         let done = pb;
@@ -1019,7 +1017,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
 
 /// Writes an inline object (a bookmark boundary, picture, floating shape or note reference)
 /// where the walk is. Inside a hyperlink's result it is kept with the result text instead, so
-/// that `finish_field` writes it at its place in that text (#2286).
+/// that [`write_link_result`] writes it at its place in that text (#2286).
 fn put_object(pb: &mut ParaBuild, field: Option<&mut FieldBuild>, obj: InlineObject, props: CharProps) {
     let left = match field.and_then(|f| f.sep.as_mut()) {
         Some(result) => result.keep(obj, props),
@@ -1122,7 +1120,8 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
 }
 
 /// Writes the part of a hyperlink's result held so far before a paragraph or cell mark, so that
-/// each part stays in the paragraph it was met in; the field goes on with an empty result.
+/// each part stays in the paragraph it was met in; the field goes on with an empty result. Also
+/// writes the last part of a hyperlink that is unfinished when the walk ends.
 fn flush_link_result(pb: &mut ParaBuild, field: Option<&mut FieldBuild>, work: &Work) {
     let Some(result) = field.and_then(|f| f.sep.as_mut()) else { return };
     let Some(target) = result.link.take() else { return };
@@ -1272,7 +1271,8 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     match field {
         Some(f) => match f.sep.as_mut() {
             // Inside a field, characters are recorded for the field object instead of shown;
-            // `finish_field` emits the visible text (hyperlink runs or one object anchor).
+            // `finish_field` and `flush_link_result` emit the visible text (one object anchor or
+            // hyperlink runs).
             Some(result) => result.push(c, props),
             None => f.instr.push(c),
         },

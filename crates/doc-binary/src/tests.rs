@@ -2038,12 +2038,12 @@ fn a_hyperlink_over_two_paragraphs_keeps_each_part_in_its_paragraph() {
     assert_eq!(p0.props_of_char(3).link.as_deref(), Some("http://x"));
 }
 
-/// #2286: a hyperlink the walk never sees end still writes the boundaries kept in its result. A
-/// bookmark that is still open there too is closed after its start, in the same paragraph.
+/// #2286: a hyperlink the walk never sees end still writes its text and the boundaries kept in
+/// it. A bookmark that is still open there too is closed after its start, in the same paragraph.
 #[test]
 fn an_unfinished_hyperlink_still_writes_its_bookmarks() {
     let text = "Go \u{13}HYPERLINK http://x\u{14}abc";
-    for end in [cp_of(text, 'c'), text.chars().count() as u32] {
+    for (end, read) in [(cp_of(text, 'c'), "Go a\u{FFFC}b\u{FFFC}c"), (text.chars().count() as u32, "Go a\u{FFFC}bc\u{FFFC}")] {
         let doc = bookmarked(text, cp_of(text, 'b'), end);
         let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
         let kinds: Vec<_> = p0
@@ -2055,7 +2055,9 @@ fn an_unfinished_hyperlink_still_writes_its_bookmarks() {
                 _ => "other",
             })
             .collect();
+        assert_eq!(p0.text, read, "bookmark ending at {end}");
         assert_eq!(kinds, ["start", "end"], "bookmark ending at {end}");
+        assert_eq!(p0.props_of_char(3).link.as_deref(), Some("http://x"));
     }
 }
 

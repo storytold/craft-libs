@@ -307,7 +307,10 @@ fn a_bookmark_inside_a_link_round_trips_in_one_field() {
     let linked = CharProps { link: Some("https://example.org/".into()), ..Default::default() };
     p.insert_object(at + 2, InlineObject::BookmarkEnd { name: "B".into() }, &linked).unwrap();
     p.insert_object(at + 1, InlineObject::BookmarkStart { name: "B".into() }, &linked).unwrap();
-    let r = round(&doc_of(vec![p]));
+    let bytes = write(&doc_of(vec![p])).expect("write");
+    let name: Vec<u8> = "HYPERLINK".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(bytes.windows(name.len()).filter(|w| *w == name).count(), 1, "the link is one field");
+    let r = read(&bytes).expect("read back");
     let q = r.body[0].as_para().unwrap();
     assert_eq!(q.text, "see a\u{FFFC}b\u{FFFC}c.");
     assert!(

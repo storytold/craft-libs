@@ -4468,6 +4468,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-doc-binary: a bookmark inside a hyperlink stays at its place
+
+- `read` puts a bookmark's start and end, an inline picture, a floating shape or a note reference that is inside a
+  hyperlink's text at its place in that text, as part of the link. They all came before the link's text, so a bookmark
+  on a word of a link covered nothing.
+- `read` keeps each part of a hyperlink that runs over more than one paragraph or cell in its own. All of its text went
+  to the paragraph in which the link ends.
+- `read` keeps the text of a hyperlink that has no end in the file. It was left out.
+
 ### craft-font-manager: a Glyphs panel source can offer its own category list in groups
 
 - `GlyphSource::category_groups` returns the category list in groups; the panel draws a separator between them. Without
