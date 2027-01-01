@@ -625,7 +625,7 @@ pub struct SaveForWebDialog<'a> {
     /// remembered set replaces the bound settings when the dialog opens.
     #[prop]
     remember: Option<SaveKey>,
-    /// Whether the host's file dialog is open: Save… waits.
+    /// Whether the host's file dialog is open: Save… waits, and Reset leaves the settings as they are.
     #[prop]
     saving: bool,
     /// The host's answers to earlier requests: the matte colour and the path of the file to write.
@@ -792,10 +792,16 @@ impl<'a> SaveForWebDialog<'a> {
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
+            .reset_with(move |current, opened, _| if saving { current.clone() } else { opened.clone() })
             .on_reset(|cx| {
+                let by_host = host_reset.take();
+                // While the save request is out, the footer's Reset leaves the settings and what the body keeps.
+                if saving && !by_host {
+                    return;
+                }
                 let live = cx.memory::<Live>();
                 live.reset();
-                live.reset_pressed = !host_reset.take();
+                live.reset_pressed = !by_host;
             })
             .accept_stays_open(true)
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));

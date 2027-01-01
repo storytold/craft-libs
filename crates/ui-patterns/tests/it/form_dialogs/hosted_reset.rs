@@ -2,6 +2,7 @@
 //! restores, at once, and the dialog stays open. `can_reset_by_id` answers whether there is anything to restore.
 
 use super::hosted::{PICTURE, canvas_size, fixture, guide_layout, guide_units, image_size, listed, measured_fixture, new_guide};
+use craft_behavior::Axis;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Remember as _, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -18,6 +19,10 @@ use egui::{Context, Event, Key, Modifiers, Pos2, Rect, Ui, ViewportId, ViewportI
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Opens `make()` on a host and sets a field of `edits` to its value, which the dialog does not open with. It does so for
 /// each field, before the first pass and after ten. The host then has something to reset. Its Reset restores every listed
@@ -185,7 +190,8 @@ fn a_reset_of_the_host_restores_the_guide_that_new_guide_remembers() {
         let id = host.borrow_mut().open(remembering());
         assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "orientation", json!("vertical")), Ok(()));
         assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "OK remembers the vertical guide");
-        assert!(host.borrow_mut().take::<HostedNewGuideDialog>().is_some());
+        let guide = host.borrow_mut().take::<HostedNewGuideDialog>().and_then(DialogResult::ok).expect("OK accepts the guide");
+        assert_eq!(guide.along, Axis::Y, "the accepted guide is vertical");
 
         let id = host.borrow_mut().open(remembering());
         fixture.idle(passes);
@@ -261,22 +267,31 @@ fn a_reset_of_the_host_restores_the_settings_that_export_as_remembers() {
     }
 }
 
-/// A parameter dialog has a Reset, also while its values are the ones it restores. A read-only one has none: its value
-/// stays, also where `reset_to` names another.
+/// The host can reset a parameter dialog whose footer offers Reset, even when its values already match the target.
+/// A read-only dialog or one with both Reset options off keeps its values.
 #[trial]
-fn a_reset_of_the_host_runs_on_a_parameter_dialog_that_is_not_read_only() {
-    for (read_only, target, changes, columns) in [(false, 2.0, false, 2.0), (false, 5.0, true, 5.0), (true, 5.0, false, 2.0)] {
-        let case = format!("read only {read_only}, Reset to {target}");
+fn a_reset_of_the_host_runs_on_a_parameter_dialog_that_shows_a_reset() {
+    for (read_only, alt_resets, reset_button, target, has_reset, changes, columns) in [
+        (false, true, false, 2.0, true, false, 2.0),
+        (false, true, false, 5.0, true, true, 5.0),
+        (true, true, false, 5.0, false, false, 2.0),
+        (false, false, false, 5.0, false, false, 2.0),
+        (false, false, true, 5.0, true, true, 5.0),
+        (true, false, true, 5.0, false, false, 2.0),
+    ] {
+        let case = format!("read only {read_only}, Alt Reset {alt_resets}, Reset button {reset_button}, Reset to {target}");
         let (host, ctx) = (RefCell::new(DialogHost::new()), Context::default());
         let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "grid", DialogFields::new(), move |fields| {
             ParamDialog::new("grid", "Grid", vec![Param::number("columns", "Columns", 2.0, 1.0, 0)])
                 .read_only(read_only)
+                .alt_resets(alt_resets)
+                .reset_button(reset_button)
                 .reset_to(DialogFields::from_pairs([("columns", target)]))
                 .values(Bind::bound(fields))
         }));
         assert_eq!(listed(&host, id)["columns"], json!(2.0), "{case}: the dialog opens with the default");
         assert_eq!(host.borrow().can_reset_by_id(id), changes, "{case}: whether a Reset changes the value");
-        assert_eq!(host.borrow_mut().reset_by_id(&ctx, id), !read_only, "{case}: whether the dialog has a Reset");
+        assert_eq!(host.borrow_mut().reset_by_id(&ctx, id), has_reset, "{case}: whether the dialog has a Reset");
         assert_eq!(listed(&host, id)["columns"], json!(columns), "{case}: the value after it");
     }
 }
@@ -286,6 +301,7 @@ struct Counting {
     open: bool,
     text: String,
     reset: FormReset<String>,
+    reset_ran: Arc<AtomicBool>,
 }
 
 /// What the body of [`Counting`] keeps.
@@ -303,7 +319,10 @@ impl StackDialog for Counting {
         let form = FormDialog::new("Counting", Bind::bound(&mut self.text))
             .opened(Bind::bound(&mut self.open))
             .hosted_reset(&mut self.reset)
-            .on_reset(|cx| *cx.memory::<Count>() = Count::default())
+            .on_reset(|cx| {
+                *cx.memory::<Count>() = Count::default();
+                self.reset_ran.store(true, Ordering::Relaxed);
+            })
             .kept_edited(|cx| cx.memory::<Count>().0 > 0);
         let shown = form.show(ui, |ui, cx, text| {
             if text.is_empty() {
@@ -336,6 +355,33 @@ fn shows(fixture: &Fixture, text: &str) -> bool {
     fixture.texts().iter().any(|painted| painted.text == text)
 }
 
+/// The host sees the cleared count in the same pass as a footer Reset.
+#[trial]
+fn the_footer_reset_updates_the_host_in_the_same_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let reset_ran = Arc::new(AtomicBool::new(false));
+    let id = host.borrow_mut().open(Counting { open: true, text: String::new(), reset: FormReset::default(), reset_ran: Arc::clone(&reset_ran) });
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&host);
+    let noted = Rc::clone(&notes);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        if reset_ran.swap(false, Ordering::Relaxed) {
+            noted.borrow_mut().push(host.can_reset_by_id(id));
+        }
+    });
+    fixture.room(vec2(1400.0, 1000.0));
+    fixture.settle();
+    let add = fixture.by_label("Add one").expect("the body's button");
+    fixture.click(&add).settle();
+    assert!(host.borrow().can_reset_by_id(id), "the count can be reset");
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).settle();
+    assert_eq!(notes.borrow().as_slice(), [false], "the host has nothing to reset as soon as the footer Reset runs");
+}
+
 /// What a body keeps in its own memory is an edit of the form too. The pass after a Reset of the host restores it, and a
 /// measuring run of that pass leaves it to the real run. The value the first pass fills in is the opening one.
 #[trial]
@@ -344,7 +390,12 @@ fn the_pass_after_a_reset_of_the_host_restores_what_the_body_keeps() {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let mut fixture = if measured { measured_fixture(&host) } else { fixture(&host) };
         let ctx = fixture.ctx().clone();
-        let id = host.borrow_mut().open(Counting { open: true, text: String::new(), reset: FormReset::default() });
+        let id = host.borrow_mut().open(Counting {
+            open: true,
+            text: String::new(),
+            reset: FormReset::default(),
+            reset_ran: Arc::new(AtomicBool::new(false)),
+        });
         assert!(!host.borrow_mut().reset_by_id(&ctx, id), "measured {measured}: before the first pass there is no opening value");
         fixture.settle();
         assert!(!host.borrow().can_reset_by_id(id), "measured {measured}: the text the first pass filled in is the opening one");

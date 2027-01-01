@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 /// The Reset of a [`FormDialog`](super::FormDialog) that a dialog host shows.
 ///
-/// The hosted dialog owns it beside the value its form edits and hands it to the form each pass
+/// The hosted dialog keeps it beside the value its form edits and gives it to the form each pass
 /// ([`hosted_reset`](super::FormDialog::hosted_reset)). It answers `StackDialog::can_reset` with
 /// [`can_reset`](FormReset::can_reset) and `StackDialog::reset` with [`reset`](FormReset::reset), which restores the value
 /// that the form's own Reset button restores. The value is back at once, before the next pass.
@@ -87,14 +87,15 @@ impl<V: Value> FormReset<V> {
         std::mem::take(&mut self.pending) && !first
     }
 
-    /// Notes whether what the body keeps differs from the opening once the body has run.
+    /// Notes whether what the body keeps differs from the opening, once the body has run and again after the form's own
+    /// Reset.
     pub(super) fn end(&mut self, kept_edited: bool) {
         self.kept_edited = kept_edited;
     }
 
-    /// Sets the opening value a pass finds, given the values the pass began with and the ones its body left. `given` is
-    /// the host's ([`opening`](super::FormDialog::opening)). Without it the first pass sets the values its body left,
-    /// unless the dialog's value was changed before that pass.
+    /// Sets the opening value a pass finds. `before` are the values the pass began with and `values` the ones its body left.
+    /// `given` is the host's opening value ([`opening`](super::FormDialog::opening)) and is always taken. Without it the
+    /// first pass takes the values its body left, unless the opening value kept here differs from `before`.
     fn settle(&mut self, given: Option<&V>, first: bool, before: &V, values: &V) {
         let opening = match given {
             Some(given) => given,

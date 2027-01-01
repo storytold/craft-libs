@@ -306,7 +306,7 @@ pub struct ExportAsDialog<'a> {
     /// the dialog stays open for Export to be pressed again.
     #[prop]
     answers: Vec<HostAnswer>,
-    /// The app's save dialog is open: Export waits.
+    /// The app's save dialog is open: Export waits, and Reset leaves the settings and the ticks as they are.
     #[prop]
     saving: bool,
     /// Binds the saved presets of the settings to `presets`.
@@ -463,6 +463,7 @@ impl<'a> ExportAsDialog<'a> {
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
+            .reset_with(move |current, opened, _| if saving { current.clone() } else { opened.clone() })
             .shaped(|dialog| {
                 dialog.resizable(true).overlay(|overlay| {
                     overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport).fit_saved_layer_size_to_room(true)
@@ -990,6 +991,11 @@ impl HostedExportAs {
         &self.assets
     }
 
+    /// Whether the dialog shows the row list. The asset list does not show then.
+    fn lists_rows(&self) -> bool {
+        self.rows.as_ref().is_some_and(|rows| !rows.rows.is_empty())
+    }
+
     /// The number of ticked assets.
     fn ticked(&self) -> usize {
         self.assets.iter().filter(|asset| asset.export).count()
@@ -1277,7 +1283,9 @@ impl StackDialog for HostedExportAs {
     /// None while the save dialog is open: the settings and the ticks stay as the request was filed for, as the setters
     /// leave them.
     fn can_reset(&self) -> bool {
-        !self.saving && !self.answering && (self.options != self.reset_target() || ticks_differ(&self.assets, &self.opened_assets))
+        !self.saving
+            && !self.answering
+            && (self.options != self.reset_target() || (!self.lists_rows() && ticks_differ(&self.assets, &self.opened_assets)))
     }
 
     /// Restores the settings of the selected row, and of no other. Without a row list it restores the dialog's settings and
@@ -1295,7 +1303,9 @@ impl StackDialog for HostedExportAs {
         {
             row.options.clone_from(&self.options);
         }
-        restore_ticks(&mut self.assets, &self.opened_assets);
+        if !self.lists_rows() {
+            restore_ticks(&mut self.assets, &self.opened_assets);
+        }
         true
     }
 

@@ -6,12 +6,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-patterns, craft-ui-panels: the dialog host resets the hosted forms that Alt resets
 
-- `DialogHost::reset_by_id` and `can_reset_by_id` reach the Reset of these hosted forms: the format options, image size,
-  canvas size, export, save for web, new document, properties, guide and workspace dialogs, and the hosted forms of
+- `DialogHost::reset_by_id` and `can_reset_by_id` work on these hosted forms too: the format options, image size, canvas
+  size, export, save for web, new document, properties, guide and workspace dialogs, and the hosted forms of
   `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-print` and `craft-timeline`. Before, they
   worked on a `HostedParamDialog` alone. The hosted save PDF dialog has no Reset of the host yet.
 - `can_reset_by_id` tells whether a Reset changes something. `reset_by_id` answers true for a dialog with a Reset, also
-  when it has nothing to change, and false for a dialog without one. A read-only parameter dialog has none.
+  when it has nothing to change, and false for a dialog without one. A parameter dialog has none when it is read-only or
+  turns its Reset off (`alt_resets(false)` without `reset_button(true)`).
 - `FormReset` holds the values that a hosted form opened with. A dialog gives it to its form with
   `FormDialog::hosted_reset` and answers `StackDialog::can_reset` and `StackDialog::reset` from it. The host's Reset and
   the form's own Reset restore the same values.
@@ -20,11 +21,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
   resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
   settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.
-- The hosted save for web dialog keeps its format from the request for a file name until it has taken the answer. It has
-  no Reset in that time and refuses `format` and `preset` from automation. Before, the name could carry the extension of
-  one format and the result another format.
-- The host's Reset and OK reach the text typed into a dialog that shows in a window of its own. Before, a Reset left the
-  text in its field, and `confirm_by_id` answered with the last valid value while the typed one was not valid.
+- The export and save for web dialogs leave their settings as they are when Reset is pressed while they ask for a file
+  name. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
+  `preset` from automation too. Before, the file name could have the extension of one format and the result another
+  format.
+- In a dialog that shows in a window of its own, the host's Reset drops the text typed into a field, and `confirm_by_id`
+  answers nothing while that text is not valid. Before, the text stayed in the field after a Reset, and `confirm_by_id`
+  answered with the last valid value.
 - `PatternFillDialog::changed` and `ContourEditorDialog::changed` tell of a change between two passes, such as a Reset
   of the host, at once and in the next pass. Before, the next pass dropped it.
 

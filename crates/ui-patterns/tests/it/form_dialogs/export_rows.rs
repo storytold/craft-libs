@@ -1,6 +1,8 @@
 //! The Export As dialog opened over several assets: the row list on its left, the settings of the selected row, and
 //! the rows the answer carries.
 
+use super::export_assets::{artboards, press_export};
+use super::hosted::{fixture, listed};
 use craft_behavior::PixelSize;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
@@ -8,6 +10,7 @@ use craft_ui::patterns::form_dialogs::{ExportAsAsset, ExportAsResult, ExportOpti
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Vec2};
+use serde_json::json;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -423,6 +426,53 @@ fn reset_puts_the_opening_settings_back_into_the_selected_row() {
     assert_eq!(held[0].1, "jpg", "the other row keeps its own settings");
 }
 
+/// The footer Reset keeps the format while Export As asks for a file name. After cancellation it restores the opening format.
+#[trial]
+fn the_footer_reset_keeps_the_format_while_the_save_request_is_out() {
+    for (with_rows, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (host, mut fixture) = if with_rows { over(opening_assets(), Vec2::new(1500.0, 1000.0)) } else { dialog(false) };
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().open_dialogs()[0].id;
+        let set = |field, value| host.borrow_mut().set_json_field(&ctx, id, field, value);
+        let format = || listed(&host, id)["format"].clone();
+        if with_rows {
+            assert_eq!(set("row", json!("thumb")), Ok(()));
+            assert_eq!(set("ticked", json!(["thumb"])), Ok(()));
+        }
+        let opening = if with_rows { "webp" } else { "png" };
+        assert_eq!(format(), json!(opening));
+        assert_eq!(set("format", json!("jpg")), Ok(()));
+        fixture.idle(4);
+        let request = press_export(&host, &mut fixture);
+        assert_eq!(request.file_name.as_deref(), Some("Poster.jpg"));
+
+        let reset = |fixture: &mut Fixture| {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let button = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+            fixture.click(&button).idle(4);
+            fixture.hold(Modifiers::NONE).idle(4);
+        };
+        reset(&mut fixture);
+        assert_eq!(format(), json!("jpg"), "the footer Reset keeps the requested format");
+        if cancel {
+            host.borrow_mut().get_mut::<HostedExportAs>().expect("Export As is open").cancel_requests();
+            fixture.idle(4);
+            reset(&mut fixture);
+            assert_eq!(format(), json!(opening), "the footer Reset restores the opening format after cancellation");
+        } else {
+            let path = PathBuf::from("/tmp/Poster.jpg");
+            host.borrow_mut().get_mut::<HostedExportAs>().expect("Export As is open").answer_path(request.key, path.clone());
+            fixture.idle(6);
+            let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
+            assert_eq!(result.path, path);
+            assert_eq!(result.options.format, "jpg", "the file uses the requested format");
+            let written: Vec<_> = result.rows.iter().map(|row| (row.id.as_str(), row.options.format.as_str())).collect();
+            let expected: &[_] = if with_rows { &[("thumb", "jpg")] } else { &[] };
+            assert_eq!(written.as_slice(), expected, "the selected row's file uses its requested format");
+        }
+    }
+}
+
 /// The host's Reset restores the settings that the selected row opened with, before a pass has seen the edit and after. The
 /// other rows keep theirs, edited or not.
 #[trial]
@@ -453,6 +503,26 @@ fn a_reset_of_the_host_restores_the_selected_row_alone() {
         assert_eq!(formats(), ["tif", "webp"], "after {passes} passes: the next ones keep both");
         assert_eq!(size_row(&fixture, "Width"), "20", "after {passes} passes: the row keeps its own pixel size");
     }
+}
+
+/// With a row list, the host's Reset leaves the hidden asset ticks as they are.
+#[trial]
+fn a_reset_of_the_host_leaves_hidden_asset_ticks() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog = HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(opening_assets()).assets(artboards());
+    let id = host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "assets", json!(["a1"])), Ok(()));
+    assert!(!host.borrow().can_reset_by_id(id), "hidden ticks do not count as an edit to reset");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "format", json!("tif")), Ok(()));
+    assert!(host.borrow().can_reset_by_id(id), "the row format can be reset");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id));
+    assert_eq!(held(&host)[0].1, "jpg", "the host restores the row's opening format");
+    let host = host.borrow();
+    let assets = host.get::<HostedExportAs>().expect("Export As is open").asset_list();
+    assert_eq!(assets.iter().map(|asset| asset.export).collect::<Vec<_>>(), [true, false], "the hidden ticks stay as set");
 }
 
 /// The Image Size rows beside the list work on the selected row's asset: they show that asset's sides, and they change

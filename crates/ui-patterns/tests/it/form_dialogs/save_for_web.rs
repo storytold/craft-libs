@@ -637,7 +637,8 @@ fn a_reset_of_the_host_restores_the_remembered_settings() {
 }
 
 /// Save… asks for a file name in the format as it stands. Until the dialog has taken the answer, the host's Reset restores
-/// nothing and automation sets no other format. A canceled request ends that.
+/// nothing and automation sets no other format. The footer's Reset leaves the format while the request is out. A canceled
+/// request ends that.
 #[trial]
 fn the_format_stays_while_the_save_request_is_out() {
     let mut png = SaveForWebOptions::default();
@@ -645,6 +646,7 @@ fn the_format_stays_while_the_save_request_is_out() {
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(vec![WebPreset::new("PNG", png)]));
     let ctx = fixture.ctx().clone();
     let id = host.borrow().open_dialogs()[0].id;
+    let opening = current(&host).format;
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "format", "gif".into()), Ok(()));
     fixture.idle(4);
     let asks_for_a_name = || {
@@ -661,11 +663,27 @@ fn the_format_stays_while_the_save_request_is_out() {
         }
         assert_eq!(current(&host).format, WebFormat::Gif, "{when}: the format stays");
     };
+    let reset = |fixture: &mut Fixture| {
+        fixture.hold(Modifiers::ALT).idle(2);
+        let button = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        fixture.click(&button).idle(4);
+        fixture.hold(Modifiers::NONE).idle(4);
+    };
+    let wants_an_encode = || !host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").wanted_variants().is_empty();
     asks_for_a_name();
     keeps_the_format("while the request is out");
+    fixture.idle(4);
+    assert!(wants_an_encode(), "the set format is encoded");
+    reset(&mut fixture);
+    assert_eq!(current(&host).format, WebFormat::Gif, "the footer's Reset leaves the format while the request is out");
+    assert!(!wants_an_encode(), "and asks for no other encode");
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").cancel_requests();
     fixture.idle(4);
     assert!(host.borrow().can_reset_by_id(id), "the canceled request leaves the format to reset");
+    reset(&mut fixture);
+    assert_eq!(current(&host).format, opening, "after the cancel, the footer's Reset restores the opening format");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "format", "gif".into()), Ok(()));
+    fixture.idle(4);
 
     let key = asks_for_a_name();
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").answer_path(key, PathBuf::from("/tmp/poster.gif"));

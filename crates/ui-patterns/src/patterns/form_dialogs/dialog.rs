@@ -2585,12 +2585,12 @@ impl HostedParamDialog {
         self.requests.take_help_link()
     }
 
-    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them. `None` for a read-only
-    /// dialog, whose footer has no Reset.
+    /// What the footer's Reset restores: the opening values with the dialog's `reset_to` over them. `None` where the footer
+    /// has no Reset: the dialog is read-only, or it turns Alt's Reset off and has no Reset button.
     fn reset_goal(&self) -> Option<DialogFields> {
         let mut fields = self.fields.clone();
-        let ParamDialog { reset_to, read_only, .. } = (self.build)(&mut fields);
-        (!read_only).then(|| reset_target(&self.opening, reset_to.as_ref()))
+        let ParamDialog { reset_to, read_only, alt_resets, reset_button, .. } = (self.build)(&mut fields);
+        (!read_only && (alt_resets || reset_button)).then(|| reset_target(&self.opening, reset_to.as_ref()))
     }
 
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.

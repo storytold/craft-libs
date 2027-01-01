@@ -213,8 +213,8 @@ pub trait StackDialog: Any + Send {
         Ok(())
     }
 
-    /// Whether the dialog has a Reset now that would change its values, as its own Reset button is enabled. Text typed into
-    /// a field and not in the values yet does not count. `false` by default.
+    /// Whether the dialog has a Reset now that would change its values. Text typed into a field and not in the values yet
+    /// does not count. `false` by default.
     fn can_reset(&self) -> bool {
         false
     }

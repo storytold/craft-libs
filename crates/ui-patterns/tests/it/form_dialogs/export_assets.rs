@@ -21,7 +21,7 @@ const WIDE: PixelSize = PixelSize::new(1200, 800);
 /// The second artboard: taller than wide.
 const TALL: PixelSize = PixelSize::new(400, 900);
 
-fn artboards() -> Vec<ExportAsset> {
+pub(super) fn artboards() -> Vec<ExportAsset> {
     vec![ExportAsset::new("a1", "Artboard 1", WIDE), ExportAsset::new("a2", "Artboard 2", TALL)]
 }
 
@@ -286,7 +286,7 @@ fn a_scale_over_the_limit_for_an_artboard_is_held_to_the_limit() {
 }
 
 /// Presses Export and takes the save request it files, leaving the save dialog open.
-fn press_export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) -> PathRequest {
+pub(super) fn press_export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) -> PathRequest {
     let button = fixture.by_label("Export…").expect("the Export button");
     fixture.click(&button).idle(4);
     host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("Export asks where to write")
