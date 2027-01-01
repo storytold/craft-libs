@@ -309,6 +309,20 @@ impl Engine {
         !stale && (committed || marked)
     }
 
+    /// Whether a composition runs behind `queued`, the first events of the queue, and whether one was cleared there and still
+    /// waits for its commit. An interrupted composition's events are dropped and start none (`deliver`).
+    fn marked_behind(&self, queued: &[(os::Raw, usize)]) -> (bool, bool) {
+        let (mut composing, mut cleared, mut stale) = (self.composing, self.cleared, self.stale);
+        for (raw, _) in queued {
+            if stale {
+                stale = !matches!(raw, os::Raw::ResetCompleted(id) if self.reset == Some(*id));
+            } else {
+                follow_marked(&mut composing, &mut cleared, raw);
+            }
+        }
+        (composing, cleared)
+    }
+
     /// Whether the IME events go to a framework editor or to the fence of a pending reset.
     fn takes(&self) -> bool {
         self.owner.is_some() || self.next.is_some() || self.reset.is_some()
@@ -517,10 +531,44 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     })
 }
 
-/// The key stage can hold a raw event or leave an accessibility action as the last event of the pass.
-pub(crate) enum InputSplit {
-    BeforeEvent(usize),
-    AfterEvent(usize),
+/// Where the key stage ends the pass: before a raw event, behind one that moves the focus, or behind the end of a
+/// composition (`split_behind`). What arrived after that waits for the next frame.
+#[derive(Clone, Copy)]
+pub(crate) struct InputSplit {
+    /// The first raw event that waits.
+    place: usize,
+    /// How many of the IME events that arrived right before that raw event stay in the pass.
+    ime: usize,
+}
+
+impl InputSplit {
+    /// Before the raw event at `place`. The IME events that arrived before it stay.
+    pub(crate) fn before(place: usize) -> Self {
+        InputSplit { place, ime: usize::MAX }
+    }
+
+    /// Behind the raw event at `place`.
+    pub(crate) fn behind(place: usize) -> Self {
+        InputSplit { place: place + 1, ime: 0 }
+    }
+
+    /// Whether the raw event at `place` waits.
+    pub(crate) fn holds(self, place: usize) -> bool {
+        place >= self.place
+    }
+
+    /// Whether an IME event waits, asked for each of them in arrival order with its place.
+    fn holds_ime(self) -> impl FnMut(usize) -> bool {
+        let mut staying = self.ime;
+        move |place| {
+            if place != self.place {
+                return self.holds(place);
+            }
+            let waits = staying == 0;
+            staying = staying.saturating_sub(1);
+            waits
+        }
+    }
 }
 
 /// Returns extracted IME events after the key stage's split to the held input in arrival order. `events` are the pass's
@@ -533,17 +581,12 @@ pub(crate) fn defer_after(
     events: &[Arrived],
     later: &mut Vec<Arrived>,
 ) {
-    // An extracted IME event's place counts the raw events that preceded it. An IME event at
-    // that split position arrived before the raw event there, so it stays on this pass either way.
-    let (last_ime_place, first_held) = match split {
-        InputSplit::BeforeEvent(at) => (at, at),
-        InputSplit::AfterEvent(at) => (at, at + 1),
-    };
     with(ctx, viewport, |engine| {
         let mut held = Vec::new();
+        let mut waits = split.holds_ime();
         engine.queue.retain(|(raw, place)| {
             // The focus event is one of the raw events: it is queued again in the pass it is held for.
-            let keep = if matches!(raw, os::Raw::WindowLeft) { *place < first_held } else { *place <= last_ime_place };
+            let keep = if matches!(raw, os::Raw::WindowLeft) { !split.holds(*place) } else { !waits(*place) };
             if let (false, os::Raw::ResetCompleted(id)) = (keep, raw) {
                 held.push(*id);
             }
@@ -558,11 +601,13 @@ pub(crate) fn defer_after(
         }
     });
     let mut inserted = 0;
+    let mut waits = split.holds_ime();
     for (mut arrived, place) in taken {
-        if place > last_ime_place {
+        if waits(place) {
             arrived.guarded = arrived.past_ime;
             arrived.past_ime = true;
-            later.insert((place - first_held + inserted).min(later.len()), arrived);
+            // An IME event's place counts the raw events that arrived before it.
+            later.insert((place - split.place + inserted).min(later.len()), arrived);
             inserted += 1;
         }
     }
@@ -670,13 +715,47 @@ pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -
     with(ctx, viewport, |engine| engine.queue.iter().any(|(event, at)| *at <= place && !matches!(event, os::Raw::WindowLeft)))
 }
 
-/// Whether a text edit arrived after the raw event at `place`.
-pub(crate) fn queued_edits_after(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+/// Whether a text edit that arrived behind `split` is queued.
+pub(crate) fn queued_edits_behind(ctx: &Context, viewport: ViewportId, split: InputSplit) -> bool {
     with(ctx, viewport, |engine| {
+        let mut waits = split.holds_ime();
         engine
             .queue
             .iter()
-            .any(|(event, at)| *at > place && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft))
+            .any(|(event, at)| waits(*at) && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft))
+    })
+}
+
+/// Where the input behind the raw event at `place`, a press that takes the focus off the editor, starts to wait for the
+/// next frame: behind the end of the composition that runs there when this frame has it, else behind that event. The
+/// editor takes the end of its composition in the pass of the press.
+///
+/// The end is what the input method answers to the press: the commit, or the empty update that clears the marked text
+/// when no commit follows. Later input is none of it: an update of the marked text, the window being left, or typed text
+/// behind the clear (the web host can send composed text that way, but no press during a composition). Nor is a deletion
+/// with an empty commit, with which the input method takes text of the editor back into the marked text that follows.
+pub(crate) fn split_behind(ctx: &Context, viewport: ViewportId, place: usize) -> InputSplit {
+    with(ctx, viewport, |engine| {
+        let (before, behind) = engine.queue.split_at(engine.queue.partition_point(|(_, at)| *at <= place));
+        let (composing, mut cleared) = engine.marked_behind(before);
+        let mut split = InputSplit::behind(place);
+        if !composing && !cleared {
+            return split;
+        }
+        let mut deletes = false;
+        for (index, (raw, at)) in behind.iter().enumerate() {
+            let here = || InputSplit { place: *at, ime: behind[..=index].iter().filter(|(_, other)| other == at).count() };
+            match raw {
+                os::Raw::Preedit { text, .. } if text.is_empty() => (cleared, split) = (true, here()),
+                // Marked text behind a clear is a new composition's.
+                os::Raw::Preedit { .. } if cleared => break,
+                os::Raw::Commit { text, .. } if deletes && text.is_empty() => break,
+                os::Raw::Commit { .. } => return here(),
+                os::Raw::DeleteSurrounding { .. } | os::Raw::DeleteSurroundingBytes { .. } => deletes = true,
+                _ => {}
+            }
+        }
+        split
     })
 }
 

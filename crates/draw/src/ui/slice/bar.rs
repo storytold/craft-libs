@@ -47,15 +47,16 @@ impl Outcome for SliceBarOutput {
 
 /// The members a Slice tool adds to the options bar.
 ///
-/// - Slice: the Style, Width, swap and Height cells ([`ConstraintFields`]) over [`SliceToolSettings::style`], a rule,
-///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units).
+/// - Slice: the Style, Width and Height cells ([`ConstraintFields`] with no swap button, the ratio style named "Fixed
+///   Aspect Ratio" and empty fields in Normal) over [`SliceToolSettings::style`], a rule, Slices From Guides with the
+///   tooltip "Create slices from guides". Fixed Size shows in the units of [`size_units`](Self::size_units).
 /// - Select: the Bring to front, Bring forward, Send backward and Send to back icons (their labels are the tooltips), a
 ///   rule, Promote, Divide…, a rule, the Hide Auto Slices text button (it reads Show Auto Slices while
 ///   [`SliceToolSettings::hide_auto`] is on, and a press flips it), a rule, Slice Options as an icon button. Delete
 ///   is not on the bar: the Delete key and the app's menus run [`SliceCommand::Delete`].
 /// - Promote, Divide…, Hide Auto Slices and Slice Options have a tooltip that says what it does.
-/// - The command buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] (the
-///   stacking ones with [`SliceCommand::enabled_in_stack`]) as command state, and takes them when they run.
+/// - The command buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled_in`]
+///   (the stacking ones also with [`SliceCommand::enabled_in_stack`]) as command state, and takes them when they run.
 /// - [`locked`](Self::locked): a muted notice after the members in both modes, with no rule before it.
 /// - Keyboard: each member is a Tab stop in the bar's order.
 #[must_use = "show the members with `show`"]
@@ -90,9 +91,6 @@ impl<'a> SliceBar<'a> {
     pub fn show(self, ui: &mut Ui) -> SliceBarOutput {
         let SliceBar { mode, settings, size_units, locked } = self;
         let words = Env::of(ui).words::<SliceWords>();
-        let text = |commands: &[SliceCommand]| {
-            BarItems::new(commands.iter().map(|&command| BarItem::new(command).display(ItemDisplay::Text)).collect()).label(words.commands.clone())
-        };
         let icons = |commands: &[SliceCommand]| {
             BarItems::new(commands.iter().map(|&command| BarItem::new(command).display(ItemDisplay::Icon)).collect()).label(words.stacking.clone())
         };
@@ -102,7 +100,7 @@ impl<'a> SliceBar<'a> {
             SliceMode::Slice => {
                 let before = settings.style;
                 let mut style = before;
-                let mut fields = ConstraintFields::new(Bind::bound(&mut style));
+                let mut fields = ConstraintFields::new(Bind::bound(&mut style)).aspect_ratio_label(true).swap(false).blank_normal(true);
                 if let Some(SizeUnits { unit, units, pixels_per_inch, document }) = size_units {
                     fields = fields.size_units(unit, units, pixels_per_inch, document);
                 }
@@ -111,7 +109,8 @@ impl<'a> SliceBar<'a> {
                 unit_picked = shown.unit_picked;
                 settings.style = style;
                 Divider::vertical().show(ui);
-                text(&[SliceCommand::FromGuides]).show(ui).response
+                let from_guides = BarItem::new(SliceCommand::FromGuides).display(ItemDisplay::Text).tooltip(words.from_guides_tip.clone());
+                BarItems::new(vec![from_guides]).label(words.commands.clone()).show(ui).response
             }
             SliceMode::Select => {
                 icons(&[SliceCommand::BringToFront, SliceCommand::BringForward, SliceCommand::SendBackward, SliceCommand::SendToBack]).show(ui);

@@ -1847,29 +1847,33 @@ pub(crate) fn caption_numeric_cleanup(ctx: &Context) -> bool {
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
-/// wheel turn finds no pointer and scrolls nothing. When `input` turns the wheel, brings no pointer move or leave of its
+/// wheel turn finds no pointer and scrolls nothing. When `input` turns the wheel before any pointer move or leave of its
 /// own, and egui knows no pointer in the viewport, a move to the system pointer (read in [`set_input`]) goes before
-/// the wheel, where that pointer lies inside the window. It acts on this input's own wheel event only: a rerun pass of
-/// the frame has no events, and the next pass knows the pointer, so the move is added once. Returns whether it added it.
+/// the wheel, where that pointer lies inside the window. A pinch and a rotation count as a turn: a touchpad's Ctrl+wheel
+/// is a pinch by now. It acts on this input's own wheel event only: a rerun pass of the frame has no events, and the next
+/// pass knows the pointer, so the move is added once. Returns whether it added it.
 fn locate_wheel(ctx: &Context, input: &mut RawInput) -> bool {
-    let wheel = input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }));
-    let moved = input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-    if !wheel || moved {
-        return false;
+    let Some(at) = pointer_of_turn(ctx, input, input.events.iter()) else { return false };
+    input.events.insert(0, egui::Event::PointerMoved(at));
+    true
+}
+
+/// Where the move that [`locate_wheel`] adds before the turn in `events`, the events of `input`, puts the pointer. A turn
+/// that comes after a pointer move or leave in `events` has its place from that. The modal filter asks this too: it drops
+/// a turn beside the canvas a modal keeps open before that move is added.
+pub(crate) fn pointer_of_turn<'a>(ctx: &Context, input: &RawInput, events: impl Iterator<Item = &'a egui::Event>) -> Option<Pos2> {
+    let unplaced = |event: &&egui::Event| !matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone);
+    if !events.take_while(unplaced).any(raw_input::turns_wheel) {
+        return None;
     }
     let viewport = input.viewport_id;
     // egui pushes the viewport after this hook, so its pointer is read by id.
     if ctx.input_for(viewport, |state| state.pointer.latest_pos()).is_some() {
-        return false;
+        return None;
     }
-    let Some(inner) = input.viewports.get(&viewport).and_then(|info| info.inner_rect) else { return false };
-    let Some(desktop) = shared(ctx, |shared| shared.system_pointer) else { return false };
-    let local = Pos2::ZERO + (desktop - inner.min);
-    if !Rect::from_min_size(Pos2::ZERO, inner.size()).contains(local) {
-        return false;
-    }
-    input.events.insert(0, egui::Event::PointerMoved(local));
-    true
+    let inner = input.viewports.get(&viewport)?.inner_rect?;
+    let at = Pos2::ZERO + (shared(ctx, |shared| shared.system_pointer)? - inner.min);
+    Rect::from_min_size(Pos2::ZERO, inner.size()).contains(at).then_some(at)
 }
 
 /// Whether the app runs a windowless root (`InstallSpec::windowless_root`): the root has no OS window.
