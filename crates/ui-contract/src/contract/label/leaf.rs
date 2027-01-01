@@ -510,10 +510,13 @@ impl Component for LabelLeaf {
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
             let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
-                // Where the line comes and goes with the pointer, the access key's letter is a span of its own under the
+                // Where the line comes and goes with the pointer, the access key's letter is laid out on its own under the
                 // line too, so the name has the same kerning in both states and no letter moves.
                 let mut lined = TextRun::mnemonic(cx.core.resolved.label, key.filter(|_| cx.style.hides_underline));
-                lined.spans.iter_mut().for_each(|span| span.underline = true);
+                for span in &mut lined.spans {
+                    span.apart = span.underline;
+                    span.underline = true;
+                }
                 lined
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, key)
