@@ -4,7 +4,7 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
 };
 use super::options::{apply_preset, switch_format};
 use super::{
@@ -85,6 +85,11 @@ pub struct HostedSaveForWeb {
     profile_unavailable: bool,
     output_settings: bool,
     ok_label: Option<Label>,
+    /// The host's foreground and background colours, for the Matte list.
+    foreground: Option<[u8; 3]>,
+    background: Option<[u8; 3]>,
+    /// The matte entry and colour the settings came with, for [`Self::matte_colors`] called after [`Self::options`].
+    given_matte: (WebMatte, [u8; 3]),
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
@@ -187,6 +192,18 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
+    /// them. Without them those entries are disabled, and settings that name one hold their colour as a picked one.
+    #[must_use]
+    pub fn matte_colors(mut self, foreground: [u8; 3], background: [u8; 3]) -> Self {
+        self.foreground = Some(foreground);
+        self.background = Some(background);
+        // Settled before the colours were known, a host colour's entry became `Other`: settle what was given again.
+        (self.options.matte_kind, self.options.matte) = self.given_matte;
+        self.options.settle_matte(self.foreground, self.background);
+        self
+    }
+
     /// Preview in Browser was pressed since the last call, once; the host previews `current()`.
     pub fn take_browser_preview(&mut self) -> bool {
         std::mem::take(&mut self.browser_pressed)
@@ -256,11 +273,13 @@ impl HostedSaveForWeb {
 
     /// A hosted dialog for the document `name` of `size` pixels showing `original` in the Original pane.
     pub fn new(name: impl Into<String>, size: PixelSize, original: SizedTexture) -> Self {
+        let options = SaveForWebOptions::default();
         HostedSaveForWeb {
+            given_matte: (options.matte_kind, options.matte),
             id: dialog_id("save-for-web"),
             name: name.into(),
             size,
-            options: SaveForWebOptions::default(),
+            options,
             presets: Vec::new(),
             animation: None,
             remember: None,
@@ -293,6 +312,8 @@ impl HostedSaveForWeb {
             profile_unavailable: false,
             output_settings: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             done: false,
             inputs: Vec::new(),
             browser_pressed: false,
@@ -314,8 +335,10 @@ impl HostedSaveForWeb {
     /// The settings the dialog opens with.
     #[must_use]
     pub fn options(mut self, options: SaveForWebOptions) -> Self {
+        self.given_matte = (options.matte_kind, options.matte);
         self.options = options;
         self.options.clamp_exact_size(self.size);
+        self.options.settle_matte(self.foreground, self.background);
         self
     }
 
@@ -402,7 +425,8 @@ impl HostedSaveForWeb {
     }
 
     /// Replaces the settings and the view with the remembered ones, once, as the dialog's first pass would: automation may
-    /// set, reset or confirm before any pass. Reset restores these settings.
+    /// set, reset or confirm before any pass. Reset restores these settings. A remembered matte that stands for a color of
+    /// the host gets the color of this host here, as the rows give it in each pass.
     fn recall(&mut self, ctx: &egui::Context) {
         if std::mem::replace(&mut self.recalled, true) {
             return;
@@ -410,6 +434,7 @@ impl HostedSaveForWeb {
         if let Some(last) = self.remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<Last>>(ctx, key)) {
             self.view = last.view;
             self.options = last.options.without_document_fields();
+            self.options.settle_matte(self.foreground, self.background);
         }
         self.reset = FormReset::new(self.options.clone());
     }
@@ -605,6 +630,7 @@ impl StackDialog for HostedSaveForWeb {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
+                self.options.settle_matte(self.foreground, self.background);
                 self.restore_if_reduced(before);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
@@ -672,6 +698,23 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.size = None;
                 Ok(())
             }
+            // A colour set on its own is a picked colour, as the colour picker's answer is.
+            "matte" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.matte_kind = WebMatte::Other;
+                Ok(())
+            }
+            // The entry alone, and the matte follows it. An entry the list does not offer is refused, as its row is
+            // disabled.
+            "matteKind" => {
+                let kind: WebMatte = parsed(field, &value)?;
+                if !kind.offered(self.foreground, self.background) {
+                    return Err(rejected());
+                }
+                self.options.matte_kind = kind;
+                self.options.resolve_matte(self.foreground, self.background);
+                Ok(())
+            }
             // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
             "colors" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
@@ -694,32 +737,51 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
-    /// A refused batch also leaves the options, the path, the table events and the queued inputs as they were, and the
-    /// presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields) lists or not. They are
-    /// put back wholesale, not field by field: putting fields back one by one would run each field's side effect again
-    /// (a count turns the automatic count off, a reduction change files a Restore, replaying the old format can apply a
-    /// preset), cannot put back "no path" (replaying an unset destination is refused), and takes back no input. The
-    /// remembered settings come in with the first field before the first pass: a refusal takes them out again.
+    /// Sets every field or none. A refused batch leaves the options, the path, the table events and the queued inputs
+    /// as they were, and the presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields)
+    /// lists or not. They are put back wholesale, not field by field: putting fields back one by one would run each
+    /// field's side effect again (a count turns the automatic count off, a reduction change files a Restore, replaying
+    /// the old format can apply a preset, a matte colour written back makes the entry Other, a width written back turns
+    /// a percentage into an exact size), cannot put back "no path" (replaying an unset destination is refused), and
+    /// takes back no input. What the batch queued for the dialog's next pass and for the host (inputs, table edits, a
+    /// press of Output Settings…) is dropped, so a refused batch starts nothing; what was queued before the batch stays.
+    /// The remembered settings come in with the first field before the first pass: a refusal takes them out again.
+    ///
+    /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
+    /// refused when the entry stands for another colour, which would be lost.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let opened = (self.recalled, self.reset.clone());
         let path = self.path.clone();
         let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
-        let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
-        let set = fields.iter().try_for_each(|(field, value)| {
-            self.recall(ctx);
-            self.set_json_field(ctx, field, value.clone())
-        });
-        if set.is_err() {
-            self.options = options;
-            (self.recalled, self.reset) = opened;
-            self.path = path;
-            (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
-            self.inputs.truncate(filed.0);
-            self.table_events.truncate(filed.1);
-            self.output_settings_pressed = filed.2;
+        let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
+        let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
+        if fields.iter().any(|(field, _)| field == "matte") {
+            ordered.sort_by_key(|(field, _)| field == "matteKind");
         }
-        set
+        let mut colour = None;
+        for (field, value) in ordered {
+            self.recall(ctx);
+            let held = self.options.matte;
+            let set = self.set_json_field(ctx, field, value.clone()).and_then(|()| {
+                let lost = field == "matteKind" && colour == Some(held) && self.options.matte != held;
+                if lost { Err(FieldRefusal::Rejects(value).message(field)) } else { Ok(()) }
+            });
+            if field == "matte" {
+                colour = Some(self.options.matte);
+            }
+            if let Err(refusal) = set {
+                self.options = options;
+                (self.recalled, self.reset) = opened;
+                self.path = path;
+                (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
+                self.inputs.truncate(queued.0);
+                self.table_events.truncate(queued.1);
+                self.output_settings_pressed = queued.2;
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     /// Reset is unavailable while Save or Done waits for the selected variant or Save waits for a file name.
@@ -786,6 +848,8 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                foreground: self.foreground,
+                background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
                 recalled: true,
                 hosted_reset: Some(&mut self.reset),
