@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: new panels go behind the tab that a saved layout selects
+
+- `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
+  came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
+  selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
