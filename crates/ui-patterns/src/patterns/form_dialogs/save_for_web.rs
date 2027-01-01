@@ -807,6 +807,10 @@ impl<'a> SaveForWebDialog<'a> {
                 live = Live::open(size, saved.as_ref());
                 if let Some(last) = &saved {
                     *options = last.options.without_document_fields();
+                    // A dialog without the list cannot show or reset a colour an opted-in build remembered.
+                    if !preview_color {
+                        options.preview_color = WebPreviewColor::default();
+                    }
                     restored = true;
                 }
             }

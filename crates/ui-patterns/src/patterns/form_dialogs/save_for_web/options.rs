@@ -258,7 +258,10 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
-                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+                // The preview colour is not a preset setting: a preset stores the default, as `apply_preset` and
+                // `is_set_in` ignore it.
+                let stored = SaveForWebOptions { preview_color: WebPreviewColor::default(), ..options.without_document_fields() };
+                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, stored)));
             }
             NamedPresetEvent::Rename { key, text, .. } => {
                 if live.picked_preset.as_ref() == Some(&key) {
