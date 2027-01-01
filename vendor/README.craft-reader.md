@@ -412,6 +412,9 @@ ported.
   debug builds and can mean billions of code blocks in release builds. Test:
   `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
   hayro-syntax.
+- A JPEG 2000 image on which the decoder panics is refused like one for which it has an error, so
+  the rest of the page is drawn. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::jpx::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
   components, with at most four components. Otherwise the palette output uses the channel count
