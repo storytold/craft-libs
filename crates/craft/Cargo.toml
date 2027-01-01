@@ -705,6 +705,7 @@ hdr = ["dep:craft-hdr"]
 
 heif = ["dep:craft-heif"]
 heif-decode = ["heif", "craft-heif/decode"]
+heif-encode = ["heif", "craft-heif/encode"]
 heif-metadata = ["heif", "craft-heif/metadata"]
 heif-test-support = ["heif", "craft-heif/test-support"]
 heif-testdata = ["heif", "craft-heif/testdata"]

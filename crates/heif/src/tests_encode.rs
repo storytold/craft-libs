@@ -220,7 +220,7 @@ fn a_gain_map_that_cannot_be_written_is_an_error() {
     };
     assert!(write(&image, &meta).is_err());
     let image = GainImage { data: vec![0; 16], ..image };
-    assert!(write(&image, &meta).is_ok());
+    write(&image, &meta).unwrap();
     assert!(write(&image, &GainMapMeta { multichannel: true, ..meta }).is_err());
     // finite, but 0 in the file's millionths: no reader takes a gamma of 0
     assert!(write(&image, &GainMapMeta { gamma: [1e-7; 3], ..meta }).is_err());
