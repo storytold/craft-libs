@@ -234,18 +234,21 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     if cut {
         return Err(malformed("the file ends before one of its tile parts does"));
     }
-    check_room([records])?;
     let header = boxes(bytes).find_map(|(ty, data)| (ty == b"jp2h").then_some(data)).unwrap_or_default();
     if boxes(header).any(|(ty, data)| ty == b"colr" && data.len() > MAX_PROFILE + 3) {
         return Err(CodecError::unsupported(F, "ICC profile exceeds 4 MiB limit"));
     }
     let palette = palette_columns(bytes, codestream_channels).map_err(|()| malformed("invalid JP2 palette"))?;
     let palette_rows = boxes(header).find_map(|(ty, data)| (ty == b"pclr").then(|| data.get(..2)).flatten());
-    if let (Some(columns), Some(&[r0, r1])) = (palette, palette_rows)
-        && u64::from(u16::from_be_bytes([r0, r1])) * (columns * 8 + 24) > max_alloc
-    {
+    // The decoder keeps a list of 8 bytes for each column in each row.
+    let palette_bytes = match (palette, palette_rows) {
+        (Some(columns), Some(&[r0, r1])) => u64::from(u16::from_be_bytes([r0, r1])) * (columns * 8 + 24),
+        _ => 0,
+    };
+    if palette_bytes > max_alloc {
         return Err(CodecError::LimitExceeded("JP2 palette exceeds max_alloc".into()));
     }
+    check_room([records, palette_bytes])?;
     let image = guarded(|| Jp2Image::new(bytes, &DecodeSettings::default()))?;
     let (w, h) = (image.width(), image.height());
     let color = image.color_space();
@@ -298,7 +301,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     // while they are copied in the order that the channel definitions give.
     let planes = (codestream_channels + palette.unwrap_or(0)).max(if definitions.is_some() { 2 * stride } else { 0 });
     let tile = tile_buffers.map(|samples| samples.saturating_mul(4));
-    check_room(std::iter::repeat_n(4 * pixels, planes as usize).chain(tile).chain([records]))?;
+    // The decoder copies the palette before it decodes.
+    check_room(std::iter::repeat_n(4 * pixels, planes as usize).chain(tile).chain([records, palette_bytes]))?;
     samples.resize(len, 0);
     guarded(|| Ok(image.decode(&mut DecoderContext::default())?.store_u8_into(&mut samples)?))?;
     let mut out = Image::from_raw(w, h, layout, SampleType::U8, samples)?;
@@ -346,9 +350,9 @@ mod tests {
             ("an index and its three colors", file(1, &palette), 1 + 3),
             ("three colors, copied in their order", file(3, &definitions), 3 + 3),
         ] {
-            // The records as the headers are read, the samples of the image, the planes, the three buffers
-            // for a tile, and the records again.
-            assert_eq!(refusal::count(|| decode(&file, &Limits::default())), 1 + 1 + planes + 3 + 1, "{name}");
+            // The records and the palette as the headers are read, the samples of the image, the planes, the
+            // three buffers for a tile, and the records and the palette again.
+            assert_eq!(refusal::count(|| decode(&file, &Limits::default())), 2 + 1 + planes + 3 + 2, "{name}");
         }
     }
 

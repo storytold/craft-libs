@@ -378,7 +378,7 @@ ported.
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the system has no memory for the decoder's
   buffers, because the decoder allocates them infallibly: the plane of each component, those for one
-  component of a tile, and the records for its tiles, precincts, code blocks and layers. The size for
+  component of a tile, its palette, and the records for its tiles, precincts, code blocks and layers. The size for
   a tile includes the capacity a `Vec` takes when it grows for a larger tile.
   An image with a tile that ends past the 32-bit reference grid is refused on every platform. The
   image area's offset and the tile sizes are read from the last codestream of a JP2 file, the one

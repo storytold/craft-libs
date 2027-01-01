@@ -200,10 +200,11 @@ fn read(
         // decoded at full size.
         // Craft patch: with a /ColorSpace, files with a palette are decoded at full size because
         // the raw codestream decoder does not see the palette box that disables reduction. So are
-        // the indices of an Indexed color space: the average of two indices is another color.
-        target_resolution: params
-            .target_dimension
-            .filter(|_| !unmapped && !params.is_indexed && image_area_offset(data) == Some((0, 0))),
+        // the indices of an Indexed color space: the average of two indices is another color. A file
+        // whose palette is applied is read once, because the decoder would not reduce it.
+        target_resolution: params.target_dimension.filter(|_| {
+            !unmapped && channel_boxes.palette.is_none() && !params.is_indexed && image_area_offset(data) == Some((0, 0))
+        }),
         cancel: None,
     };
 
@@ -224,7 +225,8 @@ fn read(
     // quantization parameters for each component as it does. An estimate past the budget is refused
     // first, without reserving it: on wasm32 the memory of the program grows for it and never shrinks.
     let bookkeeping = Bookkeeping::read(data)?;
-    if !bookkeeping.fits(bookkeeping.pixels.min(max_pixels)) || !has_room(core::iter::once(bookkeeping.bytes)) {
+    let palette_bytes = palette_bytes(data);
+    if !bookkeeping.fits(bookkeeping.pixels.min(max_pixels)) || !has_room([bookkeeping.bytes, palette_bytes].into_iter()) {
         return None;
     }
     // The raw codestream has no channel definitions.
@@ -398,7 +400,8 @@ fn read(
     let held = reordered.max(components + mapped.unwrap_or(0));
     let skipped = skipped_resolutions(full_size, (width, height));
     let samples = sample_buffers(source, u64::from(width) * u64::from(height), held, skipped)?;
-    if !has_room(samples.chain([bookkeeping.bytes])) {
+    // The decoder copies the palette before it decodes.
+    if !has_room(samples.chain([bookkeeping.bytes, palette_bytes])) {
         return None;
     }
     #[cfg(all(test, feature = "std"))]
@@ -502,6 +505,18 @@ fn contents(data: &[u8], wanted: [u8; 4]) -> impl Iterator<Item = &[u8]> {
 /// The two-byte integer at `at` in `data`.
 fn read_u16(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+/// Craft patch: the bytes that the decoder takes for the palettes in JP2 file `data`, which it reads one
+/// after the other: a list for each row, with 8 bytes for each column. Zero without a palette, as in a
+/// raw codestream.
+fn palette_bytes(data: &[u8]) -> u64 {
+    let palettes = contents(data, *b"jp2h").flat_map(|header| contents(header, *b"pclr"));
+    let bytes = palettes.map(|palette| {
+        let (rows, columns) = (read_u16(palette, 0).unwrap_or(0), palette.get(2).copied().unwrap_or(0));
+        u64::from(rows) * (size_of::<Vec<u64>>() as u64 + 8 * u64::from(columns))
+    });
+    bytes.fold(0, u64::saturating_add)
 }
 
 /// Craft patch: the boxes that decide which channels the decoder makes from the components, from
@@ -1944,6 +1959,13 @@ mod tests {
         let (one_tile, four_tiles) = (rgb(64, 1), rgb(32, 4));
         // One component of indices for three colors, and three colors that the file lists in order.
         let palette = channels_jp2(&[8], GRAY, &[(b"pclr", &palette_of(&[1, 2, 3]))]);
+        let palette_bytes = super::palette_bytes(&palette);
+        // A list of three values for each row, whose count starts the box.
+        let rows = u64::from(u16::from_be_bytes([palette_of(&[1, 2, 3])[0], palette_of(&[1, 2, 3])[1]]));
+        assert_eq!(palette_bytes, rows * (size_of::<Vec<u64>>() as u64 + 3 * 8));
+        // The decoder reads each palette of a file.
+        let twice = channels_jp2(&[8], GRAY, &[(b"pclr", &palette_of(&[1, 2, 3])), (b"pclr", &palette_of(&[1, 2, 3]))]);
+        assert_eq!(super::palette_bytes(&twice), 2 * palette_bytes);
         let ordered = channels_jp2(&[8; 3], SRGB, &[(b"cdef", &definitions(&[[0, 1], [0, 2], [0, 3]]))]);
         let full = ImageDecodeParams::default();
         let reduced = ImageDecodeParams { target_dimension: Some((32, 32)), ..ImageDecodeParams::default() };
@@ -1952,12 +1974,20 @@ mod tests {
             ("one tile at half the size", &one_tile, &reduced, held(&one_tile, 3, 32, 32)),
             ("four tiles", &four_tiles, &full, held(&four_tiles, 3, 64, 32)),
             ("four tiles at half the size", &four_tiles, &reduced, held(&four_tiles, 3, 32, 16)),
-            ("a palette", &palette, &full, held(&palette, 1 + 3, 4, 4)),
+            ("a palette", &palette, &full, held(&palette, 1 + 3, 4, 4) + palette_bytes),
             ("channel definitions", &ordered, &full, held(&ordered, 3 + 3, 4, 4)),
         ];
         for (name, file, params, room) in images {
             assert!(decode_in(room, file, params).is_some(), "{name}");
             assert!(decode_in(room - 1, file, params).is_none(), "{name}");
+        }
+        // The headers alone take the records and the palette.
+        let room = Bookkeeping::read(&palette).unwrap().bytes + palette_bytes;
+        for (room, opacity) in [(room, Some(false)), (room - 1, None)] {
+            super::ROOM.set(room);
+            let read = super::has_opacity(&palette, &full, 1 << 28, JpxOpacity::Ignore);
+            super::ROOM.set(u64::MAX);
+            assert_eq!(read, opacity);
         }
     }
 
