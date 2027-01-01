@@ -109,7 +109,6 @@ fn read_applications(reader: &mut Reader, entries: &[Object], event: &str, liste
 }
 
 /// What an edit asks of the applications for one event.
-#[derive(Clone)]
 struct Change<'a> {
     event: &'a str,
     layers: HashSet<ObjRef>,
@@ -158,13 +157,11 @@ fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, sha
 /// reads it, but an edit can't write a stream as a dictionary. Refused when it would change it.
 fn keep_stream(doc: &mut Document, dict: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
     let before = dict.clone();
-    let mut trial = change.clone();
-    let emptied = edit_application(doc, dict, &mut trial, shared)?;
-    if emptied || *dict != before {
+    let emptied = edit_application(doc, dict, change, shared)?;
+    if *dict != before {
         return Err(LayerError::Damaged("a usage application that is a stream would have to change".into()));
     }
-    *change = trial;
-    Ok(false)
+    Ok(emptied)
 }
 
 /// A usage application (§8.11.4.4) applying `event`'s usage entry to `layers`.

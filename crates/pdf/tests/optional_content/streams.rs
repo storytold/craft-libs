@@ -122,7 +122,12 @@ fn a_usage_that_is_a_stream_is_read_and_refuses_the_edit_that_would_change_it() 
     let read = properties(&doc, l[0]).unwrap();
     assert_eq!((read.print, read.visible), (OutputState::Never, false), "read as the renderer reads it");
     let streamed = doc.get(usage);
-    for change in [LayerEdit { print: Some(OutputState::Always), ..edit() }, LayerEdit { visible: Some(true), ..edit() }] {
+    // The last one asks for the state the stream has already.
+    for change in [
+        LayerEdit { print: Some(OutputState::Always), ..edit() },
+        LayerEdit { visible: Some(true), ..edit() },
+        LayerEdit { print: Some(OutputState::Never), ..edit() },
+    ] {
         let before = written(&doc);
         let error = set_properties(&mut doc, l[0], &change).unwrap_err();
         assert!(damaged(&error), "{change:?}: {error:?}");
@@ -165,4 +170,18 @@ fn an_application_that_is_a_stream_is_read_and_refuses_the_edit_that_would_chang
     set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Always), ..edit() }).unwrap();
     assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Always);
     assert_eq!(doc.get(application), streamed, "the stream is left as it was");
+}
+
+#[test]
+fn a_list_an_application_stream_names_can_lose_its_last_layer() {
+    let (mut doc, l, _) = with_application_stream();
+    let list = doc.add(refs(&[l[0]]));
+    let mut application = usage_application("Print", "Print", l[0]).as_dict().cloned().unwrap();
+    application.set("OCGs", Object::Ref(list));
+    let application = doc.add(streamed(application));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Ref(application)]));
+    let before = doc.get(application);
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    assert_eq!(*doc.get(list), refs(&[]), "the list is an object of its own");
+    assert_eq!(doc.get(application), before, "the stream is left as it was");
 }

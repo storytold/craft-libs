@@ -27,7 +27,7 @@
 //!   makes a listed group follow its `/Usage /View /ViewState`, over the lists; at most 256
 //!   applications, 16 categories per application and 4,096 groups are read.
 //!
-//! Where they differ, by design (each has a test in the same file):
+//! Where they differ, by design (each has a test):
 //! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
 //!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
 //! - Only groups listed in `/OCProperties /OCGs` whose object is a plain dictionary are layers
@@ -37,9 +37,14 @@
 //!   reference to the group.
 //! - Everything else is read as the renderer reads it, which takes a stream's dictionary where it
 //!   wants a dictionary: `/OCProperties`, `/D`, a usage application, `/Usage` and its categories. An
-//!   edit never writes a stream back as a dictionary, so one that has to change such a value
-//!   returns [`LayerError::Damaged`] and leaves the document as it was; an edit that leaves it as
-//!   it is still works.
+//!   edit never writes a stream back as a dictionary: it returns [`LayerError::Damaged`] and leaves
+//!   the document as it was. When `/OCProperties` or `/D` is a stream, every edit but a rename is
+//!   refused. When `/Usage` or the category in it is a stream, so is one that writes a state there:
+//!   the print or export state, or the visibility of a layer that has a view state. Both hold even
+//!   if the property is already as asked. A usage application that is a stream refuses only an edit
+//!   that would change it.
+//! - A stream where an array belongs is no list to either. An edit that adds to one writes an array
+//!   in its place and leaves the stream object as it was.
 //! - The renderer applies the View state only when its `view_auto_state` setting is on (the
 //!   default); here it always applies.
 //! - `/Locked` and the Print and Export states are read here only: the renderer draws for the

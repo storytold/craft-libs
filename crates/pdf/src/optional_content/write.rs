@@ -19,7 +19,8 @@ use super::{LayerEdit, LayerError, OutputState, as_group, listed_layers, output_
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
 /// usage applications readers read (the document is then unchanged); a property already as asked
-/// leaves the file as it was.
+/// leaves the file as it was. Also refused, even then, when the edit has to open a stream where a
+/// dictionary belongs (see the [module](super) docs).
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     set_properties_all(doc, &[layer], edit)
 }
