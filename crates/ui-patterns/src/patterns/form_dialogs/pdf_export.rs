@@ -275,8 +275,9 @@ pub struct PdfExportOutput {
     /// Custom… beside the flattener select was pressed this pass.
     pub custom_flattener: bool,
     /// Reset, a preset or a flattener preset was picked this pass while `custom_flattener` was on, and the binding's check
-    /// did not refuse its settings. The settings' flattener preset takes the place of the custom options: the app drops
-    /// them and turns `custom_flattener` off.
+    /// took its settings, as they are or changed. The settings' flattener preset takes the place of the custom options: the
+    /// app drops them and turns `custom_flattener` off. It is `false` when the check refuses the settings or keeps the ones
+    /// before them.
     pub custom_flattener_replaced: bool,
     /// Save Summary… above the Summary groups was pressed this pass, with the summary text.
     pub save_summary: Option<String>,
@@ -574,6 +575,8 @@ impl<'a> PdfExportDialog<'a> {
                 }
             })
             .kept_edited(|cx| cx.memory::<Live>().edited)
+            // The password switches, the bleed link and custom flattener options stay with the settings they belong to.
+            .whole_values()
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);

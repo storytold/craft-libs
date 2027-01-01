@@ -99,8 +99,9 @@ fn the_hosted_dialog_takes_the_automation_fields() {
 }
 
 /// Automation names a preset in any letter case, with spaces around it, and the app's default preset as `default`. The
-/// dialog then has the preset's listed name and its settings. An exact name finds its own preset, also beside one whose
-/// name differs only in its letter case, and when the preset is named `Default`.
+/// dialog then has the preset's listed name and its settings. An exact name finds its own preset, with and without spaces
+/// around it, also beside one whose name differs only in its letter case or in such spaces, and when the preset is named
+/// `Default`.
 #[trial]
 fn automation_names_a_preset_in_any_letter_case() {
     let mut twin = named("mine");
@@ -109,16 +110,21 @@ fn automation_names_a_preset_in_any_letter_case() {
     let cases = [
         ("Mine", mine()),
         ("mine", twin.clone()),
+        (" mine ", twin.clone()),
         (" MINE ", mine()),
         ("épreuve", named("Épreuve")),
+        ("Épreuve ", named("Épreuve ")),
+        (" Épreuve", named("Épreuve")),
         ("Default", named("Default")),
+        (" Default ", named("Default")),
         ("default", default.clone()),
+        (" default ", default.clone()),
         (default.name.as_str(), default.clone()),
     ];
     for (typed, expected) in cases {
         let ctx = Context::default();
         let mut host = DialogHost::new();
-        let id = host.open(dialog().saved_presets(vec![mine(), twin.clone(), named("Épreuve"), named("Default")]));
+        let id = host.open(dialog().saved_presets(vec![mine(), twin.clone(), named("Épreuve"), named("Épreuve "), named("Default")]));
         assert_eq!(write_field(&mut host, &ctx, id, "compatibility", json!("1.3")), Ok(()), "{typed:?}");
         assert_eq!(write_field(&mut host, &ctx, id, "preset", json!(typed)), Ok(()), "{typed:?}");
         assert_eq!(listed(&host, id, "preset"), json!(expected.name), "{typed:?}");

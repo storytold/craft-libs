@@ -303,12 +303,13 @@ impl HostedPdfExport {
         presets
     }
 
-    /// The preset that `name` names: the listed one of exactly this name, else a built-in one, then a saved one, in any
-    /// letter case. `default` is the app's default preset unless a listed preset has exactly that name.
+    /// The preset that `name` names: the listed one of exactly this name, then without the spaces around it, else a
+    /// built-in one, then a saved one, in any letter case. `default` is the app's default preset unless a listed preset has
+    /// exactly that name.
     fn preset_named(&self, name: &str) -> Option<PdfPreset> {
         let listed = self.presets();
-        let exact = listed.iter().find(|preset| preset.name == name).cloned();
         let typed = name.trim();
+        let exact = [name, typed].into_iter().find_map(|name| listed.iter().find(|preset| preset.name == name)).cloned();
         exact.or_else(|| builtin_preset(typed, &self.app)).or_else(|| listed.into_iter().find(|preset| same_name(&preset.name, typed)))
     }
 

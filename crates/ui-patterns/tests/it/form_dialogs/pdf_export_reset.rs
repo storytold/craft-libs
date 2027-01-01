@@ -226,50 +226,70 @@ fn a_dialog_opens_with_the_bound_bleed_link() {
     }
 }
 
-/// A refused Reset keeps the standalone dialog's custom flattener options and bound bleed link.
+/// A check of bound settings.
+type Check = fn(&PdfSettings) -> Validity<PdfSettings>;
+
+/// What checks do with settings that have trim marks, as only the preset of these tests has, and whether the dialog then takes
+/// the preset. One adds registration marks, and one keeps the default settings, which the dialog has, in their place.
+fn answers() -> [(&'static str, Check, bool); 4] {
+    let takes: Check = |_| Validity::Ok;
+    let adds: Check = |settings| {
+        let mut more = settings.clone();
+        more.marks.registration = settings.marks.trim;
+        Validity::Fix(more)
+    };
+    let keeps: Check = |settings| if settings.marks.trim { Validity::Fix(PdfSettings::default()) } else { Validity::Ok };
+    let refuses: Check = |settings| if settings.marks.trim { Validity::Refuse(Message::new("No trim marks")) } else { Validity::Ok };
+    [("takes", takes, true), ("adds", adds, true), ("keeps", keeps, false), ("refuses", refuses, false)]
+}
+
+/// Reset in a dialog without a host replaces custom flattener options and the bound bleed link when the check of the settings
+/// takes the preset, as it is or changed, and also when only those two differ from it. When the check refuses the preset or
+/// keeps the settings in its place, both stay and Alt shows Reset disabled.
 #[trial]
 fn a_refused_pdf_reset_keeps_the_custom_flattener_and_bleed_link() {
-    let presets = [mine()];
-    let state = Rc::new(RefCell::new((PdfSettings::default(), Some(false), false)));
-    let shown = Rc::clone(&state);
-    let mut fixture = Fixture::new(move |ui| {
-        let (settings, linked, replaced) = &mut *shown.borrow_mut();
-        let bind = Bind::bound(settings)
-            .check(|settings| if settings.marks.trim { Validity::Refuse(Message::new("Trim marks are unavailable")) } else { Validity::Ok });
-        let output = PdfExportDialog::new("VectorCraft", bind)
-            .saved_presets(&presets)
-            .preset("Mine")
-            .custom_flattener(true)
-            .bleed_linked(Bind::bound(linked))
-            .show(ui);
-        *replaced |= output.custom_flattener_replaced;
-    });
-    fixture.window(Vec2::new(1400.0, 1000.0));
-    fixture.settle().hold(Modifiers::ALT).idle(2);
-    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
-    let disabled = fixture.tree().is_disabled_key(reset.node);
-    fixture.click(&reset).hold(Modifiers::NONE).settle();
-    let (settings, linked, replaced) = &*state.borrow();
-    assert!(!*replaced, "the preset does not replace the custom flattener options");
-    assert_eq!(*linked, Some(false), "the bound bleed link stays off");
-    assert!(!settings.marks.trim, "the bound settings keep their trim marks off");
-    assert!(disabled, "Alt's Reset is disabled for the refused preset");
+    let [takes, ..] = answers();
+    let cases = answers().map(|answer| (PdfSettings::default(), answer)).into_iter().chain([(mine().settings, takes)]);
+    for (bound, (answer, check, resets)) in cases {
+        let what = format!("a check that {answer} it, over settings with trim marks {}", bound.marks.trim);
+        let presets = [mine()];
+        let state = Rc::new(RefCell::new((bound.clone(), Some(false), false)));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (settings, linked, replaced) = &mut *shown.borrow_mut();
+            let output = PdfExportDialog::new("VectorCraft", Bind::bound(settings).check(check))
+                .saved_presets(&presets)
+                .preset("Mine")
+                .custom_flattener(true)
+                .bleed_linked(Bind::bound(linked))
+                .show(ui);
+            *replaced |= output.custom_flattener_replaced;
+        });
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        assert_eq!(!fixture.tree().is_disabled_key(reset.node), resets, "{what}: whether Alt's Reset is enabled");
+        fixture.click(&reset).hold(Modifiers::NONE).settle();
+        let (settings, linked, replaced) = &*state.borrow();
+        assert_eq!(*replaced, resets, "{what}: whether the preset replaces the custom flattener options");
+        assert_eq!(*linked, Some(resets), "{what}: the bound bleed link, which equal sides turn on");
+        assert_eq!(settings.marks.trim, bound.marks.trim || resets, "{what}: the trim marks of the preset");
+        assert_eq!(settings.marks.registration, answer == "adds", "{what}: the marks that the check adds");
+    }
 }
 
 /// A preset picked in a dialog without a host replaces the custom flattener options when the settings take it. When their
-/// check refuses it, the options stay.
+/// check refuses it or keeps the settings in its place, the options stay.
 #[trial]
 fn a_refused_preset_keeps_the_custom_flattener_options() {
     let words = PdfExportWords::default();
-    for taken in [true, false] {
+    for (answer, check, taken) in answers() {
         let presets = [mine()];
         let state = Rc::new(RefCell::new((PdfSettings::default(), false)));
         let shown = Rc::clone(&state);
         let mut fixture = Fixture::new(move |ui| {
             let (settings, replaced) = &mut *shown.borrow_mut();
-            let bind = Bind::bound(settings).check_with(taken, |taken, settings| {
-                if settings.marks.trim && !*taken { Validity::Refuse(Message::new("Trim marks are unavailable")) } else { Validity::Ok }
-            });
+            let bind = Bind::bound(settings).check(check);
             let output = PdfExportDialog::new("VectorCraft", bind).saved_presets(&presets).custom_flattener(true).show(ui);
             *replaced |= output.custom_flattener_replaced;
         });
@@ -280,7 +300,11 @@ fn a_refused_preset_keeps_the_custom_flattener_options() {
             fixture.click(&target).settle();
         }
         let (settings, replaced) = &*state.borrow();
-        assert_eq!((settings.marks.trim, *replaced), (taken, taken), "the settings take the preset: {taken}");
+        assert_eq!(
+            (settings.marks.trim, *replaced),
+            (taken, taken),
+            "a check that {answer} the preset: its trim marks, and whether it replaces the options"
+        );
     }
 }
 

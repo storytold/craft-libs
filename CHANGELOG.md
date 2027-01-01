@@ -329,7 +329,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   closure of `reset_with` for this while Alt is held, so the closure must not change the dialog's memory; `on_reset` does
   that.
 - A Reset whose value the bind's check refuses changes nothing: `FormDialog::on_reset` does not run, and Alt shows Reset
-  disabled. Before, `on_reset` ran while the value stayed.
+  disabled. Before, `on_reset` ran while the value stayed. Save PDF does the same when the check keeps the settings of the
+  dialog in place of the preset's.
 - Reset, a preset and a flattener preset take the place of custom flattener options, also when it is the one the dialog
   has. An app that turned the options on drops them when `HostedPdfExport::custom_flattener` is `false` again, or when
   `PdfExportOutput::custom_flattener_replaced` is set.
@@ -344,7 +345,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on when the sides are equal and off when they differ. New `PdfExportDialog::bleed_linked` binds it.
 - The preset and the artboards that automation sets before the dialog is first drawn stay.
 - Automation sets `preset` by a name in any letter case, and the app's default preset by `default`. A preset of exactly
-  that name comes first. Before, only the exact name of the list was taken.
+  that name comes first, also when the name is given with spaces around it. Before, only the exact name of the list was
+  taken.
 - New… and Rename… of the Preset row refuse `default` in any letter case, which names the app's default preset, and a
   listed name that differs only in the case of an accented letter. Before, the dialog filed the event and had the name as
   its chosen preset.
@@ -354,8 +356,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `HostedPropertiesDialog::reset_tab` answers `true` for every tab whose Reset Panel is enabled, also when the values are
   the tab's defaults; before, it answered `false` there. In a read-only dialog, which has no Reset Panel, `can_reset_tab`
   and `reset_tab` answer `false`, and the values stay.
-- **Breaking:** `patterns::form_dialogs::summary_text` has been removed. Call `HostedPdfExport::summary_text`, or take
-  `PdfExportOutput::save_summary`.
+- **Breaking:** `patterns::form_dialogs::summary_text` has been removed. No app uses it: VectorCraft calls the method
+  `HostedPdfExport::summary_text`, which stays. Call that one, or take `PdfExportOutput::save_summary`.
 
 ### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
 
