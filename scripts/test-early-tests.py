@@ -26,10 +26,10 @@ def load(name):
 early = load("early-tests")
 VARIABLES = [variable for variable, _, _ in early.PROVIDED]
 # In place of cargo: prints its subcommand, writes $REPORT to the file that the settings name, as nextest does, and exits
-# with $STATUS. With $INTERRUPT it first waits for an interrupt.
+# with $STATUS. With $INTERRUPT it first waits for an interrupt, and with $SIGNAL it ends itself with that signal. With $MOVED
+# it moves the folder of the report there and leaves a link, which Python does not delete as a folder.
 CARGO = """#!/usr/bin/env python3
 import os, signal, sys, tomllib
-interrupted = signal.getsignal(signal.SIGINT) is signal.default_int_handler
 print("cargo", *sys.argv[1:3], flush=True)
 if os.environ.get("INTERRUPT"):
     try:
@@ -37,6 +37,8 @@ if os.environ.get("INTERRUPT"):
         signal.pause()
     except KeyboardInterrupt:
         pass
+if number := os.environ.get("SIGNAL"):
+    os.kill(os.getpid(), int(number))
 if "--tool-config-file" in sys.argv:
     tool, _, settings = sys.argv[sys.argv.index("--tool-config-file") + 1].partition(":")
     with open(settings, "rb") as file:
@@ -45,6 +47,10 @@ if "--tool-config-file" in sys.argv:
     if report := os.environ.get("REPORT"):
         with open(junit["path"], "w", encoding="utf-8") as file:
             file.write(report)
+    if moved := os.environ.get("MOVED"):
+        folder = os.path.dirname(junit["path"])
+        os.rename(folder, moved)
+        os.symlink(moved, folder)
 sys.exit(int(os.environ.get("STATUS", "0")))
 """
 RAN = "cargo nextest run"
@@ -87,6 +93,7 @@ class Lines(unittest.TestCase):
             "SKIP: no test vectors",
             "SKIP manifest symlink fixture",
             "test links::follow ... SKIPPED: no links here",
+            'F02: text "HHH" skipped (CRAFT_PDF_TEST_FONT_DIR not set)',
         ):
             with self.subTest(line):
                 self.assertTrue(early.says_skip(line))
@@ -121,11 +128,13 @@ class Script(unittest.TestCase):
         kept = {name: value for name, value in os.environ.items() if name not in (*VARIABLES, "GITHUB_ACTIONS")}
         return kept | {"REPORT": text} | env
 
-    def script(self, *cases, text=None, **env):
-        """(exit status, printed lines) of the script for a run whose report has `cases`, or is `text`."""
+    def script(self, *cases, text=None, options=("-I",), **env):
+        """(exit status, printed lines) of the script for a run whose report has `cases`, or is `text`. Python ignores its own
+        variables with `-I`."""
         text = report(*cases) if text is None else text
-        done = subprocess.run([sys.executable, "-I", ROOT / "scripts/early-tests.py", sys.executable, self.cargo, "nextest", "run"],
-                              env=self.environment(text, **env), stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+        command = [sys.executable, *options, ROOT / "scripts/early-tests.py", sys.executable, self.cargo, "nextest", "run"]
+        done = subprocess.run(command, env=self.environment(text, **env), stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8")
         self.assertEqual(done.stderr, "")
         return done.returncode, done.stdout.splitlines()
 
@@ -212,6 +221,31 @@ class Script(unittest.TestCase):
         self.assertEqual(early.read(file, limit=size).ran, 1)
         with self.assertRaisesRegex(early.Unreadable, f"{size} bytes, over the limit of {size - 1}"):
             early.read(file, limit=size - 1)
+
+    def test_the_two_characters_that_xml_does_not_allow_are_read(self):
+        """nextest removes the control characters from what a test prints, and keeps these two."""
+        cases = [case("a", out="drew \uffff\n"), case("b", err="SKIPPED: \ufffeno \ufffd display\uffff\n")]
+        self.assertEqual(self.script(*cases), (0, [RAN, f"{early.HEAD} 1 of 2", "  craft-a::it b: SKIPPED: ?no \ufffd display?"]))
+
+    def test_the_list_is_utf_8_whatever_the_encoding_of_the_output_is(self):
+        """On Windows that is a code page, which lacks most letters."""
+        said = "SKIPPED: no font for \u4e2d\u6587"
+        self.assertEqual(self.script(case("a", err=said), options=(), PYTHONIOENCODING="ascii"),
+                         (0, [RAN, f"{early.HEAD} 1 of 1", f"  craft-a::it a: {said}"]))
+
+    @unittest.skipIf(os.name == "nt", "a program cannot end itself with a signal there")
+    def test_a_command_that_a_signal_ends_gives_the_status_that_a_shell_gives(self):
+        status, printed = self.script(text="", SIGNAL=str(int(signal.SIGTERM)))
+        self.assertEqual((status, printed[0]), (143, RAN))
+
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege there")
+    def test_a_folder_that_cannot_be_deleted_does_not_fail_the_run(self):
+        """On Windows a program that a test left running can have a file of the folder open."""
+        folder = self.folder / "reports"
+        folder.mkdir()
+        self.assertEqual(self.script(case("a"), TMPDIR=str(folder), MOVED=str(self.folder / "moved")),
+                         (0, [RAN, f"{early.HEAD} none of 1"]))
+        self.assertEqual([entry.is_symlink() for entry in folder.iterdir()], [True])
 
     def test_a_command_without_nextest_run_is_refused(self):
         for command in ([], ["cargo", "test"], ["cargo", "nextest", "archive"], ["cargo", "run", "nextest"]):

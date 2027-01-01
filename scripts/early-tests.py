@@ -106,7 +106,11 @@ def read(report, limit=LIMIT):
     parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = tests.start, tests.end, tests.text
     try:
         with report.open("rb") as file:
-            parser.ParseFile(file)
+            # XML does not allow U+FFFE and U+FFFF, and nextest writes them when a test prints them. They are read as `?`. No
+            # other character has these bytes, and no line ends inside a character.
+            for line in file:
+                parser.Parse(line.replace(b"\xef\xbf\xbe", b"?").replace(b"\xef\xbf\xbf", b"?"))
+        parser.Parse(b"", True)
     except expat.ExpatError as error:
         raise Unreadable(f"it is no complete XML: {error}") from None
     return tests

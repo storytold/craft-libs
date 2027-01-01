@@ -247,10 +247,10 @@ def lint_systems(changed, members, limit=LIMIT):
 
 
 def early_tests(lines):
-    """(the words for the number of tests that ended early, the error) that scripts/early-tests.py printed in `lines`. They
-    are the last ones: a test that failed can print the same."""
-    count = next((int(match["count"]) for line in reversed(lines) if (match := EARLY.fullmatch(line))), 0)
-    error = next((match["text"] for line in reversed(lines) if (match := EARLY_ERROR.fullmatch(line))), "")
+    """(the words for the number of tests that ended early, the error) that scripts/early-tests.py printed in `lines`. nextest
+    indents what a failed test printed, so a test has no such lines."""
+    count = next((int(match["count"]) for line in lines if (match := EARLY.fullmatch(line))), 0)
+    error = next((match["text"] for line in lines if (match := EARLY_ERROR.fullmatch(line))), "")
     return f"; {count:,} test{'s' * (count != 1)} ended early" if count else "", error
 
 
@@ -279,7 +279,7 @@ def unfinished(lines, minutes):
         return False, f"{len(failed):,} failed: {', '.join(failed)}; not {time}: {passed}"
     if int(counts["passed"]) + len(stopped) != int(counts["ran"]):
         return False, f"The test run failed; its log says why; not {time}: {passed}"
-    early, error = early_tests(lines[summary:])
+    early, error = early_tests(lines)
     if error:
         return False, f"The test run failed: {error}; not {time}: {passed}"
     return True, f"Not {time}: {passed}, none failed; the full CI tests it{early}"
@@ -293,7 +293,7 @@ def result(log, status, minutes, crates, left=0, note=""):
     passed, failed, error = "", [], ""
     if summaries:
         at, match = summaries[-1]
-        early, error = early_tests(lines[at:])
+        early, error = early_tests(lines)
         passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}{early}"
         ended = [match for line in lines[at:] if (match := ENDED.match(line))]
         failed = [match["test"] for match in ended if match["how"] not in NOT_FAILED]

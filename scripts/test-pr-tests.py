@@ -307,6 +307,17 @@ class Results(unittest.TestCase):
         passed, text = pr.result(STOPPED + early + error, 124, 50, 3)
         self.assertEqual((passed, text), (False, f"The test run failed: {MISSED}; not finished in 50 minutes"[:137] + "..."))
 
+    def test_what_a_failed_test_prints_is_not_taken_for_the_list_or_its_error(self):
+        """nextest shows it when the test ends and again after the summary, and indents it by four spaces."""
+        head = "Tests that passed but said that they skip something:"
+        printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n"
+        for early, words in (("", ""), (f"{head} none of 5\n", ""),
+                             (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test ended early")):
+            with self.subTest(early):
+                self.assertEqual(pr.result(printed + FAILED + printed + early, 100, 50, 1),
+                                 (False, f"2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate{words}"))
+                self.assertEqual(pr.result(printed + STOPPED + printed + early, 124, 50, 3), (True, f"{UNFINISHED}{words}"))
+
     def test_a_run_that_only_the_limit_ended_has_not_failed(self):
         self.assertEqual(pr.result(STOPPED, 124, 50, 3), (True, UNFINISHED))
         note = "head alone: it conflicts with the base"
@@ -468,14 +479,15 @@ class Steps(unittest.TestCase):
         file.write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> "$CALLS"\n{body}\n', encoding="utf-8", newline="\n")
         file.chmod(0o755)
 
-    def run_step(self, source, **env):
-        """(exit status, the calls of the programs, the outputs) of a step's commands."""
+    def run_step(self, source, cwd=None, **env):
+        """(exit status, the calls of the programs, the outputs) of a step's commands, in `cwd` or a folder without files of the
+        repository."""
         calls, outputs = self.folder / "calls", self.folder / "outputs"
         calls.write_text("")
         outputs.write_text("")
         env = {"CALLS": calls.as_posix(), "GITHUB_OUTPUT": outputs.as_posix(), "RUNNER_TEMP": self.folder.as_posix(),
                "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "7", "HEAD_SHA": HEAD} | env
-        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=self.folder, stdin=subprocess.DEVNULL,
+        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=cwd or self.folder, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                               env=os.environ | {"PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}"} | env)
         return done.returncode, calls.read_text(encoding="utf-8").splitlines(), outputs.read_text(encoding="utf-8")
@@ -517,9 +529,11 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.run_step(source, PR="12/../3", ANSWER=f"open {HEAD} main"), (1, [], ""))
 
     def run_tests(self, cargo, minutes="50", **env):
-        """`run_step` of the Test step, with the commands `cargo` as cargo."""
-        for script in ("pr-tests.py", "early-tests.py"):
-            shutil.copy(ROOT / "scripts" / script, self.folder)
+        """`run_step` of the Test step, with the commands `cargo` as cargo. The step that merges the head copies the scripts that
+        it runs to RUNNER_TEMP."""
+        self.program("python3", "")
+        merge = block(WORKFLOW, "      - name: Merge the head with the selected base\n", "run")
+        self.assertEqual(self.run_step(merge, cwd=ROOT, BRANCH="main", BASE="")[0], 0)
         python = f'"{Path(sys.executable).as_posix()}" "$@"'
         if os.name == "nt":
             # A Python program does not start these programs there, since they have no file extension. The shell does.
