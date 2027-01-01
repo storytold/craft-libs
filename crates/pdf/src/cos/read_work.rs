@@ -96,4 +96,16 @@ mod tests {
         let (object, read) = measured(|| doc.try_get(2));
         assert!(object.is_err() && read >= doc.bytes().len() / SEARCHED, "{read}");
     }
+
+    #[test]
+    fn the_text_a_stream_end_check_looks_at_counts_whatever_it_answers() {
+        let digits = "1".repeat(20_000);
+        // After `endobj` a next object's header is looked for; its numbers are read either way.
+        for tail in [format!("{digits} 0 obj\n"), format!("{digits} junk\n")] {
+            let data = format!("2 0 obj\n<</Length 5>>\nstream\nabcde\nendobj {tail}");
+            let (object, read) = measured(|| crate::cos::parse_indirect(data.as_bytes(), 0, &|_| None));
+            assert!(object.is_ok());
+            assert!(read >= 20_000 * TEXT, "{read} for 20,000 digits");
+        }
+    }
 }

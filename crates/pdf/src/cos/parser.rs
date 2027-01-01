@@ -666,28 +666,39 @@ fn skip_stream_line_end(lx: &mut Lexer) {
 /// of the data.
 fn at_stream_end(rest: &[u8]) -> bool {
     let mut lx = Lexer::new(rest, 0);
+    let ended = stream_ends(rest, &mut lx);
+    // Whatever the answer, the text looked at to give it, the next header's numbers included.
+    read_work::note_text(0, lx.pos);
+    ended
+}
+
+/// [`at_stream_end`], leaving `lx` after the last text it looked at.
+fn stream_ends(rest: &[u8], lx: &mut Lexer) -> bool {
     if lx.eat_keyword(b"endstream") {
         return true;
     }
     let misspelt = lx.eat_keyword(b"endstrea");
     let endobj = lx.eat_keyword(b"endobj");
     lx.skip_ws();
-    read_work::note_text(0, lx.pos);
     if lx.pos >= rest.len() {
         return true;
     }
     if !(misspelt || endobj) {
         return false;
     }
-    if [&b"xref"[..], b"trailer", b"startxref"].iter().any(|kw| Lexer::new(rest, lx.pos).eat_keyword(kw)) {
-        return true;
+    for kw in [&b"xref"[..], b"trailer", b"startxref"] {
+        let mut probe = Lexer::new(rest, lx.pos);
+        if probe.eat_keyword(kw) {
+            lx.pos = probe.pos;
+            return true;
+        }
     }
     let number = |lx: &mut Lexer| {
         lx.skip_ws();
         let t = lx.token();
         !t.is_empty() && t.iter().all(u8::is_ascii_digit)
     };
-    number(&mut lx) && number(&mut lx) && lx.eat_keyword(b"obj")
+    number(lx) && number(lx) && lx.eat_keyword(b"obj")
 }
 
 /// Whether a whole `endstream` token starts at `at` in `data`: one followed by a regular
