@@ -994,6 +994,18 @@ fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool)
     }
 }
 
+/// Whether the accessibility request shows the focus ring, hides it, or leaves it as it is. `nodes` is the stage's
+/// registered tree: the hook runs before a viewport's first pass, the only pass that carries input, and the begin hook
+/// routes that pass against this tree. The context's pass index is not read here: for a child window it is the parent's.
+fn access_modality(action: &raw_input::Action, nodes: &HashMap<u64, super::Node>) -> Option<bool> {
+    match action.kind() {
+        raw_input::ActionKind::Focus => nodes.get(&action.node()).filter(|node| node.focusable && !node.inert && !node.exiting).map(|_| true),
+        // An accessibility activation is not the preceding key: a menu it opens must wait for its own navigation.
+        raw_input::ActionKind::Click | raw_input::ActionKind::ShowContextMenu => Some(false),
+        _ => None,
+    }
+}
+
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether the pass held or removed input, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
@@ -1267,10 +1279,7 @@ pub(crate) fn input_hook(
             deferred_text = press_next && matches!(&read, KeyEvent::Text(_));
             let by_keys = match &read {
                 KeyEvent::PointerPress => Some(false),
-                // An accessibility activation is not the preceding key: a menu it opens must wait for its own navigation.
-                KeyEvent::Access(action) if matches!(action.kind(), raw_input::ActionKind::Click | raw_input::ActionKind::ShowContextMenu) => {
-                    Some(false)
-                }
+                KeyEvent::Access(action) => access_modality(action, &stage.nodes),
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
                 _ => None,
             };
