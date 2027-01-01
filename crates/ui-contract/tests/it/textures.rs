@@ -8,8 +8,9 @@ use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
     TextureStoreOptions,
 };
-use craft_ui::testing::{Frames, hold_job_wakes, trial, wake_after_cleanup};
-use egui::{Color32, ColorImage, Context};
+use craft_ui::testing::{Fixture, Frames, hold_job_wakes, trial, wake_after_cleanup};
+use egui::epaint::ClippedShape;
+use egui::{Color32, ColorImage, Context, FullOutput, TextureId};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,6 +44,62 @@ fn frame(frames: &mut Frames, run: impl FnOnce()) {
             run();
         }
     });
+}
+
+/// Recorded paint as a renderer gets it: whether it has the image of the font texture, and the shapes.
+fn rendered(paint: Option<FullOutput>) -> (bool, Vec<ClippedShape>) {
+    let mut paint = paint.expect("the frames record their paint");
+    let font = paint.textures_delta.set.contains_key(&TextureId::default());
+    paint.textures_delta.clear();
+    (font, paint.shapes)
+}
+
+/// A frame whose shapes a test reads stays recorded with the textures it needs, as one that nobody reads.
+#[trial]
+fn reading_the_shapes_of_a_frame_keeps_the_recorded_paint() {
+    let recorded = || {
+        let mut fixture = Fixture::new(|ui| {
+            ui.label("Recorded");
+        });
+        fixture.record_paint().frame(Vec::new());
+        fixture
+    };
+    let wanted = rendered(recorded().frame(Vec::new()).take_paint());
+    assert!(wanted.0 && !wanted.1.is_empty(), "the frames paint a text with the font texture");
+    let reads: [(&str, fn(&mut Fixture) -> usize); 3] = [
+        ("frame_shapes", |fixture| fixture.frame_shapes().len()),
+        ("frame_shapes_with", |fixture| fixture.frame_shapes_with(Vec::new()).len()),
+        ("frame_clipped_shapes", |fixture| fixture.frame_clipped_shapes().len()),
+    ];
+    for (name, read) in reads {
+        let mut fixture = recorded();
+        assert!(read(&mut fixture) > 0, "{name}");
+        assert!(rendered(fixture.take_paint()) == wanted, "{name} keeps the paint");
+    }
+
+    let mut frames = Frames::new();
+    let dot = egui::Shape::circle_filled(egui::pos2(20.0, 20.0), 5.0, egui::Color32::RED);
+    frames.record_paint();
+    frames.frame(Vec::new(), |ui| {
+        ui.label("Recorded");
+    });
+    let read = frames.frame_shapes(|ui| {
+        ui.painter().add(dot.clone());
+    });
+    assert!(read.contains(&dot));
+    let (font, shapes) = rendered(frames.take_paint());
+    assert!(font, "Frames::frame_shapes keeps the textures of the frame before");
+    assert!(shapes.iter().any(|clipped| clipped.shape == dot), "Frames::frame_shapes records its frame");
+}
+
+/// Reading the shapes of a frame does not start a recording.
+#[trial]
+fn reading_the_shapes_of_a_frame_records_nothing_for_later() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.label("Not recorded");
+    });
+    assert!(!fixture.frame_clipped_shapes().is_empty());
+    assert!(fixture.frame(Vec::new()).take_paint().is_none());
 }
 
 /// A page whose picture fails is not made again on every frame that shows it: the store keeps the failure for the
