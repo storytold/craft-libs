@@ -436,6 +436,19 @@ fn a_pinch_reads_no_modifier_that_changes_after_it_in_the_pass() {
     }
 }
 
+/// A pinch or a rotation after a release reads the modifiers held as it came too: one pressed after it in the same pass
+/// counts as held during the gesture, not for the step.
+#[trial]
+fn a_pinch_after_a_release_reads_no_modifier_pressed_after_it() {
+    for step in [Event::Zoom(1.5), Event::Rotate(0.25)] {
+        let mut press = HeldPress::new(false);
+        press.press_and_move(HeldPress::BESIDE);
+        let (held, panel) = press.turn(vec![pointer::release(HeldPress::BESIDE), step.clone(), Event::ModifiersChanged(Modifiers::SHIFT)]);
+        assert_eq!((held.len(), panel.len()), (0, 1), "the panel takes {step:?} alone: {held:?} and {panel:?}");
+        assert_eq!((panel[0].mods.shift, panel[0].held.shift), (false, true), "{step:?} came before Shift went down: {panel:?}");
+    }
+}
+
 /// An Alt key pressed after the release is not held for a folded Ctrl+wheel step before it.
 #[trial]
 fn a_folded_pinch_before_a_release_reads_no_alt_pressed_after_it() {

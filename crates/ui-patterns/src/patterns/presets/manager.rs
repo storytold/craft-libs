@@ -13,7 +13,7 @@ use super::state::{PresetState, PresetView};
 use super::words::PresetWords;
 use crate::buttons::IconButton;
 use crate::contract::{
-    Bind, Entry, MemoKey, MemoProps, NoValue, Outcome, Pattern, PopupKind, Props, Remember as _, Show as _, ShowContainer as _, Trigger,
+    Bind, Entry, MemoKey, MemoProps, NoValue, Outcome, Pattern, PopupKind, Props, Remember as _, SelectMode, Show as _, ShowContainer as _, Trigger,
 };
 use crate::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::layout_components::Stack;
@@ -192,6 +192,12 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// host that reorders or replaces `kinds` binds it with `Bind::bound` and clears it instead.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// How picks in the list select: `Single` by default; `Multi` lets Shift and Cmd/Ctrl pick several presets.
+    #[prop]
+    select: SelectMode,
+    /// The indices in `actions` of the buttons shown disabled, as a Save Set that needs a selection.
+    #[prop]
+    disabled_actions: Vec<usize>,
     /// The views the gear menu offers for the picked kind, in its order; empty: no views, one column of names.
     views: Vec<PresetManagerView>,
     /// The view the list shows, one of `views`.
@@ -228,6 +234,8 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             empty: None,
             open: None,
             selection: None,
+            select: SelectMode::Single,
+            disabled_actions: Vec::new(),
             views: Vec::new(),
             view: None,
             resizable: false,
@@ -256,6 +264,8 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             empty,
             open,
             mut selection,
+            select: mode,
+            disabled_actions,
             views,
             view,
             resizable,
@@ -277,8 +287,9 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
         let host_buttons = actions.len();
         let buttons = actions
             .iter()
-            .map(|(label, tooltip)| {
-                let button = FooterButton::new(label.clone(), DialogRole::Other).stays_open(true);
+            .enumerate()
+            .map(|(at, (label, tooltip))| {
+                let button = FooterButton::new(label.clone(), DialogRole::Other).stays_open(true).enabled(!disabled_actions.contains(&at));
                 match tooltip {
                     Some(tooltip) => button.tooltip(tooltip.clone()),
                     None => button,
@@ -333,6 +344,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                 .show(ui, |ui, _| {
                     let browser = PresetBrowser::new(title.clone(), Bind::<PresetState<K>>::kept(), source)
                         .empty(empty.clone())
+                        .select(mode)
                         // A view fixes the thumbnail size, so the footer's size slider would change nothing.
                         .footer(PresetFooterOptions::new().can_delete(true).slider(view.is_none()));
                     let browser = match view {
@@ -421,7 +433,8 @@ impl<G> Default for HostKind<G> {
 }
 
 /// A [`PresetManager`] the [`DialogHost`](crate::dialog::DialogHost) owns, over the names of the picked kind's
-/// presets, each keyed by its index. The app reads what the user did with [`take`](HostedPresetManager::take).
+/// presets, each keyed by its index. The app reads what the user did with [`take`](HostedPresetManager::take), and
+/// the presets the list has selected with [`selected`](HostedPresetManager::selected).
 pub struct HostedPresetManager<G> {
     id: DialogId,
     title: Label,
@@ -431,6 +444,13 @@ pub struct HostedPresetManager<G> {
     /// The host's rows of the picked kind, with their icons and thumbnails; `None` lists `names` alone.
     rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
+    /// The indices in `actions` of the buttons that act on the selected presets.
+    selection_actions: Vec<usize>,
+    select: SelectMode,
+    selection: Selection<usize>,
+    /// Whether `names` are still the rows of the kind shown before a kind change: the host has not sent the new
+    /// kind's names yet.
+    rows_pending: bool,
     /// The views each kind offers and the one it shows.
     views: Vec<KindViews<G>>,
     menu: Vec<Entry<usize>>,
@@ -439,8 +459,6 @@ pub struct HostedPresetManager<G> {
     /// The version of `row_items`: a hash of them, so it is new with each change of them, and a manager closed and
     /// opened again with other rows gives another one than the list's last run holds.
     rows_version: u64,
-    /// The selected presets by index, while the manager has its own row menu.
-    selection: Selection<usize>,
     queued: PresetManagerTaken<G, usize>,
 }
 
@@ -468,23 +486,28 @@ impl<G: Value> HostedPresetManager<G> {
             names: Vec::new(),
             rows: None,
             actions: Vec::new(),
+            selection_actions: Vec::new(),
+            select: SelectMode::Single,
+            selection: Selection::default(),
+            rows_pending: false,
             views: Vec::new(),
             menu: Vec::new(),
             row_items: Vec::new(),
             rows_version: 0,
-            selection: Selection::default(),
             queued: PresetManagerTaken::default(),
         }
     }
 
-    /// Sets the names of the picked kind's presets. New names clear the selection, since its indices named the old
-    /// ones.
+    /// Sets the names of the picked kind's presets. Names other than the shown ones clear the selection, since its
+    /// indices named the old rows. After a kind change, the list and automation select again once the host has called
+    /// this with the new kind's names.
     pub fn names(&mut self, names: Vec<String>) {
         if names != self.names {
             self.selection = Selection::default();
         }
         self.names = names;
         self.rows = None;
+        self.rows_pending = false;
     }
 
     /// Sets the picked kind's presets as rows keyed by their index, with the thumbnails and icons the list shows in
@@ -494,6 +517,36 @@ impl<G: Value> HostedPresetManager<G> {
         // Through `names`, so the selection follows the rows as it follows names.
         self.names(rows.iter().map(|row| row.label.clone()).collect());
         self.rows = Some(rows);
+    }
+
+    /// Sets how picks in the list select: `Single` by default; `Multi` lets Shift and Cmd/Ctrl pick several presets.
+    /// A selection the new mode can't hold is cut down to it: under `Single` to its lead, or to its last preset when the
+    /// lead is not selected; to nothing under `None`. Under `Single` the kept preset is also the lead and the anchor.
+    pub fn select(&mut self, mode: SelectMode) {
+        self.select = mode;
+        if mode == SelectMode::None {
+            self.selection = Selection::default();
+        } else if mode == SelectMode::Single {
+            // A Cmd/Ctrl click that deselects a preset leaves the lead and the anchor on it, also with one preset left.
+            let kept = self.selection.lead.filter(|lead| self.selection.items.contains(lead)).or_else(|| self.selection.items.last().copied());
+            if let Some(kept) = kept {
+                self.selection = Selection::single(kept);
+            }
+        }
+    }
+
+    /// Sets which of the host's buttons act on the selected presets, by their indices in
+    /// [`actions`](HostedPresetManager::actions): they are disabled while no preset is selected.
+    pub fn selection_actions(&mut self, indices: Vec<usize>) {
+        self.selection_actions = indices;
+    }
+
+    /// The indices of the selected presets, in list order.
+    pub fn selected(&self) -> Vec<usize> {
+        let mut selected: Vec<usize> = self.selection.items.iter().copied().filter(|at| *at < self.names.len()).collect();
+        selected.sort_unstable();
+        selected.dedup();
+        selected
     }
 
     /// Offers `kind` the views `offered` in the gear menu, in that order, showing `view` (the first offered when
@@ -533,9 +586,9 @@ impl<G: Value> HostedPresetManager<G> {
 
     /// Sets the rows of every preset's row menu, in place of the standard Rename…, Move to and Delete
     /// ([`PresetManager::row_items`]): a chosen row comes out in [`PresetManagerTaken::events`] as
-    /// `PresetEvent::Menu` with the preset's index. With rows, the manager keeps a selection: a click or a secondary
-    /// click selects the row it lands on, and a secondary click on no row opens no menu. Empty (the default) keeps the
-    /// standard menu and drops the selection.
+    /// `PresetEvent::Menu` with the preset's index. With rows, a click or a secondary click selects the row it lands
+    /// on, and a secondary click on no row opens no menu. Empty (the default) keeps the standard menu and drops the
+    /// selection.
     pub fn row_items(&mut self, items: Vec<Entry<String>>) {
         if items.is_empty() {
             self.selection = Selection::default();
@@ -577,7 +630,26 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, rows, actions, views, menu, row_items, rows_version, selection, queued, .. } = self;
+        let nothing_selected = self.selected().is_empty();
+        let HostedPresetManager {
+            title,
+            kinds,
+            kind,
+            names,
+            rows,
+            actions,
+            selection_actions,
+            select,
+            views,
+            menu,
+            row_items,
+            rows_version,
+            selection,
+            rows_pending,
+            queued,
+            ..
+        } = self;
+        let disabled = if nothing_selected { selection_actions.clone() } else { Vec::new() };
         let source = match rows {
             Some(rows) => PresetSource::listed(rows.as_slice()),
             None => PresetSource::new(&*names, PresetFns::new(name_rows)),
@@ -587,17 +659,23 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         let kind_views = views.iter().find(|views| views.kind == shown_kind).map(|views| (views.offered.clone(), views.shown));
         let mut manager = PresetManager::new(title.clone(), kinds, Bind::bound(&mut *kind), &source)
             .actions(actions.clone())
+            .disabled_actions(disabled)
             .menu(menu.clone())
+            .select(*select)
+            .selection(Bind::bound(&mut *selection))
             .resizable(!views.is_empty());
         if let Some((offered, shown)) = kind_views {
             manager = manager.views(offered, shown);
         }
         let items: &Vec<Entry<String>> = row_items;
         if !items.is_empty() {
-            manager = manager.selection(Bind::bound(&mut *selection)).row_items(move |_: &usize| items.clone()).host_version(*rows_version);
+            manager = manager.row_items(move |_: &usize| items.clone()).host_version(*rows_version);
         }
         let out = manager.show(ui);
-        if out.taken.kind.is_some() {
+        // The selection's indices name the old kind's rows, and so does a pick in the list until the host has sent
+        // the new kind's names. A pick of the kind already shown keeps its rows and its selection.
+        *rows_pending |= out.taken.kind.as_ref().is_some_and(|picked| *picked != shown_kind);
+        if *rows_pending {
             *selection = Selection::default();
         }
         for (picked_for, view) in &out.taken.views {
@@ -630,9 +708,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
             "view": self.view(&self.kind),
             "views": views,
         });
-        if !self.row_items.is_empty() {
-            fields["selected"] = serde_json::Value::from(self.selection.items.clone());
-        }
+        fields["selected"] = serde_json::Value::from(self.selected());
         Some(fields)
     }
 
@@ -640,6 +716,28 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     /// `"large_thumbnail"`, `"small_list"`, `"large_list"`), one the kind offers; `menu` picks the enabled menu entry of
     /// that value, as a click on it does.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if field == "selected" {
+            let rows = self.names.len();
+            let selected = serde_json::from_value::<Vec<usize>>(value.clone()).ok().filter(|at| at.iter().all(|at| *at < rows));
+            let Some(mut selected) = selected else {
+                return Err(format!("`selected` can't take {value}: it takes a list of row indices below {rows}"));
+            };
+            selected.sort_unstable();
+            selected.dedup();
+            if !selected.is_empty() && self.rows_pending {
+                return Err(String::from("`selected` takes no rows now: the list waits for the rows of the kind just picked"));
+            }
+            if !selected.is_empty() && self.select == SelectMode::None {
+                return Err(String::from("`selected` takes no rows: the list selects no presets"));
+            }
+            if selected.len() > 1 && self.select == SelectMode::Single {
+                return Err(String::from("`selected` takes one row: the list selects one preset at a time"));
+            }
+            // The anchor and lead a pick of these rows in the list gives: the first and the last.
+            let (anchor, lead) = (selected.first().copied(), selected.last().copied());
+            self.selection = Selection::new(selected, lead, anchor);
+            return Ok(());
+        }
         if field == "view" {
             let view = serde_json::from_value::<PresetManagerView>(value.clone()).map_err(|_| format!("`view` can't take {value}"))?;
             return match self.set_view(view) {
@@ -669,18 +767,24 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
                 self.kinds.iter().filter_map(|entry| entry.value()).filter_map(|kind| serde_json::to_value(kind).ok()).collect();
             return Err(format!("`kind` can't take {value}: the manager shows {}", serde_json::Value::from(accepted)));
         };
+        // The selection's indices name the old kind's rows; the kind already shown keeps its rows and its selection.
+        if self.kind != kind {
+            self.selection = Selection::default();
+            self.rows_pending = true;
+        }
         self.kind = kind.clone();
         self.queued.kind = Some(kind);
-        self.selection = Selection::default();
         Ok(())
     }
 
-    /// Sets every field or none. A refused batch puts back the kind, the selection, every kind's view and what was
-    /// queued for [`take`](HostedPresetManager::take), which the fields alone cannot: they report one kind's view, and
-    /// the default would restore by setting `kind` again, which clears the selection. Neither `selected` nor a menu
-    /// pick is a field to set back.
+    /// Sets every field or none. A refused batch puts back the kind, the whole selection (its anchor and lead too, which
+    /// the fields don't show), every kind's view and what was queued for [`take`](HostedPresetManager::take), which the
+    /// fields alone cannot: they report one kind's view, and the default would restore by setting `kind` again, which
+    /// clears the selection. The fields apply in their order, as separate writes would: a selection written before
+    /// another kind names the old kind's rows, so the kind change clears it. Neither `selected` nor a menu pick is a
+    /// field to set back.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
-        let (kind, views, selection) = (self.kind.clone(), self.views.clone(), self.selection.clone());
+        let (kind, views, selection, rows_pending) = (self.kind.clone(), self.views.clone(), self.selection.clone(), self.rows_pending);
         let queued_kind = self.queued.kind.clone();
         let (queued_views, queued_menu) = (self.queued.views.len(), self.queued.menu.len());
         let refusal = fields.iter().find_map(|(field, value)| self.set_json_field(ctx, field, value.clone()).err());
@@ -688,6 +792,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         self.kind = kind;
         self.views = views;
         self.selection = selection;
+        self.rows_pending = rows_pending;
         self.queued.kind = queued_kind;
         self.queued.views.truncate(queued_views);
         self.queued.menu.truncate(queued_menu);

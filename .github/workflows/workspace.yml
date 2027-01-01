@@ -148,9 +148,11 @@ jobs:
       timeout-minutes: &timeout 120
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      # The tests of craft-pdf check the files they write with qpdf, and those of craft-gpu-wgpu run filters on the
+      # Vulkan driver. With the variables in `linux-env` they fail when that is missing.
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: WGPU_BACKEND=vulkan
+      linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
       # names its file and line.
       dev-strip: true
@@ -202,6 +204,8 @@ jobs:
           # Also fails when crates/ci-root/Cargo.toml is not what scripts/gen-ci-root.py writes.
           python3 scripts/test-ci-root.py
           python3 scripts/test-ci-deny-warnings.py
+          # Also fails when a workflow runs cargo-nextest without scripts/early-tests.py.
+          python3 scripts/test-early-tests.py
           python3 scripts/test-workflow-profiles.py
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
@@ -322,7 +326,7 @@ jobs:
       env: |
         CRAFT_FONT_STORE_REAL_INSTALL=1
         PROPTEST_RNG_SEED=1592629887
-      command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
+      command: python scripts/early-tests.py cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
 
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
   # every run restores only the newest. The gate's `cache replace` job (see `native`) deletes the
