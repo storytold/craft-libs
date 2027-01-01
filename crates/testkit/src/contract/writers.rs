@@ -174,12 +174,13 @@ enum Entry {
     File(Vec<u8>),
     /// A symbolic link.
     Link {
-        /// The path that it holds.
+        /// The path that it holds. An absolute path in the place of the write starts at that place.
         to: PathBuf,
         /// Whether something is there.
         leads: bool,
-        /// The bytes of the file that it leads to, when that file is outside the place of the write.
-        outside: Option<Vec<u8>>,
+        /// The file that it leads to, under an empty path, or what is in the folder that it leads to. Empty when that is in
+        /// the place of the write, or a folder around it.
+        outside: Tree,
     },
 }
 
@@ -285,22 +286,31 @@ impl Place {
         self.folder.path().join("beside")
     }
 
-    /// Everything in the place. A symbolic link stays a link, and its entry holds the bytes of a file outside the place.
+    /// Everything in the place. A symbolic link stays a link, and its entry holds what it leads to outside the place.
     fn tree(&self) -> io::Result<Tree> {
         let root = fs::canonicalize(self.folder.path())?;
-        let outside = |link: &Path| {
-            let file = fs::canonicalize(link).ok().filter(|file| file.is_file() && !file.starts_with(&root));
-            file.map(fs::read).transpose()
+        let outside = |link: &Path| match fs::canonicalize(link) {
+            Ok(at) if at.starts_with(&root) || root.starts_with(&at) => Ok(Tree::new()),
+            Ok(at) if at.is_dir() => self.below(&at, &|_| Ok(Tree::new())),
+            Ok(at) if at.is_file() => Ok(Tree::from([(PathBuf::new(), Entry::File(fs::read(at)?))])),
+            _ => Ok(Tree::new()),
         };
+        self.below(self.folder.path(), &outside)
+    }
+
+    /// Everything in the folder `top`. `outside` gives what the entry of a symbolic link holds of the place that it leads to.
+    fn below(&self, top: &Path, outside: &dyn Fn(&Path) -> io::Result<Tree>) -> io::Result<Tree> {
         let mut tree = Tree::new();
-        let mut folders = vec![self.folder.path().to_path_buf()];
+        let mut folders = vec![top.to_path_buf()];
         while let Some(folder) = folders.pop() {
             for found in fs::read_dir(folder)? {
                 let found = found?;
                 let (path, kind) = (found.path(), found.file_type()?);
-                let name = path.strip_prefix(self.folder.path()).unwrap_or(&path).to_path_buf();
+                let name = path.strip_prefix(top).unwrap_or(&path).to_path_buf();
                 let entry = if kind.is_symlink() {
-                    Entry::Link { to: fs::read_link(&path)?, leads: path.exists(), outside: outside(&path)? }
+                    let held = fs::read_link(&path)?;
+                    let to = held.strip_prefix(self.folder.path()).map_or_else(|_| held.clone(), |inner| Path::new("/").join(inner));
+                    Entry::Link { to, leads: path.exists(), outside: outside(&path)? }
                 } else if kind.is_dir() {
                     folders.push(path);
                     Entry::Folder
@@ -696,13 +706,13 @@ mod tests {
             }
             std::os::unix::fs::symlink(&to, beside.join(name)).unwrap();
             let after = place.tree().unwrap();
-            let outside = to.ends_with("file.txt").then(|| b"text".to_vec());
-            let link = (Path::new("beside").join(name), Entry::Link { to: to.clone(), leads: to.file_name() != Some("missing".as_ref()), outside });
-            assert!(matches!(after.get(&link.0), Some(Entry::Link { leads, .. }) if *leads == (to.file_name() != Some("missing".as_ref()))));
-            assert_eq!(after.get(&link.0), Some(&link.1), "{name} to {to:?}");
+            let path = Path::new("beside").join(name);
+            let entry = after.get(&path).cloned().unwrap();
+            let there = !to.ends_with("missing");
+            assert!(matches!(&entry, Entry::Link { to: held, leads, .. } if *held == to && *leads == there), "{name} to {to:?}: {entry:?}");
             assert_eq!(compared(&Tree::new(), &before, &after), rules, "{name} to {to:?}");
             if name == "new.txt" {
-                let whole = Tree::from([link]);
+                let whole = Tree::from([(path, entry)]);
                 assert_eq!(compared(&whole, &before, &after), Vec::<&str>::new(), "a link that the writer always makes");
                 assert_eq!(compared(&whole, &before, &before), [COMPLETE], "the writer leaves its link out");
                 fs::write(&to, "a later text").unwrap();
@@ -719,12 +729,19 @@ mod tests {
         let away = TempDir::new("away").unwrap();
         let file = away.path().join("file.txt");
         fs::write(&file, "text").unwrap();
+        let folder = away.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inner.txt"), "text").unwrap();
         let place = super::Place::new(&GIVEN.writers()[0]).unwrap();
         let art = PathBuf::from("to/art.txt");
         let whole = Tree::from([(art, Entry::File(b"other".to_vec()))]);
         let link = place.beside().join("link.txt");
-        let rows: [(&Path, &Path, &Tree, &[&str]); _] =
-            [(&file, &file, &Tree::new(), &[super::OTHERS]), (Path::new("../to/art.txt"), &place.inside().join("art.txt"), &whole, &[])];
+        // What a link leads to, the file that is written, what the writer makes, and the broken rules.
+        let rows: [(&Path, &Path, &Tree, &[&str]); _] = [
+            (&file, &file, &Tree::new(), &[super::OTHERS]),
+            (&folder, &folder.join("inner.txt"), &Tree::new(), &[super::OTHERS]),
+            (Path::new("../to/art.txt"), &place.inside().join("art.txt"), &whole, &[]),
+        ];
         for (to, written, whole, rules) in rows {
             std::os::unix::fs::symlink(to, &link).unwrap();
             let before = place.tree().unwrap();
@@ -733,6 +750,20 @@ mod tests {
             assert_eq!(compared(whole, &before, &place.tree().unwrap()), rules, "{to:?}");
             fs::remove_file(&link).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_to_a_file_of_the_same_write_is_no_other_one_in_another_place() {
+        let places = [(); 2].map(|()| super::Place::new(&GIVEN.writers()[0]).unwrap());
+        let before = places[1].tree().unwrap();
+        for place in &places {
+            let art = place.inside().join("art.txt");
+            fs::write(&art, "text").unwrap();
+            std::os::unix::fs::symlink(&art, place.inside().join("link.txt")).unwrap();
+        }
+        let [whole, after] = places.each_ref().map(|place| place.tree().unwrap());
+        assert_eq!(compared(&whole, &before, &after), Vec::<&str>::new());
     }
 
     #[cfg(unix)]

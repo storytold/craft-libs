@@ -66,7 +66,8 @@ fn reading_the_shapes_of_a_frame_keeps_the_recorded_paint() {
     };
     let wanted = rendered(recorded().frame(Vec::new()).take_paint());
     assert!(wanted.0 && !wanted.1.is_empty(), "the frames paint a text with the font texture");
-    let reads: [(&str, fn(&mut Fixture) -> usize); 3] = [
+    type Read = (&'static str, fn(&mut Fixture) -> usize);
+    let reads: [Read; 3] = [
         ("frame_shapes", |fixture| fixture.frame_shapes().len()),
         ("frame_shapes_with", |fixture| fixture.frame_shapes_with(Vec::new()).len()),
         ("frame_clipped_shapes", |fixture| fixture.frame_clipped_shapes().len()),
