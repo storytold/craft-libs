@@ -17,7 +17,8 @@ use crate::thickness::hull_width;
 /// The overlapping pairs of segments, past four for each segment, that are always swept at once.
 const PAIRS_AT_ONCE: usize = 1 << 14;
 
-/// The fewest parts that are swept on their own.
+/// The fewest parts of a path that is united in groups, and the fewest that each group gets when the
+/// parts are halved more than once.
 const FEWEST_PARTS: usize = 4;
 
 /// Neighboring parts of no more path elements than this are swept together as they are, unless they
@@ -28,8 +29,8 @@ const SWEPT_TOGETHER: usize = 256;
 /// together as they are.
 const PAIRS_PER_ELEMENT: usize = 8;
 
-/// How many times larger sets of parts are halved into the groups that are united first, when the path
-/// could also be swept at once.
+/// How many times at most larger sets of parts are halved into the groups that are united first, when
+/// the path could also be swept at once.
 const HALVINGS: usize = 4;
 
 /// How many contours before a hole are looked through for the one around it.
@@ -73,7 +74,7 @@ struct Sweeps {
     eps: f64,
     /// The strip width in which an area wound the other way must fit to count as covered.
     thinnest: f64,
-    /// How many times sets of parts are halved into the groups that are united first.
+    /// How many times at most sets of parts are halved into the groups that are united first.
     halvings: usize,
     /// The overlapping pairs of segments that they can still be given.
     left: usize,
@@ -137,11 +138,13 @@ impl Sweeps {
         pairs_within([&together], elements * PAIRS_PER_ELEMENT).map(|_| together)
     }
 
-    /// The areas inside the groups that `parts` give when they are halved [`halvings`](Self::halvings)
-    /// times, without the empty ones.
+    /// The areas inside the groups that `parts` are halved into, without the empty ones. They are halved
+    /// once, or up to [`halvings`](Self::halvings) times when each group then has [`FEWEST_PARTS`] or more.
+    /// Groups of one part each would leave all of their overlapping pairs to the sweep of the groups.
     fn groups(&mut self, parts: Vec<Part>) -> Result<Vec<Part>, PathOpsError> {
+        let most = (parts.len() / FEWEST_PARTS).checked_ilog2().unwrap_or(0) as usize;
         let mut groups = vec![parts];
-        for _ in 0..self.halvings {
+        for _ in 0..self.halvings.min(most).max(1) {
             groups = groups.into_iter().flat_map(halves).filter(|g| !g.is_empty()).collect();
         }
         let united: Result<Vec<_>, _> = groups.into_iter().map(|g| self.united(g)).collect();
@@ -301,7 +304,7 @@ mod tests {
     };
     use crate::budget::MAX_SEGMENT_PAIRS;
 
-    const COPIES: usize = 64;
+    const COPIES: usize = 32;
 
     /// `shape` and its copies, each a little to the right of the one before.
     fn copies(shape: &BezPath) -> BezPath {
@@ -314,10 +317,16 @@ mod tests {
 
     /// A circle of 32 curves about the origin.
     fn circle(radius: f64) -> BezPath {
+        circle_of(32, radius)
+    }
+
+    /// A circle about the origin made of this many `curves`.
+    fn circle_of(curves: i32, radius: f64) -> BezPath {
         let mut bp = BezPath::new();
-        let arc = kurbo::Arc::new((0.0, 0.0), (radius, radius), 0.0, std::f64::consts::TAU / 32.0, 0.0);
-        for i in 0..32 {
-            let turned = Affine::rotate(std::f64::consts::TAU * f64::from(i) / 32.0);
+        let turn = std::f64::consts::TAU / f64::from(curves);
+        let arc = kurbo::Arc::new((0.0, 0.0), (radius, radius), 0.0, turn, 0.0);
+        for i in 0..curves {
+            let turned = Affine::rotate(turn * f64::from(i));
             bp.extend((turned * arc.to_path(1e-3)).iter().filter(|el| i == 0 || !matches!(el, PathEl::MoveTo(_))));
         }
         // The last curve ends exactly where the first one starts, so closing adds no segment.
@@ -361,6 +370,20 @@ mod tests {
         assert_eq!(contours, 1);
         let all = bp.segments().count();
         assert!(most < all / 2, "a sweep of {most} of {all} segments");
+    }
+
+    /// A few contours that lie over each other are united in groups of several. Groups of one contour each
+    /// would leave every overlapping pair to the last sweep, and the sweeps are given half of the pairs.
+    #[test]
+    fn a_few_equal_contours_are_united_in_groups() {
+        let one = circle_of(128, 5.0);
+        for n in [12, 16, 20, 24] {
+            let bp: BezPath = (0..n).flat_map(|_| one.iter()).collect();
+            let pairs = pairs_within([&bp], MAX_SEGMENT_PAIRS).unwrap();
+            let united = in_halves(&bp, pairs).unwrap_or_else(|| panic!("{n} circles are swept at once"));
+            assert_eq!(united.contours().count(), 1, "{n} circles");
+            assert!((area(&united) - signed_area(&one).abs()).abs() < 1e-3, "{} for {n} circles", area(&united));
+        }
     }
 
     /// Copies one above another are united from neighbor to neighbor in whatever order they come.
@@ -480,7 +503,7 @@ mod tests {
     fn a_wide_lobe_on_a_thin_tail_keeps_its_gap() {
         let mut bp = BezPath::new();
         for x in [150.0, 300.0] {
-            for _ in 0..COPIES {
+            for _ in 0..2 * COPIES {
                 bp.extend(Rect::new(x, 5.0, x + 5.0, 10.0).to_path(0.1).iter());
             }
         }
@@ -508,7 +531,7 @@ mod tests {
     fn slivers_that_lie_together_share_a_strip() {
         let mut art = BezPath::new();
         for x in [150.0, 180.0, 300.0] {
-            for _ in 0..COPIES {
+            for _ in 0..2 * COPIES {
                 art.extend(Rect::new(x, 5.0, x + 5.0, 10.0).to_path(0.1).iter());
             }
         }
