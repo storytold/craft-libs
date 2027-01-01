@@ -8,7 +8,7 @@ use craft_metafile::{Font, HAlign, Item, PlacedItem, SYMBOL_CHARSET, VAlign};
 
 use super::MetafileError;
 use super::emit::Emitter;
-use super::objects::{Canvas, Res, name, too_complex, write_number};
+use super::objects::{Canvas, Res, name, too_complex};
 
 /// The em size, in text units, of a font that asks for the default height (`lfHeight` 0).
 const DEFAULT_EM: f64 = 12.0;
@@ -21,6 +21,8 @@ const STRIKE_OF_ASCENDER: f64 = 0.35;
 pub(super) struct Layout {
     face: Std14,
     em: f64,
+    /// Horizontal scale of the glyphs from the font's width; 1 keeps the face's proportions.
+    hscale: f64,
     /// The face's ascender, in ems: the strike-through position is measured from it.
     asc: f64,
     /// Ascent and descent of the Windows character cell, in ems: top and bottom alignment
@@ -75,6 +77,25 @@ fn ascent_descent(face: Std14) -> (f64, f64) {
     }
 }
 
+/// The average character width of the Windows faces these standard faces stand in for, in ems:
+/// what a font's requested width is measured against.
+fn average_width(face: Std14) -> f64 {
+    if face.is_fixed_pitch() {
+        0.6
+    } else if matches!(face, Std14::TimesRoman | Std14::TimesBold | Std14::TimesItalic | Std14::TimesBoldItalic) {
+        0.401
+    } else {
+        0.441
+    }
+}
+
+/// The horizontal scale a LOGFONT width asks for at size `em`: its magnitude over the face's
+/// average character width, 1 when it is 0 or not usable.
+fn width_scale(width: f32, face: Std14, em: f64) -> f64 {
+    let scale = f64::from(width).abs() / (average_width(face) * em);
+    if scale.is_finite() && scale > 0.0 { scale.clamp(0.01, 100.0) } else { 1.0 }
+}
+
 /// The ascent and descent of the Windows character cell of the Arial, Times New Roman and
 /// Courier New faces these standard faces stand in for, in ems.
 fn cell_ascent_descent(face: Std14) -> (f64, f64) {
@@ -106,6 +127,7 @@ impl Layout {
         if !em.is_finite() || em <= 0.0 || em > 1.0e6 {
             return Ok(None);
         }
+        let hscale = width_scale(t.font.width, face, em);
         // The least a glyph writes: `XX` for `Tj`, `<XX>` and an adjustment for `TJ`.
         let least = if t.dx.is_empty() { 2 } else { 6 };
         let (mut codes, mut advances, mut replaced) = (Vec::new(), Vec::new(), 0usize);
@@ -120,14 +142,14 @@ impl Layout {
                 replaced = replaced.saturating_add(1);
                 b'?'
             });
-            let advance = t.dx.get(i).map_or_else(|| face.width(code) * em / 1000.0, |d| f64::from(*d));
+            let advance = t.dx.get(i).map_or_else(|| face.width(code) * em * hscale / 1000.0, |d| f64::from(*d));
             codes.push(code);
             advances.push(if advance.is_finite() { advance } else { 0.0 });
             if codes.len().saturating_mul(least) > room {
                 return Err(too_complex());
             }
         }
-        Ok(Some((Self { face, em, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced)))
+        Ok(Some((Self { face, em, hscale, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced)))
     }
 
     /// The glyphs as one `TJ` with the file's advances, refused once the output budget is spent.
@@ -140,7 +162,7 @@ impl Layout {
             let natural = self.face.width(*code) * self.em / 1000.0;
             canvas.out.extend_from_slice(format!("<{code:02X}>").as_bytes());
             // A TJ number moves the next glyph left by that many thousandths of the size.
-            canvas.num((natural - advance) * 1000.0 / self.em);
+            canvas.num((natural - advance / self.hscale) * 1000.0 / self.em);
         }
         canvas.out.extend_from_slice(b"] TJ\n");
         Ok(())
@@ -230,9 +252,14 @@ impl Emitter<'_> {
     fn show(&mut self, font: &[u8], lay: &Layout, m: [f64; 6], (x0, y0): (f64, f64)) -> Result<(), MetafileError> {
         let [a, b, c, d, e, f] = m;
         self.canvas.op("BT");
-        self.canvas.name_op(font, &format!("{} Tf", fmt(lay.em)));
-        // Text space has y down and a glyph's y runs up, so the second axis is negated.
-        for v in [a, b, -c, -d] {
+        self.canvas.out.push(b'/');
+        self.canvas.out.extend_from_slice(font);
+        self.canvas.out.push(b' ');
+        self.canvas.scale_num(lay.em);
+        self.canvas.op("Tf");
+        // Text space has y down and a glyph's y runs up, so the second axis is negated; the
+        // glyph width scale applies along the baseline only.
+        for v in [a * lay.hscale, b * lay.hscale, -c, -d] {
             self.canvas.scale_num(v);
         }
         for v in [a * x0 + c * y0 + e, b * x0 + d * y0 + f] {
@@ -263,10 +290,4 @@ impl Emitter<'_> {
         self.fonts.insert(face as usize, id);
         Ok(id)
     }
-}
-
-fn fmt(v: f64) -> String {
-    let mut out = Vec::new();
-    write_number(&mut out, v);
-    String::from_utf8_lossy(&out).into_owned()
 }

@@ -72,6 +72,7 @@ pub(crate) fn emit_document(pic: &Picture) -> Result<MetafilePdf, MetafileError>
     e.notes.ignored_clips = pic.ignored_clips;
     e.notes.unplayed_raster_ops = pic.unplayed_raster_ops;
     e.notes.dropped_items = pic.items.len().saturating_sub(placed.len());
+    e.prologue(placed.iter().any(|i| matches!(i, PlacedItem::Text { .. })))?;
     for item in &placed {
         e.canvas.charged = e.table.used();
         e.item(item)?;
@@ -91,6 +92,31 @@ impl Emitter<'_> {
             PlacedItem::Pattern { .. } => self.pattern_item(item),
             PlacedItem::Text { .. } => self.text_item(item),
         }
+    }
+
+    /// Settle every graphics-state parameter the items rely on but do not always write, so the
+    /// drawing looks the same wherever the form is placed: constant alpha, blend mode, soft mask,
+    /// overprint, miter limit and dash in one `ExtGState`, and the text state when text follows.
+    fn prologue(&mut self, text: bool) -> Result<(), MetafileError> {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), name(b"ExtGState"));
+        for key in [&b"CA"[..], b"ca"] {
+            d.set(key.to_vec(), Object::Int(1));
+        }
+        d.set(b"BM".to_vec(), name(b"Normal"));
+        d.set(b"SMask".to_vec(), name(b"None"));
+        for key in [&b"OP"[..], b"op"] {
+            d.set(key.to_vec(), Object::Bool(false));
+        }
+        d.set(b"ML".to_vec(), Object::Int(10));
+        d.set(b"D".to_vec(), Object::Array(vec![Object::Array(Vec::new()), Object::Int(0)]));
+        let id = self.table.push(Object::Dict(d))?;
+        let n = self.canvas.name(Res::ExtGState, id);
+        self.canvas.name_op(&n, "gs");
+        if text {
+            self.canvas.op("0 Tc 0 Tw 100 Tz 0 Tr 0 Ts");
+        }
+        Ok(())
     }
 
     fn finish(mut self, w: f64, h: f64) -> Result<MetafilePdf, MetafileError> {

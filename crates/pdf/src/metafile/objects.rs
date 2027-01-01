@@ -4,13 +4,17 @@
 
 use std::collections::HashMap;
 
-use crate::cos::{Dict, ObjRef, Object, Stream};
+use crate::cos::{Dict, ObjRef, Object, Stream, serialize};
 use kurbo::{BezPath, PathEl, Point};
 
 use super::{MAX_CONTENT_BYTES, MetafileError};
 
 /// Most objects one conversion may create.
 pub(crate) const MAX_OBJECTS: usize = 200_000;
+
+/// Bytes one indirect object adds beyond its serialized value: header and trailer, its cross-reference
+/// entry, and for a stream `/Length` and the stream keywords.
+const OBJECT_FRAMING: usize = 96;
 
 /// The local object table plus the running output budget. Objects are numbered `index + 1` and
 /// renumbered into a document at the end (see `MetafilePdf::add_to`).
@@ -24,11 +28,7 @@ impl ObjectTable {
     /// Add `obj`, charging its size against [`MAX_CONTENT_BYTES`]; refuses past that
     /// ([`MetafileError::TooComplex`]) or past the object-count ceiling ([`MetafileError::TooManyObjects`]).
     pub(crate) fn push(&mut self, obj: Object) -> Result<ObjRef, MetafileError> {
-        let size = match &obj {
-            Object::Stream(s) => s.raw.len().saturating_add(64),
-            _ => 64,
-        };
-        self.charge(size)?;
+        self.charge(object_size(&obj))?;
         let too_many = || MetafileError::TooManyObjects { limit: MAX_OBJECTS };
         let num = u32::try_from(self.objects.len().saturating_add(1)).map_err(|_| too_many())?;
         if self.objects.len() >= MAX_OBJECTS {
@@ -53,6 +53,22 @@ impl ObjectTable {
     pub(crate) const fn used(&self) -> usize {
         self.bytes
     }
+}
+
+/// What `obj` writes: its serialized dictionary or value, a stream's encoded body, and the framing.
+fn object_size(obj: &Object) -> usize {
+    let mut text = Vec::new();
+    let body = match obj {
+        Object::Stream(s) => {
+            serialize(&Object::Dict(s.dict.clone()), &mut text);
+            s.raw.len()
+        }
+        other => {
+            serialize(other, &mut text);
+            0
+        }
+    };
+    text.len().saturating_add(body).saturating_add(OBJECT_FRAMING)
 }
 
 pub(crate) fn too_complex() -> MetafileError {

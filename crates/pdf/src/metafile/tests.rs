@@ -75,6 +75,13 @@ fn content(doc: &Document, form: ObjRef) -> String {
     String::from_utf8_lossy(&stream_of(doc, form).decoded().expect("decodes")).into_owned()
 }
 
+/// The content after the form's opening graphics-state lines.
+fn body(doc: &Document, form: ObjRef) -> String {
+    let c = content(doc, form);
+    let c = c.strip_prefix("/G1 gs\n").unwrap_or(&c);
+    c.strip_prefix("0 Tc 0 Tw 100 Tz 0 Tr 0 Ts\n").unwrap_or(c).to_string()
+}
+
 fn sub_dict(doc: &Document, dict: &Dict, key: &[u8]) -> Dict {
     doc.resolve(dict.get(key).expect("key present")).as_dict().cloned().expect("a dictionary")
 }
@@ -226,15 +233,15 @@ fn a_hairline_pen_is_the_thinnest_line_and_unusable_dashes_are_left_out() {
 #[test]
 fn fill_and_stroke_of_one_alpha_paint_together_and_two_alphas_paint_apart() {
     let (doc, root, _) = convert_items(vec![path(Some([255, 0, 0, 255]), Some(([0, 0, 255, 255], 2.0)))]);
-    let c = content(&doc, root);
+    let c = body(&doc, root);
     assert!(c.contains("\nB\n") && !c.contains("gs"), "{c}");
 
     let (doc, root, _) = convert_items(vec![path(Some([255, 0, 0, 128]), Some(([0, 0, 255, 255], 2.0)))]);
-    let c = content(&doc, root);
+    let c = body(&doc, root);
     assert!(c.contains("\nf\n") && c.contains("\nS\n") && !c.contains("\nB\n"), "{c}");
     let gs = resources(&doc, root, b"ExtGState");
-    assert_eq!(gs.len(), 1, "only the translucent fill needs a state");
-    let alpha = gs[0].as_dict().and_then(|d| d.get(b"ca")).and_then(Object::as_f64).expect("ca");
+    assert_eq!(gs.len(), 2, "the opening state and the translucent fill's");
+    let alpha = gs[1].as_dict().and_then(|d| d.get(b"ca")).and_then(Object::as_f64).expect("ca");
     assert!((alpha - 128.0 / 255.0).abs() < 1e-3, "{alpha}");
     // The fill's state is closed before the opaque stroke starts, so the stroke is not translucent.
     let (gs_at, q_close, stroke) = (c.find(" gs").expect("gs"), c.find("\nf\nQ\n").expect("fill then Q"), c.find("\nS\n").expect("S"));
@@ -244,7 +251,7 @@ fn fill_and_stroke_of_one_alpha_paint_together_and_two_alphas_paint_apart() {
 #[test]
 fn a_fully_transparent_item_draws_nothing() {
     let (doc, root, _) = convert_items(vec![path(Some([255, 0, 0, 0]), Some(([0, 0, 255, 0], 2.0)))]);
-    assert!(content(&doc, root).trim().is_empty());
+    assert!(body(&doc, root).trim().is_empty());
 }
 
 #[test]
@@ -275,7 +282,7 @@ fn a_clip_region_and_clip_paths_limit_the_item_inside_a_saved_state() {
         clips: vec![clip],
     };
     let (doc, root, _) = convert_items(vec![item]);
-    let c = content(&doc, root);
+    let c = body(&doc, root);
     assert!(c.starts_with("q\n"), "{c}");
     assert!(c.trim_end().ends_with("Q"), "{c}");
     assert_eq!(c.matches("W\nn\n").count(), 1, "the region clips non-zero: {c}");
@@ -311,7 +318,7 @@ fn a_bitmap_with_alpha_gets_a_soft_mask() {
 #[test]
 fn a_bitmap_whose_pixels_do_not_match_its_size_is_dropped_and_counted() {
     let (doc, root, imported) = convert_items(vec![bitmap(4, 4, vec![0; 8])]);
-    assert!(content(&doc, root).trim().is_empty());
+    assert!(body(&doc, root).trim().is_empty());
     assert_eq!(imported.notes().dropped_items, 1);
     assert!(imported.notes().summary().contains("not carried"), "{}", imported.notes().summary());
 }
@@ -412,7 +419,7 @@ fn symbol_font_text_and_unusable_sizes_are_counted_not_drawn() {
     let symbol = Font { charset: craft_metafile::SYMBOL_CHARSET, ..face("Symbol", 400, false) };
     let broken = Font { height: f32::NAN, ..face("Arial", 400, false) };
     let (doc, root, imported) = convert_items(vec![text("abc", symbol, vec![]), text("abc", broken, vec![])]);
-    assert!(content(&doc, root).trim().is_empty());
+    assert!(body(&doc, root).trim().is_empty());
     assert_eq!(imported.notes().text_skipped, 2);
 }
 
@@ -461,7 +468,7 @@ fn century_gothic_is_sans_and_monotype_faces_are_not_typewriter() {
 #[test]
 fn text_with_symbol_font_characters_is_skipped_whatever_the_charset() {
     let (doc, root, imported) = convert_items(vec![text("\u{F061}\u{F062}", face("Wingdings", 400, false), vec![])]);
-    assert!(content(&doc, root).trim().is_empty(), "{}", content(&doc, root));
+    assert!(body(&doc, root).trim().is_empty(), "{}", content(&doc, root));
     assert_eq!(imported.notes().text_skipped, 1);
 }
 
@@ -588,7 +595,7 @@ fn a_path_is_refused_as_soon_as_the_budget_is_spent() {
     assert_eq!(canvas.path(&curves), Err(MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
     assert!(canvas.out.len() <= 200, "written before the refusal: {}", canvas.out.len());
     let mut roomy = objects::Canvas::default();
-    assert!(roomy.path(&curves).is_ok());
+    roomy.path(&curves).unwrap();
 }
 
 #[test]
@@ -599,7 +606,7 @@ fn a_long_string_is_refused_before_it_is_laid_out() {
     assert_eq!(lay.codes.len(), 10_000);
     let Item::Text(spaced) = text(&"a".repeat(100), face("Arial", 400, false), vec![5.0; 100]) else { panic!("a text item") };
     assert!(text::Layout::new(&spaced, 599).is_err(), "an adjusted glyph writes at least 6 bytes");
-    assert!(text::Layout::new(&spaced, 600).is_ok());
+    text::Layout::new(&spaced, 600).unwrap();
 }
 
 #[test]
@@ -610,13 +617,13 @@ fn adjusted_glyphs_stop_at_the_output_budget() {
     canvas.charged = MAX_CONTENT_BYTES - 300;
     assert_eq!(lay.write_adjusted(&mut canvas), Err(MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
     assert!(canvas.out.len() < 340, "stopped within one glyph of the budget: {}", canvas.out.len());
-    assert!(lay.write_adjusted(&mut objects::Canvas::default()).is_ok());
+    lay.write_adjusted(&mut objects::Canvas::default()).unwrap();
 }
 
 #[test]
 fn the_output_budget_refuses_past_its_limit() {
     let mut table = objects::ObjectTable::default();
-    assert!(table.charge(MAX_CONTENT_BYTES).is_ok());
+    table.charge(MAX_CONTENT_BYTES).unwrap();
     assert_eq!(table.charge(1), Err(MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
 }
 
@@ -624,10 +631,79 @@ fn the_output_budget_refuses_past_its_limit() {
 fn the_object_count_is_capped() {
     let mut table = objects::ObjectTable::default();
     for _ in 0..objects::MAX_OBJECTS {
-        assert!(table.push(Object::Null).is_ok());
+        table.push(Object::Null).unwrap();
     }
     let err = table.push(Object::Null).unwrap_err();
     assert_eq!(err, MetafileError::TooManyObjects { limit: objects::MAX_OBJECTS });
     let msg = err.to_string();
     assert!(msg.contains("200000 PDF objects") && !msg.contains("bytes"), "{msg}");
+}
+
+#[test]
+fn an_object_is_charged_at_its_serialized_size() {
+    let mut table = objects::ObjectTable::default();
+    let mut wide = Dict::new();
+    wide.set(b"Big".to_vec(), Object::Array((0..1000).map(Object::Int).collect()));
+    table.push(Object::Dict(wide.clone())).unwrap();
+    assert!(table.used() > 3_000, "a dictionary of 1000 numbers was charged {}", table.used());
+    let before = table.used();
+    table.push(Object::Stream(crate::cos::Stream::from_raw(wide, Vec::new()))).unwrap();
+    assert!(table.used() - before > 3_000, "a stream's dictionary was charged {}", table.used() - before);
+}
+
+#[test]
+fn the_form_settles_the_inherited_graphics_state_before_its_first_item() {
+    let (doc, root, _) = convert_items(vec![path(Some([255, 0, 0, 255]), None)]);
+    let c = content(&doc, root);
+    assert!(c.starts_with("/G1 gs\n"), "{c}");
+    let gs = &resources(&doc, root, b"ExtGState")[0];
+    let gs = gs.as_dict().expect("a dictionary");
+    let mut shown = Vec::new();
+    crate::cos::serialize(&Object::Dict(gs.clone()), &mut shown);
+    let shown = String::from_utf8_lossy(&shown).into_owned();
+    for want in ["/D [[] 0]", "/ML 10", "/CA 1", "/ca 1", "/BM /Normal", "/SMask /None", "/OP false", "/op false"] {
+        assert!(shown.contains(want), "{want} missing from {shown}");
+    }
+}
+
+#[test]
+fn text_starts_from_the_default_text_state() {
+    let (doc, root, _) = convert_items(vec![text("A", face("Arial", 400, false), vec![])]);
+    let c = content(&doc, root);
+    let state = c.find("0 Tc 0 Tw 100 Tz 0 Tr 0 Ts\n").expect("text state set");
+    assert!(state < c.find("BT").expect("text shown"), "{c}");
+    let (doc, root, _) = convert_items(vec![path(Some([0, 0, 0, 255]), None)]);
+    assert!(!content(&doc, root).contains(" Tz"), "no text, no text state");
+}
+
+#[test]
+fn a_font_width_scales_the_glyphs_and_their_natural_advances() {
+    let wide = |dx: Vec<f32>, width: f32| {
+        let mut item = text("AB", face("Courier New", 400, false), dx);
+        if let Item::Text(t) = &mut item {
+            t.font.width = width;
+            t.h_align = HAlign::Center;
+        }
+        let (doc, root, _) = convert_items(vec![item]);
+        content(&doc, root)
+    };
+    // Courier is 6 wide at 10 per em: a width of 12 doubles it, so the two glyphs span 24 and
+    // centring starts 12 to the left.
+    let c = wide(vec![], 12.0);
+    assert!(c.contains("2 0 0 -1 8 30 Tm"), "{c}");
+    assert!(wide(vec![], -12.0).contains("2 0 0 -1 8 30 Tm"), "a negative width is its magnitude");
+    assert!(wide(vec![], 0.0).contains("1 0 0 -1 14 30 Tm"), "width 0 keeps the face");
+    // An explicit advance of 9 stays 9: 4.5 before the scale, 1.5 short of the natural 6.
+    assert!(wide(vec![9.0, 9.0], 12.0).contains("[<41>150 <42>150 ] TJ"));
+}
+
+#[test]
+fn a_tiny_font_size_is_not_written_as_zero() {
+    let mut item = text("A", face("Arial", 400, false), vec![]);
+    if let Item::Text(t) = &mut item {
+        t.transform = [1.0e6, 0.0, 0.0, 1.0e6, 20.0, 30.0];
+        t.font.height = -0.000004;
+    }
+    let (doc, root, _) = convert_items(vec![item]);
+    assert!(content(&doc, root).contains("/F1 0.000004 Tf"));
 }
