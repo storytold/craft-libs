@@ -46,7 +46,9 @@ pub(crate) fn keeping_ids<R>(ctx: &Context, f: impl FnOnce() -> (R, bool)) -> R 
         |pass, _| *pass = IdPass::default(),
         |pass| (pass.advances.len(), std::mem::replace(&mut pass.tracking, true)),
     );
+
     let (out, restore) = f();
+
     PerViewport::<Stamped<IdPass>>::with_pass(ctx, viewport, pass_nr, |pass, _| *pass = IdPass::default(), |pass| pass.finish(start, outer, restore));
     out
 }
@@ -56,18 +58,19 @@ impl IdPass {
         if !advance {
             return self.next.get(&counter).copied().unwrap_or_default();
         }
+
         let slot = self.next.entry(counter).or_default();
-        let n = *slot;
+        let ordinal = *slot;
         if self.tracking {
-            self.advances.push((counter, n));
+            self.advances.push((counter, ordinal));
         }
         *slot += 1;
-        n
+        ordinal
     }
 
     fn finish(&mut self, start: usize, outer: bool, restore: bool) {
         if restore {
-            // Two siblings may have advanced the same counter. Undo the youngest first.
+            // Undo siblings in reverse order when they share a counter
             while self.advances.len() > start {
                 let Some((id, previous)) = self.advances.pop() else { break };
                 if previous == 0 {
@@ -77,7 +80,8 @@ impl IdPass {
                 }
             }
         }
-        // A kept inner run can still be undone by an enclosing measurement.
+
+        // An enclosing measurement can still undo a kept inner run
         self.tracking = outer;
         if !outer {
             self.advances.clear();
@@ -105,20 +109,22 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
                 _ => None,
             };
             let counter = pattern.map_or_else(|| scope.with(ty), |pattern| scope.with((ty, pattern)));
-            let n = PerViewport::<Stamped<IdPass>>::with_pass(
+            let ordinal = PerViewport::<Stamped<IdPass>>::with_pass(
                 ctx,
                 viewport,
                 pass_nr,
                 |pass, _| *pass = IdPass::default(),
                 |pass| pass.ordinal(counter, advance),
             );
-            pattern.map_or_else(|| scope.with((ty, n)), |pattern| scope.with((ty, pattern, n)))
+            pattern.map_or_else(|| scope.with((ty, ordinal)), |pattern| scope.with((ty, pattern, ordinal)))
         }
     };
+
     if register {
         crate::runtime::memory::register_owner(ctx, id);
         claim_id(ui, id, name);
     }
+
     id
 }
 
@@ -149,6 +155,7 @@ fn automatic_ids_follow_nested_measurement_decisions() {
         let peek = next(IdSource::Auto, false);
         assert_ne!(first, peek);
         let sequence = || [sibling(), other(), sibling()];
+
         let measured = keeping_ids(ui.ctx(), || {
             let kept = keeping_ids(ui.ctx(), || (sequence(), false));
             assert_eq!(kept[0], peek);
@@ -157,6 +164,7 @@ fn automatic_ids_follow_nested_measurement_decisions() {
             assert_eq!(sequence(), rejected, "a retry reuses only the rejected siblings");
             ((kept, rejected), true)
         });
+
         assert_eq!(next(IdSource::Auto, false), peek);
         let shown = keeping_ids(ui.ctx(), || (sequence(), false));
         assert_eq!((shown, sequence()), measured, "the outer rollback includes kept inner runs");

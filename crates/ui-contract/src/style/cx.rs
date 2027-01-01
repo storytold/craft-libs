@@ -398,6 +398,7 @@ impl<'a> StyleCx<'a> {
     pub(crate) fn hosted(&self, ink: &'a Stateful<StyleColor>, muted: Option<&'a Stateful<StyleColor>>) -> StyleCx<'a> {
         let key = self.key.folded(ink_hash(ink));
         let key = muted.map_or(key, |muted| key.folded(ink_hash(muted)));
+
         StyleCx { host: Some(ink), host_muted: muted, key, ..*self }
     }
 

@@ -84,12 +84,15 @@ fn unshown_in(comp: &mut dyn ContainerView, ctx: &Context, id: Id, props: &Conta
     if !matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. }) {
         return false;
     }
+
     if crate::runtime::overlay::peek_close(ctx, id).is_some() || crate::runtime::motion::layer_fading(ctx, sub(id, "presence")) {
         return false;
     }
+
     if open_now(comp, &mut MemoryStage::open_peek(ctx, id), id, props) {
         return false;
     }
+
     if !sizing {
         let mut stage = MemoryStage::open_after(ctx, id, props.owner.unwrap_or(id));
         let open = open_now(comp, &mut stage, id, props);
@@ -99,6 +102,7 @@ fn unshown_in(comp: &mut dyn ContainerView, ctx: &Context, id: Id, props: &Conta
         }
         stage.write_back();
     }
+
     true
 }
 

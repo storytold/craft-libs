@@ -971,7 +971,7 @@ impl MemoryStage {
                 let value = store::peek_clone::<Wrapped<TIER, T>>(ctx, id).or_else(|| CREATE.then(Wrapped::default))?;
                 (Box::new(value), false)
             } else {
-                // The box the slot was stored in stays the entry's value.
+                // Reuse the stored box as the staged value
                 match store::take_boxed::<Wrapped<TIER, T>>(ctx, id) {
                     Some(boxed) if boxed.is::<Wrapped<TIER, T>>() => (boxed, true),
                     _ if !CREATE => return None,
@@ -988,6 +988,7 @@ impl MemoryStage {
                 persist: None,
             })
         }
+
         let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T, CREATE>)?;
         match entry.value.downcast_mut::<Wrapped<TIER, T>>() {
             Some(wrapped) => Some(&mut wrapped.0),
@@ -1119,21 +1120,24 @@ impl MemoryStage {
         if self.peek_only {
             return;
         }
-        // An unshown layer can find no slot and stamp no Seen. Leave the context unlocked in that case.
+
+        // An unshown layer with no slot or Seen mark needs no data lock
         let touched = self.touched.into_inner();
         if self.entries.is_empty() && touched.is_empty() {
             return;
         }
+
         let frame = pass::frame_nr(&self.ctx, pass::current_viewport(&self.ctx));
         let (owner, retags) = (self.owner, self.retags);
         let ctx = self.ctx.clone();
         persist_changed(&self.entries);
-        // A stage writes back a few slots: the lists stay inline.
+
+        // Most stages fit their write-back lists inline
         let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
         let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
         let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
-        // An ended press and a session value at rest leave no entry behind. They are found and dropped outside the data
-        // lock: comparing a value with its default may run an app's code, which may read the context.
+
+        // A resting check can call app code that reads the context
         let mut entries = self.entries;
         let mut at = 0;
         while let Some(entry) = entries.get(at) {
@@ -1146,7 +1150,8 @@ impl MemoryStage {
                 at += 1;
             }
         }
-        // One data lock for every slot; the values they replace drop outside it.
+
+        // Drop replaced values outside the data lock
         let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
         store::locked(&ctx, |data| {
             for entry in entries {
@@ -1162,6 +1167,7 @@ impl MemoryStage {
                 }
             }
         });
+
         if !ended.is_empty() || !records.is_empty() {
             pass_state::with::<Registry, _>(&ctx, |reg| {
                 for key in &ended {
@@ -1172,6 +1178,7 @@ impl MemoryStage {
                 }
             });
         }
+
         drop(replaced);
         drop(dropped);
     }

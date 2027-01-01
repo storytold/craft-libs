@@ -50,6 +50,7 @@ fn used_menus_release_their_opener_slots_when_the_documents_leave() {
     let (showing, shown) = (document.clone(), opener.clone());
     let mut fixture = Fixture::new(move |ui| {
         let Some(id) = showing.get() else { return };
+
         scoped_by(ui, ("document", id), |ui| {
             let button = Button::new("Actions").show(ui);
             shown.set(Some(button.id));
@@ -85,7 +86,8 @@ fn used_menus_release_their_opener_slots_when_the_documents_leave() {
         assert!(fixture.by_label("Rename").is_none(), "Escape closed the menu");
         assert_eq!(menu_runs(&fixture), 0, "the menu has finished fading");
         document.set(None);
-        // Pass both the time and pass limits for ordinary owner eviction.
+
+        // Allow both eviction limits to elapse
         fixture.advance(1.0).idle(5);
         assert_eq!(slot_records_at(fixture.ctx(), button), 0, "the button's own shown state was evicted");
         assert_eq!(slot_records_at(fixture.ctx(), sub(button, "opens")), 0, "the closed menu released its opener");

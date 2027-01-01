@@ -352,6 +352,30 @@ pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
         .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
 }
 
+/// The pass that recorded a text field as the editor of an item's name.
+#[derive(Clone, Copy)]
+struct RenameFact {
+    pass: u64,
+}
+
+fn rename_slot(field: Id) -> Id {
+    sub(field, "renames")
+}
+
+/// Records that the text field `field` edits the name of a collection's item in this pass: the item step writes it, and
+/// the key router reads it to leave the field its list keys.
+pub(crate) fn record_rename(ctx: &Context, field: Id) {
+    crate::runtime::replay::journal(ctx, || field, |ctx, &field| record_rename(ctx, field));
+    let slot = rename_slot(field);
+    store::put(ctx, slot, RenameFact { pass: crate::runtime::pointer::pass_of(ctx) });
+    crate::runtime::memory::adopt::<RenameFact>(ctx, field, slot);
+}
+
+/// Whether the text field `field` edited the name of an item in this pass or the one before.
+pub(crate) fn renames(ctx: &Context, field: Id) -> bool {
+    store::peek_clone::<RenameFact>(ctx, rename_slot(field)).is_some_and(|fact| fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
 /// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its
 /// rows scrolled out.
 #[derive(Clone, Copy)]

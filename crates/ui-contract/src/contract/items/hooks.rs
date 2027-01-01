@@ -137,14 +137,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // what the collection shows.
         self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
-        self.selection = match comp.selection() {
-            Some(bind) => match bind.get() {
-                Some(Mixed::Same(held)) => held,
-                _ => C::Selection::default(),
-            },
-            None => stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0,
-        };
+        self.selection = bound_selection(comp).unwrap_or_else(|| stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0);
         self.selection_at_read = self.selection.clone();
+        self.own_selection = None;
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
@@ -428,6 +423,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
+        // A sheet takes its own keys before this step, and they can have moved the selection.
+        if Self::selects_cells(comp)
+            && comp.selection().is_some_and(|bind| !bind.shown_matches(&self.selection))
+            && let Some(held) = bound_selection(comp).filter(|held| *held != self.selection)
+        {
+            self.own_selection = Some(held.clone());
+            self.selection = held;
+        }
+        self.follow_active_cell(comp);
         self.open_lead(comp);
         self.requested_lead(comp);
         self.follow_lead_source(comp);
@@ -483,6 +487,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
             && !self.placed().rows().is_empty()
+            && !focus::escape_closes_layer(&cx.core.ctx)
             && cx.core.intents.take(Intent::Cancel)
         {
             self.change(craft_behavior::SelectionChange::Clear);
@@ -531,15 +536,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     #[inline(never)]
     fn apply(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
-        if self.selection == self.selection_at_read {
+        let before = self.own_selection.as_ref().unwrap_or(&self.selection_at_read);
+        if &self.selection == before {
             return;
         }
         let id = cx.core.id;
         match comp.selection() {
             Some(mut bind) => {
                 let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
-                let before = self.selection_at_read.clone();
-                bind.apply(&EditEvent::set(Mixed::Same(before), self.selection.clone(), label, doc_key));
+                bind.apply(&EditEvent::set(Mixed::Same(before.clone()), self.selection.clone(), label, doc_key));
                 // A given selection is the host's to apply: the rows show the change this pass, and the next pass runs
                 // the collection again, so a memoized view around it shows what the host then gives (the change, or
                 // the old selection a host that keeps it gives back) instead of replaying this pass's rows, as a given
@@ -653,6 +658,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, bar, rtl)) } else { rows_rect };
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
+        let fitted = self.fitted_active_cell(comp, &layout);
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
         let height_key = layout.height_cache_key();
@@ -765,7 +771,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     *cell = self.to_screen(&layout, rect, *cell, rtl);
                 }
                 if sheet {
-                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list(&placed, at, &columns, focused));
+                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list(&placed, fitted, at, &columns, focused));
                 }
                 let column_keys: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
                 let shown_cells = cells.clone();
@@ -1064,6 +1070,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.settle_rename(&ctx, id);
         if (focused || lead_child.is_some())
             && let Some(at) = lead.as_ref().and_then(|key| self.index_of(key))
+            && layout.shown(at)
         {
             let key = self.source.key(at);
             if self.source.section_stop(at) {
@@ -1073,7 +1080,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     access::set_focus(&ctx, super::members::shown_item_node(&ctx, id, &key));
                 } else {
                     let item_id = super::members::item_id(&ctx, id, &key);
+                    // A cell in a column that is scrolled out of the view has no node, so its row takes the focus.
+                    let mut shown = Vec::new();
+                    layout.cells(at, offset, &mut shown);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
+                    let cell = cell.filter(|&column| layout.column_key(column).is_some_and(|key| shown.iter().any(|(shown, _)| *shown == key)));
                     access::set_focus(&ctx, crate::runtime::access::items::focus_node(item_id, lead_child, cell));
                 }
             }
@@ -1145,6 +1156,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let end = self.from_end_at_read.map(|_| end);
             cx.core.memory.keep_session(sub(id, "left_end"), LeftEnd { left, end });
         }
+        self.note_active_cell(comp);
         cx.core.memory.keep_session(sub(id, "lead"), self.lead.clone());
         cx.core.memory.shown::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();
         let requests = std::mem::take(&mut cx.core.column_requests);
@@ -1178,6 +1190,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             events: std::mem::take(&mut self.events),
             shown: std::mem::take(&mut self.shown),
             activation_clicks: self.activation_clicks,
+            pressed: self.row_press.take(),
+            picked_by: self.row_pick.take(),
             pending_drop: self.drags.pending.clone(),
             hovered: self.hovered.take(),
             menu: self.drags.menu.clone().filter(|request| self.index_of(&request.key).is_some()),
@@ -1186,6 +1200,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         cx.core.visible_rows = self.visible.clone();
         cx.core.gestures = Gestures::of(comp.items());
     }
+}
+
+/// The selection that the host binds, empty for a mixed value. `None` for a collection that keeps its own.
+fn bound_selection<C: Collection>(comp: &mut C) -> Option<C::Selection> {
+    comp.selection().map(|bind| match bind.get() {
+        Some(Mixed::Same(held)) => held,
+        _ => C::Selection::default(),
+    })
 }
 
 /// A reset-on-open starts an unbound list at its leading origin, even if its previous opening left it following the
@@ -1727,6 +1749,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            focus::registration::record_rename(ctx, editor.response.id);
             let accepted_name = editor.events.iter().rev().find_map(|event| match event {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,
@@ -2031,16 +2054,19 @@ fn rename_input(
         .rev()
         .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) && !left_over(event))
         .cloned();
+    // A field that Escape leaves (`RootEnv::escape_leaves_fields`) has taken the Escape and given up the focus by now.
+    let focused_still = focus::is_focused(ctx, id);
     if end.is_some() {
-        *refocus = focus::is_focused(ctx, id);
+        *refocus = editor.escaped || focused_still;
     }
     keys::hold_escape(ctx, id);
-    let escaped = editor.events.is_empty() && focus::is_focused(ctx, id) && {
+    let left_by_field = || {
         let mut intents = keys::intents_of(ctx, Some(id), rtl);
         let left = intents.take(Intent::Cancel);
         keys::settle(ctx, Some(id), &intents);
         left
     };
+    let escaped = editor.events.is_empty() && (editor.escaped || (focused_still && left_by_field()));
     (end, escaped)
 }
 

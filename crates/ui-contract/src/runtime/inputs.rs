@@ -177,13 +177,14 @@ pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
 
 /// The generation of every input now, for a run that starts.
 pub(crate) fn seen(ctx: &Context) -> Seen {
-    // Copy the table once. Release its borrow before querying other services in the same viewport.
+    // Release the table borrow before querying other services in this viewport
     let mut seen = with(ctx, |generations| generations.gens);
     for input in Input::ALL {
         if let Some(current) = live_generation(ctx, input) {
             seen[input as usize] = current;
         }
     }
+
     seen
 }
 

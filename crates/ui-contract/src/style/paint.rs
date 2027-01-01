@@ -456,9 +456,11 @@ fn solid_thumb_states(tokens: &UiTokens) -> craft_theme::States<StyleColor> {
         let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
         if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
     };
+
     let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
     let hover = stronger(rest, c.text.faint);
     let pressed = stronger(hover, c.text.muted);
+
     craft_theme::States::new(style_color(rest), style_color(hover), style_color(pressed), style_color(c.state.disabled_fill))
 }
 

@@ -42,6 +42,15 @@ impl Request {
 
     /// Sends `head`, which has a status and headers, and `body`, and closes the connection.
     pub fn send(mut self, head: &str, body: &[u8]) {
+        self.write_response(head, body);
+    }
+
+    /// Sends part of a file of `length` bytes and keeps the connection open.
+    pub fn send_part(&mut self, length: u64, body: &[u8]) {
+        self.write_response(&format!("200 OK\r\nContent-Length: {length}"), body);
+    }
+
+    fn write_response(&mut self, head: &str, body: &[u8]) {
         // the worker can have ended already
         let _ = write!(self.stream, "HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
         let _ = self.stream.write_all(body);
@@ -51,7 +60,7 @@ impl Request {
         self.send(&format!("200 OK\r\nContent-Length: {}", body.len()), body);
     }
 
-    /// Waits until the worker has gone.
+    /// Whether the worker closes the connection before the read times out.
     pub fn ends_unanswered(mut self) -> bool {
         match self.stream.read(&mut [0; 1]) {
             Ok(n) => n == 0,

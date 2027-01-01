@@ -32,6 +32,7 @@ use craft_theme::{ColorModel, LabModel, ModelValues, Srgba, builtin_models};
 use craft_ui::contract::{Bind, BindMut, BodyCx, EditResponse, Outcome, Props as _, Remember as _, ShowContainer};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::overlay;
 use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
 
@@ -259,12 +260,25 @@ struct Memo {
     first: Option<PickedColor>,
     /// `first`, when the host gave it with its model values ([`ColorPicker::given`]).
     first_given: Option<PickedColor>,
-    /// The picker has shown, and taken the focus for the hex field.
+    /// The picker has shown since its dialog or popover opened, and taken the focus for the hex field.
     opened: bool,
     /// The running gesture of a child and the colour when it began, for the `before` of its end.
     gesture: Option<(GestureId, PickedColor)>,
     /// The last colour the picker's edits made, with its model values.
     emitted: Option<PickedColor>,
+}
+
+impl Memo {
+    /// The picker's memory. It stays for a moment after the dialog or popover around the picker closes, so the pass in
+    /// which that layer opens starts it anew. A popover that its host shows in every pass has not closed: a host may
+    /// keep it open after an Escape, and the picker then keeps its memory, as a list there keeps its lead.
+    fn of(ctx: &egui::Context, body: &mut BodyCx<'_>) -> Memo {
+        let memo = body.memory::<Memo>();
+        if overlay::drawing_parent(ctx).is_some_and(|layer| overlay::opening(ctx, layer)) {
+            *memo = Memo::default();
+        }
+        memo.clone()
+    }
 }
 
 /// How far apart, per channel, a host's colour may be from the one the picker emitted and still be that colour: a host
@@ -768,7 +782,7 @@ impl<'a> Run<'_, 'a> {
     }
 
     fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
-        let memo = body.memory::<Memo>().clone();
+        let memo = Memo::of(ui.ctx(), body);
         // Only the Compact rows show a space; the Full layout's fields stay encoded whatever the host binds.
         let space = match self.space.as_ref() {
             Some(held) if !self.full => Some(held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or_default()),

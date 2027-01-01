@@ -312,12 +312,13 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     }
 
     /// Hidden, open behind another tab or in a collapsed container, or showing. In a column, docked or floating,
-    /// a panel shows when it is its group's active tab, the group is not minimized and the column not collapsed.
+    /// a panel shows when it is its group's active tab, the group is not minimized and the column not collapsed; in a
+    /// row under the canvas, when it is the active tab and the row is not minimized.
     pub fn panel_state(&self, panel: &P) -> PanelState {
         let showing = match self.place(panel) {
             None => return PanelState::Hidden,
             Some(place @ PanelPlace::Node(_)) => match self.node_of(&place) {
-                Some(Node::Tabs { panels, active, .. }) => panels.get(*active) == Some(panel),
+                Some(Node::Tabs { panels, active, minimized, .. }) => !minimized && panels.get(*active) == Some(panel),
                 Some(Node::Stack { entries }) => entries.iter().any(|e| &e.panel == panel && e.open),
                 _ => false,
             },
@@ -327,6 +328,39 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             }
         };
         if showing { PanelState::Front } else { PanelState::Open }
+    }
+
+    /// The selected tab of the group or frame that holds `panel`.
+    pub(super) fn selected_beside(&self, panel: &P) -> Option<&P> {
+        match self.place(panel)? {
+            place @ PanelPlace::Node(_) => match self.node_of(&place)? {
+                Node::Tabs { panels, active, .. } => panels.get(*active),
+                _ => None,
+            },
+            place => self.group(&place)?.active_panel(),
+        }
+    }
+
+    /// [`Self::restore`] for a panel that the user did not open: in a group or frame that is there already, the
+    /// selected tab stays selected.
+    pub(super) fn restore_behind(&mut self, panel: P, location: &Location<P>) -> Result<(), DockError> {
+        let front = location.anchor.as_ref().and_then(|anchor| self.selected_beside(anchor)).cloned();
+        self.restore(panel.clone(), location)?;
+        let Some((front, place)) = front.zip(self.place(&panel)) else { return Ok(()) };
+        let tabs = if matches!(place, PanelPlace::Node(_)) {
+            match self.node_of_mut(&place) {
+                Some(Node::Tabs { panels, active, .. }) => Some((&*panels, active)),
+                _ => None,
+            }
+        } else {
+            self.group_mut(&place).map(|group| (&group.panels, &mut group.active))
+        };
+        if let Some((panels, active)) = tabs
+            && let Some(at) = panels.iter().position(|p| *p == front)
+        {
+            *active = at;
+        }
+        Ok(())
     }
 
     /// Restore an absent panel at a captured location. Missing anchors are reported without

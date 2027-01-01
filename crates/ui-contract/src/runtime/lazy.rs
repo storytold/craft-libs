@@ -612,10 +612,12 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
-        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+
+        // An empty clip can contain NaN coordinates
         if !same || !self.clip.is_positive() || !now.clip.is_positive() {
             return None;
         }
+
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
@@ -624,6 +626,7 @@ impl Place {
         if !placeable {
             return None;
         }
+
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
         let captured = shift.rect(self.clip);
         let needs_same_view = if now.clip == captured {
@@ -633,10 +636,10 @@ impl Place {
             if !shift.rect(interactive).intersect(now.clip).is_positive() {
                 return None;
             }
+
             let cut = !self.clip.contains_rect(interactive);
             if cut {
-                // A fixed-width panel can follow the right edge as the window narrows. Keep a partially
-                // visible row only if the removed strip lies entirely beyond the translated panel.
+                // The removed strip must lie outside the moved panel and its hit area
                 let bounds = shift.rect(self.room.union(interactive));
                 if !captured.contains_rect(now.clip) || captured.intersect(bounds) != now.clip.intersect(bounds) {
                     return None;
@@ -644,6 +647,7 @@ impl Place {
             }
             cut
         };
+
         Some(Moved { shift, needs_same_view })
     }
 }
@@ -1267,26 +1271,31 @@ pub(crate) fn settled(
     let transformed = place.is_some_and(|place| ctx.layer_transform_to_global(place.layer).is_some());
     let settled = write(ctx, id, |store, pass_nr, frame| {
         let changes = &store.changes;
-        // Usually `None`: only the values written this frame.
+
+        // Only edits in this frame can invalidate a kept run
         let edited = changes.edited_in(frame);
         let kept = store.entries.get(&id).and_then(|entry| entry.settled.as_ref());
         let late = kept.is_some_and(|kept| changes.late_for(&kept.record.facts, kept.edits));
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
-            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            // A changed wrapping footprint needs a fresh measurement
             return None;
         }
+
         if entry.settled.as_ref().is_some_and(|settled| settled.record.needs_cross_layer_run()) {
             return None;
         }
+
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
                 let replays = entry.settled.as_ref().is_some_and(|settled| {
                     let facts = &settled.record.facts;
-                    // A run of this frame read the values edited before it started.
+
+                    // A run already saw edits made before it started
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
-                    // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
+
+                    // Check a dragged widget against its press origin outside the store
                     (settled.frame < frame || settled.pass < pass_nr)
                         && (settled.key == key || sizing.is_some() && settled.key.same_inputs(key))
                         && !settled.engaged
@@ -1304,7 +1313,8 @@ pub(crate) fn settled(
                 replays
             }
         };
-        // A measuring run cannot tell the place: it replays where the run was.
+
+        // A measuring run replays at the original place
         let moved = |settled: &Settled| match place {
             Some(place) => settled.place.shift_to(settled.rect, place, &settled.record, transformed),
             None => Some(Moved { shift: RecordShift::none(settled.place.clip), needs_same_view: true }),
@@ -1314,7 +1324,7 @@ pub(crate) fn settled(
             entry.replays = Some((pass_nr, false));
         }
         settled.and_then(|(moved, settled)| {
-            // An extent depends on the room's size, not on where the room is.
+            // The extent depends on room size alone
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(ctx, (key, env), flow, room.size(), pass_nr)?;
@@ -1327,8 +1337,8 @@ pub(crate) fn settled(
                     let content_fills = last.and_then(|measured| measured.content_fills);
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
                         Some(measured) => (measured.size, fills, content_fills, Handed::default(), measured.content_facts),
-                        // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        // Use the kept run's rect and what it told a grid when its separate measure is unavailable.
+
+                        // A measuring run must check the flow before using the kept rect
                         None => (
                             (settled.place.flow == flow).then(|| settled.rect.size())?,
                             fills,
@@ -1342,24 +1352,27 @@ pub(crate) fn settled(
             Some((size, fills, content_fills, handed, content_facts, moved, settled))
         })
     });
-    // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
-    // read and the commands queued for its instances are read outside the store.
+
+    // Read interaction and owner state outside the store
     let (size, fills, content_fills, handed, content_facts, Moved { shift, needs_same_view }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // Whole-member clipping can change even for a run that fits in its old clip.
+
+    // Whole-member clipping can change even within the old clip
     let whole_members = settled.record.facts.clips_whole_scroll_members
         || settled.view.is_some_and(|view| view.whole_rows)
         || view.is_some_and(|view| view.whole_rows);
     let views = place.and_then(|_| (needs_same_view || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
-    // The rects the run left to content shown after it, moved with the record.
+
+    // Move holes with the record to preserve later hit targets
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
+
+    // Even an uncut run can depend on the scroll offset
     if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays, &holes)
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || (whole_members && views.is_some_and(|(before, after)| before != after))
-        // Also a record its clip did not cut: the content moves under it, and the offset it read is another.
         || (settled.record.facts.reads_scroll_offset && place.is_some() && settled.view.map(|ran| ran.down) != view.map(|now| now.down))
         || moved(ctx, &settled, views)
     {
@@ -1372,6 +1385,7 @@ pub(crate) fn settled(
         }
         return None;
     }
+
     Some(Replay { size, fills, content_fills, content_facts, handed, rect, shift })
 }
 

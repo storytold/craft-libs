@@ -4685,6 +4685,51 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// Escape in the rename field gives the list the focus back, with a name typed or not and also where Escape leaves a
+/// field (`RootEnv::escape_leaves_fields`), so the next F2 opens the field again.
+#[trial]
+fn escape_in_the_rename_field_gives_the_list_the_focus_back() {
+    use craft_behavior::CancelReason;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::focus::egui_focused;
+    use egui::{Key, Modifiers};
+    for (leaves, typed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("Escape leaves a field: {leaves}, a name typed: {typed}");
+        let (mut fixture, seen) = rig(|_| None);
+        let mut root = RootEnv::new();
+        root.escape_leaves_fields = leaves;
+        fixture.root(root).settle();
+        let row = fixture.by_label(NAMES[1]).expect("the second row shows");
+        fixture.click(&row).settle();
+        let list = egui_focused(fixture.ctx()).expect("a click on a row focuses the list");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the rename field has the focus");
+        if typed {
+            fixture.type_text("Cover").settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let renames = |seen: &Events| {
+            let (mut begun, mut escaped, mut other) = (0, 0, 0);
+            for event in seen.borrow().iter() {
+                match event {
+                    CollectionEvent::Rename(EditEvent::Begin { .. }) => begun += 1,
+                    CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Escape, .. }) => escaped += 1,
+                    CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) => other += 1,
+                    _ => {}
+                }
+            }
+            (begun, escaped, other)
+        };
+        assert_eq!(renames(&seen), (1, 1, 0), "{case}: Escape cancels the rename");
+        assert_eq!(egui_focused(fixture.ctx()), Some(list), "{case}: the list has the focus back");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_eq!(renames(&seen), (2, 1, 0), "{case}: F2 renames the row again");
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the field has the focus again");
+    }
+}
+
 /// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the
 /// field and what was typed stay under it, Escape closes only the menu, and the menu's rows edit the name.
 #[trial]
@@ -4817,6 +4862,17 @@ fn renamed(seen: &Events) -> Vec<String> {
         .collect()
 }
 
+/// The rows a list rig activated, in order.
+fn activated(seen: &Events) -> Vec<usize> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Activate(row) => Some(*row),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
 /// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
 #[trial]
@@ -4852,6 +4908,151 @@ fn shift_enter_on_an_untouched_name_selects_it_again() {
     assert!(renamed(&seen).is_empty(), "the name is the item's own: {:?}", seen.borrow());
     fixture.type_text("Cover").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
+}
+
+/// Every Enter in a rename field is the rename's, also one that leaves the field open: on a refused name, or with Shift.
+/// The default button of a dialog around the list takes none of them.
+#[trial]
+fn no_enter_in_a_rename_reaches_the_default_button() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    let (seen, defaults) = (Events::default(), Rc::new(Cell::new(0_u32)));
+    let (held, pressed) = (seen.clone(), defaults.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let list = List::new("Artboards").id(list_id()).rename(true).rename_check(|_, name| (name == "Taken").then(|| "This name is taken.".into()));
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key])).events);
+        pressed.set(pressed.get() + u32::from(craft_ui::testing::focus::take_submit(ui.ctx())));
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let steps: [(&str, Modifiers, &[&str]); 3] =
+        [("Taken", Modifiers::NONE, &[]), ("First", Modifiers::SHIFT, &["First"]), ("Second", Modifiers::NONE, &["First", "Second"])];
+    for (name, modifiers, names) in steps {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).key(Key::Enter, modifiers).settle();
+        assert_eq!(renamed(&seen), names, "after Enter on {name}");
+        assert_eq!(defaults.get(), 0, "the Enter on {name} presses no default button");
+    }
+}
+
+/// The end of a name, Down and Enter do in one slow frame what they do in a frame each: the rename commits the whole name,
+/// Down goes to the next row and Enter activates that row.
+#[trial]
+fn a_name_down_and_enter_in_one_frame_all_count() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Key, Modifiers};
+    let tap = |key| vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)];
+    let steps = [vec![text("t")], tap(Key::ArrowDown), tap(Key::Enter)];
+    for (what, frames) in [("a frame each", steps.to_vec()), ("one frame", vec![steps.concat()])] {
+        let (mut fixture, seen) = rig(|_| None);
+        request_rename(fixture.ctx(), list_id(), &0_usize);
+        fixture.settle().type_text("Firs");
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert_eq!(renamed(&seen), ["First"], "{what}: the name that the rename commits");
+        assert_eq!(activated(&seen), [1_usize], "{what}: the row that Enter activates");
+    }
+}
+
+/// Text that an input method commits after Down in the same frame is not part of the name that Down commits, unless it ends
+/// a composition that runs in the field at the Down. A repeat of the Down before the commit changes neither.
+#[trial]
+fn text_composed_after_down_stays_out_of_a_rename() {
+    use craft_ui::testing::input::{key_press, key_repeat};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    for (composing, name) in [(false, "First"), (true, "Firsté")] {
+        for repeat in [false, true] {
+            let (mut fixture, seen) = rig(|_| None);
+            request_rename(fixture.ctx(), list_id(), &0_usize);
+            fixture.settle().type_text("First");
+            if composing {
+                fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "e".to_owned(), active_range_chars: None })]);
+            }
+            let mut events = vec![key_press(Key::ArrowDown, Modifiers::NONE)];
+            if repeat {
+                events.push(key_repeat(Key::ArrowDown, Modifiers::NONE));
+            }
+            events.push(Event::Ime(ImeEvent::Commit("é".to_owned())));
+            fixture.frame(events).settle();
+            assert_eq!(renamed(&seen), [name], "composing {composing}, repeat {repeat}: the name that Down commits");
+        }
+    }
+}
+
+/// When Down leaves the field during a composition, the name has what ends that composition, and only that. The input behind
+/// that end in the same frame, keys or a new composition, waits for the next frame: one frame does what two do.
+#[trial]
+fn only_the_end_of_a_composition_that_down_leaves_is_in_the_name() {
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::text::ime_preedit as marked;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.to_owned()));
+    let delete = |before_bytes| Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes: 0 });
+    let (down, end) = (key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::End, Modifiers::NONE));
+    let next = vec![marked("z"), commit("字"), end.clone()];
+    // The input method takes the last letters of the name back into marked text.
+    let back = vec![delete(3), commit(""), marked("rst"), end.clone()];
+    let cases = [
+        (vec![down.clone(), commit("é")], next.clone(), "Firsté"),
+        (vec![down.clone(), marked(""), delete(1), commit("é")], next.clone(), "Firsé"),
+        (vec![down.clone(), marked("")], next.clone(), "First"),
+        (vec![down.clone(), marked("")], back, "First"),
+        (vec![down.clone(), marked("")], vec![text("x"), end.clone()], "First"),
+        (vec![marked(""), down.clone()], next, "First"),
+        // The composition goes on.
+        (vec![down, delete(3), marked("rst")], vec![end], "First"),
+    ];
+    for (ending, rest, name) in cases {
+        let case = format!("{ending:?}, then {rest:?}");
+        let together = [ending.clone(), rest.clone()].concat();
+        for (what, frames) in [("one frame", vec![together]), ("two frames", vec![ending, rest])] {
+            let (mut fixture, seen) = rig(|_| None);
+            request_rename(fixture.ctx(), list_id(), &0_usize);
+            fixture.settle().type_text("First").frame(vec![marked("e")]);
+            for events in frames {
+                fixture.frame(events);
+            }
+            fixture.settle().key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(renamed(&seen), [name], "{what} with {case}: the name that Down commits");
+            assert_eq!(activated(&seen), [2_usize], "{what} with {case}: the row that End leads to and Enter activates");
+        }
+    }
+}
+
+/// What an input method still sends for a composition that a paste ended is no composition that Down leaves: a new one
+/// behind the Down in the same frame stays out of the name.
+#[trial]
+fn a_composition_that_a_paste_ended_does_not_run_at_down() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::ime_preedit as marked;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").frame(vec![marked("e")]);
+    let reset = fixture.frame(vec![Event::Paste("x".to_owned())]).ime().and_then(|ime| ime.reset);
+    let completed = Event::ImeResetCompleted { request_id: reset.expect("the paste interrupts the composition") };
+    let late = [marked("ee"), key_press(Key::ArrowDown, Modifiers::NONE), completed];
+    let new = [marked("z"), Event::Ime(ImeEvent::Commit("字".to_owned()))];
+    fixture.frame(late.into_iter().chain(new).collect()).settle();
+    assert_eq!(renamed(&seen), ["Firstex"], "the name that Down commits");
+}
+
+/// A host can end a composition with an empty update and send its text as typed text. When Down follows in the same frame,
+/// the name that Down commits has that text.
+#[trial]
+fn a_composition_that_ends_as_typed_text_before_down_is_in_the_name() {
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let composing = |marked: &str| Event::Ime(ImeEvent::Preedit { text: marked.to_owned(), active_range_chars: None });
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").frame(vec![composing("e")]);
+    fixture.frame(vec![composing(""), text("é"), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    assert_eq!(renamed(&seen), ["Firsté"], "the name that Down commits");
 }
 
 /// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.

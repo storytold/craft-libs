@@ -1,6 +1,8 @@
 //! The header row (17.1, 17.3 I0): column widths, order and hidden columns, sort presses, resize grips, column moves,
 //! the header commands and the header menu's request, in one roving group of focusable parts.
 
+mod toggle_rows;
+
 use super::ItemsHooks;
 use crate::contract::collection::{
     CollectionEvent, CollectionProps, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRequest, ColumnSort, ColumnSpec, HeaderMenuRequest,
@@ -19,7 +21,6 @@ use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::{Env, Label};
-use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::words::HeaderWords;
@@ -122,25 +123,11 @@ pub(super) struct ToggleNames {
     pub(super) band: Option<Rect>,
 }
 
-// The collection reads these after showing the row and any nested detail body.
-// Explicitly empty rows suppress fallback cells, but should leave no per-item context slots.
-#[derive(Default)]
-struct ToggleRows(crate::runtime::egui::memory::FastMap<Id, ToggleNames>);
-
-impl Stored for ToggleRows {}
-
-fn with_toggle_rows<R>(ctx: &Context, f: impl FnOnce(&mut ToggleRows) -> R) -> R {
-    let facts = crate::runtime::frame::facts(ctx);
-    PerViewport::<Stamped<ToggleRows>>::with_pass(ctx, facts.viewport, facts.pass_nr, |rows, _| rows.0.clear(), f)
-}
-
 impl RowToggle {
     /// Records the row's toggle cells. A row that shares its columns between lines gives
     /// the band occupied by the switches, in the same coordinates as its cells.
     pub fn record(ctx: &Context, item: Id, names: Vec<Self>, band: Option<Rect>) {
-        with_toggle_rows(ctx, |rows| {
-            rows.0.insert(item, ToggleNames { names, band });
-        });
+        toggle_rows::record(ctx, item, ToggleNames { names, band });
     }
 }
 
@@ -152,7 +139,7 @@ pub fn put_toggle_names(ctx: &Context, item: Id, names: Vec<RowToggle>) {
 }
 
 pub(super) fn take_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
-    with_toggle_rows(ctx, |rows| rows.0.remove(&item))
+    toggle_rows::take(ctx, item)
 }
 
 /// The id the widest cell of the `Content` column `key` of the collection `id` is recorded under.
@@ -483,6 +470,7 @@ impl Header {
         if !cell.name.is_empty() {
             return Some(cell);
         }
+
         let Some(spec) = self.specs.iter().find(|spec| spec.key == *key) else { return Some(cell) };
         let header = env.resolve(&spec.header);
         cell.name = match (header.as_str(), &spec.icon) {

@@ -25,7 +25,7 @@ struct OpenerOpen {
 
 impl Resting for OpenerOpen {
     fn at_rest(&self) -> bool {
-        // Keep the trigger through the frame so another pass cannot apply it twice.
+        // Keep the trigger through the frame so another pass cannot apply it twice
         !self.open && self.seen.is_some_and(|frame| self.applied != frame && self.written != Some(frame))
     }
 }
@@ -78,8 +78,7 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     let ctx = stage.ctx().clone();
     let frame = crate::runtime::egui::pass::root_frame_nr(&ctx);
     let held = first.all().find(|opener| opener.trigger == Trigger::Hold).map(|opener| {
-        // The dwell is the opener's: recorded under its id, it goes with the opener's eviction whether the container
-        // shows or not.
+        // Dwell follows the opener even when the container never shows
         let mut own = if stage.is_peek() { MemoryStage::open_peek(&ctx, opener.id) } else { MemoryStage::open_after(&ctx, opener.id, opener.id) };
         let started = dwell(&ctx, &mut own, opener.id, "dwell", opener.pressed, HOLD);
         own.write_back();
@@ -88,28 +87,25 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     let real = !stage.is_peek();
     let fired = first.all().find(|opener| opener.fired);
     let key = sub(first.id, "opens");
-    // Rows and documents can each offer a menu. Until something opens it, there is no state to keep after they leave.
-    // Read an existing slot even without input: the caller may have opened it, or a closed layer may still be fading.
+
+    // A programmatic open or a fading layer can leave a slot without a new trigger
     let mut idle = OpenerOpen::default();
     let slot = if fired.is_some() || matches!(held, Some((_, true))) {
         stage.session::<OpenerOpen>(key)
     } else {
         stage.existing_session::<OpenerOpen>(key).unwrap_or(&mut idle)
     };
-    // A layer does not outlive its anchor's absence: one that was open when the container stopped running (its opener
-    // left with the row it acts on, or the panel holding both stopped drawing) never ran its anchor-gone close, so it
-    // reads closed when it runs again after a gap, unless something opened it since. A peek reads it too, and expires the
-    // same state: a peek's stage is a copy, so what this pass measures is what its real run will read, even where the
-    // opener is clicked in the pass the container returns.
+
+    // Peeks must expire an absent anchor just as the real run does
     mark_shown(slot, frame);
     if real {
-        // A memoized view holding this container replays it without running it (nothing in it changed), so the replay
-        // re-issues this note: the container does not read as gone in the pass it runs again and close a menu it shows.
+        // A replay counts as a showing even when the container does not run
         crate::runtime::replay::journal(&ctx, || SeenNote(first.id), refresh_seen);
     }
+
     if let Some(opener) = fired {
         if slot.applied != frame {
-            // A context request opens, also over the open layer: a new right-click moves it to the pointer.
+            // A second context click moves the open menu to the pointer
             slot.open = opener.trigger == Trigger::Context || !slot.open;
             if slot.open {
                 slot.by = Some((opener.id, opener.trigger, opener.opening));
@@ -134,8 +130,10 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     for opener in first.all().filter(|opener| opener.clicked || opener.repeated) {
         overlay::claim_activation(&ctx, opener.id);
     }
+
     let (open, by) = (slot.open, slot.by);
-    // A peek leaves the real stage's record alone. An exiting layer keeps its opener until it hides.
+
+    // An exiting layer keeps its opener until it hides
     if real {
         super::popups::drop_with_owners(&ctx);
         with_popups(&ctx, |popups| match by {
@@ -144,6 +142,7 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
             None => popups.opened_by.remove(&container),
         });
     }
+
     open
 }
 

@@ -521,6 +521,11 @@ impl PopupHandle {
         self.is_open_in(cx.core)
     }
 
+    /// [`is_open_in`](Self::is_open_in) for a stage that only reads: it registers nothing.
+    pub(crate) fn is_open_at(self, stage: &MemoryStage) -> bool {
+        folded(stage.ctx(), self.id, stage.recall::<OpenSlot>(self.id).0)
+    }
+
     pub(crate) fn is_open_in(self, core: &mut CxCore<'_>) -> bool {
         self.registered(core);
         open_now(core.memory, self.id)

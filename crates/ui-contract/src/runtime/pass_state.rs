@@ -84,7 +84,6 @@ pass_state! {
     services {
         frame: crate::runtime::frame::FrameState,
         measuring: crate::runtime::measure::Measuring,
-        kept_measures: crate::contract::KeptMeasures,
         registry: crate::runtime::memory::Registry,
         closes: crate::runtime::overlay::Closes,
         running_popups: crate::runtime::overlay::RunningPopups,
@@ -95,6 +94,7 @@ pass_state! {
         #[cfg(feature = "testing")]
         elisions: crate::runtime::egui::painted::Elisions,
         tooltip_grace: crate::contract::tooltip::Grace,
+        presses: crate::runtime::pointer::PressCount,
         gestures: crate::runtime::edit::Gestures,
         reveals: crate::contract::steps::scroll_owner::Reveals,
         scroll_moves: crate::contract::steps::scroll_owner::ScrollMoves,
@@ -174,6 +174,7 @@ pass_state! {
         raw_input: crate::runtime::egui::input::RawState,
     }
     stamped {
+        kept_measures: crate::contract::KeptMeasures,
         reads: crate::runtime::reads::Reads,
         read_runs: crate::runtime::reads::Runs,
         ids: crate::contract::steps::id::IdPass,

@@ -286,6 +286,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if recreated && hidden && !PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.hidden, true)) {
         viewports::set_visible(ctx, viewport, false);
     }
+    crate::runtime::overlay::note_dialog_window(ctx, owner, viewport);
     let ran = viewports::show_immediate(ctx, viewport, builder, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
@@ -1101,10 +1102,10 @@ pub(crate) fn popup_opener(ctx: &Context, viewport: ViewportId) -> Option<Viewpo
 /// Keeps the OS focus in the running viewport, the opener of the popup window of layer `id`, which opened without it: the
 /// popup window hands back the focus a press in it, or the window system, gave it, unless its layer needs the keys
 /// (`need`). It hands the focus back once for each time it gets the focus or a press, so a control the user moves to with
-/// the keyboard inside the popup keeps the keys. A press that leaves the layer needing the keys brings its window the
-/// focus where the window system did not, and so does a text field in it that takes the focus (the search field of a
-/// list, as the list opens). Neither moves while a native dialog holds the input, the app is inactive, a
-/// modal blocks the opener or a minimized window hides it.
+/// the keyboard inside the popup keeps the keys, and once more when the focus goes from a text field in it to the list. A
+/// press that leaves the layer needing the keys brings its window the focus where the window system did not, and so does a
+/// text field in it that takes the focus (the search field of a list, as the list opens). Neither moves while a native
+/// dialog holds the input, the app is inactive, a modal blocks the opener or a minimized window hides it.
 ///
 /// A window system can report the focus frames before the press that moved it, so the popup window keeps a focus it got
 /// without a press for [`super::FOCUS_PRESS_WAIT`]. While the focus is on its way between the two windows, a frame in
@@ -1125,9 +1126,11 @@ pub(crate) fn keep_focus_in_opener(ctx: &Context, id: Id, need: KeyNeed) {
         let left = (std::mem::replace(&mut record.opener_had_focus, at_opener) || had_focus) && !at_opener && !at_popup;
         let before = std::mem::replace(&mut record.key_need, need);
         let settled = before == KeyNeed::Unsettled && !unsettled;
+        let typed = before == KeyNeed::Typing && takes;
         let asks = settled || (need == KeyNeed::Typing && before != KeyNeed::Typing);
         record.wants_focus = (record.wants_focus || asks) && !at_popup && !takes && !unsettled;
-        let since = if unsettled || settled { Some(now) } else { record.owes_focus.or((!had_focus).then_some(now + super::FOCUS_PRESS_WAIT)) };
+        let since =
+            if unsettled || settled || typed { Some(now) } else { record.owes_focus.or((!had_focus).then_some(now + super::FOCUS_PRESS_WAIT)) };
         record.owes_focus = since.filter(|_| at_popup && (takes || unsettled));
         (left, record.owes_focus.filter(|_| takes), record.wants_focus)
     });

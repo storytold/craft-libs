@@ -684,6 +684,7 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     {
         return visible;
     }
+
     craft_window::desktop::visible_part(content, size, inner, state)
 }
 

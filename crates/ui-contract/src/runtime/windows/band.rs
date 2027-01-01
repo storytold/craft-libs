@@ -3,6 +3,7 @@
 use super::{WindowAction, act, app_moves, double_click_action, hit_sink_installed, shell_of};
 use crate::runtime::egui::{pass, viewports};
 use crate::runtime::env::EnvValue;
+use crate::runtime::pointer;
 use craft_behavior::{PressPhase, PressState};
 use craft_host::target::{Caps, WindowChrome, WindowState};
 use egui::{Context, ViewportId};
@@ -64,7 +65,9 @@ pub(crate) fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool 
 /// - Where the platform answers the hit test from the exclusive parts (Windows), the OS moves the window and acts on
 ///   a double click, and the app sees no press there: nothing is done here.
 /// - Elsewhere a drag that starts on the part moves the window (`WindowAction::StartMove`), and a double click acts as
-///   the platform's setting says ([`double_click_action`]): maximizes or restores the window, or minimizes it.
+///   the platform's setting says ([`double_click_action`]): maximizes or restores the window, or minimizes it. Both of
+///   its presses go down on the part or on the rest of the band: one that a control beside it or over it takes, or one
+///   whose click goes to another component, is none of them.
 /// - While the pointer is over the part, the OS may move the window from there (macOS `NSWindow.movable`).
 ///
 /// Nothing is done where the band does not stand ([`band_stands`]), nor for a window whose move the app runs
@@ -81,7 +84,14 @@ pub fn follow_band(ctx: &Context, press: &PressState, hovered: bool) {
     if matches!(press.phase, PressPhase::DragStart { .. }) {
         act(ctx, viewport, WindowAction::StartMove);
     }
-    if press.double_pressed() {
+    let PressPhase::Down { start, .. } = press.phase else { return };
+    // The part takes drags only. Where the click of the press goes to another root, the press is that root's.
+    let under = pointer::under_at(ctx, pointer::press_viewport_origin(ctx, start), pointer::pass_pointer(ctx).press_targets).press;
+    let band = under.drag.map(|(_, root)| root);
+    if under.click.is_some_and(|(_, root)| band != Some(root)) {
+        return;
+    }
+    if pointer::double_pressed_on(ctx, viewport.0, press) {
         let host = super::WindowHost::of(ctx);
         if let Some(action) = double_click_action(&host.frame(), shell_of(ctx, viewport).double_click, host.maximized_now(viewport)) {
             act(ctx, viewport, action);

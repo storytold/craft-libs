@@ -56,7 +56,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
                 clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
-                // The cell is part of its row, whose menu it opens (`toggle_by_access`).
+
+                // A toggle cell opens the menu of its row
                 context_menu: enabled && self.source.enabled(at),
                 active: false,
                 face: None,

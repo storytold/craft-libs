@@ -1221,6 +1221,12 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     }
 }
 
+/// Whether this pass edits the text of a part that does not have the focus, which then shows the value's own text: the
+/// host replaces its selection or puts a draft in, or a composition ends.
+pub(crate) fn edits_idle(ctx: &Context, widget: Id, state: &TextState, options: &TextOptions) -> bool {
+    options.replace_selection.is_some() || state.change.is_some() || state.preedit.is_some() || ime::waits_for(ctx, widget)
+}
+
 /// Runs the text widget for one pass.
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
     let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
@@ -1229,8 +1235,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
     // value's own text. A pass that edits an idle part's text (the host replacing its selection or putting a draft in, or
     // the end of a composition the focus left) edits the value's own text, not the resting text drawn in its place.
-    let edits_idle = || input.options.replace_selection.is_some() || state.change.is_some() || state.preedit.is_some() || ime::waits_for(ctx, widget);
-    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle());
+    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle(ctx, widget, state, input.options));
     let mut base =
         state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
     // A cleared history starts at the text this pass begins with, so a paste or a typed text applied below, before the

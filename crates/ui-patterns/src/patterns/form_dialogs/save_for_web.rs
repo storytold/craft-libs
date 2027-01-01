@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
-    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMatte, WebMetadata, WebPixel,
+    WebPixels, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -288,15 +288,25 @@ impl OptimizeRows {
         OptimizeRequest { desired_k: self.desired_k(), start: self.start, scope: self.scope, options: options.clone() }
     }
 
-    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its reason.
-    fn answered(&mut self, answer: &Result<OptimizeAnswer, Label>, options: &mut SaveForWebOptions) {
+    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its
+    /// reason. The matte of found options is settled for the host's `foreground` and `background`, so the result line
+    /// compares what the settings hold.
+    fn answered(
+        &mut self,
+        answer: &Result<OptimizeAnswer, Label>,
+        options: &mut SaveForWebOptions,
+        foreground: Option<[u8; 3]>,
+        background: Option<[u8; 3]>,
+    ) {
         match answer {
             Ok(found) => {
                 self.close();
-                if let Some(taken) = &found.options {
+                let mut found = found.clone();
+                if let Some(taken) = &mut found.options {
+                    taken.settle_matte(foreground, background);
                     *options = taken.clone();
                 }
-                self.answer = Some(found.clone());
+                self.answer = Some(found);
             }
             Err(reason) => self.refused = Some(reason.clone()),
         }
@@ -325,6 +335,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
+    QualitySet,
     /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
     Preset(Option<String>),
 }
@@ -362,6 +374,14 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
+    /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
+    /// drops it, whatever the quality.
+    quality_before: Option<(u8, u8)>,
+    /// The name Save Settings… is asking for, while its rows are open.
+    save_settings: Option<options::SettingsDraft>,
+    /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
+    repopulate: bool,
 }
 
 #[derive(Clone)]
@@ -402,6 +422,9 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            quality_before: None,
+            save_settings: None,
+            repopulate: false,
         }
     }
 }
@@ -456,6 +479,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::QualitySet => self.quality_before = None,
                 WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
         }
@@ -666,6 +690,10 @@ pub struct SaveForWebDialog<'a> {
     /// host opens its own settings.
     #[prop(flag)]
     output_settings: bool,
+    /// Shows the Blur field under the JPEG quality. Off by default: the field only sets [`SaveForWebOptions::blur`], so
+    /// an app turns it on once its encoder applies that blur to the preview and the saved file.
+    #[prop(flag)]
+    blur: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -681,6 +709,14 @@ pub struct SaveForWebDialog<'a> {
     /// The label of the confirming button; Save… unless the host names another.
     #[prop]
     ok_label: Option<Label>,
+    /// The host's foreground colour, for the Matte list's Foreground Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
+    #[prop]
+    foreground: Option<[u8; 3]>,
+    /// The host's background colour, for the Matte list's Background Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
+    #[prop]
+    background: Option<[u8; 3]>,
     /// What automation sets on the dialog's own state, applied once.
     inputs: Vec<WebInput>,
 }
@@ -711,11 +747,14 @@ impl<'a> SaveForWebDialog<'a> {
             table_files: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
             optimize_forget: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             inputs: Vec::new(),
         }
     }
@@ -749,11 +788,14 @@ impl<'a> SaveForWebDialog<'a> {
             table_files,
             profile_unavailable,
             output_settings,
+            blur,
             browser_preview,
             optimize_start,
             optimize_answer,
             optimize_forget,
             ok_label,
+            foreground,
+            background,
             inputs,
         } = self;
         let mut view_held = view.map(Held::new);
@@ -821,6 +863,7 @@ impl<'a> SaveForWebDialog<'a> {
                     HostAnswer::Color { key, color } if key == MATTE_COLOR_KEY => {
                         let Rgba([r, g, b, _]) = color.to_rgba();
                         options.matte = [r, g, b];
+                        options.matte_kind = WebMatte::Other;
                     }
                     HostAnswer::Color { key, color } if key == PALETTE_COLOR_KEY => {
                         if let Some(from) = live.editing.take() {
@@ -845,7 +888,7 @@ impl<'a> SaveForWebDialog<'a> {
             let view_before = live.view;
 
             if let Some(answer) = &optimize_answer {
-                live.optimize.answered(answer, options);
+                live.optimize.answered(answer, options, foreground, background);
             }
             if let Some(bytes) = optimize_start {
                 live.optimize.started(bytes);
@@ -946,7 +989,10 @@ impl<'a> SaveForWebDialog<'a> {
                         table_files,
                         profile_unavailable,
                         output_settings,
+                        blur,
                         has_slices: !slices.is_empty(),
+                        foreground,
+                        background,
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });
@@ -977,6 +1023,12 @@ impl<'a> SaveForWebDialog<'a> {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+                live.revision += 1;
+            }
+            // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
+            // drops a waiting Four-Up choice, and a held Save or Done with it, so the choice resolves first.
+            if live.repopulate && live.pending_variant.is_none() {
+                live.repopulate = false;
                 live.revision += 1;
             }
             if live.frame != frame_before
@@ -1170,9 +1222,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG and lossy WebP at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {
@@ -1181,10 +1240,12 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
             }
             WebFormat::Gif | WebFormat::Png8 => {
                 variant.colors = (f64::from(settings.colors) / f64::from(divisor)).round().max(2.0) as u16;
+                variant.auto_colors = false;
             }
             _ => {
                 variant.format = if divisor == 2 { WebFormat::Png8 } else { WebFormat::Gif };
                 variant.colors = 256 / divisor;
+                variant.auto_colors = false;
             }
         }
         variant

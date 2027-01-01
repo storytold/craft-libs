@@ -1,5 +1,5 @@
 //! [`SliceOverlay`]: the slices of a canvas, a canvas control (20.6). Every slice is painted; with
-//! [`pick`](SliceOverlay::pick) each pickable slice is a focusable part in the canvas's arena and the selected user
+//! [`pick`](SliceOverlay::pick) each pickable slice is a focusable part in the canvas's arena and each selected user
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
 use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
@@ -8,8 +8,8 @@ use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
-    Sense, resize_cursor,
+    Axis, CancelReason, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PartRef,
+    PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Srgba, TypeRole};
@@ -27,8 +27,20 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 /// The part of one slice: `SLICE.at(number)`.
 const SLICE: PartKey = PartKey::new("slice");
 
-/// The part of one handle of the selected user slice: `HANDLE.at(i)` with `i` an index into [`HANDLES`].
-const HANDLE: PartKey = PartKey::new("handle");
+/// The parts of the handles of a selected user slice, one key per handle of [`HANDLES`] in its order: handle `i` of
+/// slice `number` is `HANDLE_PARTS[i].at(number)`. The slice's number is in the part, so a handle held while the app
+/// changes which selected slice is the `selected_slice` stays the same part and its drag still ends; and the number
+/// is the part's whole index, so no slice number shares a part with another.
+const HANDLE_PARTS: [PartKey; 8] = [
+    PartKey::new("handle.0"),
+    PartKey::new("handle.1"),
+    PartKey::new("handle.2"),
+    PartKey::new("handle.3"),
+    PartKey::new("handle.4"),
+    PartKey::new("handle.5"),
+    PartKey::new("handle.6"),
+    PartKey::new("handle.7"),
+];
 
 /// A layer slice's mark after its number, as a share of the number's height.
 const LAYER_MARK: f32 = 0.45;
@@ -201,21 +213,25 @@ fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
 
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
 ///
-/// - Every slice is painted: a line inside the edge in the slice colour, the selected slice in the selected colour,
-///   auto slices dashed at a share of the slice colour (shown unless [`hide_auto`](Self::hide_auto)). A badge with
-///   the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a layer slice's
-///   badge carries a small square after the number.
+/// - Every slice is painted: a line inside the edge in the slice colour, each selected slice in the selected colour,
+///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
+///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
+///   layer slice's badge carries a small square after the number.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
 ///   piece of it, snapped by the canvas's snapping (under [`SliceRules::move_modifiers`] Shift keeps the move
 ///   horizontal or vertical and Alt held at the press makes it a copy); auto and layer slices only select. A double
-///   click opens the slice's options. The selected user slice has eight handles that resize it; Shift on a corner, held
-///   from the press, keeps the slice's proportions; a click on a handle resizes nothing.
+///   click opens the slice's options. Each selected slice ([`selected_slice`](Self::selected_slice) and
+///   [`also_selected`](Self::also_selected)) is framed in the selected colour, and each selected user slice has eight
+///   handles that resize it; Shift on a corner, held from the press, keeps the slice's proportions; a click on a
+///   handle resizes nothing.
 /// - Keys on the focused slice: the arrows move a user slice one pixel (Shift ten), Delete and Backspace delete a
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
 /// - [`locked`](Self::locked) slices take no part: the press reaches the tool, which clears the selection and refuses.
+///   A move or resize already begun when the overlay stops taking the pointer (locked, or `pick` off) ends in a
+///   `Cancel`.
 /// - Document geometry never mirrors right to left.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control)]
@@ -235,7 +251,7 @@ pub struct SliceOverlay<'a> {
     /// Stored user outlines alternate one device pixel on and off.
     #[prop]
     dotted_user_lines: bool,
-    /// The selected user slice's frame colour. Its badge still uses the theme.
+    /// Each selected user slice's frame colour. Its badge still uses the theme.
     #[prop]
     selected_user_color: Option<Srgba>,
     /// Show Slice Numbers.
@@ -250,9 +266,9 @@ pub struct SliceOverlay<'a> {
     /// Which product's rules the control follows.
     #[prop]
     rules: SliceRules,
-    /// The other selected slices' numbers, drawn in the selected colour beside the `selected_slice`.
+    /// The other selected slices' numbers, framed in the selected colour beside the `selected_slice`. Each selected
+    /// user slice, this list's and the `selected_slice` alike, has its handles.
     #[prop]
-    #[allow(dead_code)] // P3(object-dialogs-w2): cv.F44
     also_selected: &'a [usize],
     events: Vec<SliceEvent>,
 }
@@ -278,13 +294,34 @@ impl<'a> SliceOverlay<'a> {
         .label(label)
     }
 
+    /// The slices drawn: every slice, less the auto slices under [`hide_auto`](Self::hide_auto) other than the
+    /// selected one, which keeps its frame.
     fn shown(&self) -> impl Iterator<Item = &SliceItem> {
-        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto))
+        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto && self.selected != Some(item.number)))
     }
 
     fn selected_user(&self) -> Option<&SliceItem> {
         let number = self.selected?;
         self.items.iter().find(|item| item.number == number && item.origin == SliceOrigin::User)
+    }
+
+    /// Whether slice `number` is selected: the `selected_slice` or one of `also_selected`.
+    fn is_selected(&self, number: usize) -> bool {
+        self.selected == Some(number) || self.also_selected.contains(&number)
+    }
+
+    /// The selected user slices, the `selected_slice` first, then the others in the items' order.
+    fn selected_users(&self) -> Vec<SliceItem> {
+        let others = self
+            .items
+            .iter()
+            .filter(|item| item.origin == SliceOrigin::User && self.selected != Some(item.number) && self.also_selected.contains(&item.number));
+        self.selected_user().into_iter().chain(others).cloned().collect()
+    }
+
+    /// The handles of the user slice `number`: each with its part.
+    fn handles(number: usize) -> impl Iterator<Item = ([i8; 2], PartRef)> {
+        HANDLES.into_iter().zip(HANDLE_PARTS).map(move |(handle, key)| (handle, key.at(number as u64)))
     }
 
     fn item(&self, number: usize) -> Option<&SliceItem> {
@@ -373,18 +410,26 @@ impl<'a> SliceOverlay<'a> {
                 _ => {}
             }
         }
-        if let Some(user) = self.selected_user().cloned() {
-            for (index, handle) in HANDLES.into_iter().enumerate() {
-                let Some(result) = cx.part_if_declared(HANDLE.at(index as u64)) else { continue };
+        // The slice of a held handle keeps its handles' results after it leaves the selection, so the resize it began
+        // still gets its commit or cancel.
+        let mut handled: Vec<(usize, DocRect)> = self.selected_users().iter().map(|user| (user.number, user.rect)).collect();
+        if let Some(Held::Resize { number, rect, .. }) = &held
+            && !handled.iter().any(|(selected, _)| selected == number)
+        {
+            handled.push((*number, *rect));
+        }
+        for (user_number, user_rect) in handled {
+            for (handle, part) in Self::handles(user_number) {
+                let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                         held = Some(Held::Resize {
-                            number: user.number,
-                            rect: user.rect,
+                            number: user_number,
+                            rect: user_rect,
                             handle,
                             shift_held: press.mods.shift,
-                            run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user.rect),
+                            run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user_rect),
                         });
                     }
                     PressPhase::Held { .. } => {
@@ -427,6 +472,20 @@ impl<'a> SliceOverlay<'a> {
             }
         }
         *cx.press_slot::<Held>() = held;
+    }
+
+    /// The overlay takes no pointer now (not picking, locked, or no canvas): a move or resize a press had begun ends in
+    /// a `Cancel`, so the app's preview or undo step for its `Begin` is closed. The press's own release finds nothing held.
+    fn end_held(&mut self, cx: &mut Cx<'_, Self>) {
+        match cx.press_slot::<Held>().take() {
+            Some(Held::Move { number, run, copy, .. }) => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Move { number, event, copy }));
+            }
+            Some(Held::Resize { number, run, .. }) => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Resize { number, event }));
+            }
+            Some(Held::Hold) | None => {}
+        }
     }
 
     /// The keys of the focused slice: selection follows the focus, the arrows move a user slice, Delete removes a
@@ -491,8 +550,9 @@ impl Component for SliceOverlay<'_> {
         Vec2::ZERO
     }
 
-    /// The pickable slices (auto below stored, in the app's order, the latest on top) and the selected user slice's
-    /// handles.
+    /// The pickable slices (auto below stored, in the app's order, the latest on top) and each selected user slice's
+    /// handles. Every selected slice is flagged selected; Tab into the slices lands on the `selected_slice` alone.
+    /// Where handles of two selected slices share a point, the `selected_slice`'s takes the press.
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         if !self.pick || self.locked {
@@ -512,6 +572,8 @@ impl Component for SliceOverlay<'_> {
                     .deletes();
                 if self.selected == Some(item.number) {
                     part.selected().flags(Flags::SELECTED);
+                } else if self.is_selected(item.number) {
+                    part.flags(Flags::SELECTED);
                 }
                 any = true;
             }
@@ -519,13 +581,13 @@ impl Component for SliceOverlay<'_> {
         if any {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
         }
-        if let Some(user) = self.selected_user() {
-            let radius = cx.style.handle.side / 2.0;
-            for (index, handle) in HANDLES.into_iter().enumerate() {
+        let radius = cx.style.handle.side / 2.0;
+        for user in self.selected_users() {
+            for (handle, part) in Self::handles(user.number) {
                 let at = view.to_screen(handle_point(user.rect, handle));
-                cx.part(HANDLE.at(index as u64), HitShape::circle(at, radius))
+                cx.part(part, HitShape::circle(at, radius))
                     .sense(Sense::DRAG | Sense::CLICK)
-                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .priority(HitPriority::new(HitLevel::Handle, u8::from(self.selected == Some(user.number))))
                     .cursor(resize_cursor(&view, DocVec::new(f64::from(handle[0]), f64::from(handle[1]))))
                     .pointer_only("the arrow keys on the focused slice move it and Slice Options names it");
             }
@@ -533,10 +595,11 @@ impl Component for SliceOverlay<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(space) = canvas_space(&cx.env) else { return };
-        if !self.pick || self.locked {
+        let space = canvas_space(&cx.env).filter(|_| self.pick && !self.locked);
+        let Some(space) = space else {
+            self.end_held(cx);
             return;
-        }
+        };
         let snap = canvas_snap(&cx.env);
         self.run_pointer(cx, &space, snap.as_ref());
         self.run_keys(cx, &space);
@@ -553,7 +616,7 @@ impl Component for SliceOverlay<'_> {
         // Auto slices first, dashed and underneath, then the stored ones.
         for auto in [true, false] {
             for item in self.shown().filter(|item| (item.origin == SliceOrigin::Auto) == auto) {
-                let selected = self.selected == Some(item.number);
+                let selected = self.is_selected(item.number);
                 let quad: Vec<Pos2> = view.quad(item.rect).to_vec();
                 let screen = Rect::from_points(&quad);
                 if auto {
@@ -612,11 +675,17 @@ impl Component for SliceOverlay<'_> {
                 }
             }
         }
-        if let Some(user) = self.selected_user().filter(|_| self.pick && !self.locked) {
+        let mut users = if self.pick && !self.locked { self.selected_users() } else { Vec::new() };
+        // The `selected_slice` takes the press where two handles share a point, so its handles are painted last, on top.
+        // The others stay in registration order: among equal handles the last registered wins the hit, so it is painted last too.
+        if users.first().is_some_and(|user| self.selected == Some(user.number)) {
+            users.rotate_left(1);
+        }
+        for user in users {
             let look = &style.handle;
-            for (index, handle) in HANDLES.into_iter().enumerate() {
+            for (handle, part) in Self::handles(user.number) {
                 let square = look.outline(HandleShape::Square, view.to_screen(handle_point(user.rect, handle)), look.side);
-                draw.fill(&square, cx.resolve_part(HANDLE.at(index as u64), &look.fill));
+                draw.fill(&square, cx.resolve_part(part, &look.fill));
                 draw.stroke(&square, look.rim(), look.stroke);
             }
         }

@@ -962,7 +962,9 @@ impl Component for Tab<'_> {
         }
         if let Some(slot) = placed.close {
             let name = self.close_label.clone();
-            let part = cx.part(CLOSE, slot).sense(Sense::CLICK | Sense::PASSES_DRAG).drag_to_root().pointer_only(CLOSE_REASON);
+            // A drag goes on to the strip, and so does a middle press, which closes the tab as one on its name does.
+            let sense = Sense::CLICK | Sense::PASSES_DRAG | Sense::PASSES_MIDDLE;
+            let part = cx.part(CLOSE, slot).sense(sense).drag_to_root().pointer_only(CLOSE_REASON);
             if let Some(name) = name {
                 let _ = part.tooltip(name);
             }
