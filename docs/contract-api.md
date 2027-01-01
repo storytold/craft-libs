@@ -23,6 +23,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::Arranged`: re-export of `craft_behavior::row_window::Arranged`.
 - `craft_behavior::Arrangement`: re-export of `craft_behavior::arrangement::Arrangement`.
 - `craft_behavior::Arrows`: `pub enum Arrows { All, Horizontal, Vertical, None }`. Which arrow keys a roving group moves its lead with.
+- `craft_behavior::AwaitedFaces`: re-export of `craft_behavior::item_source::AwaitedFaces`.
 - `craft_behavior::Axis`: re-export of `craft_behavior::flow::Axis`.
 - `craft_behavior::BlockExtent`: re-export of `craft_behavior::row_plan::BlockExtent`.
 - `craft_behavior::BuiltRows`: re-export of `craft_behavior::list_window::BuiltRows`.
@@ -1597,6 +1598,9 @@ Item geometry: where each item of a collection sits for a scroll offset and view
 
 Where a collection's items come from: the data traits and the one way to show a slice.
 
+- `craft_behavior::item_source::AwaitedFaces`: `pub struct AwaitedFaces`. The faces that an entry waits for ([`ItemSource::awaited_faces`]), each by a number that stands for the search for it, as the one for a script.
+  - `pub fn is_empty(&self) -> bool`. Whether the entry waits for none.
+  - `pub fn iter(&self) -> impl Iterator<Item = u64> + '_`. Their numbers.
 - `craft_behavior::item_source::DisplayOrder`: `pub trait DisplayOrder<K>`. The order a collection shows its entries in.
   - `fn len(&self) -> usize`. The number of entries.
   - `fn key(&self, at: usize) -> K`. The key of entry `at`.
@@ -1620,7 +1624,7 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn extent(&self, at: usize, _key: &ExtentKey) -> RowExtent`. The height of entry `at` laid out by `key`, or that it is not known.
   - `fn content(&self, _at: usize) -> Option<ContentHash>`. What entry `at` shows, as a hash.
   - `fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent>`. Measures entry `at` as laid out by `key` now, in the frame.
-  - `fn awaits_faces(&self, _at: usize) -> bool`. Whether a face is on its way for a text of entry `at` that has none, so that its height may be another one in a frame or some.
+  - `fn awaited_faces(&self, _at: usize) -> AwaitedFaces`. The faces on their way for the texts of entry `at` that have none, so that its height may be another one in a frame or some.
   - `fn has_painted(&self, _at: usize, _stamp: u64) -> bool`. Whether entry `at`, which shows something else by now, can still be painted as it was in the last frame, where [`ContentHash::stamp`] of what it showed was `stamp`.
   - `fn is_slow(&self, _at: usize) -> bool`. Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does.
   - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
@@ -1721,6 +1725,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn position(&self) -> Option<SavedPosition<K>>`. The place to come back to with [`restore`]; `None` without rows.
   - `pub fn at_end(&self) -> bool`. Whether the end of the content is in view, to within half a point.
   - `pub fn follows_end(&self) -> bool`. Whether the list follows its end: the end keeps its place while the content grows.
+  - `pub fn can_follow_again(&self) -> bool`. Whether the end is in view and the list does not follow it, but would once the person scrolls toward it: then [`scroll_by`] any distance down is a move that counts, although nothing in view moves by it.
   - `pub fn thumb(&self) -> (f64, f64)`. The scroll bar's thumb: how far along its way it stands, from 0 to 1, and how much of the bar it takes, 1 where the content fits the view.
   - `pub fn window(&self) -> WindowRows<K>`. The rows that intersect the view and its overscan, with their places; or, while one in view or one that a scroll passed is not measured, the rows to measure.
   - `pub fn window_with(&mut self, budget: usize, mut measure: impl FnMut(&K) -> Measurement) -> WindowRows<K>`. As `window`, but measures rows with `measure` until those in view are, at most `budget` of them.
@@ -2147,7 +2152,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 
 `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
 
-- `craft_behavior::row_window::Arranged`: `pub struct Arranged<K> { pub showing: Showing, pub extents: ExtentIndex, pub offset: f64, pub width: f32, pub rows: Vec<usize>, pub placeholders: Vec<Placeholder>, pub unmeasured: Vec<usize>, pub wake: Option<f64> }`. What to paint in a frame, from [`RowWindow::arrange`].
+- `craft_behavior::row_window::Arranged`: `pub struct Arranged<K> { pub showing: Showing, pub extents: ExtentIndex, pub offset: f64, pub width: f32, pub rows: Vec<usize>, pub placeholders: Vec<Placeholder>, pub opened: Vec<Placeholder>, pub unmeasured: Vec<usize>, pub wake: Option<f64> }`. What to paint in a frame, from [`RowWindow::arrange`].
 - `craft_behavior::row_window::Placeholder`: `pub struct Placeholder { pub at: usize, pub top: f64, pub extent: f32 }`. Room for a row whose height is not known yet.
 - `craft_behavior::row_window::RowWindow`: `pub struct RowWindow<K>`. The scroll position of a collection of very many rows of any height, with what the rows are measured for: the state that the app keeps for a list, a log or a conversation whose rows are measured late.
   - `pub fn new(list: ListWindow<K>) -> Self`. The rows of `list`, which may be empty: it is filled from the source.
@@ -2156,6 +2161,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn budget(mut self, rows: usize) -> Self`. Lets a frame measure up to `rows` rows by itself that are near the view but not in it ([`ItemSource::measure_extent`]), 4 if this is not called.
   - `pub fn list(&self) -> &ListWindow<K>`. The list: where it is scrolled to, and which rows it has.
   - `pub fn list_mut(&mut self) -> &mut ListWindow<K>`. The list, to scroll it and to tell it of changes.
+  - `pub fn act_on(&mut self, key: &K, now: f64)`. The person did something to the row `key` at `now`, on the clock of [`arrange`]: pressed it or a control in it.
   - `pub fn extent_key(&self) -> Option<ExtentKey>`. What the rows are laid out by; `None` before the first [`arrange`].
   - `pub fn is_busy(&self) -> bool`. Whether what is on screen waits for rows to be measured.
   - `pub fn restore(&mut self, position: &SavedPosition<K>)`. Goes back to a position as soon as the rows are arranged, also before that was ever done: for a list that opens where it was left.
@@ -4217,7 +4223,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn new(ctx: &Context, tokens: Arc<UiTokens>, direction: Direction) -> Self`. A measure with the fonts of `ctx`, in the type sizes of `tokens` and the interface direction `direction`.
   - `pub fn seed(&self) -> Option<MeasureSeed>`. What a measure on another thread is made from. `None` in the rest of a pass in which the context was given other fonts.
   - `pub fn line_breaker(mut self, name: impl Into<String>) -> Self`. Names the line breaker the app gave the context (`Context::set_line_breaker`), with its version and that of its dictionaries.
-  - `pub fn is_loading(&self) -> bool`. Whether a face is on its way for a text that has none ([`Reliance::Open`]), which takes a pass or some.
+  - `pub fn awaited_faces(&self, chars: impl IntoIterator<Item = char>) -> AwaitedFaces`. The faces on their way for those of `chars` that have none ([`Reliance::Open`]), which takes a pass or some: what the row with these characters waits for ([`ItemSource::awaited_faces`]).
 - `craft_ui::primitives::Glyph`: `pub trait Glyph: Any + MemoProps + Sync`. A value glyph: an icon drawn from a value.
   - `fn directional(&self) -> bool`. Whether the glyph has a reading direction (an arrow) and so flips under right-to-left.
   - `fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, mirrored: bool)`. Paints the glyph into `rect` in `color`, with the strokes of `tokens`. `mirrored` is set when a directional glyph is painted under right-to-left: the glyph draws itself flipped.

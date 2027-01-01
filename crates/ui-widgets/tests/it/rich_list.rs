@@ -1319,9 +1319,10 @@ fn a_font_that_hangs_stops_nothing_else() {
                 rig.rows.write(299, written);
                 match step % 30 {
                     10 => {
-                        let offset = rig.state.list().offset();
+                        // On screen: the offset also changes as jobs measure the messages above.
+                        let before: HashMap<u64, f64> = rig.seen.iter().map(|row| (row.0, row.1)).collect();
                         rig.wheel(25.0);
-                        let moved = offset - rig.state.list().offset();
+                        let moved = rig.seen.iter().find_map(|row| Some(row.1 - before.get(&row.0)?)).unwrap_or_default();
                         assert!(moved > 10.0 && !rig.state.follows_end(), "{context}, step {step}: {moved}");
                     }
                     11 => {
