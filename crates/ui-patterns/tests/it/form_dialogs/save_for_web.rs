@@ -1614,6 +1614,15 @@ fn the_jpeg_blur_field_shows_only_when_the_app_turns_it_on() {
     assert!(fixture.by_label("Blur").is_some(), "the Blur field shows once the app turns it on");
 }
 
+/// Automation's `blur` field is refused while the app has not turned Blur on, and leaves the setting at no blur.
+#[trial]
+fn automation_refuses_blur_until_the_app_turns_it_on() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let result = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "blur", 1.5.into());
+    assert!(result.is_err(), "blur is refused without the app's opt-in: {result:?}");
+    assert_eq!(current(&host).blur, 0.0, "a refused blur leaves no blur");
+}
+
 /// JPEG's Blur takes 0.00 to 2.00 and holds typed and scripted numbers past either end to it; settings remembered
 /// before Blur existed read as no blur.
 #[trial]

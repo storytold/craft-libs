@@ -167,7 +167,7 @@ impl HostedSaveForWeb {
 
     /// Shows the Blur field under the JPEG quality; the value comes back in [`SaveForWebOptions::blur`]. Off by
     /// default: turn it on once the encoder applies the blur, so the field never shows a setting that does nothing.
-    /// Automation's `blur` field sets the value either way, like the other settings fields.
+    /// Automation's `blur` field is refused until then, so it never reports a blur the encoder does not apply.
     #[must_use]
     pub fn blur(mut self) -> Self {
         self.blur = true;
@@ -522,6 +522,8 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            // The Blur row is hidden until the app turns it on, so the field takes no input either.
+            "blur" if !self.blur => Err(FieldRefusal::Inactive.message(field)),
             "blur" => {
                 let blur = value.as_f64().filter(|blur| blur.is_finite()).ok_or_else(rejected)?;
                 self.options.blur = held_blur(blur);
