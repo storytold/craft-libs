@@ -92,6 +92,8 @@ struct Sequence {
     refused: Vec<ClipId>,
     tool: TimelineTool,
     no_modifier_trims: bool,
+    move_short_clips: bool,
+    rate: FrameRate,
     /// Whether the panes take drops of items and of files, with a bin's item to drag shown over the panel.
     drops: bool,
     /// Whether an item dragged over a row previews a transition's span over its time, not a placeholder.
@@ -133,7 +135,7 @@ impl TimelineModel for Sequence {
     }
 
     fn format(&self) -> TimeFormat {
-        TimeFormat::timecode(RATE)
+        TimeFormat::timecode(self.rate)
     }
 
     fn playhead(&self) -> Tick {
@@ -240,6 +242,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
+    let move_short_clips = sequence.move_short_clips;
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
     // Keyed as a host keys it, so each track row carries its track key.
@@ -249,6 +252,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .snap_playhead(snap_playhead)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
+        .move_short_clips(move_short_clips)
         .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
@@ -340,6 +344,8 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         refused: Vec::new(),
         tool: TimelineTool::Selection,
         no_modifier_trims: false,
+        move_short_clips: false,
+        rate: RATE,
         drops: false,
         span_drops: false,
         faces: None,
@@ -1114,6 +1120,398 @@ fn each_tool_starts_its_trim_at_an_edge() {
         panel.fixture.hold(Modifiers::NONE);
         let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
         assert_eq!(got, Some(want), "{tool:?} with {mods:?} at {at:?}");
+    }
+}
+
+/// With `move_short_clips` a drag from the edge of a clip that is short on screen moves the clip, also beside a longer
+/// one, and the longer one's edge still trims. Off, and with a trim tool, every edge trims.
+#[trial]
+fn a_clip_too_short_for_edge_handles_is_picked_up_whole_when_the_app_asks() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    let first = |on: bool, tool: TimelineTool, clip: ClipId, edge: ClipEdge| {
+        let mut panel = panel();
+        // A short clip that starts where a long one ends.
+        panel.set(|sequence| {
+            sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, span(12.0, 13.0))];
+            sequence.move_short_clips = on;
+            sequence.tool = tool;
+        });
+        let (_, _, range) = *panel.sequence.borrow().clips.iter().find(|(id, ..)| *id == clip).expect("the clip");
+        let at = match edge {
+            ClipEdge::In => panel.at(V1, range.start.seconds()) + Vec2::new(EDGE_INSET, 0.0),
+            ClipEdge::Out => panel.at(V1, range.end().seconds()) - Vec2::new(EDGE_INSET, 0.0),
+        };
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        panel.clip_events().iter().find_map(|event| event.value().cloned())
+    };
+    let moves = |edit: &Option<ClipEdit>| matches!(edit, Some(ClipEdit::Move { clips, .. }) if clips.contains(&short));
+    let trims = |edit: &Option<ClipEdit>| edit.as_ref().and_then(started).is_some();
+    for edge in [ClipEdge::In, ClipEdge::Out] {
+        let got = first(true, TimelineTool::Selection, short, edge);
+        assert!(moves(&got), "the short clip is picked up at its {edge:?} edge: {got:?}");
+        let got = first(false, TimelineTool::Selection, short, edge);
+        assert!(trims(&got), "without the option its {edge:?} edge trims: {got:?}");
+        let got = first(true, TimelineTool::Ripple, short, edge);
+        assert!(trims(&got), "a trim tool still reaches its {edge:?} edge: {got:?}");
+        let got = first(true, TimelineTool::Selection, long, edge);
+        assert!(trims(&got), "the long clip keeps its {edge:?} edge: {got:?}");
+    }
+}
+
+/// A longer clip's edge zone reaches into a gap, not into a short clip past it: the pointer shows no resize there, a
+/// click picks the short clip and a drag moves it, while the gap itself still trims the longer one.
+#[trial]
+fn a_longer_neighbours_edge_stops_at_a_clip_picked_up_whole() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    for short_is_later in [true, false] {
+        let mut panel = panel();
+        // Two points of the panel's scale lie between the two clips.
+        let (short_at, inward) = if short_is_later { (span(12.1, 13.1), 1.0) } else { (span(0.9, 1.9), -1.0) };
+        panel.set(|sequence| {
+            sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, short_at)];
+            sequence.move_short_clips = true;
+        });
+        let facing = if short_is_later { short_at.start } else { short_at.end() };
+        let inside = panel.at(V1, facing.seconds()) + Vec2::new(inward, 0.0);
+        let gap = panel.at(V1, if short_is_later { 12.0 } else { 2.0 }) + Vec2::new(inward, 0.0);
+        panel.fixture.frame(vec![moved(gap)]);
+        panel.fixture.frame(Vec::new());
+        let resize = panel.fixture.cursor_icon();
+        assert_eq!(resize, CursorIcon::ResizeHorizontal, "the gap trims the long clip (later {short_is_later})");
+        panel.fixture.frame(vec![moved(inside)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), resize, "no resize over the short clip (later {short_is_later})");
+        panel.fixture.click_at(inside);
+        assert_eq!(panel.selection(), vec![short], "a click picks the short clip (later {short_is_later})");
+        panel.clear();
+        panel.fixture.drag_at(inside, Vec2::new(inward * TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![short]), "a drag moves it (later {short_is_later})");
+    }
+}
+
+/// With Cmd held a short clip has its edges back: the pointer shows the resize on both sides of each, a drag there
+/// ripples, also once Cmd is let go, and its middle still moves it. A click with Cmd still adds the clip to the
+/// selection and a double click still opens it.
+#[trial]
+fn cmd_reaches_the_edges_of_a_clip_picked_up_whole() {
+    let clip = ClipId(1);
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(clip, V1, span(2.0, 3.2))];
+        sequence.move_short_clips = true;
+    });
+    let (start, end) = (panel.at(V1, 2.0), panel.at(V1, 3.2));
+    let aside = |at: Pos2, by: f32| at + Vec2::new(by, 0.0);
+    for at in [start, end] {
+        for by in [-3.0, 3.0] {
+            for (mods, resizes) in [(Modifiers::NONE, false), (Modifiers::COMMAND, true)] {
+                panel.fixture.hold(mods);
+                panel.fixture.frame(vec![moved(aside(at, by))]);
+                panel.fixture.frame(Vec::new());
+                let shown = panel.fixture.cursor_icon() == CursorIcon::ResizeHorizontal;
+                assert_eq!(shown, resizes, "{mods:?}, {by} from the edge");
+            }
+        }
+    }
+    let last = |panel: &Panel| panel.clip_events().iter().filter_map(|event| event.value().cloned()).next_back();
+
+    panel.clear();
+    panel.fixture.hold(Modifiers::COMMAND);
+    panel.fixture.drag_hold_at(aside(end, -3.0), Vec2::new(TRIM_TRAVEL, 0.0));
+    panel.fixture.hold(Modifiers::NONE);
+    let on = aside(end, 2.0 * TRIM_TRAVEL);
+    panel.fixture.frame(vec![moved(on)]);
+    panel.fixture.release_at(on);
+    let Some(ClipEdit::Trim { kind: TrimKind::Ripple, edge: ClipEdge::Out, delta, .. }) = last(&panel) else {
+        panic!("a ripple: {:?}", last(&panel))
+    };
+    assert!(delta > secs(f64::from(TRIM_TRAVEL) * 1.5 / PANEL_POINTS_PER_SECOND), "it goes on with the key let go: {delta:?}");
+
+    for (mods, at) in [(Modifiers::NONE, aside(end, -3.0)), (Modifiers::COMMAND, aside(start, 12.0))] {
+        panel.clear();
+        panel.fixture.hold(mods);
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        assert!(matches!(last(&panel), Some(ClipEdit::Move { .. })), "{mods:?}: the clip moves");
+    }
+
+    panel.set(|sequence| sequence.selection.clear());
+    panel.clear();
+    panel.fixture.hold(Modifiers::COMMAND);
+    panel.fixture.click_at(aside(end, -3.0));
+    assert_eq!(panel.selection(), [clip], "a click with Cmd adds the clip");
+    panel.fixture.click_at(aside(end, -3.0));
+    panel.fixture.hold(Modifiers::NONE);
+    let edits = panel.edits();
+    assert!(edits.iter().any(|edit| matches!(edit, TimelineEdit::OpenClip(id) if *id == clip)), "a double click opens the clip");
+    let edge_picks = |edit: &TimelineEdit| matches!(edit, TimelineEdit::EditPoint { .. } | TimelineEdit::OpenEditPoint(_));
+    assert!(!edits.iter().any(edge_picks), "no edit point is picked: {edits:?}");
+}
+
+/// Over a short clip only its own edges count: with Cmd held the middle of one beside a longer clip, touching it or a
+/// point from it, is still its own, where a click picks it and a drag moves it.
+#[trial]
+fn no_neighbours_edge_reaches_over_a_short_clip() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    for gap in [0.0, 0.05] {
+        for length in [10.0, 1.2] {
+            let mut panel = panel();
+            let from = 2.0 + length + gap;
+            panel.set(|sequence| {
+                sequence.clips = vec![(long, V1, span(2.0, 2.0 + length)), (short, V1, span(from, from + 0.7))];
+                sequence.move_short_clips = true;
+            });
+            let middle = panel.at(V1, from + 0.35);
+            panel.fixture.hold(Modifiers::COMMAND);
+            panel.fixture.frame(vec![moved(middle)]);
+            panel.fixture.frame(Vec::new());
+            assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal, "gap {gap}, after {length} s");
+            panel.fixture.click_at(middle);
+            assert_eq!(panel.selection(), [short], "gap {gap}, after {length} s");
+            panel.clear();
+            panel.fixture.drag_at(middle, Vec2::new(TRIM_TRAVEL, 0.0));
+            panel.fixture.hold(Modifiers::NONE);
+            assert_eq!(panel.committed_move(), Some(vec![short]), "gap {gap}, after {length} s");
+        }
+    }
+}
+
+/// A short clip that lies over the end of a longer one, as in a drag's preview, is picked up whole on both sides of that
+/// end, and an edge past a short clip is not reached: the clip beside the pointer trims.
+#[trial]
+fn an_edge_reaches_neither_under_nor_past_a_clip_picked_up_whole() {
+    let (long, short, later) = (ClipId(1), ClipId(3), ClipId(5));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, span(11.7, 12.3))];
+        sequence.move_short_clips = true;
+    });
+    for by in [-2.0, 2.0] {
+        panel.set(|sequence| sequence.selection.clear());
+        let at = panel.at(V1, 12.0) + Vec2::new(by, 0.0);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [short], "{by} from the long clip's end");
+        panel.clear();
+        panel.fixture.drag_hold_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        let first = panel.clip_events().iter().find_map(|event| event.value().cloned());
+        assert!(matches!(&first, Some(ClipEdit::Move { clips, .. }) if *clips == [short]), "{by} from the long clip's end: {first:?}");
+        panel.fixture.release_at(at);
+    }
+    // One point of gap, two of the short clip and five of gap: nearer the first clip's end, but past the short clip.
+    panel.set(|sequence| sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, span(12.05, 12.15)), (later, V1, span(12.4, 22.0))]);
+    panel.clear();
+    panel.fixture.drag_at(panel.at(V1, 12.0) + Vec2::new(3.5, 0.0), Vec2::new(TRIM_TRAVEL, 0.0));
+    let first = panel.clip_events().iter().find_map(|event| event.value().cloned());
+    assert!(matches!(first, Some(ClipEdit::Trim { clip, edge: ClipEdge::In, .. }) if clip == later), "{first:?}");
+}
+
+/// Where two short clips overlap, the one painted over the other is picked up, clicked and opened, also nearer the other
+/// one's middle; with Cmd held its edge that lies under the other takes no press, as it shows no pointer.
+#[trial]
+fn the_upper_of_two_overlapping_short_clips_takes_the_pointer() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    for by in [0.0, 1.0] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, span(11.0, 11.6)), (over, V1, span(11.4, 12.0))];
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, 11.4) + Vec2::new(by, 0.0);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [over], "a click picks it");
+        panel.fixture.click_at(at);
+        let opened: Vec<ClipId> =
+            panel.edits().into_iter().filter_map(|edit| if let TimelineEdit::OpenClip(clip) = edit { Some(clip) } else { None }).collect();
+        assert_eq!(opened, [over], "a double click opens it");
+        panel.set(|sequence| sequence.selection.clear());
+        panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(panel.selection(), [over], "the keyboard goes on from the clip that was clicked");
+
+        panel.clear();
+        panel.fixture.hold(Modifiers::COMMAND);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.committed_move(), Some(vec![over]), "the press moves the clip");
+    }
+}
+
+/// Clips narrower than the least size of a target, side by side: a click picks the one under the pointer, the keyboard
+/// goes on from it, and a drag moves it, also beside two that overlap.
+#[trial]
+fn a_click_between_touching_narrow_clips_picks_the_one_under_the_pointer() {
+    let rows = [
+        vec![(ClipId(1), V1, span(11.0, 11.2)), (ClipId(3), V1, span(11.2, 11.4))],
+        vec![(ClipId(1), V1, span(11.0, 11.2)), (ClipId(3), V1, span(11.2, 11.4)), (ClipId(5), V1, span(11.3, 11.6))],
+    ];
+    for row in rows {
+        let overlap = row.len() > 2;
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = row;
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, 11.0) + Vec2::new(3.0, 0.0);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [ClipId(1)], "a click, overlap: {overlap}");
+        if !overlap {
+            panel.set(|sequence| sequence.selection.clear());
+            panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+            assert_eq!(panel.selection(), [ClipId(1)], "the keyboard");
+        }
+        panel.clear();
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![ClipId(1)]), "a drag, overlap: {overlap}");
+    }
+}
+
+/// A short clip that lies in the middle of a long one takes the click and the keyboard, also nearer the long one's middle.
+#[trial]
+fn a_short_clip_over_a_long_one_takes_the_keyboard_too() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(long, V1, span(10.0, 13.0)), (short, V1, span(11.45, 11.95))];
+        sequence.move_short_clips = true;
+    });
+    panel.fixture.click_at(panel.at(V1, 11.5));
+    assert_eq!(panel.selection(), [short]);
+    panel.set(|sequence| sequence.selection.clear());
+    panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(panel.selection(), [short], "the keyboard goes on from the clip that was clicked");
+}
+
+/// Where clips overlap, a click, the keyboard after it and a drag take one clip: the one painted on top under the pointer,
+/// also just beside a narrow one and where no clip is short.
+#[trial]
+fn a_click_and_a_drag_take_the_same_of_overlapping_clips() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    let layouts = [
+        ("beside a narrow clip", span(10.0, 13.0), span(11.2, 11.4), 11.475, under),
+        ("on a narrow clip", span(10.0, 13.0), span(11.2, 11.4), 11.35, over),
+        ("two long clips", span(10.0, 20.0), span(14.0, 30.0), 15.0, over),
+    ];
+    for (layout, first, second, at, expected) in layouts {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, first), (over, V1, second)];
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, at);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [expected], "a click {layout}");
+        panel.set(|sequence| sequence.selection.clear());
+        panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(panel.selection(), [expected], "the keyboard {layout}");
+        panel.clear();
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![expected]), "a drag {layout}");
+    }
+}
+
+/// A click picks the clip the button went down on, also when the clips under the pointer change before it comes up: the
+/// Razor has cut there, or the view has scrolled in playback.
+#[trial]
+fn a_click_picks_the_clip_the_button_went_down_on() {
+    let (first, second) = (ClipId(1), ClipId(3));
+    for tool in [TimelineTool::Razor, TimelineTool::Selection] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(first, V1, span(2.0, 12.0)), (second, V1, span(12.0, 22.0))];
+            sequence.move_short_clips = true;
+            sequence.tool = tool;
+        });
+        let at = panel.at(V1, 11.0);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        panel.set(|sequence| match tool {
+            TimelineTool::Razor => {
+                sequence.clips = vec![(first, V1, span(2.0, 10.9)), (ClipId(5), V1, span(10.9, 12.0)), (second, V1, span(12.0, 22.0))]
+            }
+            _ => sequence.view = TimeView::new(secs(1.5), PANEL_POINTS_PER_SECOND),
+        });
+        panel.fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_eq!(panel.selection(), [first], "{tool:?}");
+    }
+}
+
+/// A long clip painted over a short one hides it: a click and a drag there both take the long one.
+#[trial]
+fn a_long_clip_over_a_short_one_takes_the_pointer() {
+    let (short, long) = (ClipId(1), ClipId(3));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(short, V1, span(11.2, 11.7)), (long, V1, span(10.0, 20.0))];
+        sequence.move_short_clips = true;
+    });
+    let at = panel.at(V1, 11.4);
+    panel.fixture.click_at(at);
+    assert_eq!(panel.selection(), [long]);
+    panel.clear();
+    panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+    assert_eq!(panel.committed_move(), Some(vec![long]));
+}
+
+/// A short clip painted over the edge of another clip is picked by a click there, as a drag from there moves it.
+#[trial]
+fn a_click_on_an_edge_under_a_short_clip_picks_the_short_clip() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    for (end, by, held) in [(20.0, 4.0, Modifiers::NONE), (11.5, 4.0, Modifiers::COMMAND)] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, span(11.0, end)), (over, V1, span(11.1, 11.7))];
+            sequence.move_short_clips = true;
+        });
+        panel.fixture.hold(held);
+        let at = panel.at(V1, 11.0) + Vec2::new(by, 0.0);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal, "over a clip that ends at {end}");
+        panel.fixture.click_at(at);
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.selection(), [over], "over a clip that ends at {end}");
+    }
+}
+
+/// The zone of an edge ends where the nearest short clip before it does, which need not be the one that starts last.
+#[trial]
+fn an_edges_zone_ends_at_the_nearest_of_overlapping_short_clips() {
+    let (wide, narrow, long) = (ClipId(1), ClipId(3), ClipId(5));
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(wide, V1, span(11.0, 11.8)), (narrow, V1, span(11.4, 11.5)), (long, V1, span(11.9, 22.0))];
+        sequence.move_short_clips = true;
+    });
+    let at = panel.at(V1, 11.75);
+    panel.fixture.frame(vec![moved(at)]);
+    panel.fixture.frame(Vec::new());
+    assert_ne!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+    panel.fixture.click_at(at);
+    assert_eq!(panel.selection(), [wide]);
+}
+
+/// A clip of one frame is short, not zoomed out: it keeps its edge handles, also at a rate whose frame is no whole
+/// number of ticks.
+#[trial]
+fn a_clip_of_one_frame_keeps_its_edge_handles() {
+    for rate in [RATE, FrameRate::new(11, 1)] {
+        let mut panel = panel();
+        let frame = TimeRange::from_bounds(Tick::ZERO, rate.tick_of(1));
+        panel.set(|sequence| {
+            // Zoomed in until one frame is wide enough to aim at, and still short on screen.
+            sequence.view = TimeView::new(Tick::ZERO, 24.0 * rate.as_f64());
+            sequence.clips = vec![(ClipId(1), V1, frame)];
+            sequence.move_short_clips = true;
+            sequence.rate = rate;
+        });
+        panel.fixture.idle(ZOOM_EASE_FRAMES);
+        let edge = panel.at(V1, frame.end().seconds()) - Vec2::new(1.0, 0.0);
+        panel.fixture.drag_at(edge, Vec2::new(TRIM_TRAVEL, 0.0));
+        let first = panel.clip_events().iter().find_map(|event| event.value().cloned());
+        assert!(first.as_ref().and_then(started).is_some(), "{rate:?}: its end trims: {first:?}");
     }
 }
 
