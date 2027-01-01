@@ -497,6 +497,15 @@ fn resync(block: &[u8], from: usize, packet_size: usize, sync_offset: usize, at_
     (i, true)
 }
 
+/// Whether a packet starts at `p`. While `hunting` for a lost sync, moves `p` to where packets line up again (see
+/// [`resync`]); false when the block ran out first, and the hunt goes on at `p` in the refill.
+fn in_sync(hunting: &mut bool, p: &mut usize, block: &[u8], packet_size: usize, sync_offset: usize, at_end: bool) -> bool {
+    if *hunting {
+        (*p, *hunting) = resync(block, *p, packet_size, sync_offset, at_end);
+    }
+    !*hunting
+}
+
 /// Register the elementary streams a (CRC-checked) PMT section announces and that are not yet known.
 /// For a `later` PMT version, returns whether it changed a known stream's type or left one out.
 fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap<u16, EsState>, order: &mut Vec<u16>) -> bool {
@@ -689,13 +698,8 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
         // `hunting`: the sync is lost, and the search goes on over the refill.
         let mut p = 0usize;
         while p + packet_size <= got {
-            if hunting {
-                let (next, exhausted) = resync(&block[..got], p, packet_size, sync_offset, at_end);
-                p = next;
-                if exhausted {
-                    break;
-                }
-                hunting = false;
+            if !in_sync(&mut hunting, &mut p, &block[..got], packet_size, sync_offset, at_end) {
+                break;
             }
             let pos = off + p as u64;
             let raw = &block[p..p + packet_size];
@@ -839,13 +843,8 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
         let at_end = off + got as u64 >= src.len();
         let mut p = 0usize;
         while p + packet_size <= got {
-            if hunting {
-                let (next, exhausted) = resync(&block[..got], p, packet_size, sync_offset, at_end);
-                p = next;
-                if exhausted {
-                    break;
-                }
-                hunting = false;
+            if !in_sync(&mut hunting, &mut p, &block[..got], packet_size, sync_offset, at_end) {
+                break;
             }
             let raw = &block[p..p + packet_size];
             p += packet_size;
