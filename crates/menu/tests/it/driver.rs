@@ -78,13 +78,13 @@ fn raw_events_obey_current_gate_without_a_window_host() {
         Event::Opened,
     ]);
     menu.set_gate(Gate::default().modal(true));
-    assert_eq!(menu.poll_raw_events(&mut egui::RawInput::default()), vec![key, tap, repeat, quit]);
+    assert_eq!(menu.poll_raw_events(|_| false), vec![key, tap, repeat, quit]);
     assert!(menu.take_opened());
     assert!(!menu.take_opened());
-    assert!(menu.poll_raw_events(&mut egui::RawInput::default()).is_empty(), "events drain once");
+    assert!(menu.poll_raw_events(|_| false).is_empty(), "events drain once");
     menu.set_gate(Gate::default());
     events.borrow_mut().push(Event::Click(save.clone()));
-    assert_eq!(menu.poll_raw_events(&mut egui::RawInput::default()), vec![Event::Click(save)]);
+    assert_eq!(menu.poll_raw_events(|_| false), vec![Event::Click(save)]);
 }
 
 #[trial]
@@ -112,18 +112,19 @@ fn raw_menu_dismissal_consumes_one_press_and_rearms_after_close() {
     let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let movement = egui::Event::PointerMoved(egui::Pos2::ZERO);
     let mut input = egui::RawInput { events: vec![press.clone(), escape.clone(), movement.clone()], ..Default::default() };
-    menu.poll_raw_events(&mut input);
+    let mut filter = craft_ui::runtime::egui::input_filter::NativeMenuInput::default();
+    menu.poll_raw_events(|tracking| filter.dismiss(tracking, &mut input));
     assert_eq!(input.events, vec![movement]);
     assert_eq!(canceled.get(), 1);
     // AppKit still tracking: a second click must reach the app rather than be swallowed.
     input.events = vec![press.clone()];
-    menu.poll_raw_events(&mut input);
+    menu.poll_raw_events(|tracking| filter.dismiss(tracking, &mut input));
     assert_eq!(input.events, vec![press]);
     tracking.set(false);
     input.events.clear();
-    menu.poll_raw_events(&mut input);
+    menu.poll_raw_events(|tracking| filter.dismiss(tracking, &mut input));
     tracking.set(true);
     input.events = vec![escape];
-    menu.poll_raw_events(&mut input);
+    menu.poll_raw_events(|tracking| filter.dismiss(tracking, &mut input));
     assert!(input.events.is_empty());
 }

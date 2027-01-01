@@ -274,6 +274,14 @@ impl Default for NativeMenuInput {
 }
 
 impl NativeMenuInput {
+    /// A raw-input host uses the same dismissal filter as a window host. Returns whether
+    /// the platform menu is to close, including when its tracking state is stale.
+    pub fn dismiss(&mut self, tracking: bool, input: &mut egui::RawInput) -> bool {
+        self.menu_open(tracking);
+        self.filter(input);
+        self.take_close()
+    }
+
     /// Record whether the native menu is tracking. Closed menus re-arm the dismissal filter.
     /// Returns true when the menu just opened.
     pub fn menu_open(&mut self, open: bool) -> bool {

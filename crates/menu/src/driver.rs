@@ -8,7 +8,6 @@ use std::time::Duration;
 use craft_keymap::{Chord, CommandRef, Key, Mods};
 use craft_ui::contract::{MemoKey, MemoProps};
 use craft_ui::menu::Alternate;
-use craft_ui::runtime::egui::input_filter::NativeMenuInput;
 use craft_ui::runtime::motion::Instant;
 use craft_ui::runtime::windows::{KeyEquivalent, WindowAction, WindowHost};
 
@@ -317,7 +316,6 @@ pub struct NativeMenu {
     checkable: HashSet<String>,
     /// A backend reported [`Event::Opened`] since [`NativeMenu::take_opened`] last answered.
     opened: bool,
-    raw_input: NativeMenuInput,
 }
 
 impl NativeMenu {
@@ -344,7 +342,6 @@ impl NativeMenu {
             synced_all_enabled: false,
             checkable: HashSet::new(),
             opened: false,
-            raw_input: NativeMenuInput::default(),
         }
     }
 
@@ -459,12 +456,12 @@ impl NativeMenu {
     /// close and minimize behavior. The app must also revalidate command enablement when it
     /// executes a click. Do not combine this method with `poll` or `take_clicks` for one driver.
     /// `sync_with` and `take_opened` keep working, including resetting native check marks.
-    /// Native menu dismissal owns pointer/Escape input through the same filter as `poll`.
-    pub fn poll_raw_events(&mut self, input: &mut egui::RawInput) -> Vec<Event> {
+    /// The raw-input host supplies a dismissal callback, called with the platform tracking state.
+    /// Return true when the input filter asks the platform to close its menu. The egui adapter
+    /// provides `runtime::egui::input_filter::NativeMenuInput::dismiss` for this callback.
+    pub fn poll_raw_events(&mut self, dismiss: impl FnOnce(bool) -> bool) -> Vec<Event> {
         self.refresh_system_panel();
-        self.raw_input.menu_open(self.backend.tracking());
-        self.raw_input.filter(input);
-        if self.raw_input.take_close() {
+        if dismiss(self.backend.tracking()) {
             self.backend.cancel_tracking();
         }
         self.drain_backend_events()
