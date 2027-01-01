@@ -48,10 +48,13 @@ const SEGMENT_BF_SINGLE_4U: u8 = 0x14;
 const SEGMENT_BF_RANGE_1U: u8 = 0x15;
 const SEGMENT_BF_RANGE_2U: u8 = 0x16;
 
+/// Craft patch (used CMaps): `base` is the CMap that this one uses, when it is given outside of
+/// `data`. A CMap that `data` names counts only without it.
 pub(crate) fn parse<'a>(
     data: &[u8],
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
     depth: u32,
+    base: Option<CMap>,
 ) -> Option<CMap> {
     // While in theory we can assume that all binary cmaps are valid, it can
     // of course happen that an invalid one has been passed from outside, so
@@ -72,7 +75,8 @@ pub(crate) fn parse<'a>(
     let mut cmap_name = None;
     let mut character_collection = None;
     let mut writing_mode = None;
-    let mut base: Option<Box<CMap>> = None;
+    let base_is_given = base.is_some();
+    let mut base = base.map(Box::new);
     let mut _codespace_ranges = Vec::new();
     let mut cid_ranges = PartitionedRanges::new();
     let mut notdef_ranges = PartitionedRanges::new();
@@ -106,6 +110,7 @@ pub(crate) fn parse<'a>(
                     supplement,
                 });
             }
+            SEGMENT_USECMAP if base_is_given => {}
             SEGMENT_USECMAP => {
                 let base_data = get_cmap(CMapName::from_bytes(payload))?;
 
@@ -116,6 +121,7 @@ pub(crate) fn parse<'a>(
                     base_data,
                     get_cmap.clone(),
                     depth + 1,
+                    None,
                 )?));
             }
             SEGMENT_WMODE => {
