@@ -11,8 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that is added later is checked without a new test.
 - `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
   with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
-  when the write is canceled or fails. `painting::check` compares the paint of each scene with its reported bounds, and a
-  picture drawn in parts with the whole one.
+  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
+  scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release

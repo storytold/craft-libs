@@ -16,13 +16,14 @@ pub const UNDO: &str = "undo";
 pub const REDO: &str = "redo";
 /// A command that fails leaves the document and its steps as they were.
 pub const FAILED: &str = "a failed command changes nothing";
-/// A parameter of the wrong type, or a word that is none of its choices, is refused.
+/// A parameter of the wrong type, or a word that is none of its choices, is refused. The type of a [`Kind::Other`] is not
+/// checked.
 pub const WRONG_TYPE: &str = "a wrong type is refused";
 /// A number with a fraction is refused where the parameter takes whole numbers only.
 pub const FRACTION: &str = "a fraction is refused";
 /// A number outside the stated range is refused.
 pub const OUT_OF_RANGE: &str = "a number out of range is refused";
-/// No command panics.
+/// No command panics, and neither does undo or redo after it.
 pub const PANIC: &str = "no panic";
 
 /// The number of steps that can be undone and redone.
@@ -57,11 +58,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Valid values: both states, a number in the range, and each word.
+    /// Valid values: both states, a number in the range, and each word. None for a range that holds no such number.
     fn samples(&self) -> Vec<Value> {
         match self {
             Kind::Switch => vec![json!(true), json!(false)],
-            Kind::Number { min, max, whole } => vec![number(middle(*min, *max), *whole)],
+            Kind::Number { min, max, whole } => inside(*min, *max, *whole).map(|n| number(n, *whole)).into_iter().collect(),
             Kind::Choice(words) => words.iter().map(|word| json!(word)).collect(),
             Kind::Other => Vec::new(),
         }
@@ -107,9 +108,18 @@ fn within(min: Option<f64>, max: Option<f64>, n: f64) -> bool {
     min.is_none_or(|min| min <= n) && max.is_none_or(|max| n <= max)
 }
 
-/// A number between `min` and `max`.
+/// A number in the range from `min` to `max`, a whole one when `whole`. None when the range holds no such number.
+fn inside(min: Option<f64>, max: Option<f64>, whole: bool) -> Option<f64> {
+    let middle = middle(min, max);
+    // A range with a whole number holds one of the two next to its middle.
+    let near = if whole { [middle.ceil(), middle.floor()] } else { [middle; 2] };
+    near.into_iter().find(|n| within(min, max, *n))
+}
+
+/// A number between `min` and `max`. An infinite end is none.
 fn middle(min: Option<f64>, max: Option<f64>) -> f64 {
-    match (min, max) {
+    let finite = |end: Option<f64>| end.filter(|end| end.is_finite());
+    match (finite(min), finite(max)) {
         (Some(min), Some(max)) => f64::midpoint(min, max),
         (Some(min), None) => min + 7.0,
         (None, Some(max)) => max.min(7.0),
@@ -165,6 +175,8 @@ type Broken = (&'static str, String);
 struct Ran {
     /// Whether the session is as before.
     same: bool,
+    /// Whether the command, or undo or redo after it, panicked. The session can be in any state then.
+    panicked: bool,
     /// An error when the command did not take the call: its message, or that of its panic.
     taken: Result<(), String>,
 }
@@ -228,16 +240,16 @@ impl<A: App> Suite<'_, A> {
         self.report.fail(rule, row, input, short(what));
     }
 
-    /// Runs a call that the command should take, and runs it again when it changed the document. The second call finds the
-    /// state that it asks for, is refused, or changes the document once more, and the same rules hold for it. An error tells
-    /// why the command did not take the first call. The session is as before afterwards.
+    /// Runs a call that the command should take, and runs it again when it changed the document and left it in front. The
+    /// second call finds the state that it asks for, is refused, or changes the document once more, and the same rules hold
+    /// for it. An error tells why the command did not take the first call. The session is as before afterwards.
     fn valid(&mut self, command: &Command, call: &Value) -> Result<(), String> {
         let first = self.run(command, call, "");
         if first.same {
             return first.taken;
         }
         // An undo that failed can have left another document in front, where the call is not repeated.
-        if first.taken.is_ok() && !command.keeps_no_step && self.app.in_front(&self.session) {
+        if first.taken.is_ok() && !first.panicked && self.app.in_front(&self.session) {
             self.run(command, call, "the second time: ");
         }
         self.session = self.app.open(self.fixture);
@@ -260,10 +272,11 @@ impl<A: App> Suite<'_, A> {
             }
             Err(panic) => (false, Some((PANIC, panic.clone())), Err(panic)),
         };
+        let panicked = broken.as_ref().is_some_and(|(rule, _)| *rule == PANIC);
         if let Some((rule, what)) = broken {
             self.fail(rule, &command.id, call, &format!("{time}{what}"));
         }
-        Ran { same, taken }
+        Ran { same, panicked, taken }
     }
 
     /// Whether a call that the command took left the session as it was, with the document `before` and its `steps`, and
@@ -306,7 +319,10 @@ impl<A: App> Suite<'_, A> {
             return Some((ONE_STEP, format!("{}: {}", told(added, has), app.difference(before, after))));
         }
         for (rule, step, wanted) in [(UNDO, A::undo as Step<A>, (before, taken_back)), (REDO, A::redo as Step<A>, (after, added))] {
-            let moved = caught(|| step(app, &mut self.session)).and_then(|moved| moved);
+            let moved = match caught(|| step(app, &mut self.session)) {
+                Ok(moved) => moved,
+                Err(panic) => return Some((PANIC, format!("{rule}: {panic}"))),
+            };
             if let Some(what) = moved.err().or_else(|| self.differs(wanted)) {
                 return Some((rule, what));
             }
@@ -438,6 +454,13 @@ mod tests {
             // Nothing is larger than the largest number.
             (0.0, f64::MAX, 1),
             (f64::MIN, f64::MAX, 0),
+            // The whole number above the middle lies past the end.
+            (0.0, 0.1, 2),
+            (-1.0, -0.5, 2),
+            // An infinite end is none.
+            (f64::NEG_INFINITY, 6.5, 1),
+            (0.0, f64::INFINITY, 1),
+            (f64::NEG_INFINITY, f64::INFINITY, 0),
         ] {
             for whole in [true, false] {
                 let kind = Kind::Number { min: Some(min), max: Some(max), whole };
@@ -448,6 +471,14 @@ mod tests {
                 assert!(invalid.len() == ends && invalid.iter().all(|n| !(min..=max).contains(n)), "{row}");
                 assert!(!whole || valid.iter().chain(&invalid).all(|n| n.fract() == 0.0), "{row}");
             }
+        }
+    }
+
+    #[test]
+    fn a_range_without_a_whole_number_gets_no_valid_one() {
+        for (min, max) in [(0.2, 0.8), (-0.8, -0.2), (1.0, 0.0)] {
+            let valid = Kind::Number { min: Some(min), max: Some(max), whole: true }.samples();
+            assert_eq!(valid, Vec::<Value>::new(), "{min} to {max}");
         }
     }
 

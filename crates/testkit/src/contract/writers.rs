@@ -18,7 +18,7 @@ pub const LEFTOVER: &str = "no temporary file stays";
 pub const OTHERS: &str = "other files stay";
 /// A version of the document's file that another program wrote is not replaced.
 pub const FOREIGN: &str = "another program's version stays";
-/// No writer panics.
+/// No writer panics. One that panics in an empty folder is not checked further.
 pub const PANIC: &str = "no panic";
 /// The writer writes to a folder that holds nothing else, without which nothing else can be checked.
 pub const WRITES: &str = "writes to an empty folder";
@@ -100,8 +100,14 @@ impl Destination {
 pub enum Stop {
     /// Someone cancels it at this step, counted from 0.
     Canceled(usize),
-    /// The system reports a failure of this kind, counted from 0 in the app's own list of the failures that it can cause.
-    Failure(usize),
+    /// The system reports a failure.
+    Failure {
+        /// Its place in the list of [`WritesFiles::failures`], counted from 0.
+        kind: usize,
+        /// The operation at which it comes, counted from 0 among those of the write that can fail in this way: for a full
+        /// disk, each part that is written to a file.
+        at: usize,
+    },
 }
 
 /// How a write that was to stop ended.
@@ -121,6 +127,10 @@ pub trait WritesFiles {
     /// Every way to write a file or several files.
     fn writers(&self) -> Vec<Writer>;
 
+    /// The names of the failures that the app can cause in a write, such as `disk-full`. Each one is tried with every
+    /// writer. The list is empty for an app that can cause none.
+    fn failures(&self) -> Vec<String>;
+
     /// A session with a document that is saved as the file `own` and edited after that, so that what a writer writes
     /// differs from the file. Its other files go to `beside`, a folder that no writer is given. The document is one that
     /// every writer can write.
@@ -137,8 +147,9 @@ pub trait WritesFiles {
     fn write_stopped(&self, session: &mut Self::Saved, writer: &Writer, to: &Path, stop: Stop) -> Stopped;
 
     /// Whether `written` is a whole file of the kind that `whole` is, which the same writer made of the same document.
-    /// Two files of one document differ in dates and ids, so this compares the size and the first bytes. The size of a
-    /// short file may differ by a third.
+    /// Two files of one document differ in dates and ids, so this compares the size and the first four bytes. The size of a
+    /// short file may differ by a third. A file of the right size that is damaged after its start passes. An app that can
+    /// read its files back gives a check of its own here.
     fn is_complete(&self, _writer: &Writer, whole: &[u8], written: &[u8]) -> bool {
         let room = (64 + whole.len() / 50).min(whole.len() / 3);
         whole.len().abs_diff(written.len()) <= room && written.starts_with(whole.get(..4).unwrap_or(whole))
@@ -151,7 +162,8 @@ const OWN: &str = "own document";
 const TO: &str = "to";
 /// What another program wrote, and the text of a file that is not the document's.
 const FOREIGN_TEXT: &[u8] = b"written by another program";
-/// The steps at which a write is canceled, and the failures. A write with more steps is canceled at some of them.
+/// The steps at which a write is canceled, and the operations at which each failure comes. A write with more of them stops
+/// at some.
 const STEPS: [usize; 8] = [0, 1, 2, 3, 5, 8, 13, 21];
 
 /// The files below a folder by their path in it, with their bytes. A folder is there with `None`.
@@ -172,8 +184,9 @@ fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, Option<&'t [u8]
     changed.map(|(path, bytes)| (path.as_path(), bytes.as_deref())).collect()
 }
 
-/// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps. The rows are
-/// the writers, with the destination or the step after the name.
+/// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps and by each of
+/// [`WritesFiles::failures`]. The rows are the writers, with the destination or the step after the name. Only the files in
+/// the temporary folder of a write are compared, so a file that a writer makes outside that folder is not noticed.
 pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
     let writers: Vec<Writer> = app.writers().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, w)| w).collect();
     let mut report = Report::new(writers.iter().map(|w| w.name.clone()));
@@ -252,17 +265,21 @@ impl<A: WritesFiles> Suite<'_, A> {
 
     /// Checks the writer. An error tells why it cannot write to an empty folder.
     fn writer(&mut self) -> Result<(), String> {
-        let whole = self.written_whole()?;
+        let Some(whole) = self.written_whole()? else { return Ok(()) };
         for &state in Destination::ALL {
             self.state(state, &whole).map_err(|e| format!("{}: {e}", state.name()))?;
         }
-        for at in STEPS {
-            if !self.stopped(Stop::Canceled(at), &whole).map_err(|e| e.to_string())? {
-                break;
-            }
+        self.stopped_at_steps("canceled", Stop::Canceled, &whole).map_err(|e| e.to_string())?;
+        for (kind, name) in self.app.failures().iter().enumerate() {
+            self.stopped_at_steps(&format!("failure-{name}"), |at| Stop::Failure { kind, at }, &whole).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    /// Stops a write at each of [`STEPS`], up to the first one that it does not come to. The rows call the reason `what`.
+    fn stopped_at_steps(&mut self, what: &str, stop: impl Fn(usize) -> Stop, whole: &Tree) -> io::Result<()> {
         for at in STEPS {
-            if !self.stopped(Stop::Failure(at), &whole).map_err(|e| e.to_string())? {
+            if !self.stopped(&format!("{what}-at-{at}"), stop(at), whole)? {
                 break;
             }
         }
@@ -270,13 +287,19 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// The files that the writer writes to an empty folder, by their path in the place. A file that was there before is none
-    /// of them, and neither is a temporary one or one outside the folder.
-    fn written_whole(&mut self) -> Result<Tree, String> {
+    /// of them, and neither is a temporary one or one outside the folder. None when the writer panics, which is recorded.
+    fn written_whole(&mut self) -> Result<Option<Tree>, String> {
         let place = Place::new(self.writer).map_err(|e| e.to_string())?;
         let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
         let before = place.tree().map_err(|e| e.to_string())?;
         self.report.calls += 1;
-        caught(|| self.app.write(&mut session, self.writer, &place.to))??;
+        match caught(|| self.app.write(&mut session, self.writer, &place.to)) {
+            Ok(result) => result?,
+            Err(panic) => {
+                self.fail(PANIC, "", &panic);
+                return Ok(None);
+            }
+        }
         let mut after = place.tree().map_err(|e| e.to_string())?;
         for path in before.iter().filter(|(path, bytes)| after.get(*path) != Some(bytes)).map(|(path, _)| path) {
             let what = if after.contains_key(path) { "changed" } else { "is gone" };
@@ -292,7 +315,7 @@ impl<A: WritesFiles> Suite<'_, A> {
         if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
             return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
         }
-        Ok(after)
+        Ok(Some(after))
     }
 
     /// Writes to a destination in `state`. `whole` is what the writer writes to an empty folder.
@@ -347,8 +370,9 @@ impl<A: WritesFiles> Suite<'_, A> {
         Ok(place.beside().join(OWN))
     }
 
-    /// Writes over a file of another document and stops at `stop`. `false` when the write has no such step.
-    fn stopped(&mut self, stop: Stop, whole: &Tree) -> io::Result<bool> {
+    /// Writes over a file of another document and stops at `stop`, which the rows call `state`. `false` when the write has no
+    /// such step.
+    fn stopped(&mut self, state: &str, stop: Stop, whole: &Tree) -> io::Result<bool> {
         let place = Place::new(self.writer)?;
         for path in whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path)) {
             path.parent().map_or(Ok(()), fs::create_dir_all)?;
@@ -356,29 +380,25 @@ impl<A: WritesFiles> Suite<'_, A> {
         }
         let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
         let before = place.tree()?;
-        let state = match stop {
-            Stop::Canceled(at) => format!("canceled-at-{at}"),
-            Stop::Failure(at) => format!("failure-{at}"),
-        };
         self.report.calls += 1;
         match caught(|| self.app.write_stopped(&mut session, self.writer, &place.to, stop)) {
             Ok(Stopped::Before) => {
                 let after = place.tree()?;
                 // An app without such a step need not write.
                 if after != before {
-                    self.compare(&state, &Ok(()), (&before, &after), whole);
+                    self.compare(state, &Ok(()), (&before, &after), whole);
                 }
                 return Ok(false);
             }
             Ok(Stopped::Here(result)) => {
                 let after = place.tree()?;
                 if result.is_err() && after != before {
-                    self.half_written(&state, (&before, &after), whole);
+                    self.half_written(state, (&before, &after), whole);
                 } else {
-                    self.compare(&state, &result, (&before, &after), whole);
+                    self.compare(state, &result, (&before, &after), whole);
                 }
             }
-            Err(panic) => self.fail(PANIC, &state, &panic),
+            Err(panic) => self.fail(PANIC, state, &panic),
         }
         Ok(true)
     }
@@ -501,12 +521,12 @@ impl Locked {
         locked.set_readonly(true);
         fs::set_permissions(folder, locked)?;
         let guard = Self(Some((folder.to_path_buf(), permissions)));
-        let probe = folder.join("probe");
-        if fs::write(&probe, b"").is_ok() {
-            fs::remove_file(probe)?;
-            return Ok(None);
+        // A new file under a name that is free, so that the files in the folder stay as they are.
+        match tempfile::NamedTempFile::new_in(folder) {
+            Ok(probe) => probe.close().map(|()| None),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some(guard)),
+            Err(e) => Err(e),
         }
-        Ok(Some(guard))
     }
 }
 
@@ -521,9 +541,11 @@ impl Drop for Locked {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{COMPLETE, LEFTOVER, Report, Stop, Stopped, Suite, Tree, Writer, WritesFiles, paired};
+    use super::{COMPLETE, LEFTOVER, Locked, Report, Stop, Stopped, Suite, TempDir, Tree, Writer, WritesFiles, paired};
 
     /// An app whose files before and after a write a test gives.
     struct Files;
@@ -533,6 +555,10 @@ mod tests {
 
         fn writers(&self) -> Vec<Writer> {
             vec![Writer { name: "package".into(), file: None }]
+        }
+
+        fn failures(&self) -> Vec<String> {
+            vec![]
         }
 
         fn saved(&self, _: &Path, _: &Path, _: &Writer) {}
@@ -577,6 +603,17 @@ mod tests {
         for (what, whole, before, new, rules) in rows {
             assert_eq!(broken(whole, before, &[before, new].concat()), rules, "{what}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_locked_keeps_its_files() {
+        let folder = TempDir::new("locked").unwrap();
+        let file = folder.file("probe").unwrap();
+        fs::write(&file, "text").unwrap();
+        drop(Locked::new(folder.path(), true).unwrap());
+        let names: Vec<OsString> = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["probe"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
     }
 
     #[test]

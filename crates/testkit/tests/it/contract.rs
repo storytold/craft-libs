@@ -30,6 +30,12 @@ enum Fault {
     /// Undo leaves another document in front.
     UndoShowsAnother,
     RedoAddsNoStep,
+    /// Undo panics, and the session cannot be read after that.
+    UndoPanics,
+    /// Redo panics in the same way.
+    RedoPanics,
+    /// A command that keeps no step works once. The second time it changes the document and fails.
+    SecondTurnFails,
     ChangeBeforeTheCheck,
     /// A call for a state that the document has already changes it and fails.
     RepeatChangesAndFails,
@@ -43,11 +49,17 @@ enum Fault {
     FractionIsRounded,
     RangeIsNotChecked,
     Panic,
+    /// Each write panics, also the one to an empty folder.
+    EachWritePanics,
     InPlace,
     HalfFile,
     /// A write that is done before the step at which it is to stop leaves half of each file.
     HalfWhenDoneBefore,
+    /// The app takes the last of [`FAILURES`] for the end of the file.
+    InterruptedIsDone,
     TemporaryFileStays,
+    /// A write that fails at a file removes that one under its other name, and leaves those before it.
+    EarlierFilesStay,
     /// Each write leaves a file with the same hidden name.
     HiddenFileStays,
     /// Each write leaves a file with the same name that ends in `.part`.
@@ -99,6 +111,8 @@ struct Session {
     undo: Vec<Vec<i64>>,
     redo: Vec<Vec<i64>>,
     in_front: bool,
+    /// Whether neither undo nor redo panicked, as with a lock that a panic leaves unusable.
+    usable: bool,
     own: Option<(PathBuf, Vec<u8>)>,
     beside: PathBuf,
 }
@@ -121,7 +135,7 @@ impl App for Small {
             "one size" => vec![4],
             _ => vec![1, 2, 3],
         };
-        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, own: None, beside: PathBuf::new() }
+        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, usable: true, own: None, beside: PathBuf::new() }
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -150,8 +164,9 @@ impl App for Small {
                 return Ok(json!(s.sizes[0]));
             }
             "size.turn" => {
+                let again = !s.sizes.is_sorted();
                 s.sizes.reverse();
-                return Ok(Value::Null);
+                return if again && self.0 == Fault::SecondTurnFails { Err("the sizes are turned already".into()) } else { Ok(Value::Null) };
             }
             _ => return Err("there are no names, or not one size".into()),
         }
@@ -209,6 +224,8 @@ impl App for Small {
     }
 
     fn undo(&self, s: &mut Session) -> Result<(), String> {
+        s.usable = self.0 != Fault::UndoPanics;
+        assert!(s.usable, "a fault");
         let before = s.undo.pop().ok_or("nothing to undo")?;
         if self.0 == Fault::UndoKeepsTheStep {
             s.undo.push(before.clone());
@@ -222,6 +239,8 @@ impl App for Small {
     }
 
     fn redo(&self, s: &mut Session) -> Result<(), String> {
+        s.usable = self.0 != Fault::RedoPanics;
+        assert!(s.usable, "a fault");
         let after = s.redo.pop().ok_or("nothing to redo")?;
         let before = std::mem::replace(&mut s.sizes, after);
         if self.0 != Fault::RedoAddsNoStep {
@@ -242,6 +261,7 @@ impl App for Small {
     }
 
     fn in_front(&self, s: &Session) -> bool {
+        assert!(s.usable, "the session after a panic");
         s.in_front
     }
 }
@@ -282,6 +302,9 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::UndoKeepsTheStep, UNDO),
         (Fault::UndoShowsAnother, UNDO),
         (Fault::RedoAddsNoStep, REDO),
+        (Fault::UndoPanics, commands::PANIC),
+        (Fault::RedoPanics, commands::PANIC),
+        (Fault::SecondTurnFails, FAILED),
         (Fault::ChangeBeforeTheCheck, FAILED),
         (Fault::RepeatChangesAndFails, FAILED),
         (Fault::RepeatFailsElsewhere, FAILED),
@@ -358,6 +381,10 @@ impl WritesFiles for Small {
         vec![Writer { name: "save".into(), file: Some(file.into()) }, Writer { name: "package".into(), file: None }]
     }
 
+    fn failures(&self) -> Vec<String> {
+        FAILURES.iter().map(|kind| format!("{kind:?}")).collect()
+    }
+
     fn saved(&self, own: &Path, beside: &Path, _writer: &Writer) -> Session {
         let mut s = self.open("three sizes");
         s.beside = beside.to_path_buf();
@@ -376,17 +403,35 @@ impl WritesFiles for Small {
     }
 
     fn write_stopped(&self, s: &mut Session, writer: &Writer, to: &Path, stop: Stop) -> Stopped {
-        if matches!(stop, Stop::Failure(_)) {
-            return Stopped::Before;
-        }
         let files = self.files(s, writer, to);
         let written = match self.0 {
-            Fault::InTurn => files.chunks(1).try_for_each(|file| self.written(s, file, stop)),
+            Fault::InTurn => files.chunks(1).enumerate().try_for_each(|(done, file)| self.written(s, file, after(stop, done))),
             _ => self.written(s, &files, stop),
         };
         let written = written.map_err(|e| e.to_string());
-        // A write has the steps 0 and 1.
-        if written.is_ok() && !matches!(stop, Stop::Canceled(0..=1)) { Stopped::Before } else { Stopped::Here(written) }
+        // A write has the steps 0 and 1, and can fail at each of its files.
+        let comes = matches!(stop, Stop::Canceled(0..=1)) || (0..files.len()).any(|number| failure(stop, number).is_some());
+        if written.is_ok() && !comes { Stopped::Before } else { Stopped::Here(written) }
+    }
+}
+
+/// The failures that the app can cause while it writes the content of a file. No write comes to the second one.
+const FAILURES: [io::ErrorKind; 5] =
+    [io::ErrorKind::StorageFull, io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied, io::ErrorKind::TimedOut, io::ErrorKind::Interrupted];
+
+/// The failure that `stop` causes at the file `number` of a write, counted from 0.
+fn failure(stop: Stop, number: usize) -> Option<io::ErrorKind> {
+    match stop {
+        Stop::Failure { kind, at } if at == number => Some(FAILURES[kind]).filter(|kind| *kind != FAILURES[1]),
+        _ => None,
+    }
+}
+
+/// `stop` for the rest of a write of which `done` files are written.
+fn after(stop: Stop, done: usize) -> Stop {
+    match stop {
+        Stop::Failure { kind, at } => Stop::Failure { kind, at: at.wrapping_sub(done) },
+        Stop::Canceled(_) => stop,
     }
 }
 
@@ -428,6 +473,7 @@ impl Small {
     /// Writes all of `files` or none.
     fn written(&self, s: &Session, files: &Files, stop: Stop) -> io::Result<()> {
         assert!(self.0 != Fault::Panic || files.iter().all(|(to, _)| !to.exists()), "a fault");
+        assert!(self.0 != Fault::EachWritePanics, "a fault");
         if self.0 == Fault::WritesNothing {
             return Ok(());
         }
@@ -445,7 +491,11 @@ impl Small {
         }
         let placed = self.placed(files, stop);
         if placed.is_err() && self.0 != Fault::TemporaryFileStays {
-            files.iter().map(|(to, _)| part(to)).filter(|file| file.exists()).try_for_each(fs::remove_file)?;
+            let stay = match stop {
+                Stop::Failure { at, .. } if self.0 == Fault::EarlierFilesStay => at,
+                _ => 0,
+            };
+            files.iter().skip(stay).map(|(to, _)| part(to)).filter(|file| file.exists()).try_for_each(fs::remove_file)?;
         }
         placed?;
         match (self.0, files) {
@@ -459,18 +509,22 @@ impl Small {
 
     /// Writes each file under another name, and renames them once all are whole.
     fn placed(&self, files: &Files, stop: Stop) -> io::Result<()> {
-        for (to, bytes) in files {
+        for (number, (to, bytes)) in files.iter().enumerate() {
             fs::create_dir_all(to.parent().expect("a folder"))?;
+            let failure = failure(stop, number);
             let half = match self.0 {
                 Fault::HalfFile => to.is_file(),
                 Fault::HalfWhenDoneBefore => matches!(stop, Stop::Canceled(2..usize::MAX)),
-                _ => false,
+                _ => failure.is_some(),
             };
             let end = if half { bytes.len() / 2 } else { bytes.len() };
             if self.0 == Fault::OldFileRemoved && to.is_file() {
                 fs::remove_file(to)?;
             }
             fs::write(part(to), &bytes[..end])?;
+            if let Some(kind) = failure.filter(|kind| self.0 != Fault::InterruptedIsDone || *kind != io::ErrorKind::Interrupted) {
+                return Err(kind.into());
+            }
         }
         if stop == Stop::Canceled(1) {
             return Err(io::Error::other("canceled"));
@@ -498,7 +552,9 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::InPlace, OTHERS),
         (Fault::HalfFile, COMPLETE),
         (Fault::HalfWhenDoneBefore, COMPLETE),
+        (Fault::InterruptedIsDone, COMPLETE),
         (Fault::TemporaryFileStays, LEFTOVER),
+        (Fault::EarlierFilesStay, LEFTOVER),
         (Fault::HiddenFileStays, LEFTOVER),
         (Fault::PartFileStays, LEFTOVER),
         (Fault::CopyBeside, LEFTOVER),
@@ -513,8 +569,17 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::ShortFileIsEmpty, COMPLETE),
         (Fault::InTurn, LEFTOVER),
         (Fault::Panic, writers::PANIC),
+        (Fault::EachWritePanics, writers::PANIC),
     ];
     assert_eq!(missed(&faults, writers::check), Vec::<String>::new());
+}
+
+#[test]
+fn each_writer_is_tried_with_every_failure_at_each_of_its_files() {
+    let report = writers::check(&Small(Fault::InterruptedIsDone), Part::WHOLE);
+    let rows: Vec<&str> = report.failures().iter().map(|f| f.row.as_str()).collect();
+    let wanted = [("save", 0), ("package", 0), ("package", 1), ("package", 2)];
+    assert_eq!(rows, wanted.map(|(writer, file)| format!("{writer} / failure-Interrupted-at-{file}")));
 }
 
 #[test]

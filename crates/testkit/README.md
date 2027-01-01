@@ -742,8 +742,8 @@ command that is added later is checked without a new test. The module is not bui
 
 | Suite | The app gives | What holds |
 |---|---|---|
-| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change, each with the right number of steps. A command that fails changes nothing. All of this also holds when the same call runs a second time. A parameter of the wrong type or out of its stated range is refused, and so is a fraction where a parameter takes whole numbers. |
-| `writers::check` | `WritesFiles`: the ways to write a file, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which this user can make no file), and for a write that is canceled or fails: every file is as before or whole, and a write that reports success has made all of its files. No temporary file stays, and no file is made outside the folder that the writer is given. |
+| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change, each with the right number of steps. A command that fails changes nothing. A call that the command takes, and that changes the document and leaves it in front, runs a second time under the same rules. A parameter of the wrong type or out of its stated range is refused, and so is a fraction where a parameter takes whole numbers. The type of a parameter of `Kind::Other` is not checked. |
+| `writers::check` | `WritesFiles`: the ways to write a file, the failures that the app can cause, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which this user can make no file), and for a write that is canceled or that fails in any way that the app can cause: every file is as before or whole, and a write that reports success has made all of its files. No temporary file stays, and the writer makes no file beside the folder that it is given. |
 | `painting::check` | `Paints`: scenes, their pictures and the bounds that the app reports | Paint lies inside the bounds, the bounds are not much larger, and a picture drawn in parts equals the whole. Each picture has the size that it is asked for. |
 
 ```rust
@@ -780,9 +780,16 @@ fn commands_keep_the_rules_1() {
   }
   ```
 
-- A row with a parameter or a destination is written `shape.move / dx`.
+- A row with a parameter or a destination is written `shape.move / dx`. One with the step at which a write
+  stops is written `save / canceled-at-0`, or `save / failure-disk-full-at-0` for a failure that
+  `WritesFiles::failures` calls `disk-full`.
 - A command that takes a fraction for a whole number breaks the rule `commands::FRACTION`. When its
   description says that it rounds, describe the parameter with `whole: false`.
+- `writers::check` gives each writer a folder inside a temporary folder of its own, and compares only the
+  files in there. It does not notice a file that a writer makes anywhere else.
+- `WritesFiles::is_complete` compares the size of a file, with some room, and its first four bytes, because
+  two files of one document can differ in dates and ids. A file of the right size that is damaged after its
+  start passes. An app that can read its files back overrides this method with a check of its own.
 - `Writer::file` is the name of one file, without a folder. A writer that gives its files other names when
   theirs are taken keeps the rules, as long as it writes each of them once, in the same folder and with the
   same ending. A file with a hidden name, or one that ends in `.part` or `.tmp`, counts as a temporary one.
