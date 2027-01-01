@@ -1269,6 +1269,8 @@ fn a_unit_with_a_lost_sync_byte_reads_at_its_indexed_size() {
                 let case = format!("m2ts {m2ts}, {kind:?}, packet {k}");
                 assert!(f.warnings.iter().any(|w| w.contains("lost packet sync 1 time")), "{case}: {:?}", f.warnings);
                 let units = &f.streams[s].units;
+                let (left, all) = (units.len(), whole.streams[s].units.len());
+                assert!(left <= all && left + 2 >= all, "{case}: {left} of {all} units, and one packet touches two at most");
                 for (i, u) in units.iter().enumerate() {
                     assert_eq!(f.read_unit(&data, s, i).unwrap().len(), u.size as usize, "{case}: unit {i}");
                 }
