@@ -570,9 +570,11 @@ impl Default for SaveForWebOptions {
 }
 
 impl SaveForWebOptions {
-    /// The output size of the current document, including percent-only settings from existing callers: a percent
-    /// is held to the Percent row's range and the size to Save for Web's side limit, proportions kept.
-    pub(super) fn output_size(&self, original: PixelSize) -> PixelSize {
+    /// The output size of a document of `original` pixels: the exact `size` when set, else the `percent` of
+    /// `original`. A percent is held to the Percent row's range and the size to Save for Web's side limit (8192
+    /// pixels a side), proportions kept, so a document over the limit is written smaller than its percent says.
+    /// A host that encodes a preview from these options calls this to get the size the dialog shows and saves.
+    pub fn output_size(&self, original: PixelSize) -> PixelSize {
         self.size.unwrap_or_else(|| web_size_at(original, self.percent))
     }
 

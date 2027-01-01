@@ -1144,8 +1144,9 @@ fn web_percent(original: PixelSize, percent: f64) -> f64 {
 
 /// The output size at `percent` of `original`: both sides at [`web_percent`], each rounded and at least 1 pixel.
 fn web_size_at(original: PixelSize, percent: f64) -> PixelSize {
-    let scale = web_percent(original, percent) / 100.0;
-    let side = |pixels: u32| (f64::from(pixels.max(1)) * scale).round().clamp(1.0, MAX_SIDE) as u32;
+    let percent = web_percent(original, percent);
+    // Multiply before dividing, as a percent replays elsewhere (`LinkedSize`): percent / 100 is not exact in binary.
+    let side = |pixels: u32| (f64::from(pixels.max(1)) * percent / 100.0).round().clamp(1.0, MAX_SIDE) as u32;
     PixelSize::new(side(original.width), side(original.height))
 }
 

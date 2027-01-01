@@ -1957,3 +1957,18 @@ fn a_document_over_the_limit_opens_reduced_to_fit() {
     assert_eq!(read, shown_percent(&fixture), "the automation and the Percent row agree");
     assert!(read < 4096.0, "the percent read back is the fitted one, {read}");
 }
+
+/// A percent multiplies the side before it divides, so a size that lands on a half pixel rounds up as it does
+/// elsewhere (29 % of 50 is 14.5, which is 15), and a host can read the fitted size of a percent-only setting from
+/// the options.
+#[trial]
+fn output_size_of_percent_only_options_matches_the_dialog() {
+    let mut options = SaveForWebOptions::default();
+    options.percent = 29.0;
+    assert_eq!(options.output_size(PixelSize::new(50, 50)), PixelSize::new(15, 15), "a half pixel rounds up");
+
+    options.percent = 100.0;
+    assert_eq!(options.output_size(PixelSize::new(9000, 9000)), PixelSize::new(8192, 8192), "a document over the limit is fitted");
+    options.size = Some(PixelSize::new(300, 200));
+    assert_eq!(options.output_size(PixelSize::new(9000, 9000)), PixelSize::new(300, 200), "an exact size is kept");
+}
