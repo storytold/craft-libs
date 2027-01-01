@@ -1,10 +1,10 @@
-//! `SeekableArchive::verify`: one fault in any entry refuses the archive.
+//! `SeekableArchive::verify` and `verify_into`: one fault in any entry refuses the archive.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{Cursor, Write};
 use std::ops::ControlFlow;
 
-use craft_zip::{Compression, Error, SeekableArchive, SeekableLimits, Writer};
+use craft_zip::{Compression, Error, OfferedEntry, SeekableArchive, SeekableLimits, VerifySink, Writer};
 
 const LOCAL: &[u8] = b"PK\x03\x04";
 const CENTRAL: &[u8] = b"PK\x01\x02";
@@ -111,12 +111,11 @@ fn an_entry_that_cannot_be_checked_refuses_the_archive() {
     }
 }
 
-#[test]
-fn entries_that_share_a_name_or_their_data_refuse_the_archive() {
+/// Two entries named `notes.txt`.
+fn twice() -> Vec<u8> {
     let mut twice = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default();
     for name in ["notes.txt", "notes.tx2"] {
-        twice.start_file(name, options).unwrap();
+        twice.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
         twice.write_all(b"text").unwrap();
     }
     let mut twice = twice.finish().unwrap().into_inner();
@@ -124,8 +123,14 @@ fn entries_that_share_a_name_or_their_data_refuse_the_archive() {
     for at in at {
         twice[at + 8] = b't';
     }
-    assert!(verify(&twice).is_err());
+    twice
+}
 
+#[test]
+fn entries_that_share_a_name_or_their_data_refuse_the_archive() {
+    assert!(verify(&twice()).is_err());
+
+    let options = zip::write::SimpleFileOptions::default();
     let mut shared = zip::ZipWriter::new(Cursor::new(Vec::new()));
     shared.start_file("first", options).unwrap();
     shared.write_all(b"payload").unwrap();
@@ -322,5 +327,299 @@ fn the_caller_can_stop_the_check() {
             if done >= stop_at { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         });
         assert_eq!((done, calls), (Ok(ControlFlow::Break(())), stop_at + 1));
+    }
+}
+
+/// The most bytes a sink gets at once.
+const BLOCK: usize = 64 * 1024;
+
+#[derive(Debug, PartialEq)]
+enum Failure {
+    Archive(Error),
+    /// The sink itself gave up.
+    Stopped,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Archive(error)
+    }
+}
+
+/// What a sink got of one entry.
+#[derive(Debug, PartialEq)]
+struct Taken {
+    name: String,
+    index: usize,
+    size: u64,
+    is_dir: bool,
+    data: Vec<u8>,
+    ended: bool,
+}
+
+/// Takes the entries that `wants` picks by name, and gives up at the call number `stop_at`.
+struct Recorder {
+    wants: fn(&str) -> bool,
+    stop_at: usize,
+    calls: Vec<&'static str>,
+    offered: Vec<String>,
+    taken: Vec<Taken>,
+    blocks: Vec<usize>,
+    progress: Vec<(u64, u64)>,
+}
+
+impl Recorder {
+    fn new(wants: fn(&str) -> bool) -> Self {
+        Self { wants, stop_at: usize::MAX, calls: Vec::new(), offered: Vec::new(), taken: Vec::new(), blocks: Vec::new(), progress: Vec::new() }
+    }
+
+    fn call(&mut self, what: &'static str) -> Result<(), Failure> {
+        self.calls.push(what);
+        if self.calls.len() > self.stop_at { Err(Failure::Stopped) } else { Ok(()) }
+    }
+
+    /// The names of the entries taken, and whether each was ended.
+    fn names(&self) -> Vec<(&str, bool)> {
+        self.taken.iter().map(|t| (t.name.as_str(), t.ended)).collect()
+    }
+}
+
+impl VerifySink for Recorder {
+    type Error = Failure;
+
+    fn progress(&mut self, done: u64, total: u64) -> Result<(), Failure> {
+        self.progress.push((done, total));
+        self.call("progress")
+    }
+
+    fn begin(&mut self, entry: &OfferedEntry<'_>) -> Result<bool, Failure> {
+        self.call("begin")?;
+        self.offered.push(entry.name.to_owned());
+        let wanted = (self.wants)(entry.name);
+        if wanted {
+            let (name, index, size, is_dir) = (entry.name.to_owned(), entry.index, entry.size, entry.is_dir);
+            self.taken.push(Taken { name, index, size, is_dir, data: Vec::new(), ended: false });
+        }
+        Ok(wanted)
+    }
+
+    fn block(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        self.call("block")?;
+        self.blocks.push(bytes.len());
+        self.taken.last_mut().unwrap().data.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Failure> {
+        self.call("end")?;
+        self.taken.last_mut().unwrap().ended = true;
+        Ok(())
+    }
+}
+
+fn is_table(name: &str) -> bool {
+    name.ends_with(".cube")
+}
+
+/// Bytes that do not repeat with the length of a block.
+fn content(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+#[test]
+fn a_sink_gets_the_entries_it_wants_in_blocks() {
+    for compression in [Compression::Stored, Compression::Deflated] {
+        for len in [1, BLOCK - 1, BLOCK, BLOCK + 1, 3 * BLOCK + 5] {
+            let mut w = Writer::new();
+            w.add("preview.jpg", &content(BLOCK + 7), compression).unwrap();
+            w.add("wanted.cube", &content(len), compression).unwrap();
+            w.add("second.cube", b"0 0 0", compression).unwrap();
+            let bytes = w.finish().unwrap();
+
+            let (mut archive, mut sink) = (open(&bytes), Recorder::new(is_table));
+            assert_eq!(archive.verify_into(ROOMY, &mut sink), Ok(()), "{len} bytes");
+            let taken =
+                |name: &str, index, data: Vec<u8>| Taken { name: name.to_owned(), index, size: data.len() as u64, is_dir: false, data, ended: true };
+            let expected = [taken("wanted.cube", 1, content(len)), taken("second.cube", 2, b"0 0 0".to_vec())];
+            assert!(sink.taken == expected, "{len} bytes: {:?}", sink.names());
+            assert_eq!(sink.offered, ["preview.jpg", "wanted.cube", "second.cube"]);
+            assert!(sink.blocks.iter().all(|n| (1..=BLOCK).contains(n)), "{len} bytes: {:?}", sink.blocks);
+            // The entry that is not wanted counts too, and it is longer than one block.
+            let total = (BLOCK + 7 + len + 5) as u64;
+            assert_eq!((sink.progress[0], *sink.progress.last().unwrap()), ((0, total), (total, total)));
+            assert!(sink.progress.windows(2).all(|w| w[0].0 < w[1].0 && w[1].0 - w[0].0 <= BLOCK as u64), "{len} bytes: {:?}", sink.progress);
+            assert_eq!(archive.budget().used(), 0, "the limit is the check's own");
+        }
+    }
+}
+
+#[test]
+fn entries_without_bytes_are_begun_and_ended() {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    w.add_directory("folder", options).unwrap();
+    w.start_file("empty.txt", options.compression_method(zip::CompressionMethod::Stored)).unwrap();
+    // This one holds the two bytes of an empty DEFLATE stream.
+    w.start_file("deflated.txt", options.compression_method(zip::CompressionMethod::Deflated)).unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+
+    let mut sink = Recorder::new(|_| true);
+    assert_eq!(open(&bytes).verify_into(ROOMY, &mut sink), Ok(()));
+    assert_eq!(sink.names(), [("folder/", true), ("empty.txt", true), ("deflated.txt", true)]);
+    assert_eq!(sink.taken.iter().map(|t| t.is_dir).collect::<Vec<_>>(), [true, false, false]);
+    assert!(sink.blocks.is_empty());
+
+    let none = Writer::new().finish().unwrap();
+    let mut sink = Recorder::new(|_| true);
+    assert_eq!(open(&none).verify_into(ROOMY, &mut sink), Ok(()));
+    assert_eq!(sink.calls, ["progress"], "an archive with no entries");
+}
+
+/// The sink has the intact entries before the damaged one, and only the result says that it must not use them.
+#[test]
+fn damage_refuses_the_archive_also_after_data_was_taken() {
+    let entry = |bytes: &[u8], wants: fn(&str) -> bool| {
+        let mut sink = Recorder::new(wants);
+        let error = open(bytes).verify_into(ROOMY, &mut sink).unwrap_err();
+        let Failure::Archive(Error::Entry { name, .. }) = error else { panic!("{error:?}") };
+        (name, sink)
+    };
+    for compression in [Compression::Stored, Compression::Deflated] {
+        let damaged = |n: usize| {
+            let mut bytes = pack(compression);
+            // The checksum in both headers: every byte unpacks, and only the comparison at the end fails.
+            let (l, c) = (header(&bytes, LOCAL, n) + 14, header(&bytes, CENTRAL, n) + 16);
+            bytes[l] ^= 1;
+            bytes[c] ^= 1;
+            bytes
+        };
+        let (name, sink) = entry(&damaged(1), is_table);
+        assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true)]), "not wanted, and last");
+        assert_eq!(sink.taken[0].data, b"0 0 0 1 1 1 ".repeat(40));
+
+        let (name, sink) = entry(&damaged(1), |_| true);
+        assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true), ("preview.jpg", false)]), "wanted, and last");
+
+        let (name, sink) = entry(&damaged(0), |name| name == "preview.jpg");
+        assert_eq!((name.as_str(), sink.names()), ("wanted.cube", vec![]), "not wanted, and first");
+    }
+
+    // One byte more is declared than there is, and the checksum is that of the bytes there are.
+    let mut short = pack(Compression::Deflated);
+    for at in [header(&short, LOCAL, 1) + 22, header(&short, CENTRAL, 1) + 24] {
+        short[at] += 1;
+    }
+    let (name, sink) = entry(&short, |_| true);
+    assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true), ("preview.jpg", false)]), "too short");
+    assert_eq!(sink.taken[1].data.len(), 40 * 28);
+
+    // A descriptor is compared before its entry is offered.
+    let bytes = streamed(FORMS[0], b"0 0 0 1 1 1", |n, descriptor| descriptor[5] ^= u8::from(n == 1));
+    let (name, sink) = entry(&bytes, |_| true);
+    assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true)]));
+    assert_eq!(sink.offered, ["wanted.cube"]);
+}
+
+#[test]
+fn an_entry_that_cannot_be_opened_is_not_offered() {
+    for (what, local, central, value) in [("encrypted", 6, 8, 1), ("unknown method", 8, 10, 99)] {
+        let mut bytes = pack(Compression::Stored);
+        let (l, c) = (header(&bytes, LOCAL, 1), header(&bytes, CENTRAL, 1));
+        (bytes[l + local], bytes[c + central]) = (value, value);
+        let mut sink = Recorder::new(|_| true);
+        let result = open(&bytes).verify_into(ROOMY, &mut sink);
+        assert!(matches!(&result, Err(Failure::Archive(Error::Entry { name, .. })) if name == "preview.jpg"), "{what}: {result:?}");
+        assert_eq!(sink.offered, ["wanted.cube"], "{what}");
+    }
+}
+
+#[test]
+fn the_headers_are_checked_before_the_sink_is_called() {
+    let mut renamed = pack(Compression::Stored);
+    let name = header(&renamed, LOCAL, 1) + 30;
+    renamed[name] ^= 1;
+    let total = 40 * (12 + 28);
+    for (what, bytes, limit) in
+        [("a shared name", twice(), ROOMY), ("a local header", renamed, ROOMY), ("the limit", pack(Compression::Stored), total - 1)]
+    {
+        let mut sink = Recorder::new(|_| true);
+        let Err(Failure::Archive(error)) = open(&bytes).verify_into(limit, &mut sink) else { panic!("{what} passed") };
+        assert_eq!(error.is_limit(), what == "the limit", "{what}: {error}");
+        assert!(sink.calls.is_empty(), "{what}: {:?}", sink.calls);
+    }
+}
+
+/// An error from any call ends the pass there, and the archive can be used again.
+#[test]
+fn an_error_of_the_sink_ends_the_pass() {
+    let bytes = pack(Compression::Stored);
+    let mut archive = open(&bytes);
+    let mut whole = Recorder::new(is_table);
+    assert_eq!(archive.verify_into(ROOMY, &mut whole), Ok(()));
+    for what in ["progress", "begin", "block", "end"] {
+        assert!(whole.calls.contains(&what), "{what} is in {:?}", whole.calls);
+    }
+    for stop_at in 0..whole.calls.len() {
+        let mut sink = Recorder { stop_at, ..Recorder::new(is_table) };
+        assert_eq!(archive.verify_into(ROOMY, &mut sink), Err(Failure::Stopped), "call {stop_at}");
+        assert_eq!(sink.calls, whole.calls[..=stop_at], "nothing is called after the error");
+    }
+    assert_eq!(archive.read("wanted.cube", ROOMY).unwrap().unwrap().len(), 480);
+}
+
+/// Replace the start of the name of the `n`th entry in both headers.
+fn rename(bytes: &mut [u8], n: usize, name: &[u8]) {
+    for at in [header(bytes, LOCAL, n) + 30, header(bytes, CENTRAL, n) + 46] {
+        bytes[at..at + name.len()].copy_from_slice(name);
+    }
+}
+
+#[test]
+fn an_entry_with_an_unsafe_name_is_checked_and_not_offered() {
+    let name = b"../view.jpg";
+    let mut bytes = pack(Compression::Stored);
+    rename(&mut bytes, 1, name);
+    let mut sink = Recorder::new(|_| true);
+    assert_eq!(open(&bytes).verify_into(ROOMY, &mut sink), Ok(()));
+    assert_eq!(sink.offered, ["wanted.cube"]);
+
+    let data = header(&bytes, LOCAL, 1) + 30 + name.len();
+    bytes[data] ^= 1;
+    let result = open(&bytes).verify_into(ROOMY, &mut Recorder::new(|_| true));
+    assert!(matches!(result, Err(Failure::Archive(Error::Entry { .. }))), "{result:?}");
+}
+
+/// In code page 437 the byte 0x82 is an e with an acute accent. Bit 11 of the flags claims UTF-8, which that
+/// byte alone never is.
+#[test]
+fn a_name_that_is_not_utf8_is_offered_as_entry_name_returns_it() {
+    for utf8 in [0, 8] {
+        let mut bytes = pack(Compression::Stored);
+        rename(&mut bytes, 1, b"\x82");
+        for at in [header(&bytes, LOCAL, 1) + 7, header(&bytes, CENTRAL, 1) + 9] {
+            bytes[at] |= utf8;
+        }
+        let (mut archive, mut sink) = (open(&bytes), Recorder::new(|_| true));
+        assert_eq!(archive.verify_into(ROOMY, &mut sink), Ok(()));
+        assert_eq!(sink.offered, ["wanted.cube", "\u{e9}review.jpg"]);
+        assert_eq!(archive.entry_name(1).unwrap().as_deref(), Some("\u{e9}review.jpg"));
+    }
+}
+
+/// A sink that stores by name would put one entry over the other.
+#[test]
+fn names_that_decode_to_the_same_text_are_refused_before_the_sink_is_called() {
+    for (names, legacy) in [(["\u{e9}.cube", "x.cube"], 1), (["x.cube", "\u{e9}.cube"], 0)] {
+        let mut w = Writer::new();
+        for name in names {
+            w.add(name, b"0 0 0", Compression::Stored).unwrap();
+        }
+        let mut bytes = w.finish().unwrap();
+        rename(&mut bytes, legacy, b"\x82");
+        assert_eq!(verify(&bytes), Ok(()), "the stored names differ");
+        let mut sink = Recorder::new(|_| true);
+        let result = open(&bytes).verify_into(ROOMY, &mut sink);
+        assert!(matches!(&result, Err(Failure::Archive(Error::Entry { name, .. })) if name == "\u{e9}.cube"), "{result:?}");
+        assert!(sink.calls.is_empty(), "{:?}", sink.calls);
     }
 }

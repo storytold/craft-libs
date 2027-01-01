@@ -12,6 +12,7 @@ mod shared;
 mod verify;
 
 use shared::SharedReader;
+pub use verify::{OfferedEntry, VerifySink};
 
 /// Why an indexed seekable archive exceeded its caller's limits.
 #[derive(Debug, thiserror::Error)]
