@@ -93,7 +93,7 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 ## Suites for a whole app
 
-`craft_testkit::contract` checks what holds for every command, every way to write a file and every kind of art of an app: undo steps, refused parameters, whole files, and paint inside its bounds. The app describes itself once, and each suite takes its rows from the app's own lists ([craft-testkit](../crates/testkit/README.md#contract)). `crates/testkit/tests/it/contract.rs` has a small app that keeps every rule, and a fault for each rule that the suite has to find. Add one there with a new rule.
+`craft_testkit::contract` checks what holds for every command, every way to write a file and every kind of art of an app: undo steps, refused parameters, whole files, and paint inside its bounds. The app describes itself once, and each suite takes its rows from the app's own lists ([craft-testkit](../crates/testkit/README.md#contract)). `crates/testkit/tests/it/contract.rs` has a small app that keeps every rule, and faults that the suites have to find, each of which breaks one rule and no other. Add one there with a new rule, or when a rule covers a new case.
 
 ## Tests that end early
 

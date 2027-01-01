@@ -33,7 +33,8 @@ pub struct Writer {
     pub file: Option<String>,
 }
 
-/// What is at the destination of a write.
+/// What is at the destination of a write. For a writer that names its files itself, the destination is that of the first
+/// one, which can be in a folder of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Destination {

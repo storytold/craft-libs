@@ -6,9 +6,9 @@
 //!
 //! - [`commands::check`]: a command that changes nothing adds no undo step, one that changes the document
 //!   adds one, undo and redo are exact, a failed command leaves everything as it was, and a parameter of
-//!   the wrong type or out of its range is refused.
-//! - [`writers::check`]: a write is refused with every file as before, or complete, whatever is at its
-//!   destination, and no temporary file stays.
+//!   the wrong type, out of its range or with a fraction that it does not take is refused.
+//! - [`writers::check`]: a write is refused with every file as before, or complete with all of its files,
+//!   whatever is at its destination, and no temporary file stays.
 //! - [`painting::check`]: what is painted lies inside the reported bounds, those are not much larger, and
 //!   a picture drawn in parts equals the one drawn whole.
 //!

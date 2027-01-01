@@ -9,9 +9,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
   and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
   that is added later is checked without a new test.
-- `commands::check` covers undo steps, undo, redo, failed commands and refused parameters. `writers::check` covers the
-  files at and around the destination of a write, also when the write is canceled or fails. `painting::check` compares
-  the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
+  with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
+  when the write is canceled or fails. `painting::check` compares the paint of each scene with its reported bounds, and a
+  picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
