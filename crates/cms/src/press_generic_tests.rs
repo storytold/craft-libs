@@ -173,8 +173,9 @@ fn prophoto_to_lab(rgb: [f32; 3]) -> Lab {
 /// Colors on fine ramps to white and to black change evenly, also from colors of a wide space.
 #[test]
 fn compressing_intents_have_no_steps_on_ramps_to_white_and_black() {
+    type ToLab = fn([f32; 3]) -> Lab;
     let strong = [[0.0, 0.0, 1.0], [0.5, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0]];
-    let spaces: [(&str, fn([f32; 3]) -> Lab); 2] = [("sRGB", srgb_to_lab), ("ProPhoto RGB", prophoto_to_lab)];
+    let spaces: [(&str, ToLab); 2] = [("sRGB", srgb_to_lab), ("ProPhoto RGB", prophoto_to_lab)];
     for press in presses() {
         for (space, to_lab) in spaces {
             for intent in [Intent::Perceptual, Intent::Saturation] {

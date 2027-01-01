@@ -29,8 +29,8 @@
 //! * **Rendering intents:** colorimetric intents map the source white to paper (relative) or not
 //!   (absolute) and clip; perceptual applies black-point compensation plus soft chroma compression
 //!   against a gamut boundary descriptor (segment maxima of the forward model); saturation keeps
-//!   chroma by pulling out-of-gamut colors towards the hue's cusp lightness. Both move a color no
-//!   farther than to the lightness where the press prints its chroma, so light tints stay light, and
+//!   chroma by pulling out-of-gamut colors towards the hue's cusp lightness. Both leave out
+//!   the part of that move on which the press prints the color's chroma, so light tints stay light, and
 //!   both turn the CIELAB hue of a blue or violet that loses chroma so that it keeps looking blue or
 //!   violet.
 //!
