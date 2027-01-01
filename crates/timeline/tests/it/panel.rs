@@ -727,8 +727,8 @@ const RESIZE_TRAVEL: f32 = 10.0;
 /// The rounding slack of a measured point.
 pub(crate) const SLACK: f32 = 0.5;
 
-/// The panels the divider trials drag in: one, two and many video tracks over the audio, in the plain look and in the
-/// one a video editor sets.
+/// The panels the divider trials drag in, with V1 against the divider: one, two and many video tracks over the audio, in
+/// the plain look with rows that fill their pane, and in the look a video editor sets.
 fn divided_panels() -> Vec<(String, Panel)> {
     let one = || named(&[(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]);
     let two = || named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]);
@@ -737,14 +737,23 @@ fn divided_panels() -> Vec<(String, Panel)> {
         for video_look in [false, true] {
             let mut panel = panel_with(tracks.clone(), None);
             if video_look {
-                panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
-                panel.fixture.root_value(HeaderLayout::LabelTarget);
-                panel.fixture.settle();
+                video_editor(&mut panel);
             }
+            panel.set(|sequence| {
+                sequence.height = (!video_look).then_some(TALLEST);
+                sequence.scroll = Some([TALLEST, 0.0]);
+            });
             panels.push((format!("{videos} video, video look {video_look}"), panel));
         }
     }
     panels
+}
+
+/// Gives `panel` the look and the headers of a video editor, whose rows stand against the divider.
+fn video_editor(panel: &mut Panel) {
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.root_value(HeaderLayout::LabelTarget);
+    panel.fixture.settle();
 }
 
 /// The shares the panel reported for the divider.
@@ -769,16 +778,16 @@ fn a_drag_just_above_the_divider_moves_it_and_v1_keeps_its_own_height_edge() {
         }
         panel.set(|sequence| sequence.divider = None);
         for (track, name) in [(V1, "V1"), (V2, "V2")] {
-            if !panel.sequence.borrow().tracks.iter().any(|(id, ..)| *id == track) {
+            if !panel.sequence.borrow().rows.iter().any(|row| row.track == track && row.visible == row.rect) && track != V1 {
                 continue;
             }
             let row = panel.row(name);
             let edge = panel.in_row(&format!("Drag to change the height of {name}"), row);
             panel.clear();
-            panel.fixture.drag_at(Pos2::new(row.left() + 3.0, edge.rect.center().y), Vec2::new(0.0, -RESIZE_TRAVEL)).settle();
+            panel.fixture.drag_at(Pos2::new(row.left() + 3.0, edge.rect.center().y), Vec2::new(0.0, RESIZE_TRAVEL)).settle();
             let got = panel.heights();
             assert_eq!(got.last().map(|(resized, _)| *resized), Some(track), "{case}: {name}'s own edge resizes it");
-            assert!(got.last().is_some_and(|(_, height)| *height > row.height() + SLACK), "{case}: dragged up, {name} grows: {got:?}");
+            assert!(got.last().is_some_and(|(_, height)| *height < row.height() - SLACK), "{case}: dragged down, {name} gets shorter: {got:?}");
             assert!(shares(&panel).is_empty(), "{case}: {name}'s edge leaves the divider alone");
         }
     }
@@ -800,11 +809,23 @@ fn a_drag_in_the_lane_just_above_the_divider_resizes_no_track() {
     }
 }
 
+/// Rows that leave room in the plain look's pane stand away from the divider: V1's foot is its height edge there.
+#[trial]
+fn the_foot_of_a_v1_away_from_the_divider_resizes_v1() {
+    let mut panel = panel();
+    let v1 = panel.row("V1");
+    assert!(panel.row("A1").top() > v1.bottom() + v1.height(), "premise: room between V1 and the divider");
+    panel.fixture.drag_at(Pos2::new(v1.left() + 3.0, v1.bottom() - 2.0), Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    assert_eq!(panel.heights().last().map(|(track, _)| *track), Some(V1));
+    assert!(shares(&panel).is_empty(), "the divider stays: {:?}", shares(&panel));
+}
+
 /// On a row as short as rows go, the divider and V1's height edge share the foot of the header, and the switches keep
 /// their clicks.
 #[trial]
 fn on_a_short_row_the_divider_and_the_height_edge_both_fit_under_the_middle() {
     let mut panel = panel();
+    video_editor(&mut panel);
     panel.set(|sequence| sequence.height = Some(0.0));
     let v1 = panel.row("V1");
     let edge = panel.in_row("Drag to change the height of V1", v1).rect;
@@ -826,6 +847,7 @@ fn on_a_short_row_the_divider_and_the_height_edge_both_fit_under_the_middle() {
 #[trial]
 fn the_dividers_drag_from_the_header_is_one_gesture_that_escape_takes_back() {
     let mut panel = panel();
+    video_editor(&mut panel);
     let v1 = panel.row("V1");
     let from = Pos2::new(v1.left() + 3.0, v1.bottom() - 5.0);
     panel.fixture.drag_at(from, Vec2::new(0.0, PANEL_ROOM.y)).settle();

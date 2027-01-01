@@ -871,6 +871,9 @@ impl Panes<'_, '_> {
         if let Some(scroll) = scroll {
             stack = stack.scroll(Bind::bound(scroll));
         }
+        // Rows that leave room in the pane stand at its top, away from the divider, unless the look sets them against it.
+        let rows = || pane.iter().map(|track| TrackSizes::of(&Env::of(ui).tokens).height_of(track)).sum::<f32>();
+        let at_divider = self.divided && side == Side::Upper && (video || rows() >= ui.available_height());
         let clip_lines = self.clip_lines;
         // The lane borrows the lookup for its own rows' lifetime, so the line is handed out at that lifetime.
         let clip_line = move |clip: ClipId| {
@@ -911,7 +914,7 @@ impl Panes<'_, '_> {
                 .edges_inside(track.kind == TrackKind::Caption);
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
             // V1, the last video row, stands against the divider.
-            let row = if self.divided && side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
+            let row = if at_divider && at + 1 == pane.len() { row.beside_divider() } else { row };
             match track_key(self.key, track) {
                 Some(key) => row.automation_key(key),
                 None => row,
