@@ -1745,6 +1745,7 @@ Where windows go on the desktop: where a saved window opens ([`place`]), which m
 - `craft_behavior::placement::cascade`: `pub fn cascade(previous: Rect, size: Vec2, bounds: Rect, step: f32) -> Rect`. Where a window of `size` opens after the one at `previous`: one `step` right and down.
 - `craft_behavior::placement::cascade_rects`: `pub fn cascade_rects(area: Rect, size: Vec2, n: usize, step: f32) -> Vec<Rect>`. `n` windows of `size` in a cascade inside `area`: the first at its top left, each next one [`cascade`]d from the one before.
 - `craft_behavior::placement::monitor_of`: `pub fn monitor_of(monitors: &[Monitor], window_px: Rect) -> Option<&Monitor>`. The monitor the window at `window_px` (desktop pixels) is on: the one showing most of it or, when none shows it, the nearest.
+- `craft_behavior::placement::monitor_of_points`: `pub fn monitor_of_points(monitors: &[Monitor], window: Rect) -> Option<&Monitor>`. [`monitor_of`] for the window at `window` in desktop points that every window shares, as on macOS: each monitor is compared in points at its own scale, and an invalid scale counts as 1.
 - `craft_behavior::placement::place`: `pub fn place(saved: Option<&Placement>, monitors: &[Monitor], home: Option<usize>, d: &Defaults) -> Placement`. Where a window opens: `saved` kept on a connected monitor, else the default size on `home` (index into `monitors` of the monitor the system opens it on; the one at the origin, else the first, when `None`).
 
 ## `craft_behavior::press`

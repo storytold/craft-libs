@@ -5,8 +5,8 @@
 //! at any zoom but 100 percent. A function that calls it has to name the zoom (a word with `zoom` in it) or
 //! `pixels_per_point`, which includes the zoom. `monitor_of_points` takes points at zoom 1, so the same holds for it. The
 //! rule looks at the innermost function around the call and does not follow the values. Paths are resolved through the
-//! `use` items of the blocks and the module around the call, and through `use super::*`. A call inside a macro is not
-//! seen.
+//! `use` items of the blocks and the module around the call, and through `super` in the same file. A call inside a macro
+//! is not seen.
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -99,14 +99,17 @@ impl Lookups<'_, '_> {
         // The module around that one, without the blocks between them, whose names it does not see.
         let parent = around.iter().take(module).rposition(|scope| scope.module).map_or(0, |at| at + 1);
         let names = || around.iter().skip(module).rev().flat_map(|scope| &scope.found);
+        let leads = |full: &[String]| match full {
+            [up, above @ ..] if up == "super" => self.leads_to_lookup(parent, above),
+            _ => is_lookup(full),
+        };
         if let Some((_, full)) = names().find(|(name, _)| name.as_ref() == Some(first)) {
-            return is_lookup(&[full.as_slice(), rest].concat());
+            return leads(&[full.as_slice(), rest].concat());
         }
-        is_lookup(path)
-            || names().filter(|(name, _)| name.is_none()).any(|(_, from)| match from.as_slice() {
-                [up] if up == "super" => self.leads_to_lookup(parent, path),
-                from => is_lookup(&[from, path].concat()),
-            })
+        if first == "super" {
+            return leads(path);
+        }
+        is_lookup(path) || names().filter(|(name, _)| name.is_none()).any(|(_, from)| leads(&[from.as_slice(), path].concat()))
     }
 }
 

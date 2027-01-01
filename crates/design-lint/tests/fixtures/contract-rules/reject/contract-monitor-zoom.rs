@@ -37,6 +37,18 @@ mod below {
     }
 }
 
+mod named_from_the_parent {
+    use super::showing as found;
+
+    fn by_name(monitors: &[Monitor], outer: Rect) -> bool {
+        found(monitors, outer).is_some() // reported
+    }
+
+    fn by_path(monitors: &[Monitor], outer: Rect) -> bool {
+        super::monitor_of(monitors, outer).is_some() // reported
+    }
+}
+
 fn around_another(monitors: &[Monitor], outer: Rect) -> bool {
     fn inside(zoom: f32) {}
     monitor_of(monitors, outer).is_some() // reported
