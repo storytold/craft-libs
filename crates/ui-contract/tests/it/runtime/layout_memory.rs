@@ -3,7 +3,7 @@
 use craft_ui::contract::{MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::runtime::layout_memory;
 use craft_ui::testing::layout::Block;
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, is_measuring, last_frame_memo_runs, trial};
 use craft_ui_test_kit::contract::Panel;
 use egui::{Id, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
@@ -39,6 +39,36 @@ fn a_replayed_view_hands_forward_the_width_its_run_measured() {
         assert!(!runs.is_empty() && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "an idle frame replays the view: {runs:?}");
         assert!(read.borrow().iter().all(|width| *width == ran), "a replay hands forward the width the run measured: {:?}", read.borrow());
     }
+}
+
+/// A width that only a view's sizing run hands forward is not there after the view in a pass that runs no sizing run,
+/// whether the view replays or the replay audit runs it.
+#[trial]
+fn the_replay_audit_leaves_no_width_of_an_earlier_sizing_run_behind() {
+    let read_after = |audit: bool| {
+        let read = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&read);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().id_salt("around").show(ui, |ui, _| {
+                let _ = MemoView::new("sizing alone", 1_u32, |_: &mut u32, ui: &mut egui::Ui| {
+                    Block::new(Vec2::new(100.0, 20.0)).show(ui);
+                    if is_measuring(ui.ctx()) {
+                        layout_memory::emit_width(ui.ctx(), handed(), 50.0);
+                    }
+                })
+                .show(ui);
+                if !is_measuring(ui.ctx()) {
+                    seen.set(layout_memory::width(ui.ctx(), handed()));
+                }
+            });
+        });
+        audit_replays(fixture.ctx(), audit);
+        fixture.room(Vec2::new(200.0, 100.0)).settle();
+        fixture.frame(Vec::new());
+        assert!(craft_ui::testing::last_pass_measuring_runs(fixture.ctx()).is_empty(), "audit {audit}: a settled frame measures");
+        read.get()
+    };
+    assert_eq!((read_after(true), read_after(false)), (None, None));
 }
 
 /// A capped body drafts its content at its content height and, taller than its room, takes the draft back and lays the

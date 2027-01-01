@@ -706,6 +706,8 @@ pub(crate) struct FileUse {
     pub ships: bool,
     /// Whether `crate::` names the items of this file.
     pub crate_root: bool,
+    /// Whether a `mod` declaration of another file loads this one.
+    pub declared: bool,
     /// The systems that compile the file where it ships, by the `cfg` attributes of the declarations that lead to it.
     /// Those of the file itself do not count here.
     pub systems: Systems,
@@ -783,6 +785,7 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             test: reached(Reach::Test).is_some(),
             ships: ships.is_some(),
             crate_root: is_crate_root(&file.relative, targets),
+            declared: referenced.contains(file.relative.as_path()),
             systems: ships.unwrap_or_default(),
             test_systems,
             gap,
@@ -879,9 +882,9 @@ fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer
                 let path_override = path.is_some();
                 let at = |p: String| normalize(&if inline { dir.join(p) } else { file_dir.join(p) });
                 // The first path whose condition holds names the file, and the plain one or the default name is for when none does.
-                for (condition, p) in conditional_paths(&m.attrs) {
+                for ConditionalPath { condition, path: p, others } in conditional_paths(&m.attrs) {
                     let (when, unless): (Attribute, Attribute) = (parse_quote!(#[cfg(#condition)]), parse_quote!(#[cfg(not(#condition))]));
-                    out.push(around.under(&[when]).declares(vec![at(p)], true));
+                    out.push(around.under(&[when]).under(&others).declares(vec![at(p)], true));
                     around = around.under(&[unless]);
                 }
                 let candidates = match path {
@@ -909,14 +912,22 @@ fn path_value(meta: &Meta) -> Option<String> {
     }
 }
 
-/// The paths of `#[cfg_attr(condition, path = "..")]` with their conditions, up to a plain `#[path]`. One inside another
-/// `cfg_attr` is not read.
-fn conditional_paths(attrs: &[Attribute]) -> Vec<(Meta, String)> {
+/// A `#[cfg_attr(condition, path = "..")]` of a module.
+struct ConditionalPath {
+    condition: Meta,
+    path: String,
+    /// The other attributes that the same `cfg_attr` gives the module, such as a `cfg`.
+    others: Vec<Attribute>,
+}
+
+/// The conditional paths in `attrs`, up to a plain `#[path]`. One inside another `cfg_attr` is not read.
+fn conditional_paths(attrs: &[Attribute]) -> Vec<ConditionalPath> {
     let conditional = attrs.iter().take_while(|a| !a.path().is_ident("path")).filter(|a| a.path().is_ident("cfg_attr"));
     let paths = conditional.filter_map(|a| {
         let mut metas = a.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?.into_iter();
         let condition = metas.next()?;
-        Some((condition, metas.find_map(|meta| path_value(&meta))?))
+        let (paths, others): (Vec<Meta>, Vec<Meta>) = metas.partition(|meta| path_value(meta).is_some());
+        Some(ConditionalPath { condition, path: path_value(paths.first()?)?, others: others.iter().map(|meta| parse_quote!(#[#meta])).collect() })
     });
     paths.collect()
 }
@@ -1828,7 +1839,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 return;
             }
             scan.scopes.push(HashMap::new());
-            scan.bind_pattern(&e.pat);
+            scan.bind_pattern(&e.pat, Some(&Value::other()));
             scan.visit_block(&e.body);
             scan.scopes.pop();
         });
@@ -2084,7 +2095,8 @@ impl Scan<'_> {
     }
 
     /// Declares the locals of a `let` or of a parameter. `value` is `None` when the check does not track it.
-    /// Reads through tuples and slices; the names of other patterns keep what an outer local holds.
+    /// Reads through tuples, slices, `Some(..)` and `Ok(..)`; the names of other patterns are not tracked. A local with
+    /// the type of an instant whose value holds no reading is not tracked, as a parameter of that type is not.
     fn bind_let(&mut self, pat: &Pat, value: Option<Value>) {
         let (elems, slice) = match pat {
             Pat::Ident(p) => {
@@ -2096,12 +2108,20 @@ impl Scan<'_> {
                 }
                 return;
             }
-            Pat::Type(p) => return self.bind_let(&p.pat, value),
+            Pat::Type(p) => {
+                let value = value.filter(|value| value.clock != Clocks::OTHER || !is_instant(&p.ty));
+                return self.bind_let(&p.pat, value);
+            }
             Pat::Paren(p) => return self.bind_let(&p.pat, value),
             Pat::Reference(p) => return self.bind_let(&p.pat, value),
+            // The name gets what `unwrap()` would give.
+            Pat::TupleStruct(p) if p.elems.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
+                let held = value.map(|value| value.unwrapped()).filter(Value::tracked);
+                return self.bind_let(&p.elems[0], held);
+            }
             Pat::Tuple(p) => (&p.elems, false),
             Pat::Slice(p) => (&p.elems, true),
-            _ => return,
+            _ => return self.bind_pattern(pat, None),
         };
         let rest = elems.iter().position(is_rest);
         for (i, elem) in elems.iter().enumerate() {
@@ -2110,18 +2130,19 @@ impl Scan<'_> {
         }
     }
 
-    fn bind_pattern(&mut self, pattern: &Pat) {
-        struct Bindings<'a>(&'a mut Scope);
+    /// Declares every name of `pattern` with `value`, which is `None` when the check does not track it.
+    fn bind_pattern(&mut self, pattern: &Pat, value: Option<&Value>) {
+        struct Bindings<'a>(&'a mut Scope, Option<&'a Value>);
         impl<'ast> Visit<'ast> for Bindings<'_> {
             fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.insert(pat.ident.to_string(), Some(Value::other()));
+                self.0.insert(pat.ident.to_string(), self.1.cloned());
                 visit::visit_pat_ident(self, pat);
             }
 
             fn visit_expr(&mut self, _: &'ast Expr) {}
         }
         if let Some(scope) = self.scopes.last_mut() {
-            Bindings(scope).visit_pat(pattern);
+            Bindings(scope, value).visit_pat(pattern);
         }
     }
 
@@ -2172,7 +2193,7 @@ impl Scan<'_> {
                 let failed = (self.live && constant_bool(expr) != Some(true)).then(|| self.scopes.clone());
                 self.live &= constant_bool(expr) != Some(false);
                 if let Expr::Let(e) = expr {
-                    self.bind_pattern(&e.pat);
+                    self.bind_pattern(&e.pat, Some(&Value::other()));
                 }
                 failed
             }
@@ -2289,7 +2310,7 @@ impl Scan<'_> {
             self.scopes = before;
             self.live = true;
             self.scopes.push(HashMap::new());
-            self.bind_pattern(&arm.pat);
+            self.bind_pattern(&arm.pat, Some(&Value::other()));
             if let Some((_, guard)) = &arm.guard
                 && let Some(mut failed) = self.visit_condition(guard)
             {
@@ -2746,6 +2767,11 @@ fn is_rest(pat: &Pat) -> bool {
     }
 }
 
+/// Whether `ty` is an instant of a clock, by its name.
+fn is_instant(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|last| last.ident == "Instant" || last.ident == "SystemTime"))
+}
+
 /// Whether a function with this return type can return a time: an instant, a duration or a number, also inside a
 /// generic type such as `Option`, a tuple or an array. An inferred type (`_`) may be one.
 /// Reads through the type aliases that `frames` declare; `seen` holds the ones it has read.
@@ -3132,6 +3158,39 @@ pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Type(i) => &i.attrs,
         Item::Union(i) => &i.attrs,
         Item::Use(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `impl`.
+pub(crate) fn impl_item_attrs(item: &syn::ImplItem) -> &[Attribute] {
+    match item {
+        syn::ImplItem::Const(i) => &i.attrs,
+        syn::ImplItem::Fn(i) => &i.attrs,
+        syn::ImplItem::Type(i) => &i.attrs,
+        syn::ImplItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in a trait.
+pub(crate) fn trait_item_attrs(item: &syn::TraitItem) -> &[Attribute] {
+    match item {
+        syn::TraitItem::Const(i) => &i.attrs,
+        syn::TraitItem::Fn(i) => &i.attrs,
+        syn::TraitItem::Type(i) => &i.attrs,
+        syn::TraitItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `extern` block.
+pub(crate) fn foreign_item_attrs(item: &syn::ForeignItem) -> &[Attribute] {
+    match item {
+        syn::ForeignItem::Fn(i) => &i.attrs,
+        syn::ForeignItem::Static(i) => &i.attrs,
+        syn::ForeignItem::Type(i) => &i.attrs,
+        syn::ForeignItem::Macro(i) => &i.attrs,
         _ => &[],
     }
 }

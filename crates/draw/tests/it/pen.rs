@@ -1004,6 +1004,39 @@ fn space_moves_the_anchor_with_its_handles() {
     pen.release(from + vec2(60.0, 50.0), Modifiers::NONE);
 }
 
+/// ⌥ held as the button goes up with Space down leaves a new anchor a corner, as it does without Space; its handles stay
+/// where Space moved them. One let go before the button leaves the pair smooth, and a pair that ⌥ broke before Space
+/// stays broken.
+#[trial]
+fn space_during_a_pull_uses_the_current_alt_state_on_release() {
+    let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
+    for (before_space, during, smooth) in [
+        (none, [none, none], true),
+        (none, [none, alt], false),
+        (none, [alt, alt], false),
+        (none, [alt, none], true),
+        (alt, [alt, none], false),
+        (alt, [alt, alt], false),
+    ] {
+        let mut pen = pen();
+        pen.click_doc(60.0, 60.0);
+        let from = pen.at(160.0, 60.0);
+        pen.press(from, none);
+        pen.move_to(from + vec2(40.0, 30.0), none);
+        pen.move_to(from + vec2(40.0, 50.0), before_space);
+        let pulled = pen.draft().knots[1];
+        pen.space(true);
+        let end = from + vec2(50.0, 50.0);
+        pen.move_to(end, during[0]);
+        // ⌥ goes down or up in a frame of its own: a release that names no modifier carries the ones held.
+        pen.move_to(end, during[1]);
+        pen.release(end, during[1]);
+        let by = DocVec::new(10.0, 0.0);
+        let moved = Knot::new(pulled.anchor + by, pulled.in_ctrl + by, pulled.out_ctrl + by, smooth);
+        assert_eq!(pen.draft().knots[1], moved, "{before_space:?} before Space, {during:?} with it");
+    }
+}
+
 // A draft the host hands in as a resumed path (`kept` its anchors) gains one anchor; the first removal updates the
 // draft, the next goes back to the handed-in path and ends the draft as discarded, never as an empty commit. A draft
 // handed in with nothing kept (the path Undo gave back) loses its anchors one by one.

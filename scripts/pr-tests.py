@@ -4,6 +4,8 @@
     pr-tests.py checkout --head SHA --branch NAME [--base SHA]   check out the head merged with the base branch
     pr-tests.py select --compare SHA                             the crates to test, or why none is tested
     pr-tests.py lint-packages --compare SHA                      the packages to pass to clippy
+    pr-tests.py lint-systems --compare SHA                       the cargo commands that check the changed crates for
+                                                                 WASM, FreeBSD and Windows, one per line
     pr-tests.py result --log FILE --status N --minutes N --crates N [--left N] [--note TEXT]
                                                                  the text for a test run that ended, or that
                                                                  `timeout` stopped after so many minutes
@@ -12,12 +14,14 @@ The workflow runs the copy of this file from its own commit on `main`, not the p
 `result` write their values to $GITHUB_OUTPUT.
 
 The crates to test are those that own a changed file and those whose Cargo.toml names it in `[package.metadata.craft]
-reads`. The crates that depend on them are left out, which is what keeps the run short, and so are the crates that read
-the whole repository (`reads = ["."]` or `reads-every-member`). The Workspace workflow runs all of those.
+reads`. A package that builds the tests of another crate owns that crate's files too. The crates that depend on them are
+left out, which is what keeps the run short, and so are the crates that read the whole repository (`reads = ["."]` or
+`reads-every-member`). The Workspace workflow runs all of those.
 """
 import argparse
 import fnmatch
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -36,6 +40,52 @@ EVERY = ("Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/*", ".co
 OUTSIDE = ("Cargo.lock", "craft-i18n.rev", "vendor/*", "crates/*")
 # Clippy's settings reach every crate's lints and no test.
 EVERY_LINT = EVERY + ("clippy.toml",)
+WASM, FREEBSD, WINDOWS = "wasm32-unknown-unknown", "x86_64-unknown-freebsd", "x86_64-pc-windows-gnu"
+# {target: rows of (cargo command and its options, the crates it checks)} for the systems that the lint job checks from
+# Linux. A crate can be in more than one row of a target. The rows of WASM and FREEBSD are the commands of the other
+# workflows, which run on `main` after a merge; scripts/test-pr-tests.py fails when one of the two sides changes alone. The
+# workflows only run tests of craft-pdf, craft-platform and craft-ui-contract on WASM. The commands of the first two are
+# this file's own. The third has none: built alone for WASM, Cargo warns that it does not use craft-font-catalog.
+# Every command uses the lint job's stable toolchain, where the WASM workflow checks craft-pcraft-format and
+# craft-vectorcraft-format with the minimum Rust version.
+# The Workspace workflow lints every crate on Windows itself. The rows of WINDOWS are crates with code of their own for
+# Windows whose build for it needs no C compiler: craft-font-store, craft-scanner and craft-update build `ring`.
+OTHER_SYSTEMS = {
+    WASM: (
+        ("check", "craft-ai-core craft-atomic craft-crw craft-ecproj-format craft-font-store craft-geom craft-jpeg craft-pathops "
+                  "craft-pcraft-format craft-proof craft-trace craft-vectorcraft-format"),
+        ("check --all-features", "craft-audio craft-cdr craft-cfb craft-cms craft-doc craft-dxf craft-gcode craft-heif craft-media "
+                                 "craft-mesh craft-metafile craft-mime craft-pdf craft-pst craft-settings craft-silhouette-studio "
+                                 "craft-svg-paths craft-texture craft-theme craft-theme-editor craft-theme-store craft-tiff "
+                                 "craft-ui craft-video craft-xml"),
+        ("check --no-default-features --features lossless-encode", "craft-audio"),
+        ("check --features egui", "craft-keymap"),
+        ("check --features ui", "craft-font-manager"),
+        ("clippy --lib", "craft-menu"),
+        ("clippy --lib --all-features", "craft-platform"),
+        ("clippy --all-targets", "craft-raster3d craft-web-api craft-web-host"),
+    ),
+    FREEBSD: (
+        ("clippy --features clipboard-system", "craft-platform"),
+        ("clippy --all-targets --all-features", "craft-atomic craft-cloud-local craft-control craft-dwg craft-font-catalog "
+                                                "craft-font-store craft-gpu craft-ipc craft-machine craft-media craft-memory "
+                                                "craft-native-crash craft-owner-only craft-platform craft-scanner craft-tablet "
+                                                "craft-testkit craft-theme-store craft-update craft-wayland craft-window"),
+    ),
+    WINDOWS: (
+        ("clippy --all-targets --all-features", "craft-atomic craft-automation craft-browse craft-cloud-local craft-control "
+                                                "craft-control-protocol craft-dialogs craft-dwg craft-font-catalog "
+                                                "craft-font-marks craft-font-os-windows craft-gpu craft-haptics "
+                                                "craft-http-server craft-i18n craft-ipc craft-keymap craft-machine craft-media "
+                                                "craft-memory craft-menu craft-native-crash craft-owner-only "
+                                                "craft-pcraft-bundle craft-platform craft-print craft-psd craft-quit "
+                                                "craft-suite-account craft-tablet craft-testkit craft-vdi craft-vhd craft-vmdk "
+                                                "craft-win32 craft-window"),
+    ),
+}
+# The generated manifest of a package without code. It changes with the features and the dev-dependencies of every crate,
+# and a build of the package is a build of the whole workspace. scripts/test-ci-root.py checks it in the lint job.
+GENERATED = "crates/ci-root/Cargo.toml"
 # GitHub's limit for the description of a commit status.
 DESCRIPTION = 140
 NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -53,6 +103,10 @@ CANCELED = re.compile(r"\s*Cancelling due to signal\b")
 STOPPED = {"SIGTERM", "SIGKILL"}
 STARTED = re.compile(r"\s*Starting \d+ tests?\b")
 ERROR = re.compile(r"error(?:\[E\d+\])?: .+")
+# What scripts/early-tests.py prints after a run: the number of tests that said that they skip something, and an error, such
+# as the one for tests that miss what the job provides.
+EARLY = re.compile(r"(?:::group::)?Tests that passed but said that they skip something: (?P<count>\d+) of \d+")
+EARLY_ERROR = re.compile(r"::error::(?P<text>.+)")
 
 
 def clean(text, limit=DESCRIPTION):
@@ -116,22 +170,28 @@ def checkout(root, head, branch, base="", wait=time.sleep):
 
 
 def changed_files(root, compare):
-    """The files that differ from `compare`. A moved file is listed at both places."""
-    return [path for path in git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0") if path]
+    """The files that differ from `compare`, without GENERATED. A moved file is listed at both places."""
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0")
+    return [path for path in paths if path and path != GENERATED]
 
 
 def workspace(root):
-    """{folder: (package, the paths it reads)} of the members, from their manifests alone."""
+    """{folder: (package, the paths it reads, the folders of the other members whose tests it builds)} of the members,
+    from their manifests alone."""
     members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
     if members != ["crates/*"]:
         raise SystemExit("::error::scripts/pr-tests.py knows only the workspace members crates/*")
     found = {}
     for manifest in sorted(root.glob("crates/*/Cargo.toml")):
-        package = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
+        table = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        package = table["package"]
         if not NAME.fullmatch(package["name"]):
             raise SystemExit(f"::error::unexpected package name {clean(package['name'])}")
         reads = package.get("metadata", {}).get("craft", {}).get("reads", [])
-        found[manifest.parent.relative_to(root).as_posix()] = package["name"], [path.strip("/") for path in reads]
+        folder = manifest.parent.relative_to(root).as_posix()
+        roots = [posixpath.normpath(posixpath.join(folder, test["path"])) for test in table.get("test", []) if "path" in test]
+        tested = sorted({"/".join(path.split("/")[:2]) for path in roots} - {folder})
+        found[folder] = package["name"], [path.strip("/") for path in reads], tested
     return found
 
 
@@ -140,9 +200,11 @@ def first_match(changed, patterns):
 
 
 def owners(changed, members):
-    """The packages that own a changed file, and the changed files without one."""
+    """The packages that own a changed file, and the changed files without one. A package that builds the tests of
+    another member owns that member's files too."""
     folders = {path: "/".join(path.split("/")[:2]) for path in changed}
-    owned = {members[folder][0] for folder in folders.values() if folder in members}
+    known = {folder for folder in folders.values() if folder in members}
+    owned = {members[folder][0] for folder in known} | {name for name, _, tested in members.values() if not known.isdisjoint(tested)}
     return owned, [path for path, folder in folders.items() if folder not in members]
 
 
@@ -154,7 +216,7 @@ def select(changed, members, limit=LIMIT):
     owned, others = owners(changed, members)
     if len(owned) > limit:
         return "full", [], 0, f"Not run here, the full CI tests it: the change is in {len(owned)} crates, over the limit of {limit}"
-    readers = {name for name, reads in members.values()
+    readers = {name for name, reads, _ in members.values()
                if any(path == read or path.startswith(read + "/") for read in reads for path in changed)}
     candidates = sorted(owned) + sorted(readers - owned)
     if candidates:
@@ -171,6 +233,25 @@ def lint_packages(changed, members, limit=LIMIT):
     if first_match(changed, EVERY_LINT) or len(owned) > limit or not owned and first_match(others, OUTSIDE):
         return ["--workspace"]
     return [word for name in sorted(owned) for word in ("-p", name)]
+
+
+def lint_systems(changed, members, limit=LIMIT):
+    """The arguments of the cargo commands that check the crates that own a changed file for OTHER_SYSTEMS. Every command
+    has one package, because packages that build together share their features. A change in more than `limit` crates
+    has none: clippy then runs for the whole workspace, and the workflows of the other systems run on `main`."""
+    owned, _ = owners(changed, members)
+    if len(owned) > limit:
+        return []
+    return [f"{command} -p {name} --locked --target {target}" + " -- -D warnings" * command.startswith("clippy")
+            for target, rows in OTHER_SYSTEMS.items() for command, names in rows for name in names.split() if name in owned]
+
+
+def early_tests(lines):
+    """(the words for the number of tests that skipped something, the error) that scripts/early-tests.py printed in `lines`.
+    nextest indents what a failed test printed, so a test has no such lines."""
+    count = next((int(match["count"]) for line in lines if (match := EARLY.fullmatch(line))), 0)
+    error = next((match["text"] for line in lines if (match := EARLY_ERROR.fullmatch(line))), "")
+    return f"; {count:,} test{'s' * (count != 1)} skipped something" if count else "", error
 
 
 def unfinished(lines, minutes):
@@ -198,18 +279,23 @@ def unfinished(lines, minutes):
         return False, f"{len(failed):,} failed: {', '.join(failed)}; not {time}: {passed}"
     if int(counts["passed"]) + len(stopped) != int(counts["ran"]):
         return False, f"The test run failed; its log says why; not {time}: {passed}"
-    return True, f"Not {time}: {passed}, none failed; the full CI tests it"
+    early, error = early_tests(lines)
+    if error:
+        return False, f"The test run failed: {error}; not {time}: {passed}"
+    return True, f"Not {time}: {passed}, none failed; the full CI tests it{early}"
 
 
 def result(log, status, minutes, crates, left=0, note=""):
     """(whether the run passed, the text for the status) from nextest's output and the exit status. `timeout` stops a run
     after `minutes`."""
-    lines = [ANSI.sub("", line) for line in log.splitlines()]
+    # Not splitlines(): it also splits at a character that a test prints, such as U+2028, and nextest indents only real lines.
+    lines = [ANSI.sub("", line) for line in re.split(r"\r?\n", log)]
     summaries = [(at, match) for at, line in enumerate(lines) if (match := SUMMARY.match(line))]
-    passed, failed = "", []
+    passed, failed, error = "", [], ""
     if summaries:
         at, match = summaries[-1]
-        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}"
+        early, error = early_tests(lines)
+        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}{early}"
         ended = [match for line in lines[at:] if (match := ENDED.match(line))]
         failed = [match["test"] for match in ended if match["how"] not in NOT_FAILED]
     good = status == 0 and passed != "" and not failed
@@ -221,7 +307,7 @@ def result(log, status, minutes, crates, left=0, note=""):
         text = passed
     elif failed:
         text = f"{len(failed):,} failed: {', '.join(failed)}; {passed}"
-    elif error := next((line for line in lines if ERROR.match(line)), None):
+    elif error := error or next((line for line in lines if ERROR.match(line)), None):
         text = f"The test run failed: {error}"
     else:
         text = f"The test run stopped with exit status {status} and no result"
@@ -238,7 +324,7 @@ def main():
     at.add_argument("--head", required=True)
     at.add_argument("--branch", required=True)
     at.add_argument("--base", default="")
-    for name in ("select", "lint-packages"):
+    for name in ("select", "lint-packages", "lint-systems"):
         commands.add_parser(name).add_argument("--compare", required=True)
     ended = commands.add_parser("result")
     ended.add_argument("--log", required=True, type=Path)
@@ -257,9 +343,13 @@ def main():
         output(tests=tests, packages=" ".join(packages), crates=len(packages), left=left, text=clean(text))
     elif arguments.command == "lint-packages":
         print(" ".join(lint_packages(changed_files(root, arguments.compare), workspace(root))))
+    elif arguments.command == "lint-systems":
+        for command in lint_systems(changed_files(root, arguments.compare), workspace(root)):
+            print(command)
     else:
-        passed, text = result(arguments.log.read_text(encoding="utf-8", errors="replace"), arguments.status,
-                              arguments.minutes, arguments.crates, arguments.left, arguments.note)
+        # Not read_text(): it turns a carriage return that a test prints into a new line.
+        log = arguments.log.read_bytes().decode("utf-8", errors="replace")
+        passed, text = result(log, arguments.status, arguments.minutes, arguments.crates, arguments.left, arguments.note)
         output(text=text)
         return 0 if passed else 1
     return 0

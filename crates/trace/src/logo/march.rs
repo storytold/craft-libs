@@ -111,7 +111,8 @@ pub(crate) fn contours(f: &[f32], w: usize, h: usize) -> Vec<Vec<Point>> {
 /// Twice the signed area of a closed polygon (shoelace, x right, y down). With the positive side
 /// on the left, the **outer** boundary of a region is negative and its **holes** are positive.
 pub(crate) fn area2(p: &[Point]) -> f64 {
-    p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum()
+    let Some(&first) = p.first() else { return 0.0 };
+    p.windows(2).map(|side| (side[0] - first).cross(side[1] - first)).sum()
 }
 
 #[cfg(test)]
@@ -204,6 +205,16 @@ mod tests {
         for p in &loops[0] {
             assert!(((p.x - 20.0).hypot(p.y - 20.0) - 9.0).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn the_area_of_a_small_loop_far_from_the_origin_is_exact() {
+        let at = |x: f64, y: f64| Point::new(1e9 + x, 1e9 + y);
+        let mut square = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+        assert_eq!(area2(&square), 2.0);
+        square.reverse();
+        assert_eq!(area2(&square), -2.0);
+        assert_eq!(area2(&[]), 0.0);
     }
 
     #[test]

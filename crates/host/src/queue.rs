@@ -469,8 +469,12 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
             let seq = state.seq;
             state.queued.push(Queued { key, priority, seq, job: Box::new(job) });
         }
-        drop(replaced);
+        // The new job starts also when the destructor of the replaced one panics.
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(replaced)));
         self.shared.spawn_lane_if_free();
+        if let Err(panic) = dropped {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     /// Whether the queue's lock is held now, for a test that drops a value of a job.

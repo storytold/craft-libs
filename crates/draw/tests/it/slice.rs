@@ -1,15 +1,16 @@
 //! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, the modifiers
-//! of a move, and the keys of the Select tool.
+//! of a move, the keys of the Select tool, the Slice tool's bar and the gate of Slices From Guides.
 
 use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog,
-    SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceCommandContext, SliceEvent, SliceItem, SliceMode, SliceOptions,
+    SliceOptionsDialog, SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::Snap;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
@@ -39,7 +40,8 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
     })
 }
 
-/// A new slice is rounded by its style: Fixed Ratio keeps the ratio on whole pixels and a click makes none; Fixed Size
+/// A new slice is rounded by its style: Fixed Ratio is the ratio's largest rectangle inside the drag on whole pixels
+/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size
 /// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
 /// and no taller than two pixels is a click that selects.
 /// A style case: its name, constraint, drag start, drag delta and the slice it draws.
@@ -48,8 +50,29 @@ type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>
 #[trial]
 fn a_slice_is_drawn_by_its_style() {
     // Starts have a fractional part so that float noise in the pointer's position cannot move a pixel edge.
-    let cases: [StyleCase; 6] = [
-        ("Fixed Ratio 2:1 from a 20.8 px drag", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (20.8, 0.0), Some(Rect::new(50.0, 50.0, 71.0, 61.0))),
+    let cases: [StyleCase; 9] = [
+        (
+            "Fixed Ratio 3:1 inside a tall drag",
+            Constraint::Ratio(3.0, 1.0),
+            (100.5, 100.5),
+            (60.0, 100.0),
+            Some(Rect::new(100.0, 100.0, 160.0, 120.0)),
+        ),
+        (
+            "Fixed Ratio 3:1 inside a wide drag",
+            Constraint::Ratio(3.0, 1.0),
+            (300.5, 100.5),
+            (200.0, 50.0),
+            Some(Rect::new(300.0, 100.0, 450.0, 150.0)),
+        ),
+        (
+            "Fixed Ratio 3:1 drawn up and left",
+            Constraint::Ratio(3.0, 1.0),
+            (160.5, 120.5),
+            (-60.0, -100.0),
+            Some(Rect::new(101.0, 101.0, 161.0, 121.0)),
+        ),
+        ("Fixed Ratio 2:1 from a 20.8 px flat drag", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (20.8, 0.0), Some(Rect::new(50.0, 50.0, 71.0, 61.0))),
         ("Fixed Ratio click", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (0.0, 0.0), None),
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
@@ -68,11 +91,32 @@ fn a_slice_is_drawn_by_its_style() {
         }
         let events = fixture.tool_mut().take_events();
         assert_eq!(drawn(&events), expected, "{name}: {events:?}");
+        let mut outlines = events.iter().filter_map(|event| match event {
+            SliceEvent::Draw(EditEvent::Update { value, .. }) => Some(*value),
+            _ => None,
+        });
+        assert_eq!(outlines.next_back(), expected, "{name}: the outline of the drag's end is the slice it makes: {events:?}");
         if expected.is_none() {
             assert!(events.iter().all(|event| !matches!(event, SliceEvent::Draw(_))), "{name}: a click draws nothing: {events:?}");
             assert!(events.iter().any(|event| matches!(event, SliceEvent::Select { .. })), "{name}: a click selects: {events:?}");
         }
     }
+}
+
+/// A long Fixed Ratio drag draws its slice even when the slice is no larger than a click's slop: the slop is
+/// measured on the drag. The pointer goes to the end in one move, so no earlier, larger outline begins the slice.
+#[trial]
+fn a_long_fixed_ratio_drag_draws_a_slice_no_larger_than_the_click_slop() {
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Ratio(1.0, 1.0)));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let (from, to) = (at(&mut fixture, 50.5, 50.5), at(&mut fixture, 250.5, 52.0));
+    fixture.press_at(from).move_to(to).release_at(to);
+    let events = fixture.tool_mut().take_events();
+    let slice = drawn(&events).unwrap_or_else(|| panic!("the drag draws a slice: {events:?}"));
+    assert_eq!((slice.x0, slice.y0), (50.0, 50.0), "the slice is on the press's pixel: {events:?}");
+    assert!(slice.width() == slice.height() && slice.height() <= 2.0, "the slice is the square inside the thin drag: {events:?}");
+    assert!(events.iter().all(|event| !matches!(event, SliceEvent::Select { .. })), "the drag is not a click: {events:?}");
 }
 
 /// The values the frame painted that end in the pixel unit: the readout's rows, as the canvas paints no other text.
@@ -501,22 +545,31 @@ enum AppDelete {
     Clear,
 }
 
-/// In Select mode with the canvas focused, Delete and Backspace on a stored slice report `Command(Delete)`, on an auto
-/// slice nothing, and with Lock Slices `Refused(Locked)`, and in each case the app's Delete Layer and Clear never run;
-/// in Slice mode the tool claims no delete, so the key is the app's.
+/// A deleting-key case: its name, the tool's mode, the selected slice, Lock Slices, and the events the key reports.
+type DeleteCase = (&'static str, SliceMode, Option<usize>, bool, Vec<SliceEvent>);
+
+/// With the canvas focused, Delete and Backspace on a stored slice report `Command(Delete)`, on an auto slice nothing,
+/// and with Lock Slices `Refused(Locked)`, in Slice mode as in Select mode, and in each case the app's Delete Layer and
+/// Clear never run. With no slice selected, Slice mode still takes the key and reports nothing, locked or not; Select
+/// mode claims no delete, so the key is the app's.
 #[trial]
 fn delete_takes_the_key_for_the_selected_slice() {
-    let cases: [(&str, SliceMode, usize, bool, Vec<SliceEvent>); 5] = [
-        ("a user slice", SliceMode::Select, 1, false, vec![SliceEvent::Command(SliceCommand::Delete)]),
-        ("a layer slice", SliceMode::Select, 3, false, vec![SliceEvent::Command(SliceCommand::Delete)]),
-        ("an auto slice", SliceMode::Select, 2, false, vec![]),
-        ("a locked slice", SliceMode::Select, 1, true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
-        ("Slice mode leaves the key to the app", SliceMode::Slice, 1, false, vec![]),
+    let cases: [DeleteCase; 10] = [
+        ("a user slice", SliceMode::Select, Some(1), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("a layer slice", SliceMode::Select, Some(3), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("an auto slice", SliceMode::Select, Some(2), false, vec![]),
+        ("a locked slice", SliceMode::Select, Some(1), true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
+        ("no slice", SliceMode::Select, None, false, vec![]),
+        ("Slice mode, a user slice", SliceMode::Slice, Some(1), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("Slice mode, an auto slice", SliceMode::Slice, Some(2), false, vec![]),
+        ("Slice mode, a locked slice", SliceMode::Slice, Some(1), true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
+        ("Slice mode, no slice", SliceMode::Slice, None, false, vec![]),
+        ("Slice mode, locked, no slice", SliceMode::Slice, None, true, vec![]),
     ];
     for (name, mode, selected, locked, expected) in cases {
         for (key, app) in [(Key::Delete, AppDelete::DeleteLayer), (Key::Backspace, AppDelete::Clear)] {
             let mut tool = SliceTool::new();
-            tool.mode(mode).items(&items()).selected(Some(selected)).locked(locked);
+            tool.mode(mode).items(&items()).selected(selected).locked(locked);
             let mut fixture = ToolFixture::new("Slices", tool);
             fixture.fixture().settle();
             // The canvas is the first Tab stop; the tool's claim is made from its state at the end of the last pass.
@@ -527,7 +580,7 @@ fn delete_takes_the_key_for_the_selected_slice() {
             fixture.fixture().key(key, Modifiers::NONE).settle();
             assert_eq!(fixture.tool_mut().take_events(), expected, "{name}, {key:?}");
             let ran = take_output(fixture.fixture().ctx()).fired.iter().filter(|fired| fired.command == CommandRef::from(app)).count();
-            let reaches_the_app = usize::from(mode == SliceMode::Slice);
+            let reaches_the_app = usize::from(mode == SliceMode::Select && selected.is_none());
             assert_eq!(ran, reaches_the_app, "{name}, {key:?}: the app's {app:?} runs only when the tool leaves the key");
         }
     }
@@ -557,8 +610,8 @@ fn the_stacking_commands_follow_the_selection_in_the_stack() {
     }
     for command in STACKING {
         assert!(command.stacking(), "{command:?} is a stacking command");
-        assert!(!command.enabled(Some(SliceOrigin::Auto), false, true), "{command:?} is off on an auto slice");
-        assert!(!command.enabled(Some(SliceOrigin::Layer), false, true), "{command:?} is off on a layer slice");
+        assert!(!command.enabled_in(&SliceCommandContext::new(Some(SliceOrigin::Auto))), "{command:?} is off on an auto slice");
+        assert!(!command.enabled_in(&SliceCommandContext::new(Some(SliceOrigin::Layer))), "{command:?} is off on a layer slice");
     }
     assert!(!SliceCommand::Promote.enabled_in_stack(&[false, true, false], false), "the stack gates only the stacking commands");
 }
@@ -742,4 +795,71 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
     host.borrow_mut().open(DivideSlicesDialog::new(draft));
     assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(fixture.ctx()), "ordinary callers close immediately");
     assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(draft));
+}
+
+/// PhotoCraft #26609: Slices From Guides needs guides, and the lock still turns it off.
+#[trial]
+fn slices_from_guides_is_available_only_with_guides() {
+    let context = SliceCommandContext::new(None);
+    assert!(!SliceCommand::FromGuides.enabled_in(&context), "no guides: nothing to slice by");
+    assert!(SliceCommand::FromGuides.enabled_in(&context.has_guides(true)));
+    assert!(!SliceCommand::FromGuides.enabled_in(&context.has_guides(true).locked(true)), "the lock turns every command off");
+    // The other commands follow the selected slice, with or without guides.
+    for guides in [false, true] {
+        let user = SliceCommandContext::new(Some(SliceOrigin::User)).has_guides(guides);
+        assert!(SliceCommand::Delete.enabled_in(&user) && SliceCommand::Divide.enabled_in(&user) && !SliceCommand::Promote.enabled_in(&user));
+        assert!(!SliceCommand::Delete.enabled_in(&SliceCommandContext::new(None).has_guides(guides)));
+    }
+}
+
+/// PhotoCraft #26609: the Slice tool's bar lists Normal, Fixed Aspect Ratio and Fixed Size, has no swap button, shows
+/// empty greyed fields in Normal, and Slices From Guides says what it does in its tooltip.
+#[trial]
+fn the_slice_bar_has_its_own_style_names_no_swap_and_a_from_guides_tooltip() {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(Constraint::Free)));
+    let kept = settings.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            SliceBar::new(SliceMode::Slice, &mut kept.borrow_mut()).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let buttons: Vec<String> =
+        fixture.by_role(Role::BUTTON).iter().filter_map(|button| fixture.tree().name_of(button.node).map(str::to_owned)).collect();
+    assert_eq!(buttons, ["Slices From Guides"], "the bar's only button is Slices From Guides: no swap");
+    let sides = fixture.by_role(Role::SPIN_BUTTON);
+    assert_eq!(sides.len(), 2, "Width and Height");
+    for side in &sides {
+        assert!(fixture.tree().is_disabled_key(side.node), "Normal greys the sides");
+        assert_eq!(fixture.tree().numeric_of(side.node).and_then(|numeric| numeric.value), None, "Normal shows them empty");
+    }
+
+    let from_guides = fixture.by_label("Slices From Guides").expect("the button");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from_guides.center())]);
+    fixture.advance(DELAY).settle();
+    let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next().expect("the resting pointer shows the tooltip");
+    assert!(
+        fixture.texts().iter().any(|run| tooltip.rect.contains(run.rect.center()) && run.text == "Create slices from guides"),
+        "the tooltip says what the command does"
+    );
+    fixture.frame(vec![craft_ui::testing::pointer::gone()]);
+    fixture.settle();
+
+    let style = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&style).settle();
+    let mut rows: Vec<_> = ["Normal", "Fixed Ratio", "Fixed Aspect Ratio", "Fixed Size"]
+        .into_iter()
+        .filter_map(|name| fixture.by_label(name).map(|row| (row.rect.min.y, name, row)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(rows.iter().map(|row| row.1).collect::<Vec<_>>(), ["Normal", "Fixed Aspect Ratio", "Fixed Size"]);
+    let ratio = rows[1].2;
+    fixture.click(&ratio).settle();
+    assert!(matches!(settings.borrow().style, Constraint::Ratio(..)), "Fixed Aspect Ratio picks the ratio style");
+    let sides = fixture.by_role(Role::SPIN_BUTTON);
+    assert_eq!(sides.len(), 2, "Fixed Aspect Ratio keeps Width and Height");
+    for side in &sides {
+        assert!(!fixture.tree().is_disabled_key(side.node), "the ratio's sides take input");
+        assert!(fixture.tree().numeric_of(side.node).and_then(|numeric| numeric.value).is_some(), "and show their values");
+    }
 }

@@ -23,9 +23,12 @@ pub enum LassoTone {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LassoLineStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    line: StyleColor,
+    /// The lasso's path: `status.bad.solid` while it freezes, `overlay.line` while it thaws.
+    pub line: StyleColor,
 }
 
 /// The Freeze Lasso's path while it is drawn, a canvas control over document points: the bad tone when it freezes,

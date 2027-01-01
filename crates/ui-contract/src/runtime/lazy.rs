@@ -1121,14 +1121,15 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// Gives this pass the texts and widths the last sizing run of the memoized view `id` handed forward, for the run that
 /// the replay audit compares with the view's replay, in a pass that has not measured the view
 /// (`layout_memory::recall_handed`). They serve only content of the same `key` in a room of the `width` the view was
-/// shown in after that sizing run (`show_handed`).
+/// shown in after that sizing run (`show_handed`). Returns the ids given, for `layout_memory::forget_recalled`.
 #[cfg(feature = "testing")]
-pub(crate) fn recall_handed(ctx: &Context, id: Id, (key, env): (Key, &Env), width: f32) {
-    let Key::Memo(inputs, _) = key else { return };
-    let Some(last) = with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.handed.clone())) else { return };
+pub(crate) fn recall_handed(ctx: &Context, id: Id, (key, env): (Key, &Env), width: f32) -> Vec<Id> {
+    let Key::Memo(inputs, _) = key else { return Vec::new() };
+    let Some(last) = with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.handed.clone())) else { return Vec::new() };
     if last.shown_in == Some(width) && last.key == Key::Memo(inputs, geometry_key(ctx, env, &last.handed.app_values)) {
-        crate::runtime::layout_memory::recall_handed(ctx, &last.handed);
+        return crate::runtime::layout_memory::recall_handed(ctx, &last.handed);
     }
+    Vec::new()
 }
 
 /// Notes the `width` of the room the memoized view `id` is shown in, by a real run or its replay, for what a sizing run

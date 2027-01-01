@@ -7,6 +7,9 @@ use std::rc::Rc;
 use craft_menu::shortcuts::{Area, DialogState, HostedShortcuts, Layout};
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogHost;
+use craft_ui::list::{ListRowStyle, TreeIndent};
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 
@@ -347,4 +350,46 @@ fn shortcuts_reordered_elsewhere_keep_enter_on_the_selected_one() {
     rig.press(Modifiers::NONE, Key::F3);
     rig.fixture.idle(2);
     assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned(), "F3".to_owned()], "Enter recorded over Cmd+S, the selected shortcut");
+}
+
+static DEEP: Adjust<ListRowStyle> = Adjust::new("test.deep-rows", |style, _| style.sizes.indent *= 2.0);
+static WIDE_MARK: Adjust<ListRowStyle> = Adjust::new("test.wide-marks", |style, _| style.sizes.mark *= 2.0);
+static WIDE: Adjust<ListRowStyle> = Adjust::new("test.wide-disclosures", |style, _| style.sizes.icon *= 2.0);
+
+/// The commands step in with the group headers an app indents further or gives a wider disclosure column; a host's own
+/// `TreeIndent` moves the headers alone.
+#[trial]
+fn the_commands_step_in_with_their_group_headers() {
+    let lefts = |change: fn(&mut Overrides)| {
+        let mut options = fixture::options();
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree()];
+        let mut state = DialogState::new();
+        state.select(&CommandRef::from("object.front"));
+        let mut host = DialogHost::new();
+        host.open(HostedShortcuts::new(fixture::keymap(Platform::Mac)).options(options).state(state));
+        let mut fixture = Fixture::new(move |ui| with_env(ui, change, |ui| host.run(ui)));
+        fixture.room(egui::vec2(1000.0, 700.0));
+        fixture.settle();
+        ["Object", "Arrange", "Bring to Front"].map(|name| {
+            let text = fixture.texts().iter().find(|text| text.text.starts_with(name));
+            text.unwrap_or_else(|| panic!("{name} is not painted")).rect.left()
+        })
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+    let shared = lefts(|_| {});
+    let moved = |change| {
+        let adjusted = lefts(change);
+        [0, 1, 2].map(|at| adjusted[at] - shared[at])
+    };
+
+    // `Object` stands at the top level, `Arrange` one level in and the command two.
+    let [top, menu, command] = moved(|scope| _ = scope.adjust(&DEEP));
+    assert!(near(top, 0.0) && menu > 1.0 && near(command, 2.0 * menu), "indent: {top} {menu} {command}");
+    let [top, menu, command] = moved(|scope| _ = scope.adjust(&WIDE));
+    assert!(top > 1.0 && near(menu, top) && near(command, top), "disclosure: {top} {menu} {command}");
+    let [top, menu, command] = moved(|scope| _ = scope.adjust(&WIDE_MARK));
+    assert!(top > 1.0 && near(menu, top) && near(command, top), "mark: {top} {menu} {command}");
+    let [_, menu, command] = moved(|scope| _ = scope.values.set(TreeIndent::new(40.0)));
+    assert!(menu > 1.0 && command == 0.0, "a host's step: {menu} {command}");
 }

@@ -1,5 +1,6 @@
 //! The screen tests of craft-imaging, folded into the lib's test target.
 
+pub(crate) mod adjust_children;
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
@@ -66,6 +67,7 @@ pub(crate) mod select;
 pub(crate) mod select_mask;
 pub(crate) mod selection;
 pub(crate) mod threshold;
+pub(crate) mod threshold_level_input;
 pub(crate) mod transform_preview;
 pub(crate) mod vanishing_point;
 pub(crate) mod warp;

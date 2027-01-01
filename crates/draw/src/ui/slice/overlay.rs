@@ -18,7 +18,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, Draw, HandleShape, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -106,24 +106,46 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliceOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The eight resize handles of the selected user slice.
+    pub handle: HandleLook,
     /// The slice colour, unless the app's preference overrides it.
-    line: StyleColor,
-    /// The selected slice.
-    selected: StyleColor,
+    pub line: StyleColor,
+    /// The frame and the badge of the selected slice.
+    pub selected: StyleColor,
     /// An auto slice's badge.
-    auto_fill: StyleColor,
+    pub auto_fill: StyleColor,
     /// The badge text.
-    text: StyleColor,
+    pub text: StyleColor,
     /// A badge's padding around the number and its offset from the slice's corner.
-    gap: f32,
+    pub gap: f32,
     /// A badge's corner radius.
-    radius: f32,
-    /// The dash and the gap of an auto slice's line.
-    dash: f32,
-    dash_gap: f32,
+    pub radius: f32,
+    /// The length of a dash of an auto slice's line and of a slice being drawn: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between those dashes: `stroke.dash_gap`.
+    pub dash_gap: f32,
+}
+
+impl SliceOverlayStyle {
+    /// The style in the theme of `cx`: the overlay's, and the line the tool draws a new slice in.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let colors = &cx.tokens.color;
+        SliceOverlayStyle {
+            metrics: Metrics::new(),
+            handle: cx.handle(),
+            line: cx.color(colors.overlay.line),
+            selected: cx.color(colors.status.warn.solid),
+            auto_fill: cx.color(colors.text.muted),
+            text: cx.color(colors.text.on_status),
+            gap: cx.tokens.space.gap.tight,
+            radius: cx.tokens.shape.radius.sm,
+            dash: cx.tokens.stroke.dash,
+            dash_gap: cx.tokens.stroke.dash_gap,
+        }
+    }
 }
 
 /// What the control reports: the events of the pass in order.
@@ -172,12 +194,17 @@ enum Held {
     },
 }
 
+fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
+    let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(inset), size);
+    screen.contains_rect(badge).then_some(badge)
+}
+
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
 ///
 /// - Every slice is painted: a line inside the edge in the slice colour, the selected slice in the selected colour,
-///   auto slices dashed at a share of the slice colour (shown unless [`hide_auto`](Self::hide_auto)). A badge with
-///   the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a layer slice's
-///   badge carries a small square after the number.
+///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
+///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
+///   layer slice's badge carries a small square after the number.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
@@ -251,8 +278,10 @@ impl<'a> SliceOverlay<'a> {
         .label(label)
     }
 
+    /// The slices drawn: every slice, less the auto slices under [`hide_auto`](Self::hide_auto) other than the
+    /// selected one, which keeps its frame.
     fn shown(&self) -> impl Iterator<Item = &SliceItem> {
-        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto))
+        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto && self.selected != Some(item.number)))
     }
 
     fn selected_user(&self) -> Option<&SliceItem> {
@@ -457,19 +486,7 @@ impl Component for SliceOverlay<'_> {
     type Output = SliceOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: SliceOverlayStyleKey) -> SliceOverlayStyle {
-        let colors = &cx.tokens.color;
-        SliceOverlayStyle {
-            metrics: Metrics::new(),
-            handle: cx.handle(),
-            line: cx.color(colors.overlay.line),
-            selected: cx.color(colors.status.warn.solid),
-            auto_fill: cx.color(colors.text.muted),
-            text: cx.color(colors.text.on_status),
-            gap: cx.tokens.space.gap.tight,
-            radius: cx.tokens.shape.radius.sm,
-            dash: cx.tokens.stroke.dash,
-            dash_gap: cx.tokens.stroke.dash_gap,
-        }
+        SliceOverlayStyle::of(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -580,10 +597,7 @@ impl Component for SliceOverlay<'_> {
                 let mark = if layer { layout.size().y * LAYER_MARK } else { 0.0 };
                 let gap = mark;
                 let size = Vec2::new(layout.size().x + gap + mark, layout.size().y) + Vec2::splat(style.gap) * 2.0;
-                if screen.width() <= size.x || screen.height() <= size.y {
-                    continue;
-                }
-                let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(style.gap), size);
+                let Some(badge) = slice_badge(screen, size, style.gap) else { continue };
                 let fill = if auto {
                     style.auto_fill.egui()
                 } else if selected {
@@ -603,12 +617,9 @@ impl Component for SliceOverlay<'_> {
         if let Some(user) = self.selected_user().filter(|_| self.pick && !self.locked) {
             let look = &style.handle;
             for (index, handle) in HANDLES.into_iter().enumerate() {
-                let square = PaintShape::Rect(
-                    Rect::from_center_size(view.to_screen(handle_point(user.rect, handle)), Vec2::splat(look.side)),
-                    CornerRadius::ZERO,
-                );
+                let square = look.outline(HandleShape::Square, view.to_screen(handle_point(user.rect, handle)), look.side);
                 draw.fill(&square, cx.resolve_part(HANDLE.at(index as u64), &look.fill));
-                draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+                draw.stroke(&square, look.rim(), look.stroke);
             }
         }
     }
@@ -678,6 +689,21 @@ pub(crate) mod tests {
             }
         }
         dots
+    }
+
+    #[trial]
+    fn slice_badge_includes_its_inset_on_both_axes() {
+        let size = Vec2::new(24.0, 16.0);
+        let gap = 2.0;
+        let fit = size + Vec2::splat(gap);
+        let screen = |extent| Rect::from_min_size(Pos2::new(20.0, 30.0), extent);
+        for short in [Vec2::X, Vec2::Y] {
+            assert!(slice_badge(screen(fit - short), size, gap).is_none());
+        }
+        let exact = screen(fit);
+        let badge = slice_badge(exact, size, gap).expect("badge fits up to the edge");
+        assert_eq!(badge.max, exact.max);
+        assert_eq!(slice_badge(screen(fit + Vec2::splat(gap)), size, gap), Some(badge));
     }
 
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.

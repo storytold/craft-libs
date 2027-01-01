@@ -274,6 +274,7 @@ fn silent_tcp_connections_make_place_for_a_client_with_the_token() {
 #[test]
 fn other_uid_is_refused_when_the_env_is_set() {
     let Ok(user) = std::env::var("CRAFT_TEST_OTHER_USER") else {
+        eprintln!("SKIPPED: set CRAFT_TEST_OTHER_USER to the name of a second user");
         return;
     };
     let running = boot();
