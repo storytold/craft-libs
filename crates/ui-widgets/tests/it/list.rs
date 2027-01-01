@@ -4854,6 +4854,81 @@ fn shift_enter_on_an_untouched_name_selects_it_again() {
     assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
 }
 
+/// Every Enter in a rename field is the rename's, also one that leaves the field open: on a refused name, or with Shift.
+/// The default button of a dialog around the list takes none of them.
+#[trial]
+fn no_enter_in_a_rename_reaches_the_default_button() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    let (seen, defaults) = (Events::default(), Rc::new(Cell::new(0_u32)));
+    let (held, pressed) = (seen.clone(), defaults.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let list = List::new("Artboards").id(list_id()).rename(true).rename_check(|_, name| (name == "Taken").then(|| "This name is taken.".into()));
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key])).events);
+        pressed.set(pressed.get() + u32::from(craft_ui::testing::focus::take_submit(ui.ctx())));
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let steps: [(&str, Modifiers, &[&str]); 3] =
+        [("Taken", Modifiers::NONE, &[]), ("First", Modifiers::SHIFT, &["First"]), ("Second", Modifiers::NONE, &["First", "Second"])];
+    for (name, modifiers, names) in steps {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).key(Key::Enter, modifiers).settle();
+        assert_eq!(renamed(&seen), names, "after Enter on {name}");
+        assert_eq!(defaults.get(), 0, "the Enter on {name} presses no default button");
+    }
+}
+
+/// The end of a name, Down and Enter do in one slow frame what they do in a frame each: the rename commits the whole name,
+/// Down goes to the next row and Enter activates that row.
+#[trial]
+fn a_name_down_and_enter_in_one_frame_all_count() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Key, Modifiers};
+    let tap = |key| vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)];
+    let steps = [vec![text("t")], tap(Key::ArrowDown), tap(Key::Enter)];
+    for (what, frames) in [("a frame each", steps.to_vec()), ("one frame", vec![steps.concat()])] {
+        let (mut fixture, seen) = rig(|_| None);
+        request_rename(fixture.ctx(), list_id(), &0_usize);
+        fixture.settle().type_text("Firs");
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert_eq!(renamed(&seen), ["First"], "{what}: the name that the rename commits");
+        let activated: Vec<usize> =
+            seen.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(row) = event { Some(*row) } else { None }).collect();
+        assert_eq!(activated, [1_usize], "{what}: the row that Enter activates");
+    }
+}
+
+/// Text that an input method commits after Down in the same frame is not part of the name that Down commits, unless it ends
+/// a composition that runs in the field at the Down. A repeat of the Down before the commit changes neither.
+#[trial]
+fn text_composed_after_down_stays_out_of_a_rename() {
+    use craft_ui::testing::input::{key_press, key_repeat};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    for (composing, name) in [(false, "First"), (true, "Firsté")] {
+        for repeat in [false, true] {
+            let (mut fixture, seen) = rig(|_| None);
+            request_rename(fixture.ctx(), list_id(), &0_usize);
+            fixture.settle().type_text("First");
+            if composing {
+                fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "e".to_owned(), active_range_chars: None })]);
+            }
+            let mut events = vec![key_press(Key::ArrowDown, Modifiers::NONE)];
+            if repeat {
+                events.push(key_repeat(Key::ArrowDown, Modifiers::NONE));
+            }
+            events.push(Event::Ime(ImeEvent::Commit("é".to_owned())));
+            fixture.frame(events).settle();
+            assert_eq!(renamed(&seen), [name], "composing {composing}, repeat {repeat}: the name that Down commits");
+        }
+    }
+}
+
 /// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
 #[trial]
 fn shift_enter_in_a_file_rename_keeps_the_extension() {

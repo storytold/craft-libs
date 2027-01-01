@@ -16,6 +16,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
 - One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
 
+### craft-ui: a text field inside a dropdown's list keeps its keys
+
+- Home and End move the caret and Enter commits the text in a field in a row, in the field that renames a row, a tile or
+  the title of a group of tiles, in a field in the body below the rows, and in a field of a popover opened from inside
+  the dropdown. Before, Home and End moved the list to its first or last row, and Enter in a field that renames nothing
+  picked the row that the list led to.
+- Up, Down, Page Up and Page Down in a field in a row take the focus out of the field, which commits a typed name, and
+  move the list, as in a list outside a dropdown. Before, the list moved and the field stayed open.
+
+### craft-ui: an Enter that a text field takes presses no default button
+
+- In a dialog, Enter on a name that a list, table or grid refused pressed the dialog's default button too, and so did
+  Shift+Enter in a rename. The field that renames an item now takes every Enter.
+- Enter held down in a field of several lines, or in one that submits, pressed the default button when a slow frame got
+  two repeats of the key. The field now takes both.
+
+### craft-ui: an arrow key after typing in one frame loses no text
+
+- Up, Down, Page Up and Page Down take the focus out of a text field in a row of a list, table, grid or menu. Up and Down
+  also take it out of a text field that stands on its own in a menu. When one slow frame got typed text and then such a
+  key, the field lost the text. It now takes the text before the focus moves.
+- The keys that follow such a key in the same frame go to the list or the menu, and text that an input method composes
+  after it stays out of the field. Before, the field got both.
+
 ### craft-table: Escape in a sheet closes the dialog around it
 
 - `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes

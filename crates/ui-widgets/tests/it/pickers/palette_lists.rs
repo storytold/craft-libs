@@ -493,7 +493,7 @@ fn a_control_inside_a_row_keeps_the_keys() {
 
 /// A field inside the list of a palette's popup keeps its keys, as in a list outside a popup: Home and End move its caret
 /// and leave the list's lead where it is, and Enter commits what is typed and picks no row. The field renames a row, a tile
-/// or the title of a group of tiles, or takes a row's note.
+/// or the title of a group of tiles, or takes a row's note. Alt+Up in it closes the popup, as it does from the palette.
 #[trial]
 fn a_field_inside_a_palettes_list_keeps_its_keys() {
     let renames = [(Control::Names, 1, "xGeorgiax"), (Control::TileNames, 1, "xGeorgiax"), (Control::TileNames, GROUP, "xSerifx")];
@@ -512,10 +512,59 @@ fn a_field_inside_a_palettes_list_keeps_its_keys() {
         }
         let (bed, popup) = Palette::with_the_list_open(os, Control::Names);
         bed.click(popup, "Note");
-        bed.type_keys(&[Key::X, Key::Home, Key::X, Key::End, Key::X, Key::Enter]);
-        assert!(bed.text_at(popup, "xxx").is_some(), "{os:?}: the note's field shows every letter");
+        bed.type_keys(&[Key::X, Key::Home, Key::Y, Key::End, Key::Z, Key::Enter]);
+        assert!(bed.text_at(popup, "yxz").is_some(), "{os:?}: Home and End move the caret in the note");
         assert_eq!(bed.held.borrow().lead, None, "{os:?}: the note's keys do not lead the list");
         assert_eq!((bed.font().as_str(), bed.popup()), ("Georgia", Some(popup)), "{os:?}: Enter in the note picks no row");
+        bed.key(Key::ArrowUp, Modifiers::ALT);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!(bed.popup(), None, "{os:?}: Alt+Up in the note closes the popup");
+    }
+}
+
+/// Up, Down and the Page keys take the focus out of the field that renames a row of a palette's list, as in a list outside a
+/// popup: the field commits the typed name, the key leads the list, and the palette has the focus again. The title of a group
+/// of tiles is in no row, so Down leaves its field and the list as they are.
+#[trial]
+fn the_arrow_and_page_keys_leave_a_rename_in_a_palettes_list() {
+    let leads = [(Key::ArrowDown, 2), (Key::ArrowUp, 0), (Key::PageDown, FAMILIES.len() - 1), (Key::PageUp, 0)];
+    for os in EVERY_OS {
+        for (key, lead) in leads {
+            let (bed, popup) = Palette::with_the_list_open(os, Control::Names);
+            bed.held.borrow_mut().rename_asked = Some(1);
+            bed.frames(PAST_THE_WAIT);
+            bed.type_keys(&[Key::Home, Key::X, key]);
+            bed.frames(PAST_THE_WAIT);
+            assert_eq!(bed.held.borrow().renamed, ["xGeorgia"], "{os:?} {key:?}: the field commits the typed name");
+            assert_eq!(bed.held.borrow().lead, Some(lead), "{os:?} {key:?}: the key leads the list");
+            assert_eq!((bed.popup(), bed.focused.get()), (Some(popup), bed.palette.get()), "{os:?} {key:?}: the palette has the focus again");
+        }
+        let (bed, popup) = Palette::with_the_list_open(os, Control::TileNames);
+        bed.held.borrow_mut().rename_asked = Some(GROUP);
+        bed.frames(PAST_THE_WAIT);
+        let lead = bed.held.borrow().lead;
+        bed.type_keys(&[Key::Home, Key::X, Key::ArrowDown]);
+        assert_eq!((bed.held.borrow().lead, bed.focused.get()), (lead, popup), "{os:?}: Down in the title does not lead the list");
+        bed.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(bed.held.borrow().renamed, ["xSerif"], "{os:?}: Enter commits the title");
+    }
+}
+
+/// An Enter that still arrives in the palette while a name in its list is edited activates no row, and the popup stays open
+/// with the name's field in it.
+#[trial]
+fn an_enter_in_the_palette_leaves_an_open_rename_alone() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Names);
+        bed.type_keys(&[Key::Tab, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("Enter on the button opens its popup");
+        bed.held.borrow_mut().rename_asked = Some(2);
+        bed.frames(PAST_THE_WAIT);
+        bed.send(bed.palette.get(), vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]);
+        assert_eq!((bed.font().as_str(), bed.popup()), ("Georgia", Some(popup)), "{os:?}: the Enter picks no row");
+        bed.type_keys(&[Key::X, Key::Enter]);
+        assert_eq!(bed.held.borrow().renamed, ["x"], "{os:?}: the name is still open for typing");
     }
 }
 

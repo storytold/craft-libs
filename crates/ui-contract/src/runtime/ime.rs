@@ -517,7 +517,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     })
 }
 
-/// The key stage can hold a raw event or leave an accessibility action as the last event of the pass.
+/// The key stage can hold a raw event or end the pass after an event that moves focus.
 pub(crate) enum InputSplit {
     BeforeEvent(usize),
     AfterEvent(usize),
@@ -677,6 +677,17 @@ pub(crate) fn queued_edits_after(ctx: &Context, viewport: ViewportId, place: usi
             .queue
             .iter()
             .any(|(event, at)| *at > place && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft))
+    })
+}
+
+/// Whether a composition runs at the raw event at `place`, or was cleared there and still waits for its commit.
+pub(crate) fn composing_at(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+    with(ctx, viewport, |engine| {
+        let (mut composing, mut cleared) = (engine.composing, engine.cleared);
+        for (raw, _) in engine.queue.iter().take_while(|(_, at)| *at <= place) {
+            follow_marked(&mut composing, &mut cleared, raw);
+        }
+        composing || cleared
     })
 }
 
