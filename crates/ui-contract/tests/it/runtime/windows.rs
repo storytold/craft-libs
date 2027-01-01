@@ -4072,14 +4072,19 @@ fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
 
 /// After a switch back to the window whose canvas a dialog in a window of its own keeps open, a turn over the canvas
 /// reaches it before the mouse moves: the system pointer says where it is. The dialog blocks the turn with the system
-/// pointer beside the canvas, and one that comes after the pointer left the window.
+/// pointer beside the canvas or over the dialog's own window in front of it, and one that comes after the pointer left.
 #[trial]
 fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open() {
     use craft_ui::contract::Sampler as _;
     let system = Arc::new(FakeSystem::new());
     let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
     let window_at = Pos2::new(100.0, 50.0);
-    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+    let info = |min: Pos2, size: Vec2, focused: bool| {
+        let rect = Some(Rect::from_min_size(min, size));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(window_at, Vec2::new(800.0, 600.0), false));
+    windows.child_info(info(window_at + Vec2::splat(200.0), Vec2::splat(80.0), true));
     let (canvas, turned) = (RefCell::new(Seen::default()), Cell::new(0));
     let frame = |events: Vec<Event>| {
         windows.frame(events, vec![], |ui| {
@@ -4100,11 +4105,11 @@ fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open
             frame(events);
             turned.take()
         };
-        let (over, beside) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0));
-        let unmoved = reached(over, vec![turn.clone()]);
-        let left = reached(over, vec![Event::PointerGone, turn.clone()]);
-        let aside = reached(beside, vec![turn.clone()]);
-        assert_eq!([unmoved, left, aside], [1, 0, 0], "{turn:?} over the canvas, after the pointer left and beside the canvas");
+        let (over, beside, behind) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0), Pos2::new(240.0, 240.0));
+        assert_eq!(reached(over, vec![turn.clone()]), 1, "{turn:?} over the canvas");
+        assert_eq!(reached(over, vec![Event::PointerGone, turn.clone()]), 0, "{turn:?} after the pointer left");
+        assert_eq!(reached(beside, vec![turn.clone()]), 0, "{turn:?} beside the canvas");
+        assert_eq!(reached(behind, vec![turn.clone()]), 0, "{turn:?} over the dialog's window in front of the canvas");
     }
 }
 
