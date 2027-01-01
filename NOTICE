@@ -153,6 +153,15 @@ Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors. The format imp
 clean-room work based on their public specifications; dependency licences and X.Org's `rgb.txt`
 attribution are listed in ATTRIBUTION.md.
 
+crates/pdf/src/metafile (craft-pdf, feature `metafile`) adapts the Windows metafile PDF writer from
+KenM76/pdfcer, crates/pdfcer-import/src/emf_import/{mod,draw,shapes,objects,raster,text}.rs and
+crates/pdfcer-import/src/svg_import/objects.rs, at revision
+1b86395589a7162d6e6338912fdea6370fe1f165. It reached this repository through PdfCraft's
+crates/emf-import/src at storytold/pdfcraft#11201, revision c2787fe8c91f7c67a52293d4aef4c89146709010.
+pdfcer's own record reader is not used; record reading is craft-metafile's.
+https://github.com/KenM76/pdfcer
+Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
 crates/prproj (craft-prproj) is moved from FilmCraft's proposed Premiere importer,
 crates/interchange/src/premiere*.rs and docs/premiere-import.md, at storytold/filmcraft#4504
 revision cee7eba878b6ede8c4571e3f38a384d82972f5f1 (building on storytold/filmcraft#2312), with its tests and commit

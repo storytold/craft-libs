@@ -23,7 +23,7 @@ No feature is enabled by default.
 
 ## Metafile to PDF
 
-Feature `metafile` adds `metafile::convert`, which reads an EMF or WMF with `craft-metafile` and writes it as a vector Form XObject (`MetafilePdf::add_to`). Placing it on a page stays with the caller. `MetafileNotes` counts what was left out or drawn approximately. The code is adapted from pdfcer (MIT, same author); see [ATTRIBUTION.md](../../ATTRIBUTION.md).
+Feature `metafile` adds `metafile::convert`, which reads an EMF or WMF with `craft-metafile` and writes it as a vector Form XObject (`MetafilePdf::add_to`). Placing it on a page stays with the caller. `MetafileNotes` counts what was left out or drawn approximately.
 
 ## Export settings
 

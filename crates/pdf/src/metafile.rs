@@ -1,10 +1,11 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/mod.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! A Windows metafile picture as vector PDF content (feature `metafile`).
 //!
-//! [`convert`] reads a WMF or EMF file through craft-metafile's bounded reader and converts the
+//! [`convert`] reads a WMF or EMF file through craft-metafile's bounded reader (which also accepts
+//! a QuickDraw PICT, converted the same way; a cut-short file is not reported for it) and converts the
 //! picture into a Form XObject whose `/BBox` is the drawing's frame in points. The result,
-//! [`MetafilePdf`], is a value: [`MetafilePdf::add_to`] writes it into a [`cos::Document`], and
+//! [`MetafilePdf`], is a value: [`MetafilePdf::add_to`] writes it into a [`crate::cos::Document`], and
 //! where it goes on a page is the caller's choice.
 //!
 //! Carried: filled and stroked paths (width, caps, joins, miter limit, dashes, fill rules,

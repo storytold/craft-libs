@@ -8,7 +8,7 @@ written by LevyBytes. The code is taken under MIT OR Apache-2.0, the same licenc
 
 ## Metafile to PDF
 
-`crates/pdf/src/metafile` (craft-pdf feature `metafile`) is adapted from pdfcer ([KenM76/pdfcer](https://github.com/KenM76/pdfcer), MIT, same author), branch `x-filing` at commit `1b86395589a7162d6e6338912fdea6370fe1f165`, from `crates/pdfcer-import/src/emf_import/{mod,draw,shapes,objects,raster,text}.rs`. pdfcer's own record parser is not used: record reading is `craft-metafile`'s. The code was first carried in PdfCraft's `emf-import` crate (storytold/pdfcraft#11201) and moved here. The MIT permission notice is in [LICENSE-MIT](LICENSE-MIT), and each adapted file carries the header.
+`crates/pdf/src/metafile` (craft-pdf feature `metafile`) is adapted from pdfcer ([KenM76/pdfcer](https://github.com/KenM76/pdfcer), MIT) at commit `1b86395589a7162d6e6338912fdea6370fe1f165`. The permission notice is in [LICENSE-MIT](LICENSE-MIT); the source paths are in [NOTICE](NOTICE).
 
 ## In-app agent window
 

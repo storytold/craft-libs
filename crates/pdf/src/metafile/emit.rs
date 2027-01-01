@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/mod.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The Form XObject for a whole picture, and what every item shares: clips and alpha.
 
@@ -73,6 +73,7 @@ pub(crate) fn emit_document(pic: &Picture) -> Result<MetafilePdf, MetafileError>
     e.notes.unplayed_raster_ops = pic.unplayed_raster_ops;
     e.notes.dropped_items = pic.items.len().saturating_sub(placed.len());
     for item in &placed {
+        e.canvas.charged = e.table.used();
         e.item(item)?;
         if e.canvas.out.len().saturating_add(e.table.used()) > MAX_CONTENT_BYTES {
             return Err(too_complex());
@@ -106,7 +107,7 @@ impl Emitter<'_> {
 
     /// Limit the next item to its region and clip paths, written once for consecutive items
     /// that share them, then open the item's own `q`.
-    pub(crate) fn begin(&mut self, region: Option<&Arc<BezPath>>, clips: &[Arc<PlacedClip>]) {
+    pub(crate) fn begin(&mut self, region: Option<&Arc<BezPath>>, clips: &[Arc<PlacedClip>]) -> Result<(), MetafileError> {
         let same = match &self.open_clip {
             Some(open) => open.matches(region, clips),
             None => region.is_none() && clips.is_empty(),
@@ -116,15 +117,16 @@ impl Emitter<'_> {
             if region.is_some() || !clips.is_empty() {
                 self.canvas.op("q");
                 if let Some(r) = region {
-                    self.clip_path(r, false);
+                    self.clip_path(r, false)?;
                 }
                 for c in clips {
-                    self.clip_path(&c.path, c.even_odd);
+                    self.clip_path(&c.path, c.even_odd)?;
                 }
                 self.open_clip = Some(OpenClip { region: region.cloned(), clips: clips.to_vec() });
             }
         }
         self.canvas.op("q");
+        Ok(())
     }
 
     /// Close the `q` that holds the clips, if one is open.
@@ -138,10 +140,11 @@ impl Emitter<'_> {
         self.canvas.op("Q");
     }
 
-    pub(crate) fn clip_path(&mut self, path: &BezPath, even_odd: bool) {
-        self.canvas.path(path);
+    pub(crate) fn clip_path(&mut self, path: &BezPath, even_odd: bool) -> Result<(), MetafileError> {
+        self.canvas.path(path)?;
         self.canvas.op(if even_odd { "W*" } else { "W" });
         self.canvas.op("n");
+        Ok(())
     }
 
     /// Select constant alpha `a` (0..=254) for the fill and the stroke that follow; opaque

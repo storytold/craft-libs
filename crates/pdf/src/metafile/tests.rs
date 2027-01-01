@@ -1,8 +1,8 @@
 // Fixtures are hand-built synthetic bytes and pictures.
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 use std::sync::Arc;
 
 use craft_metafile::{Cap, ClipPath, Font, HAlign, Item, Join, LineStyle, Picture, Seg, Text, Tile, VAlign};
+use kurbo::{BezPath, PathEl, Point};
 
 use super::*;
 
@@ -122,7 +122,7 @@ fn a_filled_rectangle_converts_at_its_frame_size_and_flips_into_pdf_space() {
 }
 
 #[test]
-fn every_truncation_is_refused_not_panicked() {
+fn no_truncation_panics_and_the_file_header_alone_is_refused() {
     let bytes = filled_rectangle();
     for n in 0..bytes.len() {
         let _ = convert(&bytes[..n]);
@@ -540,6 +540,66 @@ fn reader_counters_reach_the_notes() {
     assert!(n.truncated && !n.is_empty());
     let s = n.summary();
     assert!(s.contains("3 unknown records") && s.contains("approximated: 4 raster operations"), "{s}");
+}
+
+#[test]
+fn at_most_64_dash_entries_are_written() {
+    let dashed = |n: usize| {
+        let line = LineStyle { dash: vec![1.0; n], ..LineStyle::default() };
+        let item = Item::Path {
+            segs: rect(0.0, 0.0, 5.0, 5.0),
+            fill: None,
+            stroke: Some(([0, 0, 0, 255], 1.0)),
+            line,
+            even_odd: false,
+            region: None,
+            clips: vec![],
+        };
+        let (doc, root, _) = convert_items(vec![item]);
+        let c = content(&doc, root);
+        let array = c.lines().find(|l| l.ends_with("] 0 d")).map(str::to_owned).expect("a dash array");
+        array.trim_start_matches('[').trim_end_matches("] 0 d").split_whitespace().count()
+    };
+    assert_eq!(dashed(64), 64);
+    assert_eq!(dashed(65), 64);
+}
+
+#[test]
+fn a_bitmap_is_carried_up_to_the_pixel_cap_and_no_further() {
+    let cap = u32::try_from(MAX_BITMAP_PIXELS).expect("the cap fits a side");
+    assert_eq!(images::rgba_len(8192, 4096), Some(4 * 8192 * 4096));
+    assert_eq!(images::rgba_len(cap, 1), Some(4 * 8192 * 4096));
+    assert_eq!(images::rgba_len(cap + 1, 1), None);
+    assert_eq!(images::rgba_len(8193, 4096), None);
+    assert_eq!(images::rgba_len(u32::MAX, u32::MAX), None);
+    assert_eq!(images::rgba_len(0, 5), None);
+}
+
+#[test]
+#[allow(clippy::field_reassign_with_default)]
+fn a_path_is_refused_as_soon_as_the_budget_is_spent() {
+    let curves = BezPath::from_vec(
+        std::iter::once(PathEl::MoveTo(Point::ORIGIN))
+            .chain((0..1000).map(|_| PathEl::CurveTo(Point::new(1.0, 2.0), Point::new(3.0, 4.0), Point::new(5.0, 6.0))))
+            .collect(),
+    );
+    let mut canvas = objects::Canvas::default();
+    canvas.charged = MAX_CONTENT_BYTES - 100;
+    assert_eq!(canvas.path(&curves), Err(MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
+    assert!(canvas.out.len() <= 200, "written before the refusal: {}", canvas.out.len());
+    let mut roomy = objects::Canvas::default();
+    assert!(roomy.path(&curves).is_ok());
+}
+
+#[test]
+fn a_long_string_is_refused_before_it_is_laid_out() {
+    let Item::Text(t) = text(&"a".repeat(10_000), face("Arial", 400, false), vec![]) else { panic!("a text item") };
+    assert!(text::Layout::new(&t, 100).is_err_and(|e| e == MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
+    let Some((lay, 0)) = text::Layout::new(&t, 20_000).expect("fits") else { panic!("laid out") };
+    assert_eq!(lay.codes.len(), 10_000);
+    let Item::Text(spaced) = text(&"a".repeat(100), face("Arial", 400, false), vec![5.0; 100]) else { panic!("a text item") };
+    assert!(text::Layout::new(&spaced, 599).is_err(), "an adjusted glyph writes at least 6 bytes");
+    assert!(text::Layout::new(&spaced, 600).is_ok());
 }
 
 #[test]

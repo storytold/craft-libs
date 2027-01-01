@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/mod.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a conversion left out or drew approximately.
 

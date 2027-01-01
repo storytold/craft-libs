@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/mod.rs and svg_import/objects.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The writer's local object table and the content writer.
 
@@ -92,12 +92,20 @@ impl Res {
 #[derive(Debug, Default)]
 pub(crate) struct Canvas {
     pub(crate) out: Vec<u8>,
+    /// Bytes the object table had charged when the current item began: the output budget left
+    /// to `out` is [`MAX_CONTENT_BYTES`] less this.
+    pub(crate) charged: usize,
     names: HashMap<(Res, ObjRef), Vec<u8>>,
     order: Vec<(Res, Vec<u8>, ObjRef)>,
     counts: HashMap<Res, usize>,
 }
 
 impl Canvas {
+    /// Bytes `out` may still grow by within the output budget.
+    pub(crate) fn room(&self) -> usize {
+        MAX_CONTENT_BYTES.saturating_sub(self.charged).saturating_sub(self.out.len())
+    }
+
     /// The resource name for `id`, allocating one on first use.
     pub(crate) fn name(&mut self, res: Res, id: ObjRef) -> Vec<u8> {
         if let Some(n) = self.names.get(&(res, id)) {
@@ -174,11 +182,15 @@ impl Canvas {
         self.op(if stroke { "RG" } else { "rg" });
     }
 
-    /// The path-construction operators for `path`, in its own coordinates.
-    pub(crate) fn path(&mut self, path: &BezPath) {
+    /// The path-construction operators for `path`, in its own coordinates; refuses as soon as the
+    /// output budget is spent, so a huge path is not written out in full first.
+    pub(crate) fn path(&mut self, path: &BezPath) -> Result<(), MetafileError> {
         let mut start = Point::ORIGIN;
         let mut last = Point::ORIGIN;
         for el in path.elements() {
+            if self.room() == 0 {
+                return Err(too_complex());
+            }
             match *el {
                 PathEl::MoveTo(p) => {
                     self.point(p);
@@ -212,6 +224,7 @@ impl Canvas {
                 }
             }
         }
+        Ok(())
     }
 
     fn point(&mut self, p: Point) {

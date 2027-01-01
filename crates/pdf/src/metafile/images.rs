@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/raster.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Bitmaps and pattern brushes.
 
@@ -24,7 +24,7 @@ impl Emitter<'_> {
         // The unit square of the transform runs y down; an image's unit square runs y up.
         let [a, b, c, d, e, f] = transform.as_coeffs();
         let n = self.canvas.name(Res::XObject, image);
-        self.begin(region.as_ref(), clips);
+        self.begin(region.as_ref(), clips)?;
         self.canvas.cm([a, b, -c, -d, c + e, d + f]);
         self.canvas.name_op(&n, "Do");
         self.end();
@@ -54,10 +54,10 @@ impl Emitter<'_> {
             return Ok(());
         };
         let n = self.canvas.name(Res::Pattern, id);
-        self.begin(region.as_ref(), clips);
+        self.begin(region.as_ref(), clips)?;
         self.canvas.name_op(b"Pattern", "cs");
         self.canvas.name_op(&n, "scn");
-        self.canvas.path(path);
+        self.canvas.path(path)?;
         self.canvas.op(if *even_odd { "f*" } else { "f" });
         self.end();
         Ok(())
@@ -91,8 +91,8 @@ impl Emitter<'_> {
         };
         let (w, h) = (f64::from(t.width), f64::from(t.height));
         let n = self.canvas.name(Res::XObject, image);
-        self.begin(region, clips);
-        self.clip_path(path, even_odd);
+        self.begin(region, clips)?;
+        self.clip_path(path, even_odd)?;
         // The unit square of an image runs y up; the tile's pixels run y down.
         self.canvas.cm([w * m[0], w * m[1], -h * m[2], -h * m[3], h * m[2] + m[4], h * m[3] + m[5]]);
         self.canvas.name_op(&n, "Do");
@@ -127,9 +127,7 @@ impl Emitter<'_> {
     /// An RGB image XObject, with a soft mask when any pixel is not opaque. `None` for a size
     /// that is zero, over [`MAX_BITMAP_PIXELS`], or does not match the pixel data.
     fn image_xobject(&mut self, width: u32, height: u32, rgba: &[u8], smooth: bool) -> Result<Option<ObjRef>, MetafileError> {
-        let pixels = u64::from(width).saturating_mul(u64::from(height));
-        let want = usize::try_from(pixels).ok().and_then(|p| p.checked_mul(4));
-        if pixels == 0 || pixels > MAX_BITMAP_PIXELS || want != Some(rgba.len()) {
+        if rgba_len(width, height) != Some(rgba.len()) {
             return Ok(None);
         }
         let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
@@ -148,6 +146,16 @@ impl Emitter<'_> {
         }
         Ok(Some(self.table.push_stream(d, &rgb)?))
     }
+}
+
+/// The bytes of RGBA pixel data a `width` by `height` bitmap needs, or `None` for no pixels or
+/// more than [`MAX_BITMAP_PIXELS`].
+pub(super) fn rgba_len(width: u32, height: u32) -> Option<usize> {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels == 0 || pixels > MAX_BITMAP_PIXELS {
+        return None;
+    }
+    usize::try_from(pixels).ok().and_then(|p| p.checked_mul(4))
 }
 
 fn image_dict(width: u32, height: u32, space: &[u8]) -> Dict {

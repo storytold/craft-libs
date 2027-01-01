@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/draw.rs and shapes.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Filled and stroked paths.
 
@@ -19,13 +19,13 @@ impl Emitter<'_> {
         if fill.is_none() && stroke.is_none() {
             return Ok(());
         }
-        self.begin(region.as_ref(), clips);
+        self.begin(region.as_ref(), clips)?;
         match (fill, stroke) {
             (Some(f), Some((s, w))) if f[3] == s[3] => {
                 self.alpha(f[3])?;
                 self.canvas.colour(f, false);
                 self.set_stroke(s, w, line);
-                self.canvas.path(path);
+                self.canvas.path(path)?;
                 self.canvas.op(if *even_odd { "B*" } else { "B" });
             }
             (f, s) => {
@@ -37,7 +37,7 @@ impl Emitter<'_> {
                     }
                     self.alpha(f[3])?;
                     self.canvas.colour(f, false);
-                    self.canvas.path(path);
+                    self.canvas.path(path)?;
                     self.canvas.op(if *even_odd { "f*" } else { "f" });
                     if isolate {
                         self.canvas.op("Q");
@@ -46,7 +46,7 @@ impl Emitter<'_> {
                 if let Some((s, w)) = s {
                     self.alpha(s[3])?;
                     self.set_stroke(s, w, line);
-                    self.canvas.path(path);
+                    self.canvas.path(path)?;
                     self.canvas.op("S");
                 }
             }

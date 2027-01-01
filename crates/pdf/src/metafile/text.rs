@@ -1,4 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer), emf_import/text.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Text in a standard-14 face chosen from the file's font.
 
@@ -8,7 +8,7 @@ use craft_metafile::{Font, HAlign, Item, PlacedItem, SYMBOL_CHARSET, VAlign};
 
 use super::MetafileError;
 use super::emit::Emitter;
-use super::objects::{Res, name, write_number};
+use super::objects::{Res, name, too_complex, write_number};
 
 /// The em size, in text units, of a font that asks for the default height (`lfHeight` 0).
 const DEFAULT_EM: f64 = 12.0;
@@ -18,7 +18,7 @@ const UNDERLINE: (f64, f64) = (0.1, 0.05);
 const STRIKE_OF_ASCENDER: f64 = 0.35;
 
 /// How the text is laid out in text space (x along the baseline, y down), in text units.
-struct Layout {
+pub(super) struct Layout {
     face: Std14,
     em: f64,
     /// The face's ascender, in ems: the strike-through position is measured from it.
@@ -27,7 +27,7 @@ struct Layout {
     /// and the background box are measured from these.
     cell_asc: f64,
     cell_desc: f64,
-    codes: Vec<u8>,
+    pub(super) codes: Vec<u8>,
     /// Advance after each of `codes`.
     advances: Vec<f64>,
     /// Whether the file gave advances (they are written as `TJ` adjustments).
@@ -89,8 +89,9 @@ fn cell_ascent_descent(face: Std14) -> (f64, f64) {
 
 impl Layout {
     /// The layout of `text` at the font's size, or `None` when the size is not a usable number.
-    /// The second value counts characters WinAnsi could not hold.
-    fn new(t: &craft_metafile::Text) -> Option<(Self, usize)> {
+    /// The second value counts characters WinAnsi could not hold. Refuses as soon as the glyphs
+    /// alone would need more than `room` bytes of content, before the rest is laid out.
+    pub(super) fn new(t: &craft_metafile::Text, room: usize) -> Result<Option<(Self, usize)>, MetafileError> {
         let face = choose_face(&t.font);
         let (asc, _) = ascent_descent(face);
         let (cell_asc, cell_desc) = cell_ascent_descent(face);
@@ -103,8 +104,10 @@ impl Layout {
             h / (cell_asc + cell_desc)
         };
         if !em.is_finite() || em <= 0.0 || em > 1.0e6 {
-            return None;
+            return Ok(None);
         }
+        // The least a glyph writes: `XX` for `Tj`, `<XX>` and an adjustment for `TJ`.
+        let least = if t.dx.is_empty() { 2 } else { 6 };
         let (mut codes, mut advances, mut replaced) = (Vec::new(), Vec::new(), 0usize);
         for (i, c) in t.text.chars().enumerate() {
             let control = c.is_control() && c != '\t';
@@ -120,8 +123,11 @@ impl Layout {
             let advance = t.dx.get(i).map_or_else(|| face.width(code) * em / 1000.0, |d| f64::from(*d));
             codes.push(code);
             advances.push(if advance.is_finite() { advance } else { 0.0 });
+            if codes.len().saturating_mul(least) > room {
+                return Err(too_complex());
+            }
         }
-        Some((Self { face, em, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced))
+        Ok(Some((Self { face, em, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced)))
     }
 
     fn width(&self) -> f64 {
@@ -137,7 +143,7 @@ impl Emitter<'_> {
         // The reader decodes symbol-font bytes into U+F000..=U+F0FF, whatever charset is recorded.
         let symbol = t.font.charset == SYMBOL_CHARSET || t.text.chars().any(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
         let skip = symbol || t.color[3] == 0;
-        let laid = if skip { None } else { Layout::new(t) };
+        let laid = if skip { None } else { Layout::new(t, self.canvas.room())? };
         let Some((lay, replaced)) = laid else {
             self.notes.text_skipped = self.notes.text_skipped.saturating_add(usize::from(t.color[3] != 0));
             return Ok(());
@@ -160,7 +166,7 @@ impl Emitter<'_> {
             VAlign::Baseline => 0.0,
             VAlign::Bottom => -lay.cell_desc * lay.em,
         };
-        self.begin(region.as_ref(), clips);
+        self.begin(region.as_ref(), clips)?;
         if let Some(c) = clip {
             for v in [c.x0, c.y0, c.width(), c.height()] {
                 self.canvas.num(v);
