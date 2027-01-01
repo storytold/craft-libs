@@ -43,6 +43,13 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
         use crate::jp2_memory::{opacity_after_254_colors, palette_file, uneven_levels};
         v.extend([palette_file(1), uneven_levels(5), opacity_after_254_colors()].map(|file| (Format::Jp2, file)));
     }
+    // TIFF files with a JPEG strip. The JPEG decoder panics on the second one.
+    #[cfg(feature = "tiff")]
+    {
+        use crate::tiff_ycbcr::gray_jpeg_strip;
+        v.push((Format::Tiff, gray_jpeg_strip([0x22, 0x11, 0x11], &[&[1, 2, 3]])));
+        v.push((Format::Tiff, gray_jpeg_strip([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])));
+    }
     // The other read-only formats.
     v.extend([crate::pcx::color_planes(), crate::pcx::palette_of_256()].map(|file| (Format::Pcx, file)));
     #[cfg(feature = "xpm")]

@@ -113,6 +113,10 @@ Both return a `fonts::FontError` instead of panicking: names of different length
 
 The tests that call the copies in VectorCraft, DesignCraft and WordCraft need each app's font database and its bundled fonts, so they stay in the apps. `tests/it/fonts.rs` tests the module on faces it assembles from bytes.
 
+## Test JPEG files
+
+**`jpeg::gray(factors, scans)`** returns a baseline JPEG of 8 x 8 pixels with three components whose samples are all 128. `factors` has the sampling factors of each component as the frame header holds them, and `scans` has the numbers of the components in each scan. Use it to test a reader with a frame that encoders seldom write, such as one whose first component has fewer samples than the second. It builds for `wasm32-unknown-unknown`.
+
 ## deadline
 
 The `deadline` module is not built for `wasm32`.

@@ -284,8 +284,8 @@
 //! - `image/uncaught-panic`: `hayro_jpeg2000::Image::new`, and `decode` or a `decode_..` function other than
 //!   `decode_headers` of such an image or of a `zune_jpeg::JpegDecoder`, outside a closure that is given to
 //!   `catch_unwind` or to a helper named `guarded`. The closure can also be a local that the function uses only there.
-//!   Both decoders panic on some files. This rule also reads the copies in `vendor`. A decoder that a field holds or
-//!   that another function returns is not seen;
+//!   Both decoders panic on some files. This rule also reads the copies in `vendor`. A decoder that a field holds, that
+//!   another function returns or that another crate calls, such as `image`, is not seen;
 //! - `geometry/area-from-origin`: a sum, through `sum()`, `fold`, `+=`, `-=` or `area = area + ..`, of the cross products of
 //!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
 //!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;

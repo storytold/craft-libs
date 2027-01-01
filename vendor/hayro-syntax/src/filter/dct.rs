@@ -216,8 +216,20 @@ mod tests {
             header.extend(scan.iter().flat_map(|&component| [component, 0]));
             header.extend([0, last_coefficient, 0]);
             file.extend(segment(0xda, &header));
-            // At most six blocks with two bits each.
-            file.extend([0; 2]);
+            // One block for a scan of one component, or as many of each component as its sampling
+            // factors say. A block has one zero bit, and another one for its end when the scan has all
+            // coefficients. Ones fill the last byte.
+            let blocks: usize = if scan.len() == 1 {
+                1
+            } else {
+                let factors = scan.iter().map(|&component| factors[usize::from(component) - 1]);
+                factors.map(|factor| usize::from(factor >> 4) * usize::from(factor & 15)).sum()
+            };
+            let bits = if last_coefficient == 0 { blocks } else { 2 * blocks };
+            file.extend(vec![0; bits / 8]);
+            if bits % 8 > 0 {
+                file.push(0xff >> (bits % 8));
+            }
         }
         file.extend([0xff, 0xd9]);
         file

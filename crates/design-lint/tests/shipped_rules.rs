@@ -290,6 +290,8 @@ fn a_panic_of_a_decoder_that_nothing_catches_is_found() {
         ],
     );
     reports(UNCAUGHT_PANIC, "", &["hayro_jpeg2000::Image::new(file, &settings)", "zune_jpeg::JpegDecoder::new(file).decode()"]);
+    let renamed = "use hayro_jpeg2000::Image as Picture; use zune_jpeg as jpeg;";
+    reports(UNCAUGHT_PANIC, renamed, &["Picture::new(file, &settings)", "jpeg::JpegDecoder::new(file).decode()"]);
     reports(UNCAUGHT_PANIC, "use other::run as guarded;", &["guarded(|| zune_jpeg::JpegDecoder::new(file).decode())"]);
     let parameter = "fn f(d: &mut zune_jpeg::JpegDecoder<Cursor>) {\nd.decode_into(out);\n}";
     assert_eq!(hits(parameter), [(UNCAUGHT_PANIC, 2)]);

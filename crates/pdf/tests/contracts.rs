@@ -195,26 +195,41 @@ fn image_page(filter: &str, side: usize, data: &str) -> Arc<Vec<u8>> {
 }
 
 /// A JPEG on which the decoder panics is left out and reported, and what the page draws after it is there.
-#[cfg(panic = "unwind")]
+#[cfg(all(panic = "unwind", not(target_arch = "wasm32")))]
 #[test]
 fn a_page_is_drawn_without_a_jpeg_that_makes_the_decoder_panic() {
-    // 8x8 pixels whose samples are all 128. In both Huffman tables, the only code is one zero bit, for the symbol 0.
-    let jpeg = |factors: [&str; 3], scans: &str| {
-        let [first, second, third] = factors;
-        let (ones, zeros) = ("01".repeat(64), "00".repeat(16));
-        format!("ffd8ffdb004300{ones}ffc0001108000800080301{first}0002{second}0003{third}00ffc400140001{zeros}ffc400141001{zeros}{scans}ffd9")
-    };
-    let ordinary = jpeg(["22", "11", "11"], "ffda000c03010002000300003f000000");
-    // zune-jpeg 0.5.15 panics on a scan for each component when the first one has the smaller sampling factors. Another
-    // release can read this frame.
-    let small_first = jpeg(["11", "22", "11"], &["01", "02", "03"].map(|component| format!("ffda000801{component}00003f000000")).concat());
-    for (data, can_fail) in [(ordinary, false), (small_first, true)] {
+    use craft_testkit::jpeg::gray;
+    let ordinary = gray([0x22, 0x11, 0x11], &[&[1, 2, 3]]);
+    // zune-jpeg 0.5.15 panics on this frame. Another release can read it.
+    let small_first = gray([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    for (jpeg, can_fail) in [(ordinary, false), (small_first, true)] {
+        let data: String = jpeg.iter().map(|byte| format!("{byte:02x}")).collect();
         let (r, _) = render_with_coverage_budget(image_page("DCTDecode", 8, &data), None);
         let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
         let failed = r.diagnostics.image_decode_failed;
         assert!(can_fail || !failed);
         assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] });
         assert_eq!(pixel(30), [0, 0, 255, 255]);
+    }
+}
+
+/// The rest of a page is drawn with any damage to a JPEG on which the decoder can panic without damage.
+#[cfg(all(panic = "unwind", not(target_arch = "wasm32")))]
+#[test]
+fn a_page_is_drawn_with_any_damage_to_a_jpeg_that_makes_the_decoder_panic() {
+    let jpeg = craft_testkit::jpeg::gray([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    let check = |damaged: &[u8], what: &str| {
+        let data: String = damaged.iter().map(|byte| format!("{byte:02x}")).collect();
+        let (r, _) = render_with_coverage_budget(image_page("DCTDecode", 8, &data), None);
+        assert_eq!(r.bytes().as_chunks::<4>().0[10 * 40 + 30], [0, 0, 255, 255], "{what}");
+    };
+    for i in 0..jpeg.len() {
+        check(&jpeg[..i], &format!("cut to {i} bytes"));
+        for value in [0, 0xFF, jpeg[i] ^ 0x80] {
+            let mut damaged = jpeg.clone();
+            damaged[i] = value;
+            check(&damaged, &format!("byte {i} is {value}"));
+        }
     }
 }
 

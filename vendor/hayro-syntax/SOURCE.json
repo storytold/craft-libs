@@ -152,7 +152,7 @@
       "path": "src/filter/dct.rs",
       "source_sha256": "48452c1817b0a95b079aff068c8a625078c90354978af1de4ff97142e6bb0dd2",
       "source_git_blob": "a4fbd1761ee2b1e16ac2848f0209f563ec529065",
-      "sha256": "490c2b4c57248a7e1ffc12bcb17a5aa7bffd10eeaac75da1102c04a877b30205"
+      "sha256": "f2b10ba81967d280bb639f0c1df1baf313663c538026ea04654c37081895c8ad"
     },
     {
       "path": "src/filter/jbig2.rs",

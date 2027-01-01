@@ -63,6 +63,24 @@ fn jpeg_compressed_ycbcr_with_subsampled_chroma_reads_as_rgb() {
     assert!(worst <= 2, "largest difference from the oracle: {worst}");
 }
 
+/// A TIFF of 8 x 8 pixels in one strip that holds the JPEG of [`craft_testkit::jpeg::gray`].
+pub fn gray_jpeg_strip(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+    let mut dir = compressed(strips(8, 8, 8, 3, 6, 8, &[]), 7).tag(SUBSAMPLING, SHORT, &[2, 2]);
+    dir.chunks = vec![craft_testkit::jpeg::gray(factors, scans)];
+    build(true, false, &[dir], &[0]).bytes
+}
+
+/// zune-jpeg 0.5.15 panics on the strip of the second file. Another release can read it.
+#[test]
+fn a_jpeg_strip_that_makes_the_decoder_panic_is_refused() {
+    let gray = vec![128; 8 * 8 * 3];
+    assert_eq!(rgb(&decode(&gray_jpeg_strip([0x22, 0x11, 0x11], &[&[1, 2, 3]])).unwrap()), gray);
+    match decode(&gray_jpeg_strip([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])) {
+        Ok(img) => assert_eq!(rgb(&img), gray),
+        Err(e) => assert!(matches!(e, CodecError::Malformed { format: Format::Tiff, .. }), "{e:?}"),
+    }
+}
+
 #[test]
 fn uncompressed_ycbcr_uses_the_default_conversion() {
     // Black, white, mid gray and JFIF's pure red, without subsampling.

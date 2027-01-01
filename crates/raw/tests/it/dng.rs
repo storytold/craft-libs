@@ -239,33 +239,11 @@ pub(super) fn dng_with(raw: IfdBuilder, order: ByteOrder, extra: impl FnOnce(&mu
     TiffWriter::new(order, false).write(&[ifd0]).unwrap()
 }
 
-/// A DNG of 8 x 8 pixels in a baseline JPEG with three components, whose samples are all 128. `factors` has the sampling
-/// factors of each component, and `scans` the numbers of the components in each scan.
+/// A DNG of 8 x 8 pixels in one strip that holds the JPEG of [`craft_testkit::jpeg::gray`].
 pub(super) fn gray_lossy_dng(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
-    let segment = |marker: u8, body: &[u8]| [&[0xFF, marker][..], &(body.len() as u16 + 2).to_be_bytes(), body].concat();
-    // The only code of each Huffman table is one zero bit, for the symbol 0.
-    let huffman = |class: u8| segment(0xC4, &[&[class << 4, 1][..], &[0; 16]].concat());
-    let [first, second, third] = factors;
-    let mut jpeg = [
-        vec![0xFF, 0xD8],
-        segment(0xDB, &[&[0][..], &[1; 64]].concat()),
-        segment(0xC0, &[8, 0, 8, 0, 8, 3, 1, first, 0, 2, second, 0, 3, third, 0]),
-        huffman(0),
-        huffman(1),
-    ]
-    .concat();
-    for scan in scans {
-        let mut header = vec![scan.len() as u8];
-        header.extend(scan.iter().flat_map(|&component| [component, 0]));
-        header.extend([0, 63, 0]);
-        jpeg.extend(segment(0xDA, &header));
-        // At most six blocks with two bits each.
-        jpeg.extend([0; 2]);
-    }
-    jpeg.extend([0xFF, 0xD9]);
     let mut raw = base_ifd(8, 8, 8, 3, false);
-    raw.set(t::COMPRESSION, Value::Short(vec![34892]));
-    raw.set_image(ImageData::Strips { rows_per_strip: 8, strips: vec![jpeg] });
+    raw.set(t::COMPRESSION, Value::Short(vec![compression::LOSSY_JPEG]));
+    raw.set_image(ImageData::Strips { rows_per_strip: 8, strips: vec![craft_testkit::jpeg::gray(factors, scans)] });
     dng(raw, ByteOrder::Little)
 }
 
