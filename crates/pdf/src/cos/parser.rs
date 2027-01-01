@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::cos::object::{Dict, ObjRef, Object, PdfString, Stream};
+use crate::cos::read_work;
 use crate::cos::{Bytes, CosError};
 
 const MAX_DEPTH: usize = 128;
@@ -556,6 +557,19 @@ fn parse_indirect_in(
     endstreams: Option<&EndstreamIndex>,
 ) -> Result<(ObjRef, Object), CosError> {
     let mut lx = Lexer::new(data, offset);
+    let parsed = parse_indirect_with(&mut lx, offset, shared, resolve_length, endstreams);
+    read_work::note_text(offset, lx.pos);
+    parsed
+}
+
+fn parse_indirect_with(
+    lx: &mut Lexer,
+    offset: usize,
+    shared: Option<&Arc<Vec<u8>>>,
+    resolve_length: &dyn Fn(ObjRef) -> Option<i64>,
+    endstreams: Option<&EndstreamIndex>,
+) -> Result<(ObjRef, Object), CosError> {
+    let data = lx.data;
     lx.skip_ws();
     let num_tok = lx.token();
     lx.skip_ws();
@@ -605,6 +619,7 @@ fn parse_indirect_in(
         let after = |len: usize| {
             let mut after = Lexer::new(data, start.saturating_add(len));
             after.skip_ws();
+            read_work::note_text(start.saturating_add(len), after.pos);
             data.get(after.pos..).unwrap_or_default()
         };
         let len = match fits {
@@ -651,6 +666,7 @@ fn at_stream_end(rest: &[u8]) -> bool {
     let misspelt = lx.eat_keyword(b"endstrea");
     let endobj = lx.eat_keyword(b"endobj");
     lx.skip_ws();
+    read_work::note_text(0, lx.pos);
     if lx.pos >= rest.len() {
         return true;
     }
