@@ -12,6 +12,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
   one had the width of the first.
 
+### craft-draw: a new anchor is a corner when Alt is held with Space at the release
+
+- With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
+  that drag moves the anchor with its handles. Before, a button let go with both keys held left the anchor smooth. It is
+  now a corner, with its handles where Space moved them. Alt let go before the button leaves the anchor smooth.
+- A drag of Add Anchor Point (`BezierTool::AddAnchor`) does the same.
+
+### craft-ui-contract: pinches, rotations and pastes follow the rules of the wheel and of text
+
+- A window that a dialog in another window blocks takes no pinch, no rotation, no pasted image and no paste by a middle
+  click. Before, it dropped presses, keys, the wheel and pasted text alone.
+- A canvas that a dialog keeps open (`Sampler::keep_view_open`, `Sampler::pass_canvas_gesture`) is open in its own window
+  alone. Before, a press or a wheel turn in another window that the dialog blocks got through at the place the canvas has
+  in its own, and an eyedropper's pick there got no press.
+- Alt let go after a pinch or a rotation is no press of Alt alone any more, as it is none after a wheel turn.
+- A pinch right after a switch back to a window goes to what is under the pointer, as a wheel turn does. Before, it found
+  no pointer until the mouse moved. The same goes for a wheel turn and a pinch over a canvas that a dialog in another
+  window keeps open.
+- An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
+  it, as pasted text does.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
@@ -29,6 +50,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A letter pressed while a list's window has the focus runs no command.
 - Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
 - One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
+
+### craft-ui: a text field inside a dropdown's list keeps its keys
+
+- Home and End move the caret and Enter commits the text in a field in a row, in the field that renames a row, a tile or
+  the title of a group of tiles, in a field in the body below the rows, and in a field of a popover opened from inside
+  the dropdown. Before, Home and End moved the list to its first or last row, and Enter in a field that renames nothing
+  picked the row that the list led to.
+- Up, Down, Page Up and Page Down in a field in a row take the focus out of the field, which commits a typed name, and
+  move the list, as in a list outside a dropdown. Before, the list moved and the field stayed open.
+
+### craft-ui: an Enter that a text field takes presses no default button
+
+- In a dialog, Enter on a name that a list or grid refused pressed the dialog's default button too, and so did Shift+Enter
+  in a rename. `text::rename_field`, with which lists, tables, grids, the free-form bin and the pages of a canvas rename,
+  now takes every Enter.
+- The field that renames a card of the free-form bin selects the name when it opens, so typing replaces it.
+- Enter held down in a field of several lines, or in one that submits, pressed the default button when a slow frame got
+  two repeats of the key. The field now takes both.
+
+### craft-ui: an arrow key after typing in one frame loses no text
+
+- Up, Down, Page Up and Page Down take the focus out of a text field in a row of a list, table, grid or menu. Up and Down
+  also take it out of a text field that stands on its own in a menu. When one slow frame got typed text and then such a
+  key, the field lost the text. It now takes the text before the focus moves.
+- The keys that follow such a key in the same frame go to the list or the menu, and text that an input method composes
+  after it stays out of the field. Before, the field got both.
 
 ### craft-table: Escape in a sheet closes the dialog around it
 
