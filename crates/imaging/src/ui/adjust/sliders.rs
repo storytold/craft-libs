@@ -62,6 +62,10 @@ pub struct AdjustField {
     invalid: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
+    /// The unit written after the number field instead of inside it ([`AdjustField::unit_beside`]).
+    unit_beside: Option<Label>,
+    /// The name of the row's edits, when the caption is not it ([`AdjustField::edit_label`]).
+    edit_label: Option<Label>,
     /// Typed text that starts with a number commits as that number ([`Self::reads_leading_number`]).
     leading_number: bool,
     /// The field's keys step from the value as it is ([`Self::steps_from_value`]).
@@ -91,6 +95,8 @@ impl AdjustField {
             refuse_letters: false,
             invalid: None,
             signed_unitless_range_tip: None,
+            unit_beside: None,
+            edit_label: None,
             leading_number: false,
             steps_from_value: false,
             plus_is_sign: false,
@@ -104,6 +110,23 @@ impl AdjustField {
     #[must_use]
     pub fn unit_kind(mut self, kind: UnitKind) -> Self {
         self.unit_kind = Some(kind);
+        self
+    }
+
+    /// The row writes `unit` after its number field, outside the field's box, instead of the unit inside it
+    /// (`SliderField::unit_beside`): a Properties row such as Photo Filter's `Density: [25] %`. Typed text still reads
+    /// the [`unit_kind`](Self::unit_kind)'s spellings.
+    #[must_use]
+    pub fn unit_beside(mut self, unit: impl Into<Label>) -> Self {
+        self.unit_beside = Some(unit.into());
+        self
+    }
+
+    /// The row's edits are named `label`, not the caption: a Properties caption with a colon ("Density:") still
+    /// reports its edit under the word every context shares ("Density").
+    #[must_use]
+    pub(super) fn edit_label(mut self, label: impl Into<Label>) -> Self {
+        self.edit_label = Some(label.into());
         self
     }
 
@@ -229,6 +252,9 @@ impl AdjustField {
         }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
+        }
+        if let Some(unit) = &self.unit_beside {
+            slider = slider.unit_beside(unit.clone());
         }
         if self.steps_from_value {
             slider = slider.step_keeps_decimals();
@@ -650,6 +676,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
             .into_iter()
+            .map(|mut event| {
+                if let (Some(name), EditEvent::Begin { label, .. } | EditEvent::Set { label, .. }) = (&field.edit_label, &mut event) {
+                    *label = Arc::from(name.as_str());
+                }
+                event
+            })
             .map(|event| match event {
                 EditEvent::Commit { .. } | EditEvent::Set { .. } => event.map(|x| field.round(x)),
                 running => running,

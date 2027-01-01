@@ -16,6 +16,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the decoder can still fail when the memory is taken in between, or when the system grants more than it has.
 - An app has to do nothing for these changes.
 
+### craft-draw: artboard Size preset groups and the stored preset
+
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board. Both report a committed pick only (a click, Enter, Tab, or
+  the end of a wheel run over the closed field):
+  `ArtboardPropertiesOutput::preset` also reported a preset the keys or the wheel previewed, which Escape may still
+  cancel. The previewed size still arrives in `size` and `rect`.
+- While a Size pick runs, Size shows the previewed entry (a preset, or Custom) as long as the shown size is the one the
+  pick began at or the previewed preset's. An app that resizes on the preview no longer ends a Tab or wheel pick of the
+  second preset of a size before it is reported, and an app that resizes only on a commit no longer has a pick of a
+  preset of another size (or Custom) cancelled under it. A preview made before the app changed the target's stored
+  preset is dropped, so a pick begun on one board does not name another.
+- Escape on a previewed preset now reaches `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` as a
+  `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
+  applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
+  (`Unchanged`); it reported no event before.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics. Before, the panic reached
@@ -3602,6 +3623,20 @@ Each is off, or as before, unless the app sets it.
   lister leaves it out. It stayed until the file changed.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
+### craft-imaging, craft-ui-widgets: Photo Filter in the Properties panel writes "Filter:", "Color:" and "Density:"
+
+- In the Properties context `PhotoFilterEditor` names its radios, its preset select and its Density field "Filter:",
+  "Color:" and "Density:", the preset select reaches the row's end, "%" stands after the Density field and not inside
+  it, and the swatch is named "Photo Filter Color", which titles its colour picker. In a dialog the editor is unchanged.
+- A preset pick's edit is still labelled "Filter" and a Density edit "Density" in both contexts.
+- New words `adjust.photoFilterFilter`, `adjust.photoFilterColor`, `adjust.photoFilterDensity`,
+  `adjust.photoFilterSwatch` and `adjust.percentSign`. The shared `adjust.filter`, `adjust.color` and `adjust.density`
+  are unchanged.
+- New option `SliderField::unit_beside` (and `AdjustField::unit_beside`): the stacked layout writes the unit after the
+  number field, at the end of the caption line, and the field draws none but still reports the unit with its value to
+  assistive technology. Beside a blank or mixed field the unit is not written. A unit the caption line has no room for
+  stays on one line, cut with an ellipsis and shown whole in a tooltip. The inline layout ignores it.
 
 ### craft-font-info: the numeric Windows IDs of languages convert to tags and back
 
