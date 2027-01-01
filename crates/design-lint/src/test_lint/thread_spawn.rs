@@ -13,9 +13,8 @@ use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, M
 
 use self::macros::Redefined;
 use self::names::{Frame, Space, has_cfg, hides_local, is_thread_item, plain, segments};
-use super::{THREAD_SPAWN, finding, is_test_fn, peel};
+use super::{THREAD_SPAWN, finding, for_tests, peel};
 use crate::report::Finding;
-use crate::rules::is_test_support_attr;
 use crate::time_bounds::{bound_name, item_attrs, stmt_attrs};
 
 /// The findings of a file that ships. `crate_root` tells whether `crate::` names the items of this file.
@@ -27,11 +26,6 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
     let mut calls = Calls { frames: vec![file], crate_root, redefined: Redefined::of_file(tree), locals: Vec::new(), findings: Vec::new() };
     calls.visit_file(tree);
     calls.findings
-}
-
-/// Whether the attributes make code test code or test support.
-fn for_tests(attrs: &[Attribute]) -> bool {
-    is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
 struct Calls {
@@ -376,7 +370,7 @@ fn matching(input: ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>, Vec
 }
 
 /// The expressions at the start of a macro's arguments, separated by commas or semicolons.
-fn leading_exprs(input: ParseStream<'_>) -> syn::Result<Vec<Expr>> {
+pub(super) fn leading_exprs(input: ParseStream<'_>) -> syn::Result<Vec<Expr>> {
     let mut exprs = Vec::new();
     while let Ok(expr) = input.parse::<Expr>() {
         exprs.push(expr);

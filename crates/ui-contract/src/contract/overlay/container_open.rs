@@ -118,13 +118,13 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
         overlay::claim_activation(&ctx, opener.id);
     }
     let (open, by) = (slot.open, slot.by);
-    // A peek stage reads the slot the real stage of the pass holds, so it sees none of what that stage decided:
-    // the opener the layer opened by stays as the real stage recorded it. A closed layer keeps its record: one that
-    // fades out stays at the anchor it had, as wide as it was.
-    if !stage.is_peek() {
+    // A peek leaves the real stage's record alone. An exiting layer keeps its opener until it hides.
+    if real {
+        super::popups::drop_with_owners(&ctx);
         with_popups(&ctx, |popups| match by {
-            Some(by) => popups.opened_by.insert(first.id, by),
-            None => popups.opened_by.remove(&first.id),
+            Some(by) if open => popups.opened_by.insert(container, (first.id, by)),
+            Some(_) => None,
+            None => popups.opened_by.remove(&container),
         });
     }
     open

@@ -9,6 +9,7 @@
 
 pub mod bvh;
 pub mod camera;
+mod exact;
 pub mod gbuffer;
 pub mod mesh;
 pub mod outline;
@@ -18,9 +19,9 @@ pub mod unwrap;
 
 pub use bvh::{Bvh, Hit, MAX_BVH_TRIANGLES, WideHit, plane_order, signed_volume};
 pub use camera::{OrbitCamera, Ray};
-pub use gbuffer::{MAX_BAND_ENTRIES, MAX_SIDE, MAX_TEXELS, NO_TRI, Surface, UvGBuffer, surface_at};
+pub use gbuffer::{GBufferLimits, MAX_BAND_ENTRIES, MAX_EXACT_SIDE, MAX_SIDE, MAX_TEXELS, NO_TRI, Surface, UvGBuffer, surface_at};
 pub use glam;
-pub use mesh::{BaseColor, MAX_TRIANGLES, MAX_UV, Mesh, SubMesh};
+pub use mesh::{BaseColor, MAX_NUMBERED_TRIANGLES, MAX_TRIANGLES, MAX_UV, Mesh, SubMesh, UvMapOptions};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 #[non_exhaustive]
@@ -59,6 +60,12 @@ pub struct FlatNormals {
 /// borrowed slices before any output is allocated.
 /// Failure to reserve memory for the expanded corner buffers is `OutOfMemory`.
 pub fn flat_normals(positions: &[glam::Vec3], indices: &[u32]) -> Result<FlatNormals> {
-    let corners = mesh::flat_corners(positions, indices)?;
+    flat_normals_with_limit(positions, indices, MAX_TRIANGLES)
+}
+
+/// [`flat_normals`] for at most `max_triangles` triangles in place of [`MAX_TRIANGLES`]. More
+/// than `u32::MAX` indices are `Invalid` whatever the limit.
+pub fn flat_normals_with_limit(positions: &[glam::Vec3], indices: &[u32], max_triangles: usize) -> Result<FlatNormals> {
+    let corners = mesh::flat_corners(positions, indices, max_triangles)?;
     Ok(FlatNormals { positions: corners.positions, normals: corners.normals, indices: corners.indices, source: corners.source })
 }

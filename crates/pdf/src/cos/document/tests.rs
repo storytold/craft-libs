@@ -26,6 +26,8 @@ std::thread_local! {
     pub(super) static FILE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times `Document::objstm` decoded an object stream on this thread.
     pub(super) static OBJSTM_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times `Document::encryption_dictionary` was asked for a copy on this thread.
+    pub(super) static ENCRYPTION_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times `Document::load` parsed each file object at an offset on this thread, by
     /// object number.
     pub(super) static OFFSET_PARSES: std::cell::RefCell<HashMap<u32, usize>> = std::cell::RefCell::new(HashMap::new());
@@ -1802,7 +1804,7 @@ fn temporary_reader_keeps_file_views_and_evicts_data_of_its_own() {
     // cleared after the next read, including a failed one.
     let owned = Object::Stream(crate::cos::Stream::from_raw(Dict::new(), vec![b'y'; ObjectReader::STREAM_BYTES + 1]));
     let size = held_bytes(&owned, &reader.document.data, 0);
-    reader.document.cache.lock().unwrap().insert(3, Ok(Arc::new(owned)), size, Default::default());
+    reader.document.cache.lock().unwrap().insert(3, Ok(Arc::new(owned)), size, Default::default(), 1, size);
     assert_eq!(*reader.get(ObjRef::new(99, 0)), Object::Null);
     assert!(reader.document.cache.lock().unwrap().is_empty(), "owned data over budget is evicted");
 }
@@ -1942,11 +1944,24 @@ fn editor_cache_stays_bounded() {
         // Eviction keeps the newcomer.
         assert!(doc.cache.lock().unwrap().contains_key(&reference.num), "eviction must keep the newcomer");
     }
+    let kept = doc.cache.lock().unwrap().len();
+    assert!(kept > Document::EDITOR_CACHE_OBJECTS / 2, "crossing the count limit keeps much of the existing cache: {kept}");
     // Returned objects survive eviction, through both handles of the shared cache.
     assert_eq!(&held.unwrap().as_string().unwrap().bytes[..4], &0u32.to_le_bytes());
     let snapshot = doc.clone();
     let first = references[0].as_ref().unwrap();
     assert_eq!(&snapshot.get(first).as_string().unwrap().bytes[..4], &0u32.to_le_bytes());
+}
+
+#[test]
+fn editor_cache_keeps_small_objects_for_the_next_pass() {
+    let mut bodies = vec!["<< /Type /Catalog >>"];
+    bodies.extend(std::iter::repeat_n("(a comment)", 5000));
+    let doc = Document::open(Arc::new(build(&bodies, "/Root 1 0 R"))).unwrap();
+    let first: Vec<_> = (2..=5001).map(|num| doc.try_get(num).unwrap()).collect();
+    for (num, object) in (2..=5001).zip(first) {
+        assert!(Arc::ptr_eq(&object, &doc.try_get(num).unwrap()), "object {num} was parsed again");
+    }
 }
 
 #[test]
@@ -2520,6 +2535,642 @@ fn the_chain_row_limit_counts_disjoint_and_relisted_rows() {
     }
 }
 
+#[test]
+fn an_xref_section_past_the_row_limit_is_not_retried_relative_to_the_header() {
+    let mut bytes = b"junk".to_vec();
+    bytes.resize(128, b' ');
+    let header = bytes.len();
+    bytes.extend_from_slice(b"%PDF-1.7\n");
+    let root = bytes.len();
+    bytes.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let pages = bytes.len();
+    bytes.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+    let xref = bytes.len();
+    bytes.extend_from_slice(b"xref\n3 3\n0000000000 00000 f \n0000000000 00000 f \n0000000000 00000 f \ntrailer << /Size 6 /Root 1 0 R >>\n");
+    bytes.resize(xref + header, b' ');
+    bytes.extend_from_slice(
+        format!("xref\n1 2\n{root:010} 00000 n \n{pages:010} 00000 n \ntrailer << /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    let limits = OpenLimits { xref_rows: 2, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(Arc::new(bytes), None, &limits).unwrap();
+    let log = doc.repair_log();
+    assert!(doc.reconstructed(), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("more than 2 entries")), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("retrying relative to the header")), "{log:?}");
+}
+
+/// Opening with the same credentials preserves the row limit. Reopening after a full rewrite
+/// allows the rows the writer added.
+#[test]
+fn a_caller_sets_how_many_cross_reference_rows_a_file_may_list() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let open = |xref_rows| Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+    let doc = open(4);
+    assert_eq!(doc.revisions().len(), 3, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Compact { .. }));
+    let refused = open(3);
+    for doc in [&refused, &refused.open_with_same_credentials(bytes.clone()).unwrap()] {
+        assert!(doc.reconstructed());
+        assert!(doc.repair_log().iter().any(|l| l.contains("more than 3 entries")), "{:?}", doc.repair_log());
+    }
+    let refused = open(1);
+    assert!(refused.reconstructed());
+    let saved = crate::cos::write_incremental(&refused, &crate::cos::SaveOptions::default()).unwrap();
+    let reopened = refused.reopen_after_save(Arc::new(saved)).unwrap();
+    assert!(!reopened.reconstructed(), "{:?}", reopened.repair_log());
+}
+
+/// Rows past `compact_xref_rows` open the same file through a map of its objects.
+#[test]
+fn a_caller_sets_how_many_cross_reference_rows_are_looked_up_in_place() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let doc = Document::open_with_limits(bytes, None, &OpenLimits { compact_xref_rows: 3, ..OpenLimits::default() }).unwrap();
+    assert_eq!(doc.revisions().len(), 3, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Materialized(..)));
+}
+
+#[test]
+fn the_compact_row_limit_counts_the_table_and_hybrid_stream_together() {
+    // The table lists six rows and the hybrid stream lists one.
+    let bytes = Arc::new(object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0));
+    let limits = OpenLimits { compact_xref_rows: 6, xref_rows: 7, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    assert!(matches!(&*doc.entries, XrefIndex::Materialized(..)));
+    assert!(!doc.reconstructed(), "{:?}", doc.repair_log());
+    assert_eq!(text_of(&doc, 3, b"Hidden").as_deref(), Some("yes"));
+}
+
+/// A file with more sections than the caller allows is rebuilt from its object headers, so what only
+/// the oldest section locates (object 4) is still there.
+#[test]
+fn a_caller_sets_how_many_cross_reference_sections_a_file_may_have() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    for compact_xref_rows in [100, 0] {
+        let open = |xref_sections| {
+            let limits = OpenLimits { xref_sections, xref_rows: 4, compact_xref_rows, ..OpenLimits::default() };
+            Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+        };
+        let whole = open(3);
+        assert_eq!((whole.revisions().len(), whole.repair_log().len()), (3, 0), "{:?}", whole.repair_log());
+        let cut = open(2);
+        assert!(cut.reconstructed());
+        assert!(cut.repair_log().iter().any(|l| l.contains("more than 2 sections")), "{:?}", cut.repair_log());
+        assert_eq!(cut.get(ObjRef::new(4, 0)).as_dict().and_then(|d| d.int(b"Value")), Some(4));
+        // An incremental save adds a section and its rows to a file that is at both limits.
+        let mut edited = open(3);
+        edited.set(ObjRef::new(4, 0), Object::Int(5));
+        let saved = crate::cos::write_incremental(&edited, &crate::cos::SaveOptions::default()).unwrap();
+        assert_eq!(edited.reopen_after_save(Arc::new(saved)).unwrap().revisions().len(), 4);
+    }
+}
+
+/// A save appends to a file within the limits and writes one past them whole, and the document tells
+/// which of the two it is, and whether the limits are why.
+#[test]
+fn a_file_rebuilt_at_a_limit_says_so_because_its_save_is_not_an_append() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let open = |bytes: &Arc<Vec<u8>>, xref_sections, xref_rows, compact_xref_rows| {
+        let limits = OpenLimits { xref_sections, xref_rows, compact_xref_rows, ..OpenLimits::default() };
+        Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+    };
+    for compact_xref_rows in [100, 0] {
+        for (sections, rows, rebuilt) in [(3, 4, false), (2, 4, true), (3, 3, true)] {
+            let mut doc = open(&bytes, sections, rows, compact_xref_rows);
+            assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (rebuilt, rebuilt), "{sections} {rows}: {:?}", doc.repair_log());
+            doc.set(ObjRef::new(4, 0), Object::Int(5));
+            let saved = crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap();
+            assert_eq!(saved.starts_with(&bytes), !rebuilt, "{sections} {rows}");
+            let reopened = doc.reopen_after_save(Arc::new(saved)).unwrap();
+            assert_eq!((reopened.reconstructed(), reopened.rebuilt_at_limit()), (false, false), "{sections} {rows}");
+        }
+    }
+    // Damage is no limit: `startxref` leads nowhere.
+    let mut damaged = bytes.to_vec();
+    let end = damaged.len();
+    damaged[end - 10..end - 7].copy_from_slice(b"999");
+    let doc = open(&Arc::new(damaged), 3, 4, 100);
+    assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, false), "{:?}", doc.repair_log());
+}
+
+#[test]
+fn reopening_after_a_linearized_save_allows_both_cross_reference_sections() {
+    let source = Document::open(Arc::new(scanned_page())).unwrap();
+    let opts = crate::cos::SaveOptions::default();
+    let bytes = crate::cos::write_linearized(&source, &opts).unwrap();
+    let limits = OpenLimits { xref_sections: 1, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(Arc::new(bytes), None, &limits).unwrap();
+    assert!(doc.reconstructed(), "{:?}", doc.repair_log());
+    let saved = crate::cos::write_linearized(&doc, &opts).unwrap();
+    let reopened = doc.reopen_after_save(Arc::new(saved)).unwrap();
+    assert!(!reopened.reconstructed(), "{:?}", reopened.repair_log());
+    assert_eq!(reopened.revisions().len(), 2);
+}
+
+#[test]
+fn reopening_after_save_preserves_the_callers_other_limits() {
+    let bytes = Arc::new(three_table_chain(false).0);
+    let limits = OpenLimits { xref_sections: 3, xref_rows: 4, compact_xref_rows: 3, followed_references: 8, ..OpenLimits::default() };
+    let mut doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    doc.set(ObjRef::new(4, 0), Object::Int(5));
+    let saved = Arc::new(crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap());
+    let reopened = doc.reopen_after_save(saved.clone()).unwrap();
+    assert_eq!(reopened.limits.compact_xref_rows, limits.compact_xref_rows);
+    assert_eq!(reopened.limits.followed_references, limits.followed_references);
+    let same_credentials = reopened.open_with_same_credentials(saved).unwrap();
+    assert_eq!(same_credentials.limits, reopened.limits);
+}
+
+/// The byte a PNG predictor puts before each row is no part of the rows: a compressed stream with
+/// exactly as many rows as the caller allows is read, and one row fewer refuses it.
+#[test]
+fn a_predictor_takes_nothing_from_the_row_limit() {
+    let mut source = Document::new_empty();
+    let members = Object::Array((0..20_000).map(|n| Object::Ref(source.add(Object::Int(n)))).collect());
+    source.update_dict(source.root().unwrap(), |d| d.set(b"Held".to_vec(), members)).unwrap();
+    let bytes = Arc::new(crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap());
+    let doc = Document::open(bytes.clone()).unwrap();
+    let XrefIndex::Compact { revisions, .. } = &*doc.entries else { panic!("a compact index") };
+    let section = &revisions[0].primary;
+    let xref::XrefSectionData::Stream { widths, .. } = &section.data else { panic!("a cross-reference stream") };
+    let rows = section.row_count;
+    assert!(rows * (widths.iter().sum::<usize>() + 1) > 64 * 1024);
+    assert!(String::from_utf8_lossy(&bytes).contains("/Predictor"), "the stream has a predictor");
+    for compact_xref_rows in [rows, 0] {
+        let open = |xref_rows| {
+            let limits = OpenLimits { xref_rows, compact_xref_rows, ..OpenLimits::default() };
+            Document::open_with_limits(bytes.clone(), None, &limits).unwrap()
+        };
+        assert!(!open(rows).reconstructed(), "{:?}", open(rows).repair_log());
+        assert!(open(rows - 1).reconstructed());
+    }
+}
+
+/// A file whose newer section has a two-row table and a stream of 20,000 four-byte rows, compressed
+/// with `params`, which `parms` writes in the stream's dictionary.
+fn hybrid_update_of_20_000_rows(params: &crate::filters::Params, parms: &str) -> Vec<u8> {
+    let mut bytes = object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0);
+    let prev = rfind(&bytes, b"\nxref\n", 0).unwrap() + 1;
+    let stream = bytes.len();
+    let mut rows = vec![2u8, 0, 4, 0];
+    rows.resize(80_000, 0);
+    let rows = crate::filters::encode(&crate::filters::Filter::Flate, params, &rows).unwrap();
+    bytes.extend_from_slice(
+        format!(
+            "7 0 obj\n<< /Type /XRef /Size 20009 /W [1 2 1] /Index [3 1 10 19999] /Filter /FlateDecode{parms} /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let at = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref\n8 2\n0000000000 00000 f \n0000000000 00000 f \ntrailer << /Size 20009 /Root 1 0 R /XRefStm {stream} /Prev {prev} >>\nstartxref\n{at}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    bytes
+}
+
+/// A PNG predictor with lines of one byte doubles the bytes of a cross-reference stream before it is
+/// undone. The rows are within the limit, so the stream is read.
+#[test]
+fn predictor_lines_shorter_than_a_row_take_nothing_from_the_row_limit() {
+    let params = crate::filters::Params { predictor: 12, columns: 1, ..Default::default() };
+    let bytes = Arc::new(hybrid_update_of_20_000_rows(&params, " /DecodeParms << /Predictor 12 /Columns 1 >>"));
+    for compact_xref_rows in [OpenLimits::default().compact_xref_rows, 0] {
+        let limits = OpenLimits { xref_rows: 20_010, compact_xref_rows, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert_eq!(doc.revisions().len(), 2, "{compact_xref_rows}: {:?}", doc.repair_log());
+        assert!(!doc.repair_log().iter().any(|l| l.contains("unreadable")), "{compact_xref_rows}: {:?}", doc.repair_log());
+    }
+}
+
+/// Without a predictor, or with lines as long as a row, one byte is added for each row.
+#[test]
+fn the_byte_limit_of_a_cross_reference_stream_follows_its_predictor_lines() {
+    let limits = OpenLimits { xref_rows: 100_000, ..OpenLimits::default() };
+    let bytes = |parms: &[(&[u8], i64)]| {
+        let mut stream = Stream::flate(Dict::new(), &[]);
+        let parms: Dict = parms.iter().map(|(key, value)| (key.to_vec(), Object::Int(*value))).collect();
+        stream.dict.set(b"DecodeParms".to_vec(), Object::Dict(parms));
+        limits.xref_stream_bytes(4, &stream)
+    };
+    assert_eq!(bytes(&[]), 500_000);
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", 4)]), 500_000);
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", 3)]), 600_000);
+    assert_eq!(bytes(&[(b"Predictor", 12)]), 800_000, "/Columns is 1 when it is left out");
+    assert_eq!(bytes(&[(b"Predictor", 2)]), 500_000, "a TIFF predictor adds no bytes");
+    assert_eq!(bytes(&[(b"Predictor", 12), (b"Columns", -1), (b"BitsPerComponent", 0)]), 800_000, "values the predictor refuses");
+}
+
+/// A stream whose `/Index` lists more rows than it contains takes only the rows it contains from the
+/// row limit, so the file opens as it does with the default limits.
+#[test]
+fn rows_a_stream_lists_and_does_not_contain_take_nothing_from_the_row_limit() {
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut rows = vec![0u8, 0, 0];
+    for body in ["1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n", "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"] {
+        rows.extend_from_slice(&[1, u8::try_from(bytes.len()).unwrap(), 0]);
+        bytes.extend_from_slice(body.as_bytes());
+    }
+    let at = bytes.len();
+    bytes.extend_from_slice(b"3 0 obj\n<< /Type /XRef /Size 4 /Root 1 0 R /W [1 1 1] /Index [0 4] /Length 9 >>\nstream\n");
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    let bytes = Arc::new(bytes);
+    for (xref_rows, reconstructed) in [(3, false), (2, true)] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert_eq!(doc.reconstructed(), reconstructed, "{xref_rows}: {:?}", doc.repair_log());
+    }
+}
+
+/// The object streams of an encrypted file decode only with its key, which is known once the rebuild
+/// has found the trailer. The objects in them are there after a rebuild, whether a limit or damage
+/// is the reason for it.
+#[test]
+fn an_encrypted_file_rebuilt_from_its_object_headers_keeps_the_objects_in_object_streams() {
+    let mut source = Document::new_empty();
+    let held = Object::Ref(source.add(Object::Int(7)));
+    source.update_dict(source.root().unwrap(), |d| d.set(b"Held".to_vec(), held)).unwrap();
+    source
+        .set_encryption(&crate::crypt::NewEncryption {
+            algorithm: crate::crypt::Algorithm::Aes256,
+            user_password: "user",
+            owner_password: "owner",
+            permissions: -4,
+            encrypt_metadata: true,
+            seed: [9; 32],
+        })
+        .unwrap();
+    let whole = crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap();
+    let held = |doc: &Document| doc.get(doc.root().unwrap()).as_dict().and_then(|d| d.reference(b"Held")).unwrap();
+    let intact = Document::open_with_password(Arc::new(whole.clone()), Some("user")).unwrap();
+    assert!(!intact.reconstructed(), "{:?}", intact.repair_log());
+    assert!(matches!(intact.xref_entry(held(&intact).num), Some(XrefEntry::InStream { .. })), "the object is in an object stream");
+
+    let mut damaged = whole.clone();
+    damaged.truncate(rfind(&damaged, b"startxref", 0).unwrap());
+    let no_sections = OpenLimits { xref_sections: 0, ..OpenLimits::default() };
+    for (bytes, limits) in [(whole, no_sections), (damaged, OpenLimits::default())] {
+        let doc = Document::open_with_limits(Arc::new(bytes), Some("user"), &limits).unwrap();
+        let log = doc.repair_log();
+        assert!(doc.reconstructed(), "{log:?}");
+        assert_eq!(*doc.get(held(&doc)), Object::Int(7), "{log:?}");
+        assert_eq!(log.iter().filter(|l| l.starts_with("rebuilt cross-reference index")).count(), 1, "{log:?}");
+        let pages = doc.get(doc.root().unwrap()).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        assert_eq!(doc.get(pages).as_dict().and_then(|d| d.name(b"Type")), Some(&b"Pages"[..]), "{log:?}");
+    }
+}
+
+/// AES-256 encryption with the passwords `user` and `owner`. Another `seed` gives another key.
+fn user_encryption(seed: [u8; 32]) -> crate::crypt::NewEncryption<'static> {
+    crate::crypt::NewEncryption {
+        algorithm: crate::crypt::Algorithm::Aes256,
+        user_password: "user",
+        owner_password: "owner",
+        permissions: -4,
+        encrypt_metadata: true,
+        seed,
+    }
+}
+
+/// An encrypted file with the user password `user`. Its trailer, a cross-reference stream's dictionary,
+/// names `root` of the file's catalog and of a second catalog that the first refers to as `/Held`. The
+/// writer keeps the catalog itself outside object streams, and the second one is in one. Gives the number
+/// that the trailer names as well.
+fn encrypted_file_with_root(root: impl Fn(ObjRef, ObjRef) -> u32) -> (Vec<u8>, u32) {
+    let mut source = Document::new_empty();
+    let pages = source.get(source.root().unwrap()).as_dict().and_then(|d| d.get(b"Pages")).cloned().unwrap();
+    let mut second = Dict::new();
+    second.set(b"Type".to_vec(), Object::name("Catalog"));
+    second.set(b"Pages".to_vec(), pages);
+    second.set(b"Lang".to_vec(), Object::String(crate::cos::PdfString::literal("second")));
+    let second = Object::Ref(source.add(Object::Dict(second)));
+    source
+        .update_dict(source.root().unwrap(), |d| {
+            d.set(b"Held".to_vec(), second);
+            d.set(b"Lang".to_vec(), Object::String(crate::cos::PdfString::literal("first")));
+        })
+        .unwrap();
+    source.set_encryption(&user_encryption([9; 32])).unwrap();
+    let mut bytes = crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap();
+    let doc = Document::open_with_password(Arc::new(bytes.clone()), Some("user")).unwrap();
+    let first = doc.root().unwrap();
+    let second = doc.get(first).as_dict().and_then(|d| d.reference(b"Held")).unwrap();
+    assert!(matches!(doc.xref_entry(first.num), Some(XrefEntry::InFile { .. })), "the writer's catalog is outside object streams");
+    assert!(matches!(doc.xref_entry(second.num), Some(XrefEntry::InStream { .. })), "the second catalog is in an object stream");
+
+    let named = root(first, second);
+    let (from, to) = (format!("/Root {} 0 R", first.num), format!("/Root {named} 0 R"));
+    assert_eq!(from.len(), to.len(), "no offset in the file changes");
+    let at = rfind(&bytes, from.as_bytes(), 0).unwrap();
+    bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    (bytes, named)
+}
+
+/// The `/Lang` of the catalog that the trailer of `doc` names.
+fn catalog_language(doc: &Document) -> Option<Vec<u8>> {
+    Some(doc.get(doc.root()?).as_dict()?.get(b"Lang")?.as_string()?.bytes.clone())
+}
+
+/// The catalog may be in an object stream (ISO 32000-2 §7.5.7), which an encrypted file encrypts as a whole
+/// (§7.6.2). The rebuild then takes the trailer that names the encryption although its /Root is not
+/// readable yet, and asks for the password.
+#[test]
+fn an_encrypted_catalog_in_an_object_stream_is_found_from_the_object_headers() {
+    let (whole, second) = encrypted_file_with_root(|_, second| second.num);
+    let intact = Document::open_with_password(Arc::new(whole.clone()), Some("user")).unwrap();
+    assert!(!intact.reconstructed(), "{:?}", intact.repair_log());
+    assert_eq!(catalog_language(&intact).as_deref(), Some(&b"second"[..]));
+
+    let mut damaged = whole;
+    damaged.truncate(rfind(&damaged, b"startxref", 0).unwrap());
+    // Without the writer's own catalog, nothing in the file says /Catalog before the key is known.
+    let mut only_one = damaged.clone();
+    let at = find(&only_one, b"/Catalog", 0, only_one.len()).unwrap();
+    only_one[at..at + 8].copy_from_slice(b"/NoTypeX");
+    // A later trailer whose /Root is another dictionary doesn't hide the one of the encryption.
+    let mut appended = only_one.clone();
+    appended.extend_from_slice(b"\n90 0 obj\n<< /Producer 1 >>\nendobj\ntrailer\n<< /Root 90 0 R >>\n");
+
+    for (case, bytes) in [("both catalogs", damaged), ("one catalog", only_one), ("a later trailer", appended)] {
+        let bytes = Arc::new(bytes);
+        for password in ["user", "owner"] {
+            let doc = Document::open_with_password(bytes.clone(), Some(password)).unwrap();
+            let log = doc.repair_log();
+            assert!(doc.reconstructed(), "{case}: {log:?}");
+            assert_eq!(doc.root().map(|r| r.num), Some(second), "{case}: {log:?}");
+            assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]), "{case}: {log:?}");
+            assert_eq!(log.iter().filter(|l| l.starts_with("rebuilt cross-reference index")).count(), 1, "{case}: {log:?}");
+        }
+        assert!(matches!(Document::open(bytes.clone()), Err(CosError::NeedsPassword)), "{case}");
+        assert!(matches!(Document::open_with_password(bytes, Some("other")), Err(CosError::WrongPassword)), "{case}");
+    }
+}
+
+/// A trailer of an encrypted file whose /Root names no object still leads to the key. The catalog is then
+/// looked for among all objects, and the trailer keeps its /Encrypt, so a save stays encrypted.
+#[test]
+fn an_encrypted_file_whose_root_is_missing_keeps_its_encryption_when_rebuilt() {
+    let (bytes, _) = encrypted_file_with_root(|_, _| 9);
+    let bytes = Arc::new(bytes);
+    assert!(matches!(Document::open(bytes.clone()), Err(CosError::NeedsPassword)));
+    let doc = Document::open_with_password(bytes, Some("user")).unwrap();
+    assert!(doc.reconstructed(), "{:?}", doc.repair_log());
+    let language = catalog_language(&doc);
+    assert!(matches!(language.as_deref(), Some(b"first" | b"second")), "a decrypted catalog: {language:?}");
+    assert!(doc.trailer().get(b"Encrypt").is_some() && doc.trailer().get(b"ID").is_some());
+
+    let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+    assert!(matches!(Document::open(saved.clone()), Err(CosError::NeedsPassword)));
+    let back = Document::open_with_password(saved, Some("user")).unwrap();
+    assert_eq!(catalog_language(&back), language);
+}
+
+/// The trailer that names the catalog may be another one than the trailer that names the encryption. A
+/// save of the rebuilt file is still encrypted, with the /Encrypt and /ID that the key is from. An
+/// /Encrypt that is no dictionary counts as none.
+#[test]
+fn a_rebuilt_trailer_without_an_encryption_entry_takes_the_one_of_the_key() {
+    let (whole, second) = encrypted_file_with_root(|_, second| second.num);
+    for encrypt in ["", "/Encrypt null", "/Encrypt 99 0 R", "/Encrypt 7"] {
+        let mut bytes = whole.clone();
+        bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+        bytes.extend_from_slice(format!("\ntrailer\n<< /Root {second} 0 R /Marked true {encrypt} >>\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        assert!(doc.trailer().contains(b"Marked"), "{encrypt}: the later trailer is the one in use: {:?}", doc.repair_log());
+        assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]), "{encrypt}");
+        assert!(doc.trailer().reference(b"Encrypt").is_some_and(|r| r.num != 99) && doc.trailer().contains(b"ID"), "{encrypt}");
+
+        let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+        assert!(matches!(Document::open(saved.clone()), Err(CosError::NeedsPassword)), "{encrypt}");
+        let back = Document::open_with_password(saved, Some("user")).unwrap();
+        assert_eq!(catalog_language(&back).as_deref(), Some(&b"second"[..]), "{encrypt}");
+    }
+}
+
+/// An encryption dictionary that the password `user` opens with another key than that of
+/// [`encrypted_file_with_root`], as written between `obj` and `endobj`.
+fn another_encryption() -> Vec<u8> {
+    let mut other = Document::new_empty();
+    other.set_encryption(&user_encryption([7; 32])).unwrap();
+    let other_bytes = crate::cos::write_full(&other, &crate::cos::SaveOptions::default()).unwrap();
+    let other = Document::open_with_password(Arc::new(other_bytes.clone()), Some("user")).unwrap();
+    let number = other.trailer().reference(b"Encrypt").unwrap().num;
+    let Some(XrefEntry::InFile { offset, .. }) = other.xref_entry(number) else { panic!("the encryption dictionary is outside object streams") };
+    let start = usize::try_from(offset).unwrap() + format!("{number} 0 obj").len();
+    let end = find(&other_bytes, b"endobj", start, other_bytes.len()).unwrap();
+    other_bytes[start..end].to_vec()
+}
+
+/// A catalog that the key in use did not decode says nothing about its encryption, so its trailer keeps
+/// the dictionary that it names: for a catalog outside object streams, also when a reference of another
+/// generation names the dictionary, and for one in an object stream that is not encrypted, that names a
+/// crypt filter whose method is not known or that was read without a key.
+#[test]
+fn a_catalog_read_without_the_key_keeps_the_encryption_of_its_trailer() {
+    // The cross-reference data gives a key and no catalog.
+    let (whole, _) = encrypted_file_with_root(|_, _| 9);
+    let (_, first) = encrypted_file_with_root(|first, _| first.num);
+    // Without a /StmF, streams are not encrypted (ISO 32000-2 Table 20).
+    let streams_as_stored = |mut bytes: Vec<u8>| {
+        let at = find(&bytes, b"/StmF", 0, bytes.len()).unwrap();
+        bytes[at + 4] = b'X';
+        bytes
+    };
+    let member = "96 0 << /Type /Catalog /Pages 2 0 R >>";
+    let stream = format!("\n95 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{member}\nendstream\nendobj", member.len());
+    let with_filters = |mut bytes: Vec<u8>, filters: &[u8]| {
+        let method = find(&bytes, b"/CFM", 0, bytes.len()).unwrap();
+        let from = rfind(&bytes[..method], b"/StdCF", 0).unwrap();
+        let to = find(&bytes, b">>", method, bytes.len()).unwrap() + 2;
+        assert!(filters.len() <= to - from, "no offset in the file changes");
+        bytes[from..to].fill(b' ');
+        bytes[from..from + filters.len()].copy_from_slice(filters);
+        bytes
+    };
+    let naming = |filter: &str| stream.replace("/N 1", &format!("/Filter /Crypt /DecodeParms << /Name /{filter} >> /N 1"));
+    // The key's dictionary has another crypt filter, with a method that is not known. Its data stays as stored.
+    let unknown_method = with_filters(whole.clone(), b"/StdCF<</CFM/AESV3>>/Odd<</CFM/Odd>>");
+    // Only embedded files are encrypted, so the file opens without a password and has no key.
+    let only_files = |bytes: Vec<u8>| {
+        let mut bytes = with_filters(streams_as_stored(bytes), b"/StdCF<</CFM/AESV3/AuthEvent/EFOpen>>");
+        let at = find(&bytes, b"/StrF", 0, bytes.len()).unwrap();
+        bytes[at + 4] = b'X';
+        bytes
+    };
+    let user = Some("user");
+    let cases = [
+        ("outside", user, whole.clone(), another_encryption(), String::new(), first, 0),
+        ("generation", user, whole.clone(), another_encryption(), "\n90 0 obj\n<< /Old true >>\nendobj".to_owned(), first, 1),
+        ("unknown method", user, unknown_method, another_encryption(), naming("Odd"), 96, 0),
+        ("no key", None, only_files(whole.clone()), only_files(another_encryption()), naming("StdCF"), 96, 0),
+        ("in a stream", user, streams_as_stored(whole), streams_as_stored(another_encryption()), stream.clone(), 96, 0),
+    ];
+    for (case, password, mut bytes, encryption, before, root, generation) in cases {
+        bytes.extend_from_slice(format!("{before}\n90 {generation} obj").as_bytes());
+        bytes.extend_from_slice(&encryption);
+        bytes.extend_from_slice(format!("endobj\ntrailer\n<< /Root {root} 0 R /Encrypt 90 {generation} R >>\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), password).unwrap();
+        let log = doc.repair_log();
+        assert!(log.iter().any(|line| line.starts_with("cross-reference data does not lead to a valid catalog")), "{case}: {log:?}");
+        assert_eq!(doc.root(), Some(ObjRef::new(root, 0)), "{case}: {log:?}");
+        assert!(doc.root_is_catalog(), "{case}: {log:?}");
+        assert_eq!(doc.trailer().reference(b"Encrypt"), Some(ObjRef::new(90, generation)), "{case}: {log:?}");
+        assert_eq!(doc.security().is_some_and(crate::crypt::SecurityHandler::has_key), password.is_some(), "{case}: {log:?}");
+    }
+}
+
+/// The catalog in an object stream was decoded with the key in use. Its trailer can name another
+/// encryption dictionary that the same password opens, or leave out the /ID: the ones of the key stay,
+/// or the catalog would no longer be readable.
+#[test]
+fn a_catalog_read_with_the_key_keeps_the_encryption_of_the_key() {
+    let other = another_encryption();
+    let (whole, second) = encrypted_file_with_root(|_, second| second.num);
+    let key = Document::open_with_password(Arc::new(whole.clone()), Some("user")).unwrap().trailer().reference(b"Encrypt").unwrap();
+    for named in [90, key.num] {
+        let mut bytes = whole.clone();
+        bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+        bytes.extend_from_slice(b"\n90 0 obj");
+        bytes.extend_from_slice(&other);
+        bytes.extend_from_slice(format!("endobj\ntrailer\n<< /Root {second} 0 R /Encrypt {named} 0 R /Marked true >>\n").as_bytes());
+        // The key is from the last trailer whose /Root is not readable without it.
+        bytes.extend_from_slice(format!("trailer\n<< /Root 99 0 R /Encrypt {} 0 R /ID [<0102> <0304>] >>\n", key.num).as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+        assert!(doc.trailer().contains(b"Marked"), "{named}: {:?}", doc.repair_log());
+        assert_eq!(catalog_language(&doc).as_deref(), Some(&b"second"[..]), "{named}");
+        assert_eq!(doc.trailer().reference(b"Encrypt"), Some(key), "{named}");
+        let id = doc.trailer().get(b"ID").and_then(Object::as_array).and_then(|id| id.first()).and_then(Object::as_string);
+        assert_eq!(id.map(|id| id.bytes.as_slice()), Some(&[1, 2][..]), "{named}");
+    }
+}
+
+/// Trailers can be many and an encryption dictionary large, so only the two authentications copy it.
+#[test]
+fn looking_for_the_trailer_of_the_key_does_not_copy_its_encryption_dictionary() {
+    let (mut bytes, second) = encrypted_file_with_root(|_, second| second.num);
+    let key = Document::open_with_password(Arc::new(bytes.clone()), Some("user")).unwrap().trailer().reference(b"Encrypt").unwrap().num;
+    bytes.truncate(rfind(&bytes, b"startxref", 0).unwrap());
+    for _ in 0..20 {
+        bytes.extend_from_slice(format!("\ntrailer\n<< /Root 99 0 R /Encrypt {key} 0 R >>\n").as_bytes());
+    }
+    ENCRYPTION_COPIES.with(|copies| copies.set(0));
+    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+    assert_eq!(doc.root().map(|r| r.num), Some(second), "{:?}", doc.repair_log());
+    assert_eq!(ENCRYPTION_COPIES.with(std::cell::Cell::get), 2);
+}
+
+/// A trailer whose /Encrypt is no dictionary leads to no key, so it doesn't stop the search for the
+/// catalog that its /Root doesn't name. A reference to another reference is no dictionary either.
+#[test]
+fn a_trailer_without_an_encryption_dictionary_does_not_hide_the_catalog() {
+    for encrypt in ["3 0 R", "8 0 R", "null"] {
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "4 0 R", "<< /Filter /Standard /V 1 /R 2 >>"];
+        let doc = Document::open(Arc::new(build(&objects, &format!("/Root 9 0 R /Encrypt {encrypt}")))).unwrap();
+        assert!(doc.reconstructed(), "{encrypt}: {:?}", doc.repair_log());
+        assert_eq!(doc.root(), Some(ObjRef::new(1, 0)), "{encrypt}: {:?}", doc.repair_log());
+        assert!(doc.security().is_none() && doc.trailer().get(b"Encrypt").is_none(), "{encrypt}");
+    }
+}
+
+/// A hybrid stream past the row limit refuses the chain, whether it decodes or not: the table alone
+/// would leave out the objects only the stream locates.
+#[test]
+fn a_hybrid_stream_past_the_row_limit_is_not_left_out() {
+    let bytes = Arc::new(hybrid_update_of_20_000_rows(&crate::filters::Params::default(), ""));
+    assert_eq!(Document::open(bytes.clone()).unwrap().revisions().len(), 2);
+    // At 9 rows, all that the two tables list, the stream decodes to more bytes than are allowed. At
+    // 19,999 it does not.
+    for xref_rows in [9, 19_999] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert!(doc.reconstructed(), "{xref_rows}: {:?}", doc.repair_log());
+    }
+    // Both sections of the hybrid update fit individually, and the stream exceeds the byte limit.
+    for compact_xref_rows in [OpenLimits::default().compact_xref_rows, 0] {
+        let limits = OpenLimits { xref_rows: 20_001, stream_bytes: 4, compact_xref_rows, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert!(doc.reconstructed(), "{compact_xref_rows}: {:?}", doc.repair_log());
+        assert!(doc.repair_log().iter().any(|l| l.contains("more than 20001 entries")), "{:?}", doc.repair_log());
+    }
+}
+
+/// A cross-reference stream with more rows than the default limit is refused, and read when the
+/// caller raises the limits.
+#[test]
+fn a_caller_can_raise_the_cross_reference_limits_past_the_defaults() {
+    const FREE: usize = 8_400_000;
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for body in ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"] {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
+    }
+    // One-byte rows, all free, in the older section; the newer table places objects 1 and 2.
+    let older = bytes.len();
+    let free = crate::filters::encode_flate(&vec![0u8; FREE]);
+    let size = 4 + FREE;
+    bytes.extend_from_slice(
+        format!("3 0 obj\n<< /Type /XRef /Size {size} /W [1 0 0] /Index [4 {FREE}] /Filter /FlateDecode /Length {} >>\nstream\n", free.len())
+            .as_bytes(),
+    );
+    bytes.extend_from_slice(&free);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let newer = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref\n1 2\n{:010} 00000 n \n{:010} 00000 n \ntrailer << /Size {size} /Root 1 0 R /Prev {older} >>\nstartxref\n{newer}\n%%EOF\n",
+            offsets[0], offsets[1],
+        )
+        .as_bytes(),
+    );
+    let bytes = Arc::new(bytes);
+    assert!(Document::open(bytes.clone()).unwrap().reconstructed());
+    let limits = OpenLimits { xref_rows: size, compact_xref_rows: size, ..OpenLimits::default() };
+    let doc = Document::open_with_limits(bytes, None, &limits).unwrap();
+    assert_eq!(doc.revisions().len(), 2, "{:?}", doc.repair_log());
+    assert!(matches!(&*doc.entries, XrefIndex::Compact { .. }));
+}
+
+/// One subsection of a table may list 10,000,000 rows, or as many as the caller allows the file.
+#[test]
+fn a_table_subsection_may_list_as_many_rows_as_the_caller_allows() {
+    let mut bytes = three_table_chain(false).0;
+    let at = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 10000001\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    let bytes = Arc::new(bytes);
+    for (xref_rows, refusal, at_limit) in [(8_388_607, "invalid xref object range", true), (10_000_001, "bad xref entry", false)] {
+        let doc = Document::open_with_limits(bytes.clone(), None, &OpenLimits { xref_rows, ..OpenLimits::default() }).unwrap();
+        assert!(doc.repair_log().iter().any(|l| l.contains(refusal)), "{:?}", doc.repair_log());
+        assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, at_limit), "{xref_rows}");
+    }
+    // With bytes before the header, the section is looked for at a second place, where none is.
+    let mut late = b"%\n".to_vec();
+    late.extend_from_slice(&bytes);
+    let digits = at.to_string().len() + b"\n%%EOF\n".len();
+    let start = late.len() - digits;
+    late.splice(start..start + at.to_string().len(), (at + 2).to_string().into_bytes());
+    let doc = Document::open(Arc::new(late)).unwrap();
+    assert!(doc.repair_log().iter().any(|l| l.contains("retrying relative to the header")), "{:?}", doc.repair_log());
+    assert_eq!((doc.reconstructed(), doc.rebuilt_at_limit()), (true, true), "{:?}", doc.repair_log());
+}
+
+/// What the compact reader keeps of cross-reference streams grows with its rows, from the default
+/// of 64 MiB, and a stream limit above the highest one counts as that.
+#[test]
+fn limits_follow_from_the_fields_the_caller_sets() {
+    let defaults = OpenLimits::default();
+    assert_eq!((defaults.compact_rows(), defaults.compact_bytes()), (2_000_000, 64 << 20));
+    let raised = OpenLimits { compact_xref_rows: 4_000_000, stream_bytes: usize::MAX, ..defaults };
+    assert_eq!(raised.compact_bytes(), 128_000_000);
+    let bytes = Arc::new(three_table_chain(false).0);
+    let doc = Document::open_with_limits(bytes, None, &raised).unwrap();
+    assert_eq!(doc.limits, OpenLimits { stream_bytes: MAX_DECODED, ..raised });
+    assert!(!doc.stream_limited());
+}
+
 /// Rows set aside count against the chain's row limit (#5082): a hybrid file whose table puts
 /// object 3 at an offset while its /XRefStm puts it in an object stream merges six rows and sets
 /// one aside, so a limit of 7 passes and a limit of 6 refuses it.
@@ -2727,17 +3378,26 @@ fn a_restored_revision_keeps_what_the_saved_file_held_in_object_streams() {
 #[test]
 fn the_object_cache_keeps_its_total_as_objects_come_and_go() {
     let data = Arc::new(Vec::new());
+    let mut detail = String::with_capacity(256);
+    detail.push_str("unreadable object");
+    let capacity = detail.capacity();
+    let error = Err(CosError::Syntax { offset: 0, detail });
+    assert_eq!(super::state::loaded_bytes(&error, &data), capacity);
     let one = Arc::new(Object::String(crate::cos::PdfString::literal(vec![b'x'; 100])));
     let two = Arc::new(Object::Array(vec![Object::Int(1); 10]));
     let (a, b) = (held_bytes(&one, &data, 0), held_bytes(&two, &data, 0));
     let mut cache = super::state::ObjectCache::default();
-    cache.insert(1, Ok(one.clone()), a, Default::default());
-    cache.insert(2, Ok(two), b, Default::default());
+    let bytes = a.max(b) + a + b;
+    cache.insert(1, Ok(one.clone()), a, Default::default(), 2, bytes);
+    cache.insert(2, Ok(two), b, Default::default(), 2, bytes);
     assert_eq!(cache.owned(), a + b);
-    cache.insert(2, Ok(one), a, Default::default());
+    cache.insert(2, Ok(one.clone()), a, Default::default(), 2, bytes);
     assert_eq!(cache.owned(), a + a, "a replaced object no longer counts");
-    cache.retain(|n| *n == 1);
-    assert_eq!((cache.len(), cache.owned()), (1, a));
+    cache.insert(3, Ok(one.clone()), bytes + 1, Default::default(), 2, bytes);
+    assert_eq!((cache.len(), cache.owned()), (2, a + a), "oversize objects leave the cache alone");
+    cache.insert(3, Ok(one), a, Default::default(), 2, bytes);
+    assert!(cache.contains_key(&3));
+    assert_eq!((cache.len(), cache.owned()), (2, a + a), "partial eviction accounts for removal and insertion");
     cache.clear();
     assert_eq!((cache.len(), cache.owned()), (0, 0));
 }

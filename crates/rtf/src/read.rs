@@ -379,13 +379,7 @@ impl Reader {
                     self.font_cur = pv;
                     self.font_cpg_named = false;
                 }
-                "fcharset" => {
-                    // The symbol charset doesn't replace a code page the entry named with `\cpg`.
-                    let cp = charset_code_page(pv);
-                    if !(self.font_cpg_named && cp == Some(SYMBOL_CODE_PAGE)) {
-                        self.font_cp_cur = cp;
-                    }
-                }
+                "fcharset" if !self.font_cpg_named => self.font_cp_cur = charset_code_page(pv),
                 "cpg" => {
                     if let Some(cp) = u16::try_from(pv).ok().filter(|cp| is_text_code_page(*cp)) {
                         self.font_cp_cur = Some(cp);

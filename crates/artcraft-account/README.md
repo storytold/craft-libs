@@ -67,6 +67,80 @@ fn sign_in(is_this_you: fn(&str) -> bool, open: fn(&str)) -> Result<(), Box<dyn 
 
 Every call blocks, some for minutes. Run them away from the interface thread.
 
+## The two ways to sign in
+
+`AccountConfig::sign_in` says which way the next sign-in goes:
+
+- `SignInWay::Website`, the default, opens the approval page of the ArtCraft website. The person compares its code
+  with the one from `PendingSignIn::code`.
+- `SignInWay::CraftId` opens Craft ID (OAuth 2.0 authorization code with PKCE and OpenID Connect). The browser comes
+  back to a free port on `127.0.0.1`, so there is no code to compare, and `PendingSignIn::code` is empty.
+
+The other calls are the same for both: `wait`, "Is this you?", `confirm`, `reject`, `sign_out` and `cancel`.
+
+`AccountConfig::sign_in` is the only switch, and an app sets it in code. `ArtCraftAccount::sign_in_way` gives the
+choice back, and `PendingSignIn::way` gives the way of one sign-in. A user interface shows a code only for a
+`PendingSignIn` that has one (`Approval::without_code` in [`craft-artcraft-ui`](../artcraft-ui)).
+
+### Before an app uses Craft ID
+
+Two things have to be registered at Craft ID. The crate has neither built in, and it does not check that they exist:
+
+1. The app, as a public native client: authorization code with PKCE (S256), refresh tokens, no client secret, and a
+   redirect address on `127.0.0.1` with a fixed path and any port. `CraftIdClient::client_id` and
+   `CraftIdClient::callback_path` take its values.
+2. The ArtCraft API, as a resource that access tokens can be asked for, with its scopes. `CraftIdClient::resource` and
+   `CraftIdClient::scopes` take its values. The API itself has to accept these access tokens, which it gets in the
+   `Authorization` header in place of the website's `session` header.
+
+Until both exist, leave `AccountConfig::sign_in` at `SignInWay::Website`. Without `AccountConfig::craft_id`,
+`start_sign_in` gives `ErrorKind::Internal` for `SignInWay::CraftId` and sends nothing.
+
+```rust,no_run
+use craft_artcraft_account::{AccountConfig, CraftIdClient, SignInWay, SuiteStore};
+use std::sync::Arc;
+
+fn config(use_craft_id: bool) -> AccountConfig {
+    let store = Arc::new(SuiteStore::open());
+    let mut client = CraftIdClient::new("My App", "registered-client", "/callback", "https://resource.example", store);
+    client.scopes = vec!["registered-scope".to_owned()];
+    let mut config = AccountConfig::default();
+    config.sign_in = if use_craft_id { SignInWay::CraftId } else { SignInWay::Website };
+    config.craft_id = Some(client);
+    config
+}
+```
+
+### What a saved sign-in records
+
+- Both ways save the account's identifier and name.
+- A website sign-in also saves the session.
+- A Craft ID sign-in also saves the access token, the refresh token, when the access token was asked for and when it
+  ends, the refresh token's state (`ready`, `sent` or `unsure`), how often the tokens were renewed, an identifier of
+  the session, and the client and resource the tokens were given to. The text starts with `craft-id:`. An app with
+  another registration renews and ends the session with the saved client and resource.
+- `Session::way` and `SavedSignIn::way` read the way from this text, so a saved sign-in goes on working after a switch.
+  Keep `AccountConfig::craft_id` set while the website is the way: a saved Craft ID sign-in needs it.
+
+On Windows the credential store takes at most 1,280 characters of saved text, so when longer tokens put the text over
+that limit, `confirm` reports that the sign-in could not be saved and ends it.
+
+### Tokens
+
+- The access token of Craft ID lasts a few minutes. A call renews it first if it has less than 30 seconds left or
+  the clock was set back. It saves the new tokens in `CraftIdClient::store`, which has to be the store the sign-in
+  was confirmed in. One app renews at a time.
+  The store marks the refresh token `sent` before the request. When the new tokens cannot be saved, the running app
+  keeps them for the next renewal or sign-out, even if it loads the session again. Other apps skip renewal with a
+  `sent` token. Once the access token ends, other apps report a storage error until the renewed sign-in is saved
+  or the person signs in again.
+- A lost renewal answer leaves the token `unsure`. The next renewal tries it again. If Craft ID already renewed it,
+  using it again ends the session there. Other failures restore the earlier state, and `invalid_grant` restores
+  `ready` because the session has ended. A sign-out with a `sent` or `unsure` token asks Craft ID to revoke it and
+  keeps the saved sign-in even after a 200 response, since the session may still be open.
+- The ID token has to have a signature of the issuer's published keys (RS256), and the right issuer, audience, nonce
+  and time. A sign-in that fails this is ended at Craft ID.
+
 ## The library
 
 `ArtCraftAccount::library` gives the pictures and folders of the signed-in person. It only reads: there is no
@@ -198,7 +272,8 @@ match generator.submit(approval, &cancel)? {
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
 - Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
-  to the log, and the crate downloads and makes no pictures.
+  to the log, and the crate downloads and makes no pictures. `craft_http_log::level_for` gives the level for both
+  targets, and the log of `craft-platform` uses it.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept
@@ -206,6 +281,10 @@ match generator.submit(approval, &cancel)? {
 `SuiteStore` keeps one ArtCraft account in [`craft-suite-account`](../suite-account): the list in the suite
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
+
+A Craft ID sign-in has an entry of its own in that list. When an app with an earlier version of this crate signs in
+through the website over a Craft ID sign-in, both entries stay and the website sign-in counts. The next
+sign-out or sign-in removes the Craft ID entry, but Craft ID accepts that session until it expires.
 
 A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
 as they are, also with the same account. There are two exceptions:
@@ -239,7 +318,8 @@ certificates.
 
 `AccountConfig::new` accepts the ArtCraft service and addresses on this computer such as
 `http://127.0.0.1:8080`, so a test can answer from its own server. `AccountConfig::clock` takes a test clock.
-With such an address, pictures are downloaded from this computer only.
+With such an address, pictures are downloaded from this computer only. `CraftIdClient::issuer` then has to be on this
+computer too.
 
 Do not use `SuiteStore::open` with a test server: it reads and replaces the person's own sign-in. Use
 `SuiteStore::new` over a `craft_suite_account::Store` with a temporary folder and its `Memory` token store.

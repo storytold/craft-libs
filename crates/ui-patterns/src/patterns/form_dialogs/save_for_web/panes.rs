@@ -1,7 +1,7 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
 use super::{
-    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
+    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebPixel, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
 use crate::buttons::{Button, ToggleButton};
@@ -58,8 +58,19 @@ pub(super) enum WebTool {
 const OPAQUE: u8 = 255;
 
 /// The tool strip: Hand, Slice Select, Zoom and Eyedropper (one of them active), the eyedropper colour, and Toggle
-/// Slices Visibility, which is disabled while the document has no slices.
-pub(super) fn tool_strip(ui: &mut Ui, live: &mut Live, has_slices: bool) {
+/// Slices Visibility, which is disabled while the document has no slices. It runs down the left edge beside the panes,
+/// or, with `below` (the panes and settings stacked in a narrow window), as a line above them so it does not push the
+/// panes out of view.
+pub(super) fn tool_strip(ui: &mut Ui, live: &mut Live, has_slices: bool, below: bool) {
+    if below {
+        Row::new().wrap(true).gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| tool_items(ui, live, has_slices));
+    } else {
+        Stack::new().gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| tool_items(ui, live, has_slices));
+    }
+}
+
+/// The items of the tool strip.
+fn tool_items(ui: &mut Ui, live: &mut Live, has_slices: bool) {
     let words = Env::of(ui).words::<ToolWords>();
     let tools = [
         (WebTool::Hand, &words.hand, "hand"),
@@ -67,27 +78,25 @@ pub(super) fn tool_strip(ui: &mut Ui, live: &mut Live, has_slices: bool) {
         (WebTool::Zoom, &words.zoom, "zoom_in"),
         (WebTool::Eyedropper, &words.eyedropper, "eyedropper"),
     ];
-    Stack::new().gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| {
-        for (tool, label, icon) in tools {
-            let button = ToggleButton::new(label.clone(), Bind::given(live.tool == tool)).icon(IconId::new(icon)).icon_only().id_salt(icon).show(ui);
-            // A click on the active tool keeps it: one tool is always active.
-            if button.value().copied() == Some(true) {
-                live.tool = tool;
-            }
+    for (tool, label, icon) in tools {
+        let button = ToggleButton::new(label.clone(), Bind::given(live.tool == tool)).icon(IconId::new(icon)).icon_only().id_salt(icon).show(ui);
+        // A click on the active tool keeps it: one tool is always active.
+        if button.value().copied() == Some(true) {
+            live.tool = tool;
         }
-        let [r, g, b] = live.eyedropper;
-        let _ = Swatch::new(words.eyedropper_color.clone(), Srgba::from(Rgba([r, g, b, OPAQUE]))).id_salt("eyedropper-color").show(ui);
-        let shown = ToggleButton::new(words.toggle_slices.clone(), Bind::given(has_slices && !live.slices_hidden))
-            .icon(IconId::new("eye_off"))
-            .on_icon(IconId::new("eye"))
-            .icon_only()
-            .enabled(has_slices)
-            .id_salt("slices")
-            .show(ui);
-        if let Some(on) = shown.value().copied() {
-            live.slices_hidden = !on;
-        }
-    });
+    }
+    let [r, g, b] = live.eyedropper;
+    let _ = Swatch::new(words.eyedropper_color.clone(), Srgba::from(Rgba([r, g, b, OPAQUE]))).id_salt("eyedropper-color").show(ui);
+    let shown = ToggleButton::new(words.toggle_slices.clone(), Bind::given(has_slices && !live.slices_hidden))
+        .icon(IconId::new("eye_off"))
+        .on_icon(IconId::new("eye"))
+        .icon_only()
+        .enabled(has_slices)
+        .id_salt("slices")
+        .show(ui);
+    if let Some(on) = shown.value().copied() {
+        live.slices_hidden = !on;
+    }
 }
 
 /// `view` one zoom step in, or out with `out`, with the point `point` of a picture of `picture` points kept where it is
@@ -99,6 +108,16 @@ fn zoomed_about(view: &PreviewView, point: Pos2, picture: Vec2, out: bool) -> Pr
     let held = view.transform.offset + lever * view.transform.scale;
     let scale = stepped.transform.scale;
     PreviewView { transform: CanvasTransform::new(scale, held - lever * scale), ..stepped }
+}
+
+craft_ui::words! {
+    /// The readout of the encoded pixel under the pointer, below the panes.
+    struct ReadoutWords {
+        /// Red, green, blue and alpha (0 to 255), the colour as six hexadecimal digits and its colour table entry.
+        readout: template "saveForWeb.pixelReadout" = "R: {r}  G: {g}  B: {b}  Alpha: {alpha}  Hex: {hex}  Index: {index}";
+        /// A value of the readout while the pointer is not over an encoded picture.
+        no_value: "saveForWeb.pixelReadoutNone" = "--";
+    }
 }
 
 /// Whether the zoom row has Preview in Browser.
@@ -142,6 +161,9 @@ pub(super) struct Panes<'p> {
     pub(super) browser: &'p BrowserPreview,
     /// The Download speed of the captions, in Kbps.
     pub(super) speed: f64,
+    /// How the pane grid takes its room: `Fill` for the height left below the zoom row, `FillWidth` for the height of
+    /// its panes in a body that scrolls as one.
+    pub(super) sizing: Sizing,
 }
 
 /// A click on a slice: its number and whether Shift was held (add to or remove from the selection).
@@ -162,6 +184,8 @@ struct Reported {
     slice: Option<SliceClick>,
     /// The pane and picture point an Eyedropper click landed on.
     sample: Option<(WebPane, Pos2)>,
+    /// The encoded pane under the pointer and the point of its picture there.
+    hovered: Option<(usize, Pos2)>,
 }
 
 pub(super) struct VariantChoice {
@@ -250,7 +274,8 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 }
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
-/// The rows share the height the dialog has below the zoom row, and scroll when they do not fit it.
+/// With [`Panes::sizing`] `Fill` the rows share the height the dialog has below the zoom row, and scroll when they do not
+/// fit it.
 fn pane_grid(
     ui: &mut Ui,
     panes: &Panes<'_>,
@@ -260,7 +285,7 @@ fn pane_grid(
 ) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
-    Stack::new().fill().gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
+    Stack::new().sizing(panes.sizing).gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
         for (line, row) in list.chunks(2).enumerate() {
             Row::new().fill().gap(Gap::Stack).id_salt(line).show(ui, |ui, _| {
                 for (at, pane) in row.iter().enumerate() {
@@ -290,7 +315,36 @@ fn pane_grid(
     if reported.refit {
         live.pending_variant = None;
     }
+    readout_row(ui, panes, reported.hovered);
     reported.variant
+}
+
+/// The readout of the encoded pixel under the pointer: red, green, blue, alpha, hex and colour table entry, each `--`
+/// while the pointer is off every encoded picture (Original included) or the app gave no pixels for the pane. The
+/// entry is `--` for a format without a colour table.
+fn readout_row(ui: &mut Ui, panes: &Panes<'_>, hovered: Option<(usize, Pos2)>) {
+    let pixel = hovered.and_then(|(index, point)| pixel_under(panes, index, point));
+    let words = Env::of(ui).words::<ReadoutWords>();
+    let none = words.no_value.as_str().to_owned();
+    let channel = |at: usize| pixel.map_or_else(|| none.clone(), |pixel| pixel.rgba[at].to_string());
+    let hex = pixel.map_or_else(|| none.clone(), |WebPixel { rgba: [r, g, b, _], .. }| format!("{r:02X}{g:02X}{b:02X}"));
+    let index = pixel.and_then(|pixel| pixel.index).map_or_else(|| none.clone(), |index| index.to_string());
+    let text = words.readout.fill(&[
+        ("r", channel(0).as_str()),
+        ("g", channel(1).as_str()),
+        ("b", channel(2).as_str()),
+        ("alpha", channel(3).as_str()),
+        ("hex", hex.as_str()),
+        ("index", index.as_str()),
+    ]);
+    Text::new(Label::from(text)).role(TypeRole::Caption).id_salt("pixel-readout").show(ui);
+}
+
+/// The encoded pixel of pane `index` under `point` of its picture, from the pixels the app gave with it.
+fn pixel_under(panes: &Panes<'_>, index: usize, point: Pos2) -> Option<WebPixel> {
+    let variant = panes.pictures.variants.get(index)?.as_ref()?;
+    let texture = variant.picture.as_ref().ok()?;
+    variant.pixels.as_ref()?.under(point, texture.size)
 }
 
 /// One pane with its two caption lines.
@@ -311,6 +365,7 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
             .click_centres(false)
             .tool_clicks(tool_clicks)
+            .report_hover(matches!(pane, WebPane::Encoded(_)))
             .sizing(Sizing::Fill)
             .id_salt("pane");
         if live.view == WebView::FourUp {
@@ -324,6 +379,9 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         }
         let shown = preview.show(ui);
         reported.refit |= shown.double_clicked;
+        if let (WebPane::Encoded(index), Some(point)) = (pane, shown.hovered) {
+            reported.hovered = Some((index, point));
+        }
         let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
         // Hidden slices take no clicks: a click must not select what the user cannot see.

@@ -32,11 +32,14 @@ pub use search::{Listed, SUGGESTIONS_MOST, Suggestion, list_pages, matches, resu
 pub use words::{PreferencesWords, SettingsDocumentWords};
 
 // The page, the window around it and their rows.
+mod caption;
 pub(crate) mod page;
 pub(crate) mod path_setting;
 mod results;
 mod rows;
 pub(crate) mod window;
+
+pub use caption::CaptionTextStyle;
 
 pub use page::{PreferencesLayout, PreferencesPage, PreferencesPageOutput};
 

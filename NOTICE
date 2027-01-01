@@ -3,7 +3,20 @@ Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
+Scanner acquisition
+
+`craft-scanner` originates in PdfCraft's network-scan crate, written by LevyBytes
+(https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan).
+It is licensed under MIT OR Apache-2.0, the same licence as this repository
+(LICENSE-MIT, LICENSE-APACHE).
+
 Third-party material
+
+HTML named character references
+
+`craft-html` includes the WHATWG HTML named character reference table, adapted to Rust
+from https://html.spec.whatwg.org/entities.json. Copyright (c) WHATWG (Apple, Google,
+Mozilla, Microsoft). The BSD 3-Clause license is in `licenses/whatwg-html/LICENSE.txt`.
 
 QR Code symbols
 
@@ -364,6 +377,12 @@ The writer adds no font files. Its four existing ICC profiles are retained under
 Krilla is vendored with the local patches in vendor/krilla/patches; see vendor/krilla/README.craft.md
 and vendor/krilla/SOURCE.json. Its upstream MIT/Apache-2.0 licences and CC0 profiles are unchanged.
 
+krilla-svg 0.8.1 (https://crates.io/crates/krilla-svg/0.8.1, https://github.com/LaurenzV/krilla),
+MIT OR Apache-2.0, is stored in vendor/krilla-svg with local changes to Cargo.toml, src/lib.rs and
+src/text.rs. Its license texts are the ones of Krilla in licenses/pdf-writer. See
+vendor/krilla-svg/README.craft.md and vendor/krilla-svg/SOURCE.json for provenance and the local
+changes.
+
 Optional PDF reader
 
 Hayro 0.7.1, hayro-interpret 0.7.0, hayro-syntax 0.7.2, hayro-jbig2 0.3.0, hayro-cmap 0.1.0
@@ -435,6 +454,14 @@ src/lib.rs, src/parser/converter.rs and src/tree/mod.rs. Its source files carry 
 the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 2017 the Resvg
 Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
 patch.
+
+jxl-oxide
+
+jxl-color 0.11.0, jxl-frame 0.13.3, jxl-oxide 0.12.6 and jxl-render 0.12.4 (https://crates.io/crates/jxl-oxide,
+https://github.com/tirr-c/jxl-oxide) by Wonwoo Choi, MIT OR Apache-2.0, are stored in vendor/jxl-color,
+vendor/jxl-frame, vendor/jxl-oxide and vendor/jxl-render with their upstream license files and local
+patches. See vendor/README.craft-jxl.md and each crate's SOURCE.json for provenance and the local
+patches.
 
 Platform lifecycle source provenance
 

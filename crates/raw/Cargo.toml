@@ -19,7 +19,7 @@ default = ["dng", "jxl", "crw", "hasselblad", "mrw", "erf", "mef", "kodak", "pef
 ## Adobe DNG, reading and writing: uncompressed, lossless JPEG, lossy JPEG, Deflate.
 dng = ["dep:miniz_oxide", "dep:zune-jpeg", "dep:zune-core"]
 ## JPEG XL compressed DNGs (DNG 1.7, compression 52546) via jxl-oxide (pure Rust, MIT OR Apache-2.0).
-jxl = ["dng", "dep:jxl-oxide"]
+jxl = ["dng", "dep:craft-jxl", "dep:jxl-oxide"]
 ## Hasselblad 3FR / FFF: the DNG-layout reader plus the embedded 3FR header and the RGB preview.
 hasselblad = ["dng"]
 ## Minolta / Konica Minolta MRW.
@@ -68,6 +68,8 @@ miniz_oxide = { version = "0.9", optional = true }
 zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"], optional = true }
 zune-core = { version = "0.5", default-features = false, features = ["std"], optional = true }
 jxl-oxide = { version = "0.12", default-features = false, optional = true }
+# Selects the container boxes jxl-oxide is given.
+craft-jxl = { workspace = true, optional = true, features = ["container"] }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }

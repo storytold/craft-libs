@@ -255,7 +255,13 @@ pub trait Installer: PreviewStore {
         Err(StoreError(NO_FOLDER.into()))
     }
 
-    /// Removes a source the user added. Families installed from it stay installed.
+    /// Gives the source the user added at `url` the address `new_url`, as the user's own action. It keeps its place
+    /// in the list, and the next [`Installer::fetch_indexes`] downloads its index. An error leaves the list as it was.
+    fn replace_user_source(&self, _url: &str, _new_url: &str) -> Result<(), StoreError> {
+        Err(StoreError(NO_FOLDER.into()))
+    }
+
+    /// Removes a source the user added, as the user's own action. Families installed from it stay installed.
     fn remove_user_source(&self, _url: &str) -> Result<(), StoreError> {
         Err(StoreError(NO_FOLDER.into()))
     }
@@ -565,6 +571,10 @@ impl Installer for SuiteStore {
 
     fn add_user_source(&self, url: &str) -> Result<(), StoreError> {
         self.store.add_user_source(url).map_err(err)
+    }
+
+    fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), StoreError> {
+        self.store.replace_user_source(url, new_url).map_err(err)
     }
 
     fn remove_user_source(&self, url: &str) -> Result<(), StoreError> {

@@ -2,6 +2,8 @@
 
 pub(crate) mod document;
 pub(crate) mod face_run;
+#[cfg(all(feature = "system_fonts", any(target_os = "linux", target_os = "freebsd")))]
+pub(crate) mod installed;
 pub(crate) mod on_demand;
 pub(crate) mod packed;
 pub(crate) mod served;

@@ -465,4 +465,20 @@ mod tests {
         assert_eq!(files.take_handles(id), None);
         assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
     }
+
+    /// A Save answer counts as one nobody was asked about when the test says so; a canceled one never does.
+    #[test]
+    fn a_scripted_save_can_be_one_nobody_was_asked_about() {
+        let saved = Picked::Saved { path: "out.png".into(), file_type: None };
+        for unasked in [false, true] {
+            let files = ScriptedFiles::answering([saved.clone(), Picked::Cancelled, saved.clone()]);
+            let files = if unasked { files.saving_unasked() } else { files };
+            let (first, second) = (files.pick(PickRequest::save("export")), files.pick(PickRequest::save("export")));
+            let written = files.save(PickRequest::save("export"), b"ours".to_vec());
+            assert_eq!(files.take_answer_unasked(first), Some((saved.clone(), unasked)));
+            assert_eq!(files.take_answer_unasked(second), Some((Picked::Cancelled, false)));
+            assert_eq!(files.take_answer(first), None, "the answer was taken");
+            assert_eq!(files.take_answer_unasked(written), Some((saved.clone(), false)), "the service wrote the file");
+        }
+    }
 }

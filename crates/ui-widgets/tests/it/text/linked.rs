@@ -2,13 +2,17 @@
 //! target dropping the typed value, and captions beside the fields joining the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, CaptionColumn, InspectorLabelColumn, LabelScheme, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::buttons::ToggleButtonStyle;
+use craft_ui::contract::{
+    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
+use craft_ui::text::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -370,12 +374,13 @@ fn stacked_captions_of_different_widths_line_their_fields_up() {
     }
 }
 
-/// In a cell too narrow for the group's label column beside a field's least, a caption keeps its own width beside the
-/// field instead of stacking above it: the field stays on the caption's line, at its full height.
+/// Another field that stacks under its label keeps the group's label column at its natural width. In a cell too narrow
+/// for that column beside a field's least, a caption keeps its own width beside the field instead of stacking above it:
+/// the field stays on the caption's line, at its full height.
 #[trial]
 fn a_caption_too_wide_for_its_cell_keeps_its_own_width_beside_the_field() {
     let mut fixture = Fixture::new(|ui| {
-        ui.allocate_ui(egui::vec2(180.0, 400.0), |ui| {
+        ui.allocate_ui(egui::vec2(150.0, 400.0), |ui| {
             FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
                     .captions(["W", "H"])
@@ -391,8 +396,10 @@ fn a_caption_too_wide_for_its_cell_keeps_its_own_width_beside_the_field() {
     fixture.settle();
     let field = fixture.by_label("W").expect("the W field").rect;
     let caption = fixture.texts().iter().find(|run| run.text == "W").map(|run| run.rect).expect("the W caption is painted");
-    let edge = fixture.by_label("Background colour").expect("the colour field").rect.min.x;
-    assert!(field.min.x < edge, "the cell has no room for the group's column: {field:?} {edge}");
+    let widest = fixture.texts().iter().find(|run| run.text == "Background colour").map(|run| run.rect).expect("the colour label is painted");
+    let colour = fixture.by_label("Background colour").expect("the colour field").rect;
+    assert!(colour.min.y >= widest.max.y, "the colour field stacks under its label: {colour:?} {widest:?}");
+    assert!(field.min.x < widest.max.x, "the cell has no room for the group's column: {field:?} {widest:?}");
     assert!(field.min.x >= caption.max.x, "the field sits after its caption: {field:?} {caption:?}");
     assert!(field.min.y < caption.max.y && caption.min.y < field.max.y, "the caption and the field share a line: {caption:?} {field:?}");
     assert!(field.height() >= caption.height(), "the field keeps its height: {field:?}");
@@ -495,6 +502,151 @@ fn a_caption_wider_than_the_capped_column_stays_out_of_the_links_gutter() {
     assert!(link.width() + caption.width() > 150.0, "the link and the caption are wider than half the room: {link:?} {caption:?}");
     assert!(link.max.x <= caption.min.x, "the caption stays out of the link's gutter: {link:?} {caption:?}");
     assert!(first.min.x >= caption.max.x, "the field starts after its caption: {first:?} {caption:?}");
+}
+
+/// Content-sized columns make room for captions wider than the group's capped column.
+#[trial]
+fn content_sized_columns_keep_wide_captions_beside_their_fields() {
+    const ROOM: f32 = 300.0;
+    const CAPTIONS: [&str; 2] = ["Horizontal canvas dimension in pixels", "Vertical canvas dimension in pixels"];
+    let mut fixture = Fixture::new(|ui| {
+        ui.allocate_ui(egui::vec2(ROOM, 400.0), |ui| {
+            FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                    .captions(CAPTIONS)
+                    .layout(LinkedLayout::Columns)
+                    .sizing(Sizing::Content)
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(egui::vec2(700.0, 450.0)).settle();
+    let texts = fixture.texts();
+    for name in CAPTIONS {
+        let caption = texts.iter().find(|run| run.text == name).expect("the caption is painted").rect;
+        let field = fixture.by_label(name).expect("the number field shows").rect;
+        assert!(caption.width() > ROOM / 2.0, "the caption is wider than half the group's room: {caption:?}");
+        assert!(field.min.x >= caption.max.x, "the field starts after its caption: {field:?} {caption:?}");
+        assert!(field.min.y < caption.max.y && caption.min.y < field.max.y, "the caption and the field share a line: {caption:?} {field:?}");
+    }
+}
+
+/// Linked fields `height` high in a form with a wide number box, below a field with a long caption: the least width of
+/// the linked fields decides the form's label column.
+fn form_with_linked_fields_of_height(ui: &mut egui::Ui, layout: LinkedLayout, adjust: &'static Adjust<LinkedFieldsStyle>) {
+    static WIDE_NUMBERS: Change<NumberField<'static>> =
+        NumberField::change("test.wide-numbers-in-high-lines", |field, _| field.least_width(LeastWidth::Points(180)));
+
+    with_env(
+        ui,
+        |scope| {
+            scope.change(&WIDE_NUMBERS);
+            scope.adjust(adjust);
+        },
+        |ui| {
+            FieldGroup::new("Settings").labels(LabelScheme::Form).show(ui, |ui, _| {
+                Field::new("Corner radius of all").show(ui, |ui, _| {
+                    NumberField::new("Corner radius of all", Bind::given(Some(1.0))).least_width(LeastWidth::Points(70)).show(ui);
+                });
+                LinkedFields::new("Margins", Bind::given(same(12.0, 12.0)), Bind::given(false))
+                    .captions(["Top", "Left"])
+                    .range(0.0..=100.0)
+                    .layout(layout)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+            });
+        },
+    );
+}
+
+/// Linked fields that a style makes higher than their content come to rest: each frame runs one pass. Their link keeps
+/// the width it has at the content's height, clear of the captions and the fields of its line, so the form's label
+/// column stays where it is.
+#[trial]
+fn linked_fields_higher_than_their_content_settle_and_keep_the_links_room() {
+    static AS_HIGH: Adjust<LinkedFieldsStyle> = Adjust::new("test.linked-as-high", |style, _| style.metrics.min_size.y = 0.0);
+    static HIGHER: Adjust<LinkedFieldsStyle> = Adjust::new("test.linked-higher", |style, _| style.metrics.min_size.y = 120.0);
+
+    let cases = [(LinkedLayout::Column, 290.0), (LinkedLayout::Columns, 560.0), (LinkedLayout::Sliders, 330.0), (LinkedLayout::Gutter, 290.0)];
+    for (layout, width) in cases {
+        let show = |adjust: &'static Adjust<LinkedFieldsStyle>| {
+            let mut fixture = Fixture::new(move |ui| form_with_linked_fields_of_height(ui, layout, adjust));
+            fixture.room(egui::vec2(width, 420.0)).idle(6);
+            let passes: Vec<usize> = (0..6).map(|_| fixture.frame(Vec::new()).passes()).collect();
+            assert_eq!(passes, [1; 6], "{layout:?}: the form settles");
+            fixture
+        };
+        let (plain, higher) = (show(&AS_HIGH), show(&HIGHER));
+        let rect = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{layout:?}: {name:?} names a control")).rect;
+        assert!(higher.shown().height() > plain.shown().height() + 20.0, "{layout:?}: the style makes the linked fields higher");
+        let (link, before) = (rect(&higher, "Maintain aspect ratio"), rect(&plain, "Maintain aspect ratio"));
+        assert!((link.width() - before.width()).abs() <= 0.5, "{layout:?}: the link keeps its width: {link:?} {before:?}");
+        for name in ["Top", "Corner radius of all"] {
+            let (now, then) = (rect(&higher, name).min.x, rect(&plain, name).min.x);
+            assert!((now - then).abs() <= 0.5, "{layout:?}: {name:?} starts at {now}, at the content's height at {then}");
+        }
+        let field = rect(&higher, "Top");
+        if layout == LinkedLayout::Gutter {
+            let caption = higher.texts().iter().find(|run| run.text.trim_matches(':') == "Top").expect("the caption is painted").rect;
+            assert!(link.max.x <= caption.min.x, "the link stays before the caption: {link:?} {caption:?}");
+        } else {
+            assert!(field.max.x <= link.min.x, "{layout:?}: the link stays after the field: {field:?} {link:?}");
+        }
+    }
+}
+
+/// Where a style makes the link higher than a slider line, a pair shown without its link keeps the room of that link, so
+/// its number fields end where the linked pair's do.
+#[trial]
+fn slider_pairs_with_and_without_a_high_link_end_together() {
+    static HIGH_LINK: Adjust<ToggleButtonStyle> = Adjust::new("test.high-link", |style, _| style.metrics.min_size.y = 60.0);
+
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&HIGH_LINK),
+            |ui| {
+                for (name, linkable) in [("Tiling", true), ("Offset", false)] {
+                    LinkedFields::new(name, Bind::given(same(1.0, 1.0)), Bind::given(false))
+                        .captions([format!("{name} X"), format!("{name} Y")])
+                        .layout(LinkedLayout::Sliders)
+                        .range(0.0..=100.0)
+                        .sizing(Sizing::FillWidth)
+                        .linkable(linkable)
+                        .show(ui);
+                }
+            },
+        );
+    });
+    fixture.room(egui::vec2(400.0, 420.0)).settle();
+    let link = fixture.by_label("Maintain aspect ratio").expect("the linked pair shows its link").rect;
+    let fields: Vec<egui::Rect> = fixture.by_role(Role::SPIN_BUTTON).into_iter().map(|field| field.rect).collect();
+    assert_eq!(fields.len(), 4, "each pair shows two number fields");
+    assert!(link.width() > 50.0, "the style makes the link's square high: {link:?}");
+    for field in &fields {
+        assert!((field.max.x - fields[0].max.x).abs() <= 0.5, "the number fields end together: {fields:?}");
+        assert!(field.max.x <= link.min.x, "the number fields leave the link its room: {field:?} {link:?}");
+    }
+}
+
+/// Shown in a rect of another height than their content's, linked fields keep the link's width and centre it on their
+/// line: in a lower rect the link takes the line's height, in a higher one it stays a square.
+#[trial]
+fn the_link_stays_on_its_line_in_a_lower_and_in_a_higher_rect() {
+    let link = |height: f32| {
+        let place = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(240.0, height));
+        let mut fixture = Fixture::new(move |ui| {
+            LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true)).captions(["W", "H"]).show_at(ui, place);
+        });
+        fixture.settle();
+        let link = fixture.by_label("Maintain aspect ratio").expect("the link shows").rect;
+        assert!((link.center().y - place.center().y).abs() <= 1.0, "the link is centred in a rect {height} high: {link:?}");
+        link
+    };
+    let (lower, higher) = (link(14.0), link(90.0));
+    assert!((lower.width() - higher.width()).abs() <= 0.5, "the link keeps its width: {lower:?} {higher:?}");
+    assert!((lower.height() - 14.0).abs() <= 0.5, "the link takes the lower line's height: {lower:?}");
+    assert!((higher.height() - higher.width()).abs() <= 0.5, "the link stays a square: {higher:?}");
 }
 
 fn numbers(parts: Parts) -> [f64; 2] {

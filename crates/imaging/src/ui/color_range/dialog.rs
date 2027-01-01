@@ -326,7 +326,7 @@ impl<'a> ColorRangeDialog<'a> {
                     pass.lift(events, |value, on| value.invert = on);
                     Field::new(words.selection.clone()).layout(FieldLayout::Above).id_salt("view").show(ui, |ui, _| {
                         let group = RadioGroup::new(words.selection.clone(), Bind::given(show_image)).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
+                            Row::new().wrap(true).show(ui, |ui, _| {
                                 Radio::new(false).label(words.selection.clone()).show(ui);
                                 Radio::new(true).label(words.image.clone()).show(ui);
                             });

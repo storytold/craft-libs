@@ -12,18 +12,30 @@ workspace = true
 
 [features]
 default = ["decode", "encode"]
-decode = ["dep:jxl-oxide", "dep:brotli-decompressor"]
+# `pixel_boxes`: the boxes of a container that pixels are decoded from. No decoder is built.
+container = []
+decode = ["container", "dep:jxl-oxide", "dep:jxl-grid", "dep:brotli-decompressor"]
 encode = ["dep:jixel", "dep:craft-color"]
 
 [dependencies]
 craft-color = { workspace = true, optional = true }
 jxl-oxide = { workspace = true, optional = true }
-# Bounds the Brotli-compressed metadata boxes before jxl-oxide inflates them (see brob.rs).
+# The error of jxl-oxide's allocation tracker, told apart from the errors of a damaged file.
+jxl-grid = { workspace = true, optional = true }
+# Inflates the Brotli-compressed metadata boxes under a limit (see brob.rs).
 brotli-decompressor = { version = "5", optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 craft-cms = { workspace = true }
 
+[[test]]
+name = "roundtrip"
+required-features = ["decode", "encode"]
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jixel = { workspace = true, optional = true }
+
+# `peak_memory` measures decodes on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

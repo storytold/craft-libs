@@ -223,11 +223,14 @@ fn enter_in_the_frame_of_a_shared_letter_runs_the_row_by_press_order() {
         MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
     });
     fixture.os(Os::Linux).settle();
+    // The key comes up after each press: an Enter still down when the menu opens again is a repeat and runs no row of it.
     let press = |key: Key, text: &str| {
-        let mut events = vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        let event = |pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
+        let mut events = vec![event(true)];
         if !text.is_empty() {
             events.push(egui::Event::Text(text.to_owned()));
         }
+        events.push(event(false));
         events
     };
     let fired = |fixture: &Fixture| -> Vec<String> {

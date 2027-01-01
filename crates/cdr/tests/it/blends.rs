@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use craft_cdr::model::{BlendColors, BlendLayer, BlendSteps, Blended, Drawing, Flags, Geometry, LeftOut, Object};
 use craft_cdr::synth::{self, BlendSettings, Node, V, chunk, list};
-use craft_cdr::{Limits, Warning, read, read_with_blends};
+use craft_cdr::{Limits, Warning, read, read_with_blends, read_with_blends_from};
+
+use crate::ranges::ranged;
 
 /// A file whose link table holds `links`, whose `LIST clpt` holds `clips` and whose page holds
 /// `objects`.
@@ -22,7 +24,10 @@ fn file_with_link_table(version: u16, links: Option<Node>, clips: Vec<(u32, Vec<
 }
 
 fn read_file(version: u16, links: &[[u32; 5]], objects: Vec<Node>) -> Blended {
-    read_with_blends(&file(version, links, Vec::new(), objects), Limits::default()).unwrap()
+    let file = file(version, links, Vec::new(), objects);
+    let blended = read_with_blends(&file, Limits::default()).unwrap();
+    assert_eq!(ranged(&file, Limits::default(), read_with_blends_from).unwrap(), blended);
+    blended
 }
 
 /// A filled square of `w` points numbered `number`, at (`w`, 0).
@@ -154,6 +159,33 @@ fn a_link_table_takes_no_inflated_bytes_from_the_drawing() {
             assert_eq!(d.drawing.left_out, plain.left_out);
             assert!(d.drawing.warnings.contains(&Warning::TooDeep), "{:?}", d.drawing.warnings);
         }
+    }
+}
+
+/// The link table that only the blends need may inflate to `blend_bytes`, whatever one member may hold.
+#[test]
+fn blends_past_their_own_inflated_bytes_are_left_out() {
+    let v = V(1700);
+    let body = [
+        chunk(b"vrsn", v.0.to_le_bytes().to_vec()),
+        list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))])]),
+        list(b"lnks", vec![synth::link_table(&[[0x10, 7, 1, 2, 0]])]),
+        synth::page(
+            false,
+            vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0)])],
+        ),
+    ];
+    let members = synth::package16_members(v.0, &body, true, &[]);
+    let links = members.iter().find(|m| m.name == "content/data/lnks.dat").unwrap().data.len();
+    let bytes = synth::zip(&members, b"");
+    let plain = read(&bytes, Limits::default()).unwrap();
+    for (blend_bytes, joined) in [(links, true), (links - 1, false)] {
+        let limits = Limits { blend_bytes, ..Limits::default() };
+        assert_eq!(read(&bytes, limits).unwrap(), plain);
+        let d = read_with_blends(&bytes, limits).unwrap();
+        assert_eq!(d.drawing.pages, plain.pages);
+        assert_eq!(d.blends.len(), usize::from(joined), "{blend_bytes}");
+        assert_eq!(d.drawing.warnings.contains(&Warning::TooDeep), !joined, "{:?}", d.drawing.warnings);
     }
 }
 

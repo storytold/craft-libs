@@ -59,6 +59,25 @@ impl CxCore<'_> {
         self.part_state_lit(part, false)
     }
 
+    /// Give a separately painted part its own hover and press timing. Pass the state
+    /// from `part_state`, or `root_state` and no part for the rest of a split control.
+    pub fn part_feedback(&self, part: Option<PartRef>, mut state: StateSet) -> StateSet {
+        use crate::runtime::motion::Drives as _;
+        let mut driver = self.driver();
+        driver.base = crate::runtime::memory::sub(self.id, ("part feedback", part));
+        if driver.policy.controls.is_none() {
+            crate::runtime::motion::forget_child_feedback(driver.stage, driver.base);
+            return state;
+        }
+        let immediate = !self.resolved.enabled || state.is_disabled() || driver.policy.mode != craft_behavior::MotionMode::Full;
+        let targets = [state.t.hover > 0.0, state.t.press > 0.0, false, false];
+        let open = part.is_some() && state.flags.contains(Flags::OPEN);
+        let ([hover, press, _, _], _) = driver.child_feedback(targets, immediate, open, false);
+        state.t.hover = hover;
+        state.t.press = press;
+        state
+    }
+
     /// The state set of the scroll bar `bar` (`PartsCx::scroll`): its thumb's, hovered while the pointer is anywhere
     /// on the bar or the bar's track is pressed, so the bar shows at its full thickness then.
     pub fn scroll_bar_state(&self, bar: PartKey) -> StateSet {

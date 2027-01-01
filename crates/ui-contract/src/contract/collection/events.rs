@@ -343,7 +343,8 @@ pub enum CollectionEvent<K, E> {
     },
     /// A drag of an end of the scroll bar's thumb (`CollectionProps::bar_zooms`).
     BarZoom(BarZoom),
-    /// A rename started, committed or was cancelled.
+    /// A rename started, committed or was cancelled. After a Shift+Enter commit the field stays open, and the rename that
+    /// goes on in it starts at the first change of its name.
     Rename(EditEvent<Rename<K>>),
     /// A toggle column's cell flipped.
     Toggle(EditEvent<ToggleEdit<K>>),

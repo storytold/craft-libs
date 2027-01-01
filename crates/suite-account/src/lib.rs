@@ -353,7 +353,7 @@ impl<S: TokenStore> Store<S> {
     fn own_entries(&self, dir: &Path, list: impl FnOnce() -> Result<Accounts, Error>) -> Result<Option<OwnEntries>, Error> {
         match OwnEntries::read(dir)? {
             Some(own) => Ok(Some(own)),
-            None if self.starts_own_entries => Ok(Some(OwnEntries::new(dir, &list()?))),
+            None if self.starts_own_entries => Ok(Some(OwnEntries::new(&list()?)?)),
             None => Ok(None),
         }
     }

@@ -16,7 +16,7 @@ pub use jbig2::{
 #[cfg(all(feature = "images", feature = "std"))]
 pub use jbig2::set_page_jbig2_work;
 #[cfg(feature = "images")]
-mod jpx;
+pub(crate) mod jpx;
 mod lzw_flate;
 mod run_length;
 
@@ -31,6 +31,18 @@ use crate::object::Name;
 use crate::object::dict::keys::*;
 use crate::object::stream::{DecodeFailure, FilterResult, ImageDecodeParams};
 use core::ops::Deref;
+
+/// JPX opacity patch (pdfcraft #7292): what `/SMaskInData` says of the opacity in a JPEG 2000 stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JpxOpacity {
+    /// When `/SMaskInData` is absent, 0, or unknown, omit opacity only for palette indices.
+    /// The filter still returns alpha for images without palette indices.
+    Ignore,
+    /// Use the opacity as a soft mask (1).
+    Use,
+    /// Use the opacity as a soft mask and undo its multiplication into the colors (2).
+    Premultiplied,
+}
 
 /// A data filter.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -120,7 +132,8 @@ impl Filter {
     /// `rows` the `/Height` of the image whose samples it produces, when it is an image's last
     /// filter. Craft patch (cut images): `cut` carries a cut in the input through to the output
     /// unless the filter succeeds and reaches its explicit end. It also records cuts made by this
-    /// filter's limits, including JBIG2 globals, even if the filter fails.
+    /// filter's limits, including JBIG2 globals, even if the filter fails. JPX opacity patch
+    /// (pdfcraft #7292): `jpx_opacity` carries the JPEG 2000 stream's `/SMaskInData` setting.
     pub(crate) fn apply(
         &self,
         data: &[u8],
@@ -130,6 +143,7 @@ impl Filter {
         #[cfg_attr(not(feature = "images"), allow(unused))] max_pixels: u64,
         control: Option<&crate::cancel::Control>,
         rows: Option<usize>,
+        #[cfg_attr(not(feature = "images"), allow(unused))] jpx_opacity: JpxOpacity,
         cut: &mut bool,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
@@ -159,7 +173,7 @@ impl Filter {
             #[cfg(feature = "images")]
             Self::Jbig2Decode => jbig2::decode_noting_cut(data, params, image_params, limit, max_pixels, &mut codec_cut).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
-            Self::JpxDecode => jpx::decode(data, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::JpxDecode => jpx::decode(data, image_params, limit, max_pixels, jpx_opacity).ok_or(DecodeFailure::ImageDecode),
             #[cfg(not(feature = "images"))]
             Self::DctDecode | Self::CcittFaxDecode | Self::Jbig2Decode | Self::JpxDecode => {
                 warn!("image decoding is not supported (enable the `images` feature)");

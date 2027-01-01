@@ -22,7 +22,7 @@
 //! | The launcher's switch | [`AgentSwitch`], [`mcp_flag`], [`launcher_allows`], [`POLL`] | desktop, feature `agents` |
 //! | The agent folders | [`AgentFolders`], [`AgentSettings::folders`], [`default_folder`], [`FOLDERS_TOOL`], [`folders_answer`], [`folders_tool`] | desktop, feature `agents` |
 //! | The connection file | [`Connection`], [`write_connection`], [`publish_connection_if_absent`], [`replace_unreadable_connection`], [`read_connection`], [`remove_connection`], [`remove_stale_connection`], [`probe`] | desktop, feature `agents` |
-//! | The CLI's side | [`Live`], [`LiveConfig`], [`Route`], [`Window`], [`Consent`], [`HeadlessFolders`], [`find_window`], [`launcher`] | desktop, feature `agents` |
+//! | The CLI's side | [`Live`], [`LiveConfig`], [`Route`], [`Window`], [`Consent`], [`HeadlessFolders`], [`find_window`], [`launcher`], [`launcher_with_env`] | desktop, feature `agents` |
 //!
 //! `craft_automation::agents` re-exports all of this and adds the egui link host and the Agents
 //! page of Preferences, for apps on the shared UI library.
@@ -53,7 +53,8 @@
 //!    [`AgentSettings`] and answers `agents_allowed(mcp_flag(), launcher_allows("gridcraft"), legacy)`
 //!    ([`agents_allowed`], [`mcp_flag`], [`launcher_allows`]); `connect` makes the app's client for a
 //!    [`Window`] (its address and token); `headless` makes its session without a window for
-//!    [`HeadlessFolders`]. [`launcher`] starts the app beside the CLI.
+//!    [`HeadlessFolders`]. [`launcher`] starts the app beside the CLI. An app with an environment
+//!    variable that moves its settings folder names it to [`launcher_with_env`] instead.
 //! 2. Before every tool call, [`Live::resolve`] (from a blocking thread in an async server), then
 //!    the call goes to the [`Route`] it returns. `--headless` skips [`Live`] altogether.
 
@@ -82,7 +83,7 @@ pub use folders::{AgentFolders, DEFAULT_FOLDER_PARENTS, FOLDERS_TOOL, FOLDERS_TO
 #[cfg(all(feature = "agents", not(target_arch = "wasm32")))]
 pub use live::{
     ConnectFn, Consent, ConsentFn, HeadlessFn, HeadlessFolders, LAUNCH_POLL, LAUNCH_TIMEOUT, LaunchFn, Live, LiveConfig, Route, Window, find_window,
-    launcher,
+    launcher, launcher_with_env,
 };
 #[cfg(all(feature = "agents", not(target_arch = "wasm32")))]
 pub use switch::{AgentSwitch, POLL, launcher_allows, mcp_flag};

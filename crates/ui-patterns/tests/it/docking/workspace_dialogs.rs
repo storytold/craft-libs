@@ -8,7 +8,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
     DeleteWorkspaceDialog, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, HostedDeleteWorkspace, HostedEditWorkspaces,
-    HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions, SwitcherKind, WorkspaceSwitcher,
+    HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions, SwitcherKind, WorkspaceDialogWords, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -373,6 +373,52 @@ fn edit_workspaces_refuses_a_rename_to_a_built_ins_name_with_spaces() {
     assert!(shows(&fixture, "Another entry already has this name"), "the dialog says so");
     rename_to(&mut fixture, " Review ");
     assert_eq!(*actions.borrow(), [EditWorkspacesAction::rename("mine", " Review ")], "a saved workspace's name with spaces is another name");
+}
+
+// A rename to a name the set does not take (a special character, a period, a name the app reserves) is refused in the
+// dialog with New Workspace's reason and not handed to the app, in the app's own dialog and in the hosted one. The reason
+// goes at the next edit, and a name the set takes renames.
+#[trial]
+fn edit_workspaces_refuses_a_rename_to_a_name_the_set_does_not_take() {
+    let words = WorkspaceDialogWords::default();
+    let refused = [("Mine/2", &words.special_characters), ("Mine 2.0", &words.period), ("Color", &words.built_in)];
+    for hosted in [false, true] {
+        let set = workspaces().reserved(["Color"]);
+        let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = if hosted {
+            host.borrow_mut().open(HostedEditWorkspaces::new(&set));
+            let (shown, seen) = (Rc::clone(&host), Rc::clone(&actions));
+            Fixture::new(move |ui| {
+                let mut host = shown.borrow_mut();
+                host.run(ui);
+                seen.borrow_mut().extend(host.get_mut::<HostedEditWorkspaces<u32>>().and_then(HostedEditWorkspaces::take_action));
+            })
+        } else {
+            let seen = Rc::clone(&actions);
+            Fixture::new(move |ui| seen.borrow_mut().extend(EditWorkspacesDialog::new(&set).opened(Bind::given(true)).show(ui).action))
+        };
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let edit = |fixture: &mut Fixture, name: &str| {
+            let mine = fixture.by_label("Mine").expect("Mine is shown");
+            fixture.click(&mine).idle(6);
+            let rename = fixture.by_label("Rename").expect("Rename is shown");
+            fixture.click(&rename).idle(6);
+            fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+            fixture.type_text(name).idle(2);
+        };
+        for (name, reason) in refused {
+            edit(&mut fixture, name);
+            assert!(!shows(&fixture, reason.as_str()), "no reason while {name:?} is typed, hosted: {hosted}");
+            fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+            assert!(actions.borrow().is_empty(), "{name:?} is not handed to the app, hosted: {hosted}");
+            assert!(shows(&fixture, reason.as_str()), "the dialog says why it refuses {name:?}, hosted: {hosted}");
+        }
+        edit(&mut fixture, "Mine 2");
+        assert!(refused.iter().all(|(_, reason)| !shows(&fixture, reason.as_str())), "the next edit takes the reason away, hosted: {hosted}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+        assert_eq!(*actions.borrow(), [EditWorkspacesAction::rename("mine", "Mine 2")], "a name the set takes renames, hosted: {hosted}");
+    }
 }
 
 // Automation's `name` of the hosted dialogs takes the workspace with exactly that name before the one with that id: " Mine "

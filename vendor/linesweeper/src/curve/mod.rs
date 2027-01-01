@@ -1,6 +1,6 @@
 //! Curve comparison utilities.
 use arrayvec::ArrayVec;
-use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point, QuadBez, Shape, Vec2};
+use kurbo::{Affine, CubicBez, ParamCurve, ParamCurveArea as _, Point, QuadBez, Shape, Vec2};
 use polycool::{Cubic, Poly, Quadratic};
 use smallvec::SmallVec;
 
@@ -1386,9 +1386,9 @@ fn mul_pow2(c: f64, k: i32) -> f64 {
 
 #[allow(dead_code)]
 fn fit_quadratic_with_endpoints_and_area(c: CubicBez) -> Quadratic {
-    let seg = PathSeg::Cubic(c);
-    let close_seg = PathSeg::Line(Line::new(c.p3, c.p0));
-    let area = seg.area() + close_seg.area();
+    // Craft patch (area from the path): measured from `p0`, where the line that closes the
+    // curve adds no area, so that large coordinates do not swamp a small area.
+    let area = (Affine::translate(-c.p0.to_vec2()) * c).signed_area();
     let dy = c.p3.y - c.p0.y;
     // Note: this solution gives 0 error at endpoints. Arguably
     // a better solution would be based on mean / moments.
@@ -2154,6 +2154,20 @@ pub mod arbtests {
 mod test {
     use super::*;
 
+    use kurbo::{Line, PathSeg};
+
+    // Craft patch (area from the path) test: x = y^2 for y from 0 to 3, moved far to the right.
+    #[test]
+    fn quadratic_fit_far_from_the_origin() {
+        for x in [0.0, 2f64.powi(50)] {
+            let c = CubicBez::new((x, 0.0), (x, 1.0), (x + 3.0, 2.0), (x + 9.0, 3.0));
+            let &[c0, c1, c2] = fit_quadratic_with_endpoints_and_area(c).coeffs();
+            assert_eq!(c0, x);
+            assert!(c1.abs() < 1e-12, "x {x}: {c1}");
+            assert!((c2 - 1.0).abs() < 1e-12, "x {x}: {c2}");
+        }
+    }
+
     #[test]
     fn solve_for_t_accuracy() {
         let c = CubicBez {
@@ -2788,7 +2802,8 @@ mod test {
             both.extend(copy.iter());
             let contours = || {
                 let top = crate::topology::Topology::<i32>::from_path(&both, eps).unwrap();
-                top.contours(|w| *w != 0)
+                top.try_contours(|w| *w != 0)
+                    .unwrap()
                     .contours()
                     .map(|c| c.path.clone())
                     .collect::<Vec<_>>()
@@ -3273,7 +3288,7 @@ mod test {
     // its mirror image in y.
     #[test]
     fn decomposition_keeps_handles_outside_the_y_range() {
-        use kurbo::{BezPath, ParamCurve as _, ParamCurveNearest as _, Shape as _};
+        use kurbo::{BezPath, ParamCurve as _, ParamCurveNearest as _};
 
         for svg in [
             "M0,5 C5,0 2,0 1,1 C0,2 4,0 5,5 Z",
@@ -3281,13 +3296,13 @@ mod test {
         ] {
             let input = BezPath::from_svg(svg).unwrap();
             let topology = crate::topology::Topology::<i32>::from_path(&input, 1e-6).unwrap();
-            let contours = topology.contours(|w| *w != 0);
+            let contours = topology.try_contours(|w| *w != 0).unwrap();
             let mut output = BezPath::new();
             for contour in contours.contours() {
                 output.extend(contour.path.iter());
             }
 
-            let area = output.area().abs();
+            let area = crate::geom::signed_area(&output).abs();
             assert!((area - 10.9122).abs() < 1e-3, "{svg}: area {area}");
 
             let input_segs: Vec<_> = input.segments().collect();

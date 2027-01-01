@@ -1350,8 +1350,7 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
                 out.set(Some(slot));
             }
         });
-        fixture.ctx().set_pixels_per_point(ppp);
-        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        fixture.pixels_per_point(ppp).room(Vec2::new(600.0, 300.0)).settle();
         let slot = seen.get().expect("the options slot shows");
         let button = MEMO_BUTTON.with(Cell::get);
         assert!(button.height() > 0.0, "{ppp}: the button shows: {button:?}");
@@ -1441,6 +1440,57 @@ fn timed_shell(live: bool) -> (Fixture, Rc<Cell<usize>>, Rc<RefCell<String>>) {
     });
     fixture.room(Vec2::new(700.0, 400.0));
     (fixture, runs, time)
+}
+
+/// Buttons named `names`, as the direct children of a memoized view.
+fn named_buttons<const N: usize>(names: &mut [&'static str; N], ui: &mut Ui) {
+    for name in names {
+        Button::new(*name).show(ui);
+    }
+}
+
+/// A status bar whose trailing group is a row for each memoized view of buttons stands that group on the line of the bar's
+/// members, in the middle of the bar, which is higher than the buttons.
+#[trial]
+fn memoized_buttons_that_end_a_status_bar_stand_on_the_members_line() {
+    let mut fixture = Fixture::new(|ui| {
+        AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                        Row::new().gap(Gap::Item).fit_rank(1).show(ui, |ui, _| {
+                            let _ = MemoView::new("snaps", ["Point", "Grid"], named_buttons::<2>).show(ui);
+                        });
+                        Row::new().fit_rank(2).show(ui, |ui, _| {
+                            let _ = MemoView::new("guides", ["Guides"], named_buttons::<1>).show(ui);
+                        });
+                    };
+                    let _ = Bar::new("Status", BarKind::Status).trailing(trailing).show(ui, |ui, _| {
+                        Button::new("Zoom").show(ui);
+                    });
+                },
+            )
+            .body(|_, _, _| {})
+            .show(ui, &mut ());
+    });
+    fixture.room(Vec2::new(700.0, 400.0));
+    for density in [Size::Compact, Size::Comfortable] {
+        for ppp in [1.0, 1.5, 2.0] {
+            fixture.pixels_per_point(ppp).density(density).settle();
+            let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+            let bar = rect("Status");
+            for name in ["Zoom", "Point", "Grid", "Guides"] {
+                let button = rect(name);
+                assert!(button.height() < bar.height(), "{density:?} at {ppp}: {name} at {button:?} leaves room in the bar {bar:?}");
+                assert!(
+                    (button.center().y - bar.center().y).abs() < 0.5,
+                    "{density:?} at {ppp}: {name} at {button:?} is off the middle of the bar {bar:?}"
+                );
+            }
+        }
+    }
 }
 
 /// The passes of the next `frames` frames of `fixture`.

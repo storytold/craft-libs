@@ -46,6 +46,11 @@ pub(crate) fn drawn_widget(ctx: &Context, id: Id) -> Option<egui::WidgetRect> {
     ctx.viewport(|viewport| viewport.this_pass.widgets.get(id).copied())
 }
 
+/// The widget `id` as the last pass drew it; `None` when it drew no widget with the id.
+pub(crate) fn last_widget(ctx: &Context, id: Id) -> Option<egui::WidgetRect> {
+    ctx.viewport(|viewport| viewport.prev_pass.widgets.get(id).copied())
+}
+
 /// Whether the widget egui holds key focus on keeps Tab by its event filter (`Memory::focus_lock_filter`).
 pub(crate) fn focused_keeps_tab(ctx: &Context) -> bool {
     ctx.memory(|memory| memory.focus_lock_filter()).is_some_and(|filter| filter.tab)
