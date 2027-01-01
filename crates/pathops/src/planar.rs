@@ -39,7 +39,8 @@ pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 use graph::{InputAnchors, past_leading};
 pub(crate) use graph::{find, nearest_for, pin_ends};
 #[cfg(test)]
-use index::{Crossings, RectIndex, copy_mid, reference_budget, segment_footprint, work_done};
+use index::{Crossings, copy_mid, reference_budget, work_done};
+pub(crate) use index::{RectIndex, segment_footprint};
 pub use live_paint::{
     GapSearchReport, find_gaps, find_gaps_with_report, live_paint, live_paint_with_gaps, try_find_gaps, try_live_paint, try_live_paint_with_gaps,
 };

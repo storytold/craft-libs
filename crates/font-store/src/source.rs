@@ -346,12 +346,13 @@ fn request_target(url: &str) -> Option<(String, u16, String)> {
     Some((host, port, path))
 }
 
-/// The lowercased host of an https URL and its port: 443 for an empty one or none. `None` for a bad host or port.
+/// The lowercased host of an https URL, an IPv6 address in its shortest form, and its port: 443 for an empty one or none.
+/// `None` for a bad host or port.
 fn https_host_port(url: &str) -> Option<(String, u16)> {
     let authority = https_host(url)?;
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let (ip, rest) = rest.split_once(']')?;
-        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        let ip: std::net::Ipv6Addr = ip.parse().ok()?;
         (format!("[{ip}]"), if rest.is_empty() { "" } else { rest.strip_prefix(':')? })
     } else {
         let (host, port) = authority.split_once(':').unwrap_or((&authority, ""));

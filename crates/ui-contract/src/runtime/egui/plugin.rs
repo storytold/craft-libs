@@ -45,7 +45,7 @@ impl Plugin for RuntimePlugin {
         crate::runtime::windows::note_commands(ctx, super::viewports::commanded(output));
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
-        crate::runtime::egui::access::settle_output(ctx, output);
+        crate::runtime::egui::access::settle_output(ctx, output, discarded);
         #[cfg(target_arch = "wasm32")]
         if let Some(update) = &output.platform_output.accesskit_update {
             // A page has one viewport of its own, the root; the others show inside it.

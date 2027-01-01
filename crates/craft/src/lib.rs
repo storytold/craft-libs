@@ -215,6 +215,8 @@ pub use craft_gpu_wgpu as gpu_wgpu;
 pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
+#[cfg(feature = "guard")]
+pub use craft_guard as guard;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
 #[cfg(feature = "haptics")]
@@ -327,6 +329,10 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "model-list")]
+pub use craft_model_list as model_list;
+#[cfg(feature = "model-store")]
+pub use craft_model_store as model_store;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
 #[cfg(feature = "native-crash")]
@@ -401,6 +407,8 @@ pub use craft_press_print as press_print;
 pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
+#[cfg(feature = "problem-report")]
+pub use craft_problem_report as problem_report;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
@@ -433,6 +441,8 @@ pub use craft_review as review;
 pub use craft_rfb as rfb;
 #[cfg(feature = "rtf")]
 pub use craft_rtf as rtf;
+#[cfg(feature = "runner")]
+pub use craft_runner as runner;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
 #[cfg(feature = "scanner")]

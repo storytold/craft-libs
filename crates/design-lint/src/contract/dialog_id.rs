@@ -7,9 +7,12 @@
 //!
 //! The rule counts the dialogs shown before each one and reports it where the count is not the same on every way to it.
 //! It reads one function at a time and does not follow calls. Conditions are compared as text: those on one subject
-//! with different values are taken to exclude each other unless a value refers to a name bound in a loop round.
-//! The rule compares a subject across writes and treats some overlapping patterns, such as `Some(1..=5)` and
-//! `Some(3)`, as distinct. The last assignment to a dialog's local decides its id on every way. A dialog in a
+//! with different values are taken to exclude each other unless a value refers to a name bound in a loop round. A
+//! comparison of two values that the source does not give is compared as a whole.
+//! A local has another value after a `let` or an assignment, unless that is made of the value before; an assignment in a
+//! branch counts up to the end of the branch, and a write to a field is not seen. The rule treats some overlapping
+//! patterns, such as `Some(1..=5)` and `Some(3)`, as distinct. A condition that ends a `loop` is not known after it.
+//! The last assignment to a dialog's local decides its id on every way. A dialog in a
 //! `match` guard counts for that arm alone, and a child made from a `Ui` counts as a scope of its own. The rule
 //! compares a dialog with earlier rounds only after their loop ends. It follows the rounds of a `for` over an array
 //! written in the loop one after the other. A labeled `break` out of any other outer loop counts only the round that
@@ -19,17 +22,19 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
+use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBinary, ExprBlock, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf,
     ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprReturn, ExprWhile, ImplItem, Item, Label, Lifetime, Lit, Local, Macro, Pat,
     PatIdent, TraitItem, UnOp,
 };
 
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::rules::is_test_attr;
 
@@ -104,14 +109,50 @@ struct Shown {
 }
 
 /// What the ordinal of an automatic id is counted under.
-#[derive(PartialEq, Eq)]
 struct Place {
-    /// The `Ui` as written, empty for a local, and the binding its first name refers to.
-    ui: String,
-    binding: usize,
+    /// The `Ui`, those that a branch before can have given the local in its place, and the assignments that can have given
+    /// it to the local in the code. A dialog in a branch that assigns the local and one after the branch have the
+    /// assignment in common.
+    uis: Vec<Target>,
     /// The type given to `IdSource::AutoFor`; empty for a plain automatic id.
     source: String,
 }
+
+impl Place {
+    /// Whether the two can be one `Ui` where `known` holds.
+    fn meets(&self, other: &Self, known: &[Fact]) -> bool {
+        let same = |one: &Target| other.uis.iter().any(|other| one.spot == other.spot && one.can_be_with(other, known));
+        self.source == other.source && self.uis.iter().any(same)
+    }
+}
+
+/// What a local can stand for.
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    spot: Spot,
+    /// The cases in which it can stand for it.
+    when: Vec<Case>,
+}
+
+impl Target {
+    fn always(spot: Spot) -> Self {
+        Self { spot, when: vec![Vec::new()] }
+    }
+
+    /// Whether both can stand for their `Ui` at once where `known` holds: not one in a branch and the other in its `else`.
+    fn can_be_with(&self, other: &Self, known: &[Fact]) -> bool {
+        let possible = |case: &&Case| taken(case, known) != Some(false);
+        let fits = |one: &Case| other.when.iter().filter(possible).any(|other| taken(other, one) != Some(false));
+        self.when.iter().filter(possible).any(fits)
+    }
+}
+
+/// The fields of a `Ui` as written after the name of the local, empty for the local itself, and the binding of the local.
+/// For an assignment, [`ASSIGNED`] and its number.
+type Spot = (String, usize);
+
+/// Starts the text of an assignment in a [`Spot`]. The fields of what the local holds follow.
+const ASSIGNED: &str = "= ";
 
 /// What holds together.
 type Case = Vec<Fact>;
@@ -234,17 +275,55 @@ struct Built {
     at: Span,
 }
 
+/// Which value a name stands for. An assignment gives the name another one, in a branch up to the end of the branch.
+#[derive(Clone, Default)]
+struct Value {
+    id: usize,
+    /// The field this local refers to.
+    field: Option<Spot>,
+    /// The assignment that gave it this value, and what the branches before can have given it, with their assignments.
+    assigned: Vec<Target>,
+    /// Bound by a `for`, or in a round of one over an array, with another value in each round.
+    in_rounds: bool,
+    /// The [`origin`] of a name that a pattern or a `let` binds.
+    origin: Option<String>,
+}
+
+impl Value {
+    fn spot(&self) -> Spot {
+        self.field.clone().unwrap_or_else(|| (String::new(), self.id))
+    }
+
+    /// Adds what a branch that is taken in the cases `when` gives the name.
+    fn join(&mut self, given: Self, when: &[Case]) {
+        let spot = given.spot();
+        if spot != self.spot() {
+            self.can_be(Target { spot, when: when.to_vec() });
+        }
+        for target in given.assigned {
+            if self.assigned.contains(&target) {
+                continue;
+            }
+            // With too many cases, the local can always stand for it.
+            let when = if target.spot.0.starts_with(ASSIGNED) { None } else { cross(when, &target.when) };
+            self.can_be(Target { spot: target.spot, when: when.unwrap_or_else(|| vec![Vec::new()]) });
+        }
+    }
+
+    fn can_be(&mut self, target: Target) {
+        match self.assigned.iter_mut().find(|known| known.spot == target.spot) {
+            Some(known) if known.when.len() + target.when.len() > CASES => *known = Target::always(target.spot),
+            Some(known) => known.when.extend(target.when),
+            None => self.assigned.push(target),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Binding {
     name: String,
-    id: usize,
     dialog: Option<Built>,
-    /// The text and root binding of the field this local refers to.
-    field: Option<(String, usize)>,
-    /// Bound by a `for`, or in a round of one over an array, with another value in each round.
-    in_rounds: bool,
-    /// The [`origin`] of a name that a pattern in a condition binds.
-    origin: Option<String>,
+    value: Value,
     /// The source gives its value, so it is the same in every pass.
     fixed: bool,
     mutable: bool,
@@ -271,10 +350,20 @@ impl Reader {
         !self.include_tests && attrs.iter().any(is_test_attr)
     }
 
-    /// The nodes that `read` adds.
+    /// The nodes that `read` adds. They may not run, so the values that they give to names from outside end with them.
     fn gather(&mut self, read: impl FnOnce(&mut Self)) -> Vec<Node> {
+        self.gather_in(&[Vec::new()], read)
+    }
+
+    /// As [`Self::gather`], for nodes that run in the cases `when`.
+    fn gather_in(&mut self, when: &[Case], read: impl FnOnce(&mut Self)) -> Vec<Node> {
         let outer = std::mem::take(&mut self.nodes);
+        let values: Vec<Value> = self.names.iter().map(|binding| binding.value.clone()).collect();
         read(self);
+        for (binding, value) in self.names.iter_mut().zip(values) {
+            let given = std::mem::replace(&mut binding.value, value);
+            binding.value.join(given, when);
+        }
         std::mem::replace(&mut self.nodes, outer)
     }
 
@@ -303,16 +392,59 @@ impl Reader {
 
     fn bind(&mut self, name: String, dialog: Option<Built>) {
         self.bound += 1;
-        self.names.push(Binding { name, id: self.bound, dialog, ..Binding::default() });
+        self.names.push(Binding { name, dialog, value: Value { id: self.bound, ..Value::default() }, ..Binding::default() });
+    }
+
+    /// Whether a round of a `for` over an array is around the code that is read.
+    fn in_written_rounds(&self) -> bool {
+        self.loops.iter().any(|around| matches!(around.rounds, Rounds::Written { .. }))
+    }
+
+    /// The value of `name` where `init` is it, by a `let` or, with `assigned`, by an assignment. A call in an assignment gives
+    /// another value than the same text before it. A value that is made of the one before it, as in `open = open && asks`, is not told
+    /// from that one.
+    fn value_of(&mut self, name: &str, init: &Expr, assigned: bool) -> Value {
+        self.bound += 1;
+        let mut value = Value { id: self.bound, in_rounds: self.in_written_rounds(), ..Value::default() };
+        match plain(init) {
+            Expr::Path(path) => {
+                if let Some(Value { id, field, assigned, .. }) = self.named(path).map(|binding| &binding.value) {
+                    (value.id, value.field, value.assigned) = (*id, field.clone(), assigned.clone());
+                }
+            }
+            expr @ Expr::Field(_) => {
+                let mut uis = self.place(expr, String::new()).map(|place| place.uis).unwrap_or_default().into_iter();
+                value.field = uis.next().map(|own| own.spot);
+                value.assigned = uis.collect();
+            }
+            _ => {}
+        }
+        if assigned {
+            value.assigned.push(Target::always((ASSIGNED.to_owned(), self.bound)));
+        }
+        let before = self.names.iter().rev().find(|binding| binding.name == name).map(|binding| &binding.value);
+        if mentions(init.to_token_stream(), name) {
+            if let Some(before) = before {
+                value.origin.clone_from(&before.origin);
+                if assigned && before.in_rounds {
+                    value.id = before.id;
+                }
+                value.in_rounds &= !assigned || before.in_rounds;
+            }
+        } else if !value.in_rounds {
+            let written = if assigned && !only_reads(init) { format!("{name} {}", self.bound) } else { name.to_owned() };
+            value.origin = Some(origin(&subject(init, &self.names), &written));
+        }
+        value
     }
 
     /// Binds the names of `pat`, which is matched with `subject`.
     fn bind_to(&mut self, subject: &str, pat: &Pat) {
         let outer = self.names.len();
         self.visit_pat(pat);
-        let origin = origin(subject, pat);
+        let origin = origin(subject, &told_apart(pat));
         for binding in self.names.iter_mut().skip(outer) {
-            binding.origin = Some(origin.clone());
+            binding.value.origin = Some(origin.clone());
         }
     }
 
@@ -328,13 +460,21 @@ impl Reader {
         }
     }
 
+    /// Adds a `break` out of the [`Node::Loop`] with `id` that only some passes reach.
+    fn may_leave(&mut self, id: usize) {
+        let always = || vec![Vec::new()];
+        let end = Way { when: always(), body: vec![Node::Jump(Jump::Break(id))] };
+        self.nodes.push(Node::Branch(vec![end, Way { when: always(), body: Vec::new() }]));
+    }
+
     /// Adds the loop or labeled block whose body `read` reads.
     fn looped(&mut self, label: Option<&Label>, rounds: Rounds, read: impl FnOnce(&mut Self)) {
         let id = self.loops.len();
         self.loops.push(Around { label: label.map(|label| label.name.ident.to_string()), rounds });
         let body = self.gather(read);
         self.loops.pop();
-        if !body.is_empty() && !matches!(rounds, Rounds::Written { count: 0, .. }) {
+        // Nothing after an empty `loop {}` runs.
+        if (!body.is_empty() || rounds == Rounds::Endless) && !matches!(rounds, Rounds::Written { count: 0, .. }) {
             self.nodes.push(Node::Loop { id, rounds, body });
         }
     }
@@ -382,16 +522,16 @@ impl Reader {
         let Expr::Path(path) = root else { return None };
         path.path.get_ident()?;
         // A reborrow of a `Ui` may have another name, so a local is told by its binding alone.
-        let named = self.named(path);
-        let binding = named.map_or(0, |binding| binding.id);
         let written = text(ui);
-        if let Some((field, binding)) = named.and_then(|binding| binding.field.as_ref())
-            && let Some(suffix) = written.strip_prefix(text(path).as_str())
-        {
-            return Some(Place { ui: format!("{field}{suffix}"), binding: *binding, source });
-        }
-        let ui = if binding != 0 && matches!(ui, Expr::Path(_)) { String::new() } else { written };
-        Some(Place { ui, binding, source })
+        let Some(Value { id, field, assigned, .. }) = self.named(path).map(|binding| &binding.value) else {
+            return Some(Place { uis: vec![Target::always((written, 0))], source });
+        };
+        // The fields below the local, without its name.
+        let suffix = written.strip_prefix(text(path).as_str()).unwrap_or(&written);
+        let below = |(whole, binding): &Spot| (format!("{whole}{suffix}"), *binding);
+        let own = Target::always(field.as_ref().map_or_else(|| (suffix.to_owned(), *id), below));
+        let others = assigned.iter().map(|target| Target { spot: below(&target.spot), when: target.when.clone() });
+        Some(Place { uis: std::iter::once(own).chain(others).collect(), source })
     }
 }
 
@@ -479,20 +619,20 @@ impl<'ast> Visit<'ast> for Reader {
         match pat {
             Pat::Ident(name) if name.subpat.is_none() => {
                 let dialog = self.built(&init.expr);
-                let (reborrowed, field) = match plain(&init.expr) {
-                    Expr::Path(path) => self.named(path).map_or((None, None), |binding| (Some(binding.id), binding.field.clone())),
-                    expr @ Expr::Field(_) => (None, self.place(expr, String::new()).map(|place| (place.ui, place.binding))),
-                    _ => (None, None),
-                };
                 let mutable = name.mutability.is_some();
                 let fixed = !mutable && fixed(&init.expr, &self.names);
-                let in_rounds = self.loops.iter().any(|around| matches!(around.rounds, Rounds::Written { .. }));
-                self.bind(name.ident.to_string(), dialog);
-                if let Some(binding) = self.names.last_mut() {
-                    *binding = Binding { id: reborrowed.unwrap_or(binding.id), field, in_rounds, fixed, mutable, ..std::mem::take(binding) };
+                let name = name.ident.to_string();
+                let value = self.value_of(&name, &init.expr, false);
+                self.names.push(Binding { name, dialog, value, fixed, mutable });
+            }
+            pat if self.in_written_rounds() => {
+                let outer = self.names.len();
+                self.visit_pat(pat);
+                for binding in self.names.iter_mut().skip(outer) {
+                    binding.value.in_rounds = true;
                 }
             }
-            pat => self.visit_pat(pat),
+            pat => self.bind_to(&subject(&init.expr, &self.names), pat),
         }
     }
 
@@ -500,10 +640,12 @@ impl<'ast> Visit<'ast> for Reader {
     fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
         visit::visit_expr_assign(self, assign);
         let Expr::Path(path) = &*assign.left else { return };
-        let Some(name) = path.path.get_ident() else { return };
+        let Some(name) = path.path.get_ident().map(ToString::to_string) else { return };
         let dialog = self.built(&assign.right);
-        if let Some(binding) = self.names.iter_mut().rev().find(|binding| name == &binding.name) {
+        let value = self.value_of(&name, &assign.right, true);
+        if let Some(binding) = self.names.iter_mut().rev().find(|binding| name == binding.name) {
             binding.dialog = dialog;
+            binding.value = value;
         }
     }
 
@@ -539,9 +681,9 @@ impl<'ast> Visit<'ast> for Reader {
         let Sides { holds, fails } = sides(&branch.cond, &self.names);
         let then = self.scoped(|reader| {
             reader.visit_expr(&branch.cond);
-            reader.gather(|reader| reader.visit_block(&branch.then_branch))
+            reader.gather_in(&holds, |reader| reader.visit_block(&branch.then_branch))
         });
-        let other = self.gather(|reader| {
+        let other = self.gather_in(&fails, |reader| {
             if let Some((_, other)) = &branch.else_branch {
                 reader.visit_expr(other);
             }
@@ -562,22 +704,23 @@ impl<'ast> Visit<'ast> for Reader {
         let mut ways = Vec::new();
         for arm in &looked.arms {
             let mut fits = matched(&looked.expr, &arm.pat, &self.names);
-            let (guard, body) = self.scoped(|reader| {
+            let way = self.scoped(|reader| {
                 reader.bind_to(&subject, &arm.pat);
-                let guard = arm.guard.as_ref().map(|(_, guard)| sides(guard, &reader.names));
-                let body = reader.gather(|reader| {
+                if let Some((_, guard)) = &arm.guard {
+                    // With too many cases, the guard says nothing.
+                    let with_guard = fits.and(&sides(guard, &reader.names));
+                    fits = with_guard.unwrap_or_else(|| Sides { holds: std::mem::take(&mut fits.holds), fails: vec![Vec::new()] });
+                }
+                let when = cross(&passed, &fits.holds).unwrap_or_else(|| fits.holds.clone());
+                let body = reader.gather_in(&when, |reader| {
                     if let Some((_, guard)) = &arm.guard {
                         reader.visit_expr(guard);
                     }
                     reader.visit_expr(&arm.body);
                 });
-                (guard, body)
+                Way { when, body }
             });
-            if let Some(guard) = guard {
-                // With too many cases, the guard says nothing.
-                fits = fits.and(&guard).unwrap_or(Sides { holds: fits.holds, fails: vec![Vec::new()] });
-            }
-            ways.push(Way { when: cross(&passed, &fits.holds).unwrap_or(fits.holds), body });
+            ways.push(way);
             if let Some(rest) = cross(&passed, &fits.fails) {
                 passed = rest;
             }
@@ -589,26 +732,42 @@ impl<'ast> Visit<'ast> for Reader {
         self.visit_expr(&looped.expr);
         let (rounds, fixed) = match plain(&looped.expr) {
             Expr::Array(written) => (Rounds::Written { count: written.elems.len(), first: self.bound + 1 }, fixed(&looped.expr, &self.names)),
+            // `for _ in [(); 3]`
+            Expr::Repeat(repeated) => match written_number(&repeated.len) {
+                Some(count) => (Rounds::Written { count, first: self.bound + 1 }, fixed(&repeated.expr, &self.names)),
+                None => (Rounds::Any, false),
+            },
             _ => (Rounds::Any, false),
         };
         self.scoped(|reader| {
             let outer = reader.names.len();
             reader.visit_pat(&looped.pat);
             for binding in reader.names.iter_mut().skip(outer) {
-                binding.in_rounds = true;
+                binding.value.in_rounds = true;
                 binding.fixed = fixed && !binding.mutable;
             }
             reader.looped(looped.label.as_ref(), rounds, |reader| reader.visit_block(&looped.body));
         });
     }
 
+    /// `while asks(ui) { .. }` is `loop { if !asks(ui) { break; } .. }`: the condition runs once also without a round.
     fn visit_expr_while(&mut self, looped: &'ast ExprWhile) {
+        let id = self.loops.len();
+        let mut asks = false;
         self.scoped(|reader| {
             reader.looped(looped.label.as_ref(), Rounds::Any, |reader| {
-                reader.visit_expr(&looped.cond);
+                let asked = reader.gather(|reader| reader.visit_expr(&looped.cond));
+                asks = !asked.is_empty();
+                if asks {
+                    reader.nodes.extend(asked);
+                    reader.may_leave(id);
+                }
                 reader.visit_block(&looped.body);
             });
         });
+        if asks && let Some(Node::Loop { rounds, .. }) = self.nodes.last_mut() {
+            *rounds = Rounds::Endless;
+        }
     }
 
     fn visit_expr_loop(&mut self, looped: &'ast ExprLoop) {
@@ -632,6 +791,66 @@ impl<'ast> Visit<'ast> for Reader {
     fn visit_macro(&mut self, called: &'ast Macro) {
         if called.path.segments.last().is_some_and(|last| PANICS.iter().any(|name| last.ident == name)) {
             self.nodes.push(Node::Jump(Jump::Out));
+        } else if !called.path.segments.last().is_some_and(|last| is_quoting(&last.ident)) {
+            // `select! { .. => break, .. }` can leave the loop.
+            let mut labels = BTreeSet::new();
+            breaks_in(called.tokens.clone(), false, &mut labels);
+            let left: BTreeSet<_> = labels.iter().filter_map(|label| self.target(label.as_ref())).collect();
+            for id in left {
+                self.may_leave(id);
+            }
+        }
+    }
+}
+
+/// The part of the head of a loop that [`breaks_in`] is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopHead {
+    None,
+    /// The pattern of a `for` or of a `let` in a `while`. Braces in it hold the fields of a struct.
+    Pattern,
+    /// What comes after it, up to the braces of the body.
+    Value,
+}
+
+/// Adds the label of each `break` in the tokens of a macro, `None` for one without a label. `in_loop`: a loop of the macro is
+/// around them, which one without a label leaves. The tokens that a macro in them only quotes run nothing.
+fn breaks_in(tokens: TokenStream, in_loop: bool, labels: &mut BTreeSet<Option<Lifetime>>) {
+    let mut tokens = tokens.into_iter().peekable();
+    let mut head = LoopHead::None;
+    // The token before is the first part of an operator such as `==` or `..=`.
+    let mut joint = false;
+    while let Some(token) = tokens.next() {
+        let after_joint = std::mem::replace(&mut joint, matches!(&token, TokenTree::Punct(mark) if mark.spacing() == Spacing::Joint));
+        match token {
+            TokenTree::Group(group) => {
+                let body = head == LoopHead::Value && group.delimiter() == Delimiter::Brace;
+                if body {
+                    head = LoopHead::None;
+                }
+                breaks_in(group.stream(), in_loop || body, labels);
+            }
+            TokenTree::Punct(mark) if mark.as_char() == '=' && !after_joint && !joint && head == LoopHead::Pattern => head = LoopHead::Value,
+            TokenTree::Ident(word) if is_quoting(&word) => {
+                if tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '!')).is_some() {
+                    tokens.next_if(|next| matches!(next, TokenTree::Group(_)));
+                }
+            }
+            TokenTree::Ident(word) if word == "for" => head = LoopHead::Pattern,
+            TokenTree::Ident(word) if word == "loop" || word == "while" => head = LoopHead::Value,
+            TokenTree::Ident(word) if word == "let" && head == LoopHead::Value => head = LoopHead::Pattern,
+            TokenTree::Ident(word) if word == "in" && head == LoopHead::Pattern => head = LoopHead::Value,
+            TokenTree::Ident(word) if word == "break" => {
+                let quote = tokens.next_if(|next| matches!(next, TokenTree::Punct(mark) if mark.as_char() == '\''));
+                let name = quote.and_then(|quote| match tokens.next() {
+                    Some(TokenTree::Ident(name)) => Some(Lifetime { apostrophe: quote.span(), ident: name }),
+                    _ => None,
+                });
+                if name.is_some() || !in_loop {
+                    labels.insert(name);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -738,10 +957,13 @@ impl Round<'_> {
     }
 
     /// The count after the loop, where its last round ends at `sum`. `None` for a round of an open loop that shows
-    /// nothing and is not left: it adds no count to the ways that leave the loop.
+    /// nothing and is not left: it adds no count to the ways that leave the loop. Nothing leaves a `loop` without a `break`.
     fn total(self, sum: usize) -> Option<usize> {
         if self.left || !matches!(self.rounds, Rounds::Any | Rounds::Endless) {
             return Some(sum);
+        }
+        if self.rounds == Rounds::Endless && !breaks(self.body, self.id) {
+            return None;
         }
         // Another round shows more.
         (sum > self.start).then_some(sum.saturating_add(1))
@@ -832,7 +1054,7 @@ impl Tally<'_> {
             };
             rest.nodes = nodes;
             match node {
-                Node::Show(shown) => sum = sum.saturating_add(usize::from(shown.place == *self.place)),
+                Node::Show(shown) => sum = sum.saturating_add(usize::from(shown.place.meets(self.place, known))),
                 Node::Branch(ways) if self.matters(node) => {
                     self.fork(ways, rest, sum, known);
                     return;
@@ -902,14 +1124,16 @@ impl Tally<'_> {
             Node::Branch(ways) => ways.iter().any(|way| way.body.iter().any(|node| self.matters(node))),
             Node::Jump(_) => true,
             Node::Show(_) => self.shows(node),
-            Node::Loop { id, body, .. } => self.shows(node) || body.iter().any(|node| leaves(node, *id)),
+            Node::Loop { id, rounds, body } => {
+                self.shows(node) || body.iter().any(|node| leaves(node, *id)) || *rounds == Rounds::Endless && !breaks(body, *id)
+            }
         }
     }
 
     /// Whether `node` shows a dialog of the place on some way.
     fn shows(&self, node: &Node) -> bool {
         match node {
-            Node::Show(shown) => shown.place == *self.place,
+            Node::Show(shown) => shown.place.meets(self.place, &[]),
             Node::Branch(ways) => ways.iter().any(|way| way.body.iter().any(|node| self.shows(node))),
             Node::Loop { body, .. } => body.iter().any(|node| self.shows(node)),
             Node::Jump(_) => false,
@@ -926,6 +1150,16 @@ fn leaves(node: &Node, id: usize) -> bool {
         Node::Jump(Jump::Out) => true,
         Node::Jump(Jump::Break(to) | Jump::Continue(to)) => *to < id,
     }
+}
+
+/// Whether a `break` in `body` leaves the [`Node::Loop`] with `id`.
+fn breaks(body: &[Node], id: usize) -> bool {
+    body.iter().any(|node| match node {
+        Node::Show(_) => false,
+        Node::Branch(ways) => ways.iter().any(|way| breaks(&way.body, id)),
+        Node::Loop { body, .. } => breaks(body, id),
+        Node::Jump(jump) => matches!(jump, Jump::Break(to) if *to == id),
+    })
 }
 
 /// Whether the way with `facts` is taken where `known` holds; `None` when `known` does not say.
@@ -1021,9 +1255,40 @@ impl<'ast> Visit<'ast> for Bound {
 fn with(names: &[Binding], subject: &str, pat: &Pat) -> Vec<Binding> {
     let mut bound = Bound::default();
     bound.visit_pat(pat);
-    let origin = origin(subject, pat);
-    let bound = bound.0.into_iter().map(|name| Binding { name, origin: Some(origin.clone()), ..Binding::default() });
+    let value = Value { origin: Some(origin(subject, &told_apart(pat))), ..Value::default() };
+    let bound = bound.0.into_iter().map(|name| Binding { name, value: value.clone(), ..Binding::default() });
     names.iter().cloned().chain(bound).collect()
+}
+
+/// Writes the names in a pattern without `ref` and `mut`, which bind the same value.
+struct Plain;
+
+impl VisitMut for Plain {
+    fn visit_pat_ident_mut(&mut self, pat: &mut PatIdent) {
+        (pat.by_ref, pat.mutability) = (None, None);
+        visit_mut::visit_pat_ident_mut(self, pat);
+    }
+}
+
+/// The text of `pat` for the [`origin`] of its names.
+fn told_apart(pat: &Pat) -> String {
+    let mut pat = pat.clone();
+    Plain.visit_pat_mut(&mut pat);
+    text(&pat)
+}
+
+/// Whether the code in `tokens` has the word `name`, other than as the name of a field or a method.
+fn mentions(tokens: TokenStream, name: &str) -> bool {
+    let mut field = false;
+    tokens.into_iter().any(|token| {
+        let found = match &token {
+            TokenTree::Group(group) => mentions(group.stream(), name),
+            TokenTree::Ident(word) => !field && word == name,
+            _ => false,
+        };
+        field = matches!(&token, TokenTree::Punct(dot) if dot.as_char() == '.');
+        found
+    })
 }
 
 /// The names in the code that runs where `cond` is true: `names`, and those that its `let`s bind.
@@ -1042,11 +1307,11 @@ fn after<'n>(cond: &Expr, names: &'n [Binding]) -> Cow<'n, [Binding]> {
     }
 }
 
-/// Tells the names that `pat` binds from others with the same spelling, by what they are a part of. The names in
-/// `subject` that a round binds follow, so that these are other ones in the next round too.
-fn origin(subject: &str, pat: &Pat) -> String {
+/// Tells the names that a pattern with the text `pat` binds from others with the same spelling, by what they are a part of.
+/// The names in `subject` that a round binds follow, so that these are other ones in the next round too.
+fn origin(subject: &str, pat: &str) -> String {
     let mut hasher = DefaultHasher::new();
-    (subject, text(pat)).hash(&mut hasher);
+    (subject, pat).hash(&mut hasher);
     let mut out = format!(" ={:x}", hasher.finish());
     let digits = |part: &str| part.chars().take_while(char::is_ascii_digit).collect::<String>();
     for id in subject.split(IN_ROUND).skip(1).map(digits).collect::<BTreeSet<_>>() {
@@ -1091,14 +1356,18 @@ fn told(cond: &Expr) -> Option<(&Expr, bool)> {
 fn fact(cond: &Expr, names: &[Binding]) -> Fact {
     let compared = |compared: &ExprBinary| {
         let (left, right) = (plain(&compared.left), plain(&compared.right));
-        let (looked, value) = if !fixed(left, names) || fixed(right, names) {
+        // `PICK == Some(row)` goes by `row`, although the build decides `PICK`.
+        let by_right = fixed(left, names) && matches!(right, Expr::Call(call) if !call.args.iter().all(|arg| fixed(arg, names)));
+        let (looked, value) = if fixed(right, names) || builds_value(right) && !by_right {
             (left, right)
-        } else if fixed(left, &[]) {
-            // `Tab::One == state.tab` looks at `state.tab`.
+        } else if fixed(left, &[]) || matches!(left, Expr::Call(call) if builds_value(left) && call.args.iter().all(|arg| fixed(arg, names))) {
+            // `Tab::One == state.tab` looks at `state.tab`, and `Some(3) == state.row` at `state.row`.
             (right, left)
         } else {
-            // A local can be another name of the value that `state.tab` is compared with elsewhere.
-            return Fact::new(format!("{} == {}", named_text(left, names), named_text(right, names)), TRUE, true);
+            // Another value can be equal to the one that `state.tab` is compared with elsewhere.
+            let mut both = [named_text(left, names), named_text(right, names)];
+            both.sort();
+            return Fact::new(both.join(" == "), TRUE, true);
         };
         Fact::one_of(subject(looked, names), vec![named_text(value, names)])
     };
@@ -1120,6 +1389,39 @@ fn fact(cond: &Expr, names: &[Binding]) -> Fact {
 /// `cond` as a [`Fact`] that only the same condition is compared with.
 fn opaque(cond: &Expr, names: &[Binding]) -> Fact {
     Fact::new(subject(cond, names), TRUE, true)
+}
+
+/// Whether `expr` is made of names, fields and literals alone, so that the same text gives the same value again.
+fn only_reads(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Paren(inner) => only_reads(&inner.expr),
+        Expr::Reference(inner) => only_reads(&inner.expr),
+        Expr::Unary(inner) => only_reads(&inner.expr),
+        Expr::Field(inner) => only_reads(&inner.base),
+        Expr::Binary(both) => only_reads(&both.left) && only_reads(&both.right),
+        _ => false,
+    }
+}
+
+fn written_number(expr: &Expr) -> Option<usize> {
+    match plain(expr) {
+        Expr::Lit(ExprLit { lit: Lit::Int(number), .. }) => number.base10_parse().ok(),
+        _ => None,
+    }
+}
+
+/// Whether `expr` is a variant or a struct with fields, such as `Some(id)`.
+fn builds_value(expr: &Expr) -> bool {
+    let path = match expr {
+        Expr::Call(call) => match &*call.func {
+            Expr::Path(path) => &path.path,
+            _ => return false,
+        },
+        Expr::Struct(value) => &value.path,
+        _ => return false,
+    };
+    path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase))
 }
 
 /// Whether the build decides the value of `expr`: it is made of literals, `cfg!(..)`, constants and variants, which start
@@ -1205,7 +1507,7 @@ fn subject(expr: &Expr, names: &[Binding]) -> String {
 /// The text of `expr`, the [`origin`]s of the names in it, and the ids of those that have another value in each round.
 fn named_text(expr: &Expr, names: &[Binding]) -> String {
     let mut out = text(expr);
-    if names.iter().any(|binding| binding.in_rounds || binding.origin.is_some()) {
+    if names.iter().any(|binding| binding.value.in_rounds || binding.value.origin.is_some()) {
         add_rounds(expr.to_token_stream(), names, &mut out);
     }
     out
@@ -1218,9 +1520,9 @@ fn add_rounds(tokens: TokenStream, names: &[Binding], out: &mut String) {
             TokenTree::Group(group) => add_rounds(group.stream(), names, out),
             TokenTree::Ident(name) if !field => {
                 if let Some(binding) = names.iter().rev().find(|binding| name == &binding.name) {
-                    match &binding.origin {
+                    match &binding.value.origin {
                         Some(origin) => out.push_str(origin),
-                        None if binding.in_rounds => out.push_str(&format!(" {IN_ROUND}{}", binding.id)),
+                        None if binding.value.in_rounds => out.push_str(&format!(" {IN_ROUND}{}", binding.value.id)),
                         None => {}
                     }
                 }

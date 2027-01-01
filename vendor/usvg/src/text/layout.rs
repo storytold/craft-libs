@@ -1030,6 +1030,8 @@ fn takes_fallback(glyphs: &mut [Glyph], fallback: &mut [Glyph]) -> bool {
     }
 
     // The glyphs at one place stand for the same character only when both fonts have one for each.
+    // A font can also draw some characters together, as `à` for a letter and its accent. Then the
+    // glyphs of both fonts have to start at the same characters.
     let is_glyph_per_char = |glyphs: &[Glyph]| {
         glyphs.len() == glyphs.iter().map(|g| g.text.chars().count()).sum::<usize>()
     };
@@ -1037,7 +1039,10 @@ fn takes_fallback(glyphs: &mut [Glyph], fallback: &mut [Glyph]) -> bool {
         .iter()
         .zip(&*fallback)
         .all(|(a, b)| a.byte_idx == b.byte_idx && a.cluster_len == b.cluster_len);
-    if has_same_clusters && is_glyph_per_char(glyphs) && is_glyph_per_char(fallback) {
+    let has_same_chars = || first_chars(glyphs).is_some_and(|a| Some(a) == first_chars(fallback));
+    if has_same_clusters
+        && (is_glyph_per_char(glyphs) && is_glyph_per_char(fallback) || has_same_chars())
+    {
         for (a, b) in glyphs.iter_mut().zip(fallback) {
             if a.is_missing() && !b.is_missing() {
                 std::mem::swap(a, b);
@@ -1045,6 +1050,25 @@ fn takes_fallback(glyphs: &mut [Glyph], fallback: &mut [Glyph]) -> bool {
         }
     }
     false
+}
+
+/// The first character of each glyph, or `None` when one is not known or two glyphs have the same.
+fn first_chars(glyphs: &[Glyph]) -> Option<Vec<usize>> {
+    let chars: Vec<usize> = glyphs.iter().map(|g| g.first_char).collect::<Option<_>>()?;
+    let mut distinct = chars.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    (distinct.len() == chars.len()).then_some(chars)
+}
+
+/// Whether [`takes_fallback`] can need the first character of each glyph: a character is missing in a
+/// cluster that has fewer glyphs than characters.
+fn needs_first_chars(glyphs: &[Glyph]) -> bool {
+    GlyphClusters::new(glyphs).any(|(range, _)| {
+        let cluster = &glyphs[range];
+        let chars: usize = cluster.iter().map(|g| g.text.chars().count()).sum();
+        cluster.len() < chars && cluster.iter().any(Glyph::is_missing)
+    })
 }
 
 fn apply_length_adjust(chunk: &TextChunk, clusters: &mut [GlyphCluster]) {
@@ -1488,7 +1512,9 @@ fn shape_text_with_font(
     fontdb: &fontdb::Database,
 ) -> Option<Vec<Glyph>> {
     fontdb.with_face_data(font.id, |font_data, face_index| -> Option<Vec<Glyph>> {
-        use harfrust::{Feature, ShaperData, ShaperInstance, Tag, UnicodeBuffer, Variation};
+        use harfrust::{
+            BufferClusterLevel, Feature, ShaperData, ShaperInstance, Tag, UnicodeBuffer, Variation,
+        };
 
         use crate::text::OPSZ;
 
@@ -1553,14 +1579,20 @@ fn shape_text_with_font(
                 harfrust::Direction::RightToLeft
             };
 
-            let mut buffer = UnicodeBuffer::new();
-            buffer.push_str(sub_text);
-            buffer.set_direction(direction);
+            // Craft patch (glyphs of several fonts)
+            let shape = |level: BufferClusterLevel| {
+                let mut buffer = UnicodeBuffer::new();
+                buffer.set_cluster_level(level);
+                buffer.push_str(sub_text);
+                buffer.set_direction(direction);
 
-            // TODO: explicitly set language?
-            buffer.guess_segment_properties();
+                // TODO: explicitly set language?
+                buffer.guess_segment_properties();
 
-            let output = shaper.shape(buffer, ShapeOptions::new().features(&features));
+                shaper.shape(buffer, ShapeOptions::new().features(&features))
+            };
+            let output = shape(BufferClusterLevel::MonotoneGraphemes);
+            let first_glyph = glyphs.len();
 
             let positions = output.glyph_positions();
             let infos = output.glyph_infos();
@@ -1590,7 +1622,22 @@ fn shape_text_with_font(
                     dy: pos.y_offset,
                     width: pos.x_advance,
                     font: font.clone(),
+                    first_char: None,
                 });
+            }
+
+            // Craft patch (glyphs of several fonts)
+            // At this level, a glyph keeps its own character instead of the first one of its cluster.
+            let run_glyphs = &mut glyphs[first_glyph..];
+            if needs_first_chars(run_glyphs) {
+                let by_char = shape(BufferClusterLevel::Characters);
+                let infos = by_char.glyph_infos();
+                let same = |(g, info): (&Glyph, &harfrust::GlyphInfo)| g.id.0 == info.glyph_id;
+                if infos.len() == run_glyphs.len() && run_glyphs.iter().zip(infos).all(same) {
+                    for (g, info) in run_glyphs.iter_mut().zip(infos) {
+                        g.first_char = Some(run.start + info.cluster as usize);
+                    }
+                }
             }
         }
 
@@ -1701,6 +1748,11 @@ pub(crate) struct Glyph {
     ///
     /// Each glyph can have it's own source font.
     pub(crate) font: Arc<ResolvedFont>,
+
+    // Craft patch (glyphs of several fonts)
+    /// The position in bytes of the first character that the glyph stands for, where
+    /// [`needs_first_chars`] asks for it.
+    pub(crate) first_char: Option<usize>,
 }
 
 impl Glyph {

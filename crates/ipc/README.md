@@ -7,9 +7,9 @@
 ## Boundaries
 
 - Never crashes: no panics, no `unsafe`.
-- Every connection must present a 64 hex token within 2 seconds. The server also checks the peer user id (Unix) or the token user (Windows). At most 16 authenticated connections are open, and beside them at most 4 that have not authenticated yet. When 4 wait, a new connection closes the one that has waited longest.
+- Every connection must present a 64-character hex token. The default deadline is 2 seconds. On a Unix socket the server also checks the peer's effective user id. On Windows there is no such check: the access list of the named pipe admits only its owner and SYSTEM. At most 16 authenticated connections are open, and beside them, by default, at most 4 that have not authenticated yet. `Server::start_with_limits` can change the deadline and the limit of 4. When that many wait, a new connection normally closes the one that has waited longest. [Section 1 of PROTOCOL.md](PROTOCOL.md#1-transport-and-framing) lists the cases in which the server refuses the new connection instead.
 - One UTF-8 JSON object per line, at most 4 MiB per line. A request can arrive in pieces with pauses between them. `wire::LineReader` keeps the partial line. Do not read control lines with a stateless `read_line` on a stream that has a receive timeout.
-- On Unix, the socket file is mode `0600` inside a `0700` directory. The Windows code paths (named pipe, token user check) have not been run on Windows.
+- On Unix, the socket file is mode `0600` inside a `0700` directory.
 
 ## Modules
 
@@ -17,6 +17,7 @@
 |---|---|
 | `server`, `client`, `wire`, `bulk`, `auth`, `launch`, `activate`, `discovery` | transport, session, frames, focus hand-off, instance records |
 | `moniker`, `record`, `payload`, `asset`, `ids` | pure data types |
+| `picture` | pictures from the client to the server: `Client::picture_open`, `PictureClient`, and the trait `Pictures` for the server's side (`Server::start_with_pictures`) |
 | `refresh` | `Tracker` (poll, epoch bump, relink) and `write_atomic` for linked files |
 | `fetch` | `FrameFetcher`: ticket, a few `BulkClient` workers, a RAM cache keyed `FrameKey` with a byte budget and LRU eviction. `fetch` never waits past its `wait` argument. A late frame still lands in the cache |
 | `watch` | `Watcher` thread that polls `Tracker`s: shallow every second, deep every 30 seconds. `IntervalTicker` runs on real time and `ManualTicker` is for tests |

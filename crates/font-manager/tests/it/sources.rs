@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
 
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::{ProblemKind, SourceProblem};
@@ -275,6 +274,9 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
 
     let own_variant = format!("{FIRST}#top");
+    store.remove_user_source(&own_variant).unwrap();
+    let downloaded = store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST));
+    assert!(downloaded, "an address that is not in the list removes nothing of one that is");
     store.replace_user_source(FIRST, &own_variant).unwrap();
     assert!(!store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
     assert!(store.fetch_indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
@@ -405,6 +407,14 @@ fn an_address_without_an_index_says_so_and_stays_editable() {
 /// A source removed while the sources are downloaded does not come back with the download's older list.
 #[trial]
 fn a_source_removed_during_an_update_stays_removed() {
+    /// Tells the test that the update's thread ended, also after a panic.
+    struct Ended(mpsc::Sender<bool>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(false);
+        }
+    }
+
     let store = store(&[FIRST]);
     store.allow_downloads(true).unwrap();
     let jobs = Arc::new(ManualJobs::new());
@@ -414,13 +424,17 @@ fn a_source_removed_during_an_update_stays_removed() {
 
     let (reached, at_the_end) = mpsc::channel();
     let (go_on, released) = mpsc::channel::<()>();
+    let ended = Ended(reached.clone());
     rig.store.after_next_fetch(move || {
-        let _ = reached.send(());
+        let _ = reached.send(true);
         let _ = released.recv();
     });
     let queue = Arc::clone(&jobs);
-    let update = std::thread::spawn(move || queue.run_next());
-    at_the_end.recv_timeout(Duration::from_secs(30)).expect("the update did not reach the fetch hook");
+    let update = std::thread::spawn(move || {
+        let _ended = ended;
+        queue.run_next()
+    });
+    assert!(at_the_end.recv().unwrap(), "the update ended before it reached the fetch hook");
     rig.click("Remove");
     go_on.send(()).unwrap();
     assert!(update.join().unwrap());
@@ -770,4 +784,22 @@ fn remove_descriptions_distinguish_sources_with_the_same_name() {
         let said = tree.description_of(button.node).unwrap_or_default();
         assert!(said.starts_with("Remove") && said.contains("Studio Fonts") && said.contains(url), "{said:?}");
     }
+}
+
+/// The store follows a source by what its address asks for: a change and a removal reach it under another fragment.
+#[trial]
+fn the_test_store_marks_and_forgets_a_change_by_the_requested_address() {
+    let other = format!("{FIRST}#top");
+    let store = store(&[]);
+    store.allow_downloads(true).unwrap();
+    let changed = |url: &str| {
+        store.add_user_source(url).unwrap();
+        store.fetch_indexes().unwrap();
+        let index = store.indexes().unwrap();
+        index.sources().iter().find(|source| source.user_url.as_deref() == Some(url)).expect("the source is listed").changed
+    };
+    store.change_index(FIRST);
+    assert!(changed(&other), "the change shows under the other address");
+    store.remove_user_source(&other).unwrap();
+    assert!(!changed(FIRST), "a source added again starts unchanged");
 }

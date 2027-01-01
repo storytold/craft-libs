@@ -903,6 +903,26 @@ fn an_arrow_moves_a_midpoint_stored_on_its_stop_from_where_its_diamond_shows() {
     assert!((stored - 0.11).abs() < 1e-6, "Shift+Right moves the diamond from 1% to 11%, got {stored}");
 }
 
+/// The rules hold a midpoint to 5% at the least, which is right of a diamond drawn at 1%.
+#[trial]
+fn a_left_arrow_leaves_a_midpoint_below_its_range_where_it_is() {
+    let mut start = gradient();
+    start.stops.color[0].midpoint = 0.0;
+    let mut s = shown_with(start, None, false);
+    s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    for _ in 0..4 {
+        if *s.selected.borrow() == Some(StopRef::Midpoint(StopRow::Color, 0)) {
+            break;
+        }
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    }
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Midpoint(StopRow::Color, 0)));
+    s.fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(s.value.borrow().stops.color[0].midpoint, 0.0);
+    s.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(s.value.borrow().stops.color[0].midpoint, 0.05, "the other way brings it into the range");
+}
+
 /// The overlay of [`flat`] at zoom 1 with an added colour, for the add band's trials: what it holds, what it selected,
 /// how many edits it ended and whether the canvas under it took a drag.
 struct Adds {

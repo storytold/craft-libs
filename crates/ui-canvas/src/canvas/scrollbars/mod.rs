@@ -35,7 +35,8 @@ use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Flags, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens};
+use crate::style::marks;
+use crate::style::{ComponentStyle, Flags, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, resolve_style};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
@@ -58,13 +59,6 @@ pub(crate) const KEPT_IN_VIEW: f64 = 100.0;
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";
 
-/// A bar's thickness and the margin it keeps from the canvas's edges, from `tokens`: the docked bars keep a tight gap,
-/// the document window's bars none.
-fn bar_size(tokens: &UiTokens, document_chrome: bool) -> (f32, f32) {
-    let margin = if document_chrome { 0.0 } else { tokens.space.gap.tight };
-    (tokens.size.icon.md, margin)
-}
-
 /// Whether `part` is one of the bars' own parts (a track, its thumb or arrows, or the corner).
 pub(crate) fn is_bar_part(part: PartRef) -> bool {
     [HORIZONTAL, VERTICAL, CORNER].contains(&part.key)
@@ -79,17 +73,27 @@ fn thumb_of(bar: PartKey) -> PartRef {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScrollbarsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the bars lie along the edges of the whole canvas")]
     metrics: Metrics,
-    look: ScrollBarLook,
-    document: Option<DocumentLook>,
-    margin: f32,
+    /// The tracks, thumbs and thickness of the two bars. Under document chrome a thumb is three quarters of its bar,
+    /// whatever `thumb_width` says.
+    pub look: ScrollBarLook,
+    /// The corner and arrows of bars under document chrome; `None` otherwise.
+    pub document: Option<DocumentLook>,
+    /// Between a bar and the canvas's edge and between the two bars, in points: none under document chrome.
+    pub margin: f32,
 }
 
+/// The extra parts of scroll bars under document chrome.
 #[derive(Clone, Debug, PartialEq)]
-struct DocumentLook {
-    corner: StyleColor,
-    arrow: Stateful<StyleColor>,
+#[non_exhaustive]
+pub struct DocumentLook {
+    /// The square where the two bars meet: `surface.panel`.
+    pub corner: StyleColor,
+    /// The arrows at the ends of the bars.
+    pub arrow: Stateful<StyleColor>,
 }
 
 /// One axis of the view, in document units counted from the document's start on that axis.
@@ -256,6 +260,15 @@ fn paint_arrow(draw: &Draw<'_>, rect: Rect, axis: Axis, after: bool, color: Styl
         let along = along * sign;
         rect.center() + if axis == Axis::X { vec2(along, across) } else { vec2(across, along) }
     };
+    let mark = match (axis == Axis::X, after) {
+        (true, false) => marks::SCROLL_LEFT,
+        (true, true) => marks::SCROLL_RIGHT,
+        (false, false) => marks::SCROLL_UP,
+        (false, true) => marks::SCROLL_DOWN,
+    };
+    if draw.own_mark(mark, rect, color) {
+        return;
+    }
     let path = PaintShape::Path(vec![point(-size * 0.5, -size), point(size * 0.5, 0.0), point(-size * 0.5, size)]);
     draw.stroke(&path, StrokeWidth::Thin, color);
 }
@@ -314,7 +327,7 @@ impl Bars {
     ) -> Bars {
         let document_chrome = style.document.is_some();
         let margin = style.margin;
-        let mut width = style.look.thickness;
+        let mut width = style.look.lane();
         if document_chrome {
             width = width.min(rect.width().max(0.0)).min(rect.height().max(0.0));
         } else {
@@ -642,15 +655,20 @@ impl<'a> CanvasScrollbars<'a> {
         changed
     }
 
+    /// The width of the strip a bar beside the canvas takes along its edge in `cx`: the bar with its margin.
+    pub(crate) fn strip(cx: &StyleCx<'_>, document_chrome: bool) -> f32 {
+        let style = resolve_style(cx, CanvasScrollbarsStyleKey { document_chrome, floating: false }, cx.frame_ctx(), CanvasScrollbars::style);
+        style.look.lane() + style.margin
+    }
+
     /// `rect`, a canvas's rect the bars are shown in, without the strips they can take: the vertical bar's along the
     /// right edge and, unless `bars` is [`ShownBars::Vertical`], the horizontal bar's along the bottom; an overflowing
     /// axis keeps its strip, as its bar shows once the view scrolls or zooms past the document. `document_chrome` is the
     /// bars' own flag. A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this
-    /// rect so the bars do not cover it.
+    /// rect so the bars do not cover it. It knows the bars' style in the scope of `ui`, not one instance's adjustments.
     pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, bars: ShownBars) -> Rect {
         let env = Env::of(ui);
-        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
-        let strip = thickness + margin;
+        let strip = Self::strip(&StyleCx::of_env(ui.ctx(), &env), document_chrome);
         let right = (rect.right() - strip).max(rect.left());
         let bottom = if bars == ShownBars::Vertical { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
         Rect::from_min_max(rect.min, pos2(right, bottom))
@@ -694,21 +712,15 @@ impl Component for CanvasScrollbars<'_> {
 
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
         let kind = if key.floating && !key.document_chrome { ScrollBarKind::Floating } else { ScrollBarKind::Docked };
-        let mut look = cx.scroll_bar_of(kind);
-        let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
-        if kind == ScrollBarKind::Docked {
-            look.thickness = thickness;
-        }
-        let document = key.document_chrome.then(|| {
-            let color = &cx.tokens.color;
-            look.track = Stateful::new(cx.color(color.surface.sunken));
-            DocumentLook { corner: cx.color(color.surface.panel), arrow: cx.quiet_ink() }
-        });
+        let look = cx.canvas_scroll_bar(kind, key.document_chrome);
+        // The docked bars keep a tight gap from the canvas's edges, the document window's none.
+        let margin = if key.document_chrome { 0.0 } else { cx.tokens.space.gap.tight };
+        let document = key.document_chrome.then(|| DocumentLook { corner: cx.color(cx.tokens.color.surface.panel), arrow: cx.quiet_ink() });
         ScrollbarsStyle { metrics: Metrics::new(), look, document, margin }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.look.thickness + cx.style.margin)
+        Vec2::splat(cx.style.look.lane() + cx.style.margin)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, CanvasView>> {
@@ -732,7 +744,7 @@ impl Component for CanvasScrollbars<'_> {
         let held = cx.press_slot::<HeldThumb>();
         let bars = self.layout(&view, rect, cx.style, held.as_ref());
         for (key, axis, bar) in bars.each() {
-            cx.scroll(key, bar.track, axis, bar.span.clone());
+            cx.scroll_with(key, bar.track, axis, bar.span.clone(), cx.style.look.min_thumb);
             for (part, rect, _) in bar.arrows(key, axis) {
                 // As in the reference application the step arrows take no keyboard focus: the canvas scrolls with its own
                 // keys (the arrows, Page Up/Down, Home and End), and a focused arrow would take the Escape that ends a

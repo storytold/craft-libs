@@ -485,7 +485,7 @@ pub fn open_file(path: &Path) -> Result<(), String> {
     let path = if dashed { Path::new(".").join(path) } else { path.to_path_buf() };
     let mut command = open_command(std::env::consts::OS, path.as_os_str())?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    start(command).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Opens `url` in the browser at `browser` (an absolute path: a `.app` bundle on macOS, an executable elsewhere),

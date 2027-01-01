@@ -559,6 +559,16 @@ impl Fixture {
         self.frame_shapes_with(Vec::new())
     }
 
+    /// What the latest frame painted, as egui got it, for a comparison with another frame. Empty unless
+    /// [`Fixture::record_paint`] was called.
+    #[cfg(feature = "suite")]
+    pub(crate) fn picture(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        self.frames.take_paint().map_or_else(Vec::new, |mut paint| {
+            paint.textures_delta.clear();
+            paint.shapes
+        })
+    }
+
     /// One frame with no events; returns the shapes it painted, nested shapes flattened, each with the clip it paints under.
     pub fn frame_clipped_shapes(&mut self) -> Vec<(Rect, egui::Shape)> {
         self.frames.record_paint();

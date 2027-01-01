@@ -2,6 +2,7 @@
 
 use super::value::NumberValue;
 use super::{DEFAULT_STEP, ON_GRID, whole_bounds};
+use crate::runtime::env::UnitKind;
 use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
 use std::borrow::Cow;
@@ -323,6 +324,19 @@ fn truncate_within(value: f64, decimals: usize, magnitude: f64) -> f64 {
     cut / scale
 }
 
+/// The farthest from a whole number [`whole_within_error`] reads a value as that number. A few units of the last place
+/// of a large number are a fraction someone can type (half a unit from 2^48 on), and this far off is one at any size.
+const MOST_WHOLE_ERROR: f64 = 1e-6;
+
+/// The whole number `value` is within a few units of the last place of, else `value`: what arithmetic on decimal
+/// numbers leaves of a whole result (0.29*100 is a hair under 29), as [`truncate_to`] reads it, up to
+/// [`MOST_WHOLE_ERROR`].
+fn whole_within_error(value: f64) -> f64 {
+    let nearest = value.round();
+    let tolerance = (16.0 * f64::EPSILON * nearest.abs().max(1.0)).min(MOST_WHOLE_ERROR);
+    if (value - nearest).abs() <= tolerance { nearest } else { value }
+}
+
 /// `value` cut toward `start` to `decimals` decimal places: the travel from `start` is cut toward zero and added back,
 /// so the cut goes the way the scrub came from whatever the sign of the values. A `start` that is not at that
 /// precision is rounded to it.
@@ -401,6 +415,13 @@ pub(super) struct Ruled<V> {
     /// A typed number that would round on commit keeps the field's value instead, and notes the hold; see
     /// `NumberField::keeps_on_rounding`.
     pub(super) keeps_on_rounding: bool,
+    /// A typed fraction is cut toward zero, and a number typed in another unit than `shown_unit` goes to the nearest
+    /// whole number without a hold (`NumberField::invalid_fractions`).
+    pub(super) invalid_fractions: bool,
+    /// The unit the field shows, which a typed number may name without being a conversion.
+    pub(super) shown_unit: Option<UnitKind>,
+    /// The unit a number typed without one is in, when the field's lengths name one (`LengthUnits::bare_in`).
+    pub(super) bare_unit: Option<UnitKind>,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
@@ -438,6 +459,9 @@ impl<V> Clone for Ruled<V> {
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
+            invalid_fractions: self.invalid_fractions,
+            shown_unit: self.shown_unit,
+            bare_unit: self.bare_unit,
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -520,6 +544,11 @@ impl<V: NumberValue> Ruled<V> {
         })
     }
 
+    /// The number of `v` as the codec writes it, without the unit around it.
+    pub(super) fn number_text(&self, v: &V) -> String {
+        self.inner.format(&self.shown(v))
+    }
+
     /// `text` with the unit written around it; empty text stays empty.
     fn written(&self, text: String) -> String {
         match &self.affixes {
@@ -571,6 +600,25 @@ impl<V: NumberValue> Ruled<V> {
         let text = text.trim();
         self.names.iter().find(|(_, name)| name.eq_ignore_ascii_case(text)).and_then(|(id, _)| V::from_name(*id))
     }
+
+    /// Whether `text` is the number that the field shows for `start`, in any spelling (`4.0` for `4`), in a field that
+    /// reads a number without a unit in another unit than the one it shows. Read as typed, it would change the value
+    /// though the number stays. With the unit in the text itself, a number without it is an edit. A parser of the host's
+    /// own reads every text its way.
+    fn restates_shown(&self, text: &str, start: &V) -> bool {
+        if self.affixes.is_some() || self.mixed || self.inner.has_primary_reader() || !is_plain(text) || has_product_sign(text) {
+            return false;
+        }
+        // A strict field reports a wrong decimal mark.
+        if !matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal) {
+            return false;
+        }
+        let own = self.inner.reader();
+        let in_shown = own.clone().bare(1.0);
+        let read = |text: &str| in_shown.read(text, None).ok();
+        // Only a number without a unit reads otherwise with the field's own reader. A 0 is 0 in both, and is stored.
+        read(text).is_some_and(|number| own.read(text, None) != Ok(number) && read(&self.format(start)) == Some(number))
+    }
 }
 
 impl<V: NumberValue> Codec for Ruled<V> {
@@ -583,7 +631,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         match v.named().and_then(|id| self.names.iter().find(|(name, _)| *name == id)) {
             Some((_, label)) => label.clone(),
-            None => self.written(self.inner.format(&self.shown(v))),
+            None => self.written(self.number_text(v)),
         }
     }
 
@@ -608,6 +656,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
+        }
+        if let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
+            && self.restates_shown(text, start)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.
@@ -648,14 +703,32 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
+                // A length converted from another unit is not a typed fraction: it goes to the nearest whole number
+                // before the range and the whole-number rule read it, so neither reports its decimals.
+                // A number with no unit is in the unit the field reads bare numbers in, which need not be the shown one.
+                let typed_in = note.unit.map_or(self.bare_unit.or(self.shown_unit), UnitKind::from_tag);
+                let converted = self.invalid_fractions && typed_in != self.shown_unit;
+                // An expression's rounding error is no typed fraction either: 0.29*100 is a hair under 29 and is 29.
+                let (typed, number) = match (converted, self.invalid_fractions) {
+                    (true, _) => (typed.round(), number.round()),
+                    (false, true) => (whole_within_error(typed), whole_within_error(number)),
+                    (false, false) => (typed, number),
+                };
                 let outside = typed < self.rule.low || typed > self.rule.high;
                 let fraction = self.whole_only && number.fract() != 0.0;
                 let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
                 note.held = if outside { Some(typed) } else { (fraction || rounds).then_some(number) };
-                let kept = if self.check_unrounded_range() && outside && !self.whole_only {
+                // Where the range holds no whole number, a number past it takes the end it passed: rounding it first
+                // could pass the other end (0.45 past 0.2..=0.4 rounds to 0).
+                let (low, high) = whole_bounds(self.rule.low, self.rule.high, self.scale);
+                let passed = self.invalid_fractions && outside && low > high;
+                let kept = if passed || self.check_unrounded_range() && outside && !self.whole_only {
                     self.rule.settle(typed)
                 } else {
-                    if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number))
+                    // An invalid fraction is cut, not rounded: 12.5 keeps 12. A number past the range is held to it as
+                    // it is, not cut first.
+                    let whole = if fraction && self.invalid_fractions && !outside { number.trunc() } else { number };
+                    if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(whole))
                 };
                 let stored = if self.round_trip_f32 {
                     in_f32_range(kept / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?

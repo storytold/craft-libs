@@ -25,7 +25,7 @@ use craft_ui::runtime::commands::ClipItem;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::pending::Pending;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceLook, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceLook, TypeRole, within};
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Response, Shape, Vec2};
 use std::ops::Range;
@@ -141,22 +141,25 @@ impl Outcome for NotesEditorOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NotesEditorStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The padding round the text and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The text colour.
-    ink: StyleColor,
-    /// The placeholder's colour: the muted text role.
-    muted: StyleColor,
+    pub ink: StyleColor,
+    /// The placeholder's colour: the muted text role. The placeholder is in the body role whatever `body_size` says.
+    pub muted: StyleColor,
     /// The selection fill.
-    selection: StyleColor,
+    pub selection: StyleColor,
     /// The size of the body text, points.
-    body_size: f32,
-    /// The body role's line height, points.
-    line_height: f32,
+    pub body_size: f32,
+    /// The body role's line height, points: the editor is at least a few of these high. The text's own lines follow
+    /// `body_size`.
+    pub line_height: f32,
     /// The largest indent, points.
-    max_indent: f32,
+    pub max_indent: f32,
 }
 
 /// The position of the caret and the selection anchor in chars of [`NotesText::plain`].
@@ -664,7 +667,7 @@ fn lay_out(
 
 /// The indent of `points` document points at `scale`, within the largest indent.
 fn indent(style: &NotesEditorStyle, points: f64, scale: f32) -> f32 {
-    if points.is_finite() { points.clamp(0.0, f64::from(style.max_indent)) as f32 * scale } else { 0.0 }
+    if points.is_finite() { within(points as f32, 0.0, style.max_indent.max(0.0)) * scale } else { 0.0 }
 }
 
 /// The runs of `paragraph` at `size`: one document run per styled run, or one empty run for an empty paragraph so

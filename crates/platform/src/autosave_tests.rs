@@ -388,6 +388,29 @@ fn an_empty_file_without_a_sidecar_is_not_offered() {
     assert!(dir.join("a.pcraft").exists(), "the file stays");
 }
 
+// A program that reads a FIFO waits until another one writes to it.
+#[test]
+fn what_is_no_file_is_not_offered() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    let sidecar = r#"{"name":"b","original":null,"extension":"pcraft","revision":1}"#;
+    for (name, contents) in [("b.json", sidecar), ("b.old", "work"), ("c.json", sidecar), ("d.old", "work")] {
+        std::fs::write(dir.join(name), contents).unwrap();
+    }
+    for name in ["a.pcraft", "b.pcraft", "c.pcraft", "d.pcraft"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("e.pcraft")).status().unwrap().success());
+        std::os::unix::fs::symlink(dir.join("e.pcraft"), dir.join("f.pcraft")).unwrap();
+    }
+    let mut offered: Vec<_> = store.leftovers().into_iter().map(|entry| entry.path).collect();
+    offered.sort();
+    assert_eq!(offered, [dir.join("b.old"), dir.join("d.old")]);
+}
+
 // An earlier version locks the file that a link in place of the migration lock names, and can still
 // move the old folder. Nothing is moved, and no copy is written to the old folder.
 #[cfg(unix)]

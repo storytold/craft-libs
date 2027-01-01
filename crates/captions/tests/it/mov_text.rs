@@ -298,6 +298,10 @@ fn test_hostile_inputs_never_panic() {
 #[test]
 fn test_ffmpeg_mov_text_oracle() {
     let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    if !craft_media_testkit::ffmpeg_has_encoder(&ff, "mov_text") {
+        craft_media_testkit::skip::<()>("mov_text oracle: ffmpeg does not start, or was built without mov_text");
+        return;
+    }
     let temp_dir = std::env::temp_dir().join("craft_mov_text_test");
     let _ = std::fs::create_dir_all(&temp_dir);
 
@@ -308,13 +312,11 @@ fn test_ffmpeg_mov_text_oracle() {
     std::fs::write(&srt_path, srt_content).expect("write srt");
 
     // Encode to MP4 with mov_text
-    let out = std::process::Command::new(&ff)
+    let output = std::process::Command::new(&ff)
         .args(["-y", "-i", srt_path.to_str().expect("path"), "-c:s", "mov_text", mp4_path.to_str().expect("path")])
-        .output();
-    let Ok(output) = out else { return };
-    if !output.status.success() {
-        return;
-    }
+        .output()
+        .expect("run ffmpeg");
+    assert!(output.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&output.stderr));
 
     // Read MP4 through craft-media ISOBMFF demuxer
     let mp4_bytes = std::fs::read(&mp4_path).expect("read mp4");

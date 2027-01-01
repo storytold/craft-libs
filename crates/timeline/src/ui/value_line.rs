@@ -228,7 +228,7 @@ impl ValueLineLook {
             track_text_key: Stateful::new(text).off(States::new(text, hot, hot, text)),
             selection: hot,
             pad: tokens.space.gap.tight,
-            bar: cx.scroll_bar_of(ScrollBarKind::Floating).thickness,
+            bar: cx.scroll_bar_of(ScrollBarKind::Floating).lane(),
             glyph: tokens.size.icon.sm,
             bend_dot: tokens.size.handle.sm / 2.0,
             grab: tokens.size.hit.grab,
