@@ -558,14 +558,6 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
-    /// Keeps the opening value in `reset`, from which the dialog on a `DialogHost` that shows this form answers
-    /// `StackDialog::can_reset` and `StackDialog::reset`. The form's own Reset restores the value `reset` holds. After a
-    /// Reset of the host, the next pass runs [`on_reset`](FormDialog::on_reset) before the body.
-    pub fn hosted_reset(mut self, reset: &'a mut FormReset<V>) -> Self {
-        self.hosted_reset = Some(reset);
-        self
-    }
-
     /// Runs when Reset is picked, for what the body keeps in its own memory.
     pub fn on_reset(mut self, restore: impl FnMut(&mut BodyCx<'_>) + 'a) -> Self {
         self.on_reset = Some(Box::new(restore));
@@ -576,6 +568,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// the opening: it counts as an edit, so Reset is enabled when only that changed.
     pub fn kept_edited(mut self, edited: impl Fn(&mut BodyCx<'_>) -> bool + 'a) -> Self {
         self.kept_edited = Some(Box::new(edited));
+        self
+    }
+
+    /// Keeps the opening value in `reset`, from which the dialog on a `DialogHost` that shows this form answers
+    /// `StackDialog::can_reset` and `StackDialog::reset`. The form's own Reset restores the value `reset` holds. After a
+    /// Reset of the host, the next pass runs [`on_reset`](FormDialog::on_reset) before the body.
+    pub fn hosted_reset(mut self, reset: &'a mut FormReset<V>) -> Self {
+        self.hosted_reset = Some(reset);
         self
     }
 
@@ -625,6 +625,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         } = self;
         let [on_reset, mut restore_kept] = hosted::for_both(on_reset);
         let kept_edited = kept_edited.map(Rc::new);
+        let kept_after_reset = Rc::new(Cell::new(None));
         // A measuring run files and closes nothing: the real run that follows does.
         let measuring_run = crate::runtime::measure::active(ui.ctx());
         // The app accepted the held OK: this pass finishes it. A second pass of the frame finds the answer already taken.
@@ -680,13 +681,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accept = accept.disabled_reason(reason.clone());
         }
         let restored = Rc::new(RefCell::new(None::<V>));
-        let kept_after_reset = Rc::new(Cell::new(None));
         let restore = {
             let (bind, restored) = (Rc::clone(&bind), Rc::clone(&restored));
-            let kept_after_reset = Rc::clone(&kept_after_reset);
-            let kept_edited = kept_edited.clone();
             let name = name.clone();
             let mut on_reset = on_reset;
+            let (kept_after_reset, kept_edited) = (Rc::clone(&kept_after_reset), kept_edited.clone());
             move |cx: &mut BodyCx<'_>| {
                 let Some(opened) = cx.memory::<Opened<V>>().0.clone() else { return };
                 let mut bind = bind.borrow_mut();

@@ -4,15 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
+
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
+  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
+  page returned an error.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
+
+- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
+  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
+  PDFs through craft-pdf has to do nothing for it.
+- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
+  one had the width of the first.
+
 ### craft-ui-patterns, craft-ui-panels: the dialog host resets the hosted forms that Alt resets
 
 - `DialogHost::reset_by_id` and `can_reset_by_id` work on these hosted forms too: the format options, image size, canvas
   size, export, save for web, new document, properties, guide and workspace dialogs, and the hosted forms of
   `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-print` and `craft-timeline`. Before, they
   worked on a `HostedParamDialog` alone. The hosted save PDF dialog has no Reset of the host yet.
-- `can_reset_by_id` tells whether a Reset changes something. `reset_by_id` answers true for a dialog with a Reset, also
-  when it has nothing to change, and false for a dialog without one. A parameter dialog has none when it is read-only or
-  turns its Reset off (`alt_resets(false)` without `reset_button(true)`).
+- `can_reset_by_id` tells whether the dialog has a Reset to run now. A hosted form answers false also while its values
+  are the ones that Reset sets. `reset_by_id` answers true for a dialog with a Reset, also when it has nothing to change,
+  and false for a dialog without one. A parameter dialog has none when it is read-only or turns its Reset off
+  (`alt_resets(false)` without `reset_button(true)`).
 - `FormReset` holds the values that a hosted form opened with. A dialog gives it to its form with
   `FormDialog::hosted_reset` and answers `StackDialog::can_reset` and `StackDialog::reset` from it. The host's Reset and
   the form's own Reset restore the same values.
@@ -39,22 +56,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under a label, a collection that answers false to `Collection::width_from_items`, such as a `CellGrid` or a `TileGrid`
   of cards, builds its first item for its least width, and no other.
 - A `TileGrid` of cards in a body that scrolls sideways asks for the width of its card columns, as in every other body.
-
-### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
-
-- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
-  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
-- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
-  page returned an error.
-- Where a panic aborts, as on wasm32, it still ends the program.
-
-### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
-
-- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
-  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
-  PDFs through craft-pdf has to do nothing for it.
-- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
-  one had the width of the first.
 
 ### craft-testkit: suites for every command, writer and scene of an app
 

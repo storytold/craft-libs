@@ -213,14 +213,14 @@ pub trait StackDialog: Any + Send {
         Ok(())
     }
 
-    /// Whether the dialog has a Reset now that would change its values. Text typed into a field and not in the values yet
-    /// does not count. `false` by default.
+    /// Whether the dialog has a Reset to run now. `false` by default. A dialog may answer `false` too while its values are
+    /// the ones that its Reset sets.
     fn can_reset(&self) -> bool {
         false
     }
 
-    /// Puts the values back as the dialog's Reset does; the dialog stays open. `false` when it has no Reset (the
-    /// default), and `true` when it has one that found nothing to change.
+    /// Puts the values back as the dialog's Reset does; the dialog stays open. `true` when the dialog has a Reset, also
+    /// when no value changes, and `false` when it has none (the default).
     fn reset(&mut self, _ctx: &Context) -> bool {
         false
     }
@@ -1308,8 +1308,9 @@ impl DialogHost {
         done
     }
 
-    /// Whether the open dialog `id` has a Reset now that would change its values ([`StackDialog::can_reset`]); `false` for
-    /// an unknown id.
+    /// Whether the open dialog `id` has a Reset to run now ([`StackDialog::can_reset`]); `false` for an unknown id. A hosted
+    /// form answers `false` also while its values are the ones that Reset sets. Text typed into a field and not in the
+    /// values yet does not count.
     pub fn can_reset_by_id(&self, id: DialogId) -> bool {
         self.open.iter().find(|dialog| dialog.id() == id).is_some_and(|dialog| dialog.can_reset())
     }
