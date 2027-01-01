@@ -17,7 +17,7 @@ use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
-    Remember as _, SaveKey, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
+    Remember as _, SaveKey, SettledLead, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
@@ -35,9 +35,9 @@ use super::rank::{
     FamilyInfos, Language, Listing, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
 };
 use super::{
-    FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
+    FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPick, FontPicker, FontPickerKind,
+    FontPickerSettings, FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind,
+    HostFontRow, IndicFontPreset, POPUP, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -1719,6 +1719,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .columns(columns.clone())
                         .header(false)
                         .selection(Bind::given(selection))
+                        .settled_lead(SettledLead::Silent)
                         .reset_scroll_on_open(has_recents)
                         .rows_stamp(stamp)
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
@@ -1780,10 +1781,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                 line.cell_field(SAMPLE, sample, |_| {})
                             }
                         });
-                    over_rows = rows.response.contains_pointer();
                     // A pointer click or an accessibility click activated the row; Enter and Tab (a typed name) did not.
                     row_clicked = rows.activation_clicks > 0;
                     let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), rows.response.rect);
+                    // A menu over the rows takes the pointer, as a layer of this window or in a popup window of its own.
+                    over_rows = pointer.is_some() && rows.response.contains_pointer();
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
                     events = rows.events;
                 };
@@ -1837,6 +1839,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     && matches!(&request.key, SlotKey::Family { .. } | SlotKey::Style { .. }) =>
             {
                 picked = Some(request.key);
+                row_clicked = true;
             }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SIMILAR => {
                 if let (Some(filters), Some(Slot::Family { row, .. })) = (filters.as_mut(), slot_of(&slots, &key)) {
@@ -1868,16 +1871,18 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
     // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
-    // however it was led.
+    // however it was led, and the row now under the pointer proposes in the same pass.
     let (by_pointer, led, lead_gone) = {
         let typing = cx.memory::<Typing>();
         let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
         (typing.lead_by_pointer, typing.lead.is_some(), gone)
     };
-    if lead_gone || (by_pointer && !over_rows) {
+    let ends = lead_gone || (by_pointer && !over_rows);
+    if ends {
         end_preview(picker, cx);
-    } else if over_rows
-        && !led
+    }
+    if over_rows
+        && (ends || !led)
         && let Some(shown) = under_pointer.and_then(|key| slot_of(&slots, &key).and_then(previewed))
     {
         show_preview(picker, cx, shown, true);
@@ -1898,6 +1903,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         && !matches!(row.kind, HostFontKind::Notice)
     {
         picker.host_picked = Some(row.key.clone());
+        picker.picked_by = Some(FontPick::Row);
         end_preview(picker, cx);
         // A host pick writes no family, so a typed query goes back to the field's text.
         if drafting {
@@ -1919,7 +1925,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // A query typed and deleted again is no typed name: the family row is a row pick.
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
-        picker.picked_style = if typed_family { None } else { row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style) };
+        let drafts_name = drafting && !query.trim().is_empty();
+        picker.picked_style = if typed_family { None } else { row_style(catalog, drafts_name, row_clicked, family, style) };
+        let by_name = typed_family || (style.is_none() && drafts_name && !row_clicked);
+        picker.picked_by = Some(if by_name { FontPick::Typed } else { FontPick::Row });
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.

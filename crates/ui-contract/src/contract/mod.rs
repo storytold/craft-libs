@@ -77,7 +77,8 @@ pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
     DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
-    RenameTab, ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    RenameTab, ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, SettledLead, ShownRow, SpaceAction, ToggleColumn,
+    ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;

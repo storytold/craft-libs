@@ -21,8 +21,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if self.lead.key.as_ref() != Some(&key) {
                 self.lead.rested = None;
             }
-            self.lead.key = Some(key);
-            self.lead.at = at;
+            self.lead.put(key, at);
             let queued = (self.page_reveal.take(), self.reveal_around.take());
             self.reveal_with(layout, at);
             // The app asks as it shows the collection, not with the pass's input. A row that is not shown leaves the

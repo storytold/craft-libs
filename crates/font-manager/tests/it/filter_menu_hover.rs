@@ -1,0 +1,114 @@
+//! The live preview of an open font list: a family previews only under the pointer or where the keys lead, whatever a filter
+//! menu covers and whichever families leave the list.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_behavior::Preview;
+use craft_font_manager::picker::{FilterLayout, FontFilters, FontPicker, FontPickerSettings, FontScript};
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::runtime::access::Role;
+use craft_ui::testing::pointer::moved;
+use craft_ui::testing::{Fixture, Room, trial};
+use egui::{Event, Key, Modifiers, Pos2, Rect};
+
+use super::picker::{catalog_of, open};
+
+/// What the picker reported over the passes.
+#[derive(Default)]
+struct Seen {
+    /// The family the open list previews, as the last pass reported it.
+    preview: Option<String>,
+    /// Every family a pass began to preview, in order.
+    shown: Vec<String>,
+}
+
+/// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
+fn rig(mut settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, Rc<RefCell<Seen>>) {
+    let catalog = catalog_of(&[epaint_default_fonts::HACK_REGULAR]);
+    let served: Vec<String> = (1..=12).map(|n| format!("Served {n:02}")).collect();
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let reported = Rc::clone(&seen);
+    let mut family = "Hack".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(FilterLayout::Toolbar)
+            .served(&served)
+            .scripts(&FontScript::ALL)
+            .show(ui);
+        let mut seen = reported.borrow_mut();
+        match out.preview {
+            Preview::Shows(family) => {
+                seen.shown.push(family.clone());
+                seen.preview = Some(family);
+            }
+            Preview::Ended => seen.preview = None,
+            _ => {}
+        }
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    (fx, seen)
+}
+
+/// The families the open list shows, with their rows.
+fn families(fx: &Fixture) -> Vec<(String, Rect)> {
+    fx.by_role(Role::TREE_ITEM).iter().filter_map(|row| Some((fx.tree().name_of(row.node)?.to_owned(), row.rect))).collect()
+}
+
+/// Opens the Script menu and returns the place of its options.
+fn open_script_menu(fx: &mut Fixture) -> Rect {
+    let before = fx.by_role(Role::LIST_BOX_OPTION).len();
+    let select = fx.by_label("Script").expect("the Script menu's button");
+    fx.click(&select).settle();
+    let options = fx.by_role(Role::LIST_BOX_OPTION);
+    assert!(options.len() > before, "the Script menu is open");
+    let thai = fx.by_label("Thai").expect("the Thai option").rect;
+    options.iter().map(|option| option.rect).filter(|rect| rect.x_range() == thai.x_range()).fold(Rect::NOTHING, Rect::union)
+}
+
+/// While the Script menu is open over the rows, the pointer on its options previews none of the families under them. The
+/// row under the pointer previews once the menu has closed.
+#[trial]
+fn the_pointer_on_an_open_filter_menu_previews_no_family_under_it() {
+    let (mut fx, seen) = rig(FontPickerSettings::default(), FontFilters::default());
+    let list = families(&fx);
+    let menu = open_script_menu(&mut fx);
+    let covered: Vec<(&str, Pos2)> =
+        list.iter().map(|(name, row)| (name.as_str(), Pos2::new(menu.center().x, row.center().y))).filter(|(_, at)| menu.contains(*at)).collect();
+    assert!(covered.len() > 1, "the menu lies over several families: {list:?} under {menu:?}");
+    for (family, at) in &covered {
+        fx.frame(vec![moved(*at)]);
+        fx.settle();
+        assert_eq!(seen.borrow().shown, Vec::<String>::new(), "the pointer is on the menu, over {family}");
+    }
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    let (family, _) = covered.last().expect("a covered family");
+    assert_eq!(seen.borrow().preview.as_deref(), Some(*family), "the menu closed, so the row under the pointer previews");
+}
+
+/// A family whose star is taken off leaves the favorites with its preview. The family that moves up under the pointer
+/// previews as the pointer's: its preview ends when the pointer leaves the rows.
+#[trial]
+fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
+    let mut settings = FontPickerSettings::default();
+    settings.favorites = ["Served 01", "Served 02", "Served 03"].map(str::to_owned).to_vec();
+    let mut filters = FontFilters::default();
+    filters.favorites = true;
+    let (mut fx, seen) = rig(settings, filters);
+    let listed = |fx: &Fixture| families(fx).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(listed(&fx), ["Served 01", "Served 02", "Served 03"], "the list shows the favorites");
+    let star = fx.by_label("Favorite Served 01").expect("the family's star");
+    fx.frame(vec![moved(star.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 01"), "the family under the pointer previews");
+    fx.click(&star).settle();
+    assert_eq!(listed(&fx), ["Served 02", "Served 03"], "the family left the favorites");
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 02"), "the family now under the pointer previews");
+    fx.frame(vec![Event::PointerGone]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+}
