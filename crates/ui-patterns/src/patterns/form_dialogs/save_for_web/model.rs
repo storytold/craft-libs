@@ -1,11 +1,11 @@
 //! Save for Web's values: formats, palettes, dither, metadata, views, options, presets, variants, the result and animations.
 
 use super::panes::WebPane;
-use super::{Last, percent_of};
+use super::{Last, MAX_SIDE, percent_of, web_size_at};
 #[cfg(doc)]
 use super::{SaveForWebDialog, four_up_variants};
 use crate::patterns::form_dialogs::host_requests::PreviewRequest;
-use crate::patterns::form_dialogs::{LinkedSize, MAX_DOCUMENT_SIDE, Resample, resize_from_scale};
+use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::runtime::env::Label;
 use crate::runtime::env::UnitKind;
 use crate::runtime::memory::SaveKey;
@@ -545,7 +545,9 @@ pub struct SaveForWebOptions {
     pub convert_srgb: bool,
     /// What metadata goes into the file.
     pub metadata: WebMetadata,
-    /// The output size in percent of the document, 1 to 1000 with two decimals.
+    /// The output size in percent of the document, 0.01 to 4096 with two decimals; the output keeps every side within
+    /// 8192 pixels. Beside an exact `size` it is the width's percent of the document, which that size decides: a
+    /// document under 200 pixels wide set to a wider size reads more than 4096.
     pub percent: f64,
     /// Exact output dimensions after editing either side, when those take precedence over percent.
     #[serde(default)]
@@ -693,17 +695,26 @@ impl Default for SaveForWebOptions {
     }
 }
 
+/// An exact size with each side held to 1 to [`MAX_SIDE`] pixels.
+fn clamped_exact_size(size: PixelSize) -> PixelSize {
+    let clamp = |side: u32| side.clamp(1, MAX_SIDE as u32);
+    PixelSize::new(clamp(size.width), clamp(size.height))
+}
+
 impl SaveForWebOptions {
-    /// The output size of the current document, including percent-only settings from existing callers.
-    pub(super) fn output_size(&self, original: PixelSize) -> PixelSize {
-        self.size.or_else(|| resize_from_scale(original, self.percent).ok()).unwrap_or(original)
+    /// The output size of a document of `original` pixels: the exact `size` when set, else the `percent` of
+    /// `original`. A percent is held to the Percent row's range and the size to Save for Web's side limit (8192
+    /// pixels a side), proportions kept, so a document over the limit is written smaller than its percent says.
+    /// An exact `size` is held to 1 to 8192 pixels on each side, as the width and height fields hold it.
+    /// A host that encodes a preview from these options calls this to get the size the dialog shows and saves.
+    pub fn output_size(&self, original: PixelSize) -> PixelSize {
+        self.size.map_or_else(|| web_size_at(original, self.percent), clamped_exact_size)
     }
 
     /// Keeps supplied exact dimensions within the same bounds as the width and height fields.
     pub(super) fn clamp_exact_size(&mut self, original: PixelSize) {
         let Some(size) = self.size else { return };
-        let clamp = |side: u32| side.clamp(1, MAX_DOCUMENT_SIDE as u32);
-        let clamped = PixelSize::new(clamp(size.width), clamp(size.height));
+        let clamped = clamped_exact_size(size);
         if clamped != size {
             self.size = Some(clamped);
             self.percent = percent_of(clamped, original);
