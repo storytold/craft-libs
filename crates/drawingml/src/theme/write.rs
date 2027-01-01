@@ -85,7 +85,7 @@ fn color_scheme(w: &mut Writer, name: &str, colors: &ColorScheme, sys_colors: &[
         let rgb = colors.get(slot);
         match sys_colors.iter().find(|s| s.slot == slot && s.last == rgb && crate::color::is_system_name(&s.name)) {
             Some(s) => w.tag("a:sysClr").attr("val", &s.name).attr("lastClr", rgb.hex()).empty(),
-            None => w.tag("a:srgbClr").attr("val", rgb.hex()).empty(),
+            None => crate::write::color(w, &crate::style::ColorRef::rgb(rgb)),
         }
         w.close();
     }

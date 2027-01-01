@@ -55,6 +55,10 @@ pub struct Imp<'a> {
     pub tag_bytes: usize,
     /// The tag budget ran out and the warning was given.
     pub tags_capped: bool,
+    /// Bytes of the theme overrides read so far (see `MAX_OVERRIDE_BYTES`).
+    pub override_bytes: usize,
+    /// The override budget ran out and the warning was given.
+    pub overrides_capped: bool,
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
@@ -90,6 +94,8 @@ impl<'a> Imp<'a> {
             tags_by_part: HashMap::new(),
             tag_bytes: 0,
             tags_capped: false,
+            override_bytes: 0,
+            overrides_capped: false,
             has_rels: HashMap::new(),
             slide_shape_ids: HashSet::new(),
             warnings: vec![],
@@ -1193,11 +1199,23 @@ fn color_map_override(root: &El) -> Option<Vec<(String, String)>> {
     root.child(Local("clrMapOvr"))?.child(Local("overrideClrMapping")).map(color_map)
 }
 
+/// Most bytes of theme overrides read, each counted for every slide that has it.
+const MAX_OVERRIDE_BYTES: usize = 64 << 20;
+
 /// The colours a layout or slide has instead of its theme's.
-fn theme_override(imp: &Imp, part: &Part) -> Option<craft_drawingml::color::ColorScheme> {
+fn theme_override(imp: &mut Imp, part: &Part) -> Option<craft_drawingml::color::ColorScheme> {
     let rel = part.rels.first("themeOverride").filter(|r| !r.external)?;
-    // A colour scheme is a few KB; any number of slides can point at one part.
-    imp.pkg.get(&rel.target).filter(|b| b.len() <= 256 * 1024)?;
+    // A colour scheme is a few KB; any number of slides can point at one part, and each has a copy.
+    let len = imp.pkg.get(&rel.target).map(|b| b.len()).filter(|len| *len <= 256 * 1024)?;
+    let bytes = imp.override_bytes.saturating_add(len);
+    if bytes > MAX_OVERRIDE_BYTES {
+        if !imp.overrides_capped {
+            imp.warn("too many slides have colours of their own; the rest have their theme's".into());
+            imp.overrides_capped = true;
+        }
+        return None;
+    }
+    imp.override_bytes = bytes;
     craft_drawingml::theme::read_override_colors(&imp.pkg.xml(&rel.target)?.root)
 }
 

@@ -43,7 +43,7 @@ fn read_colors(cs: &El, usual: [Rgba; 12], sys_colors: &mut Vec<SysColor>) -> Co
                 ColorBase::Preset { name } => crate::color::preset(&name).unwrap_or(Rgba::BLACK),
                 ColorBase::Scheme { .. } => continue,
             };
-            scheme.set(slot, rgb);
+            scheme.set(slot, crate::color::apply(rgb, &c.mods));
         }
     }
     extra_colors(cs, &mut scheme);
