@@ -28,7 +28,6 @@ pub use event::{PresetEvent, PresetOutput};
 pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequest, PresetFiles};
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};
 pub use manager::{HostedPresetManager, PresetManager, PresetManagerOutput, PresetManagerTaken, PresetManagerView};
-pub(crate) use model::same_name;
 pub use model::{
     CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetListStyle,
     PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,
@@ -42,3 +41,6 @@ pub use picker::{PickerField, PickerHead, PresetPicker, PresetPickerOutput, Pres
 pub use source::{AcceptsFn, PresetFns, PresetSource, ThumbFn};
 pub use state::{DefaultOpen, PresetState, PresetView, default_is_open};
 pub use words::PresetWords;
+
+// How the dialogs of this crate compare the names of presets.
+pub(crate) use model::same_name;
