@@ -398,6 +398,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
         row_width(self.column_count(), least, gap)
     }
 
+    /// Its pads have one least width (`pad_sizes`), which `ideal_width` reads, so no pad is built to measure one.
+    fn width_from_items(&self) -> bool {
+        false
+    }
+
     /// Under `BottomUp`, the pads in screen order (`source_index`); `TopDown` shows the source as it is.
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, _env: &Env, _kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
         (self.order == PadOrder::BottomUp).then(|| Box::new(BottomUp { source, columns: self.column_count() }) as Box<dyn ItemSource<K> + 's>)

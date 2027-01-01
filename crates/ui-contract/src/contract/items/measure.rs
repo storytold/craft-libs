@@ -173,9 +173,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         })
     }
 
-    /// What the items' measure reads besides the rows' content: the room, the item count, the env and what `dress`
-    /// reads of the collection. `None` when the source declares no content version (rows stamp or revision): the rows
-    /// may change unseen, so every pass measures them. `None` too under a `Change` in a scope whose values no key follows.
+    /// What the items' measure reads besides the rows' content: the room, the item count, whether it reads every row,
+    /// the env and what `dress` reads of the collection. `None` when the source declares no content version (rows stamp
+    /// or revision): the rows may change unseen, so every pass measures them. `None` too under a `Change` in a scope
+    /// whose values no key follows.
     fn items_inputs(&self, ctx: &egui::Context, comp: &C, env: &Env, room: Vec2) -> Option<ItemsInputs> {
         let content = (comp.items().rows_stamp, self.source.revision());
         if content.0.is_none() && content.1.is_none() {
@@ -185,6 +186,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         Some(ItemsInputs {
             room,
             count: self.source.len(),
+            every: self.measures_every_row(comp),
             content,
             given: self.source.caller_positions_hash(),
             dress: comp.dress_inputs(),
@@ -625,6 +627,8 @@ impl RowMeasure {
 struct ItemsInputs {
     room: Vec2,
     count: usize,
+    /// Whether the measure reads every row (`measures_every_row`), or the first one only.
+    every: bool,
     /// The rows stamp and the source's revision.
     content: (Option<u64>, Option<u64>),
     /// A hash of the `ItemCx::at` positions of all rows in the view, or `None` when the source is shown as given.

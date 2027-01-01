@@ -198,11 +198,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the user drags or types in it, the edit ends and the app's value stays. Before, these editors then put back the value
   from before the edit. The `Cancel` that they report for it has no `before`.
 
-### craft-table, craft-ui-contract: a sheet builds only the rows it shows
+### craft-audio, craft-table, craft-ui-contract, craft-ui-widgets: a sheet builds only the rows it shows
 
 - A `CellGrid` in a dialog sized from its content, under a label or in a body that scrolls sideways built every row of
   the sheet in each pass to find the widest one. A sheet takes its width from its columns, so it now builds the rows in
   view alone.
+- A `SwatchTable` or a `PadGrid` in one of these places built every cell twice in each pass, once to measure it. It now
+  asks for the width that its style gives its columns and builds each cell once.
 - Under a label, a collection that answers false to `Collection::width_from_items`, such as a `CellGrid` or a `TileGrid`
   of cards, builds its first item for its least width, and no other.
 - A `TileGrid` of cards in a body that scrolls sideways asks for the width of its card columns, as in every other body.

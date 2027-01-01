@@ -411,3 +411,49 @@ fn a_table_that_follows_the_width_wraps_to_its_siblings_in_a_content_sized_host(
     let (button, cells) = shown(false);
     assert!(cells[39].right() > button.right() + 0.5, "without it the row runs past {button:?}: {:?}", cells[39]);
 }
+
+/// A table reads the width it asks for from the style. So a host sized by its content, and a label that asks for the
+/// least width of its control, do not build every cell once more to measure it.
+#[trial]
+fn a_table_that_is_given_no_width_builds_each_cell_once() {
+    use craft_ui::form::Field;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        GivesTheWidth,
+        SizedByItsContent,
+        Label,
+    }
+    // The most cells that one pass built. Each pass reads the count of the pass before it.
+    let most_built = |host: Host| {
+        let entries: Vec<(Label, Srgba)> = (0..40).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(i as f32 / 40.0, 0.4, 0.6))).collect();
+        let most = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&most);
+        let mut fixture = Fixture::new(move |ui| {
+            let built = craft_ui::testing::row_builds(ui.ctx()).iter().map(|(_, builds)| builds).sum::<u32>();
+            seen.set(seen.get().max(built));
+            let table = |ui: &mut egui::Ui| {
+                let _ = SwatchTable::new("Colors", &entries).show_all(ui);
+            };
+            match host {
+                Host::GivesTheWidth => table(ui),
+                Host::SizedByItsContent => {
+                    let _ = Row::new().show(ui, |ui, _| {
+                        let _ = Stack::new().show(ui, |ui, _| table(ui));
+                    });
+                }
+                Host::Label => {
+                    let _ = Field::new("Colors").show(ui, |ui, _| table(ui));
+                }
+            }
+        });
+        fixture.room(vec2(1200.0, 400.0)).idle(4);
+        most.get()
+    };
+    let given = most_built(Host::GivesTheWidth);
+    assert!(given >= 40, "every cell is shown: {given}");
+    for host in [Host::SizedByItsContent, Host::Label] {
+        let built = most_built(host);
+        assert!(built < 2 * given, "{host:?}: a pass built {built} cells, and {given} where the host gives the width");
+    }
+}

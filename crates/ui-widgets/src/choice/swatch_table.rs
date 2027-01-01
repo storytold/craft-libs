@@ -853,6 +853,11 @@ impl Collection for SwatchTable<'_> {
         columns as f32 * cell + columns.saturating_sub(1) as f32 * self.shown_style(cx).gap.max(0.0) + 0.5
     }
 
+    /// Its cells have one size, which `ideal_width` reads from the style, so no cell is built to measure a width.
+    fn width_from_items(&self) -> bool {
+        false
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SwatchLayout {
         if self.arrangement == SwatchArrangement::Honeycomb {
             return SwatchLayout::Honeycomb(HoneycombLayout::new(source.len(), self.cell(cx)));
