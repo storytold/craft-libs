@@ -1459,6 +1459,13 @@ fn place_release(event: &mut KeyEvent, down: &[(Key, KeyInput)]) {
     input.physical = released_at(&held, input).and_then(|at| down.get(at)).and_then(|(_, press)| press.physical);
 }
 
+/// Whether a key is pressed among `events` that is not one that moves.
+pub(super) fn acts(events: &[(usize, egui::Event)]) -> bool {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp, Tab};
+    let moves = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp, Tab];
+    events.iter().any(|(_, event)| matches!(event, egui::Event::Key { key, pressed: true, .. } if !moves.contains(key)))
+}
+
 /// Whether the event at `place` among `events` is a key press that auto-repeats; `None` when no key press has that
 /// place.
 pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {

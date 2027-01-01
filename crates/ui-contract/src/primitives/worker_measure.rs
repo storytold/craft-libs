@@ -19,8 +19,10 @@ use craft_behavior::{
 use craft_host::queue::{Cancel, JobQueue, Priority, QueueOptions};
 use craft_host::{Jobs, Wake};
 use egui::{Context, Ui, ViewportId};
+use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -85,9 +87,17 @@ struct Task<K> {
 struct Answer<K> {
     row: WorkRow<K>,
     work: Arc<RowWork<K>>,
-    /// `None` where the measure of the worker is not that of the window.
-    measured: Option<(FacesNow, MeasuredExtent)>,
-    placed: Option<Arc<PlanExtent>>,
+    found: Found,
+}
+
+/// What a job found out about a row.
+enum Found {
+    /// Its height with the faces at hand, and near the view the places of its blocks.
+    Extent(FacesNow, MeasuredExtent, Option<Arc<PlanExtent>>),
+    /// Nothing, as the measure of the worker is not that of the window.
+    OtherMeasure,
+    /// Nothing, as making the plan or laying it out panicked.
+    Broken,
 }
 
 /// What a list and the jobs share.
@@ -109,11 +119,10 @@ struct Waiting<K> {
     more: bool,
 }
 
-/// The rows a job took. Those left when it is cancelled wait for another job, and the one whose plan panics is refused.
+/// The rows a job took. Those left when it is cancelled wait for another job.
 struct Taken<'a, K> {
     feed: &'a Feed<K>,
     tasks: Vec<Task<K>>,
-    answering: Option<Answer<K>>,
     answers: Vec<Answer<K>>,
 }
 
@@ -125,12 +134,10 @@ impl<K> Feed<K> {
 
 impl<K> Drop for Taken<'_, K> {
     fn drop(&mut self) {
-        let refused = self.answering.take();
-        if refused.is_some() || !self.tasks.is_empty() || !self.answers.is_empty() {
+        if !self.tasks.is_empty() || !self.answers.is_empty() {
             let mut waiting = self.feed.lock();
             waiting.tasks.append(&mut self.tasks);
             waiting.answers.append(&mut self.answers);
-            waiting.answers.extend(refused);
             drop(waiting);
             repaint::request_of(&self.feed.window, self.feed.viewport);
         }
@@ -158,23 +165,27 @@ impl<K: Clone + Send + Sync> Served for Feed<K> {
             return false;
         }
         let mut measure = crew.measure(&seed);
-        let mut taken = Taken { feed: self, tasks, answering: None, answers: Vec::new() };
+        let mut taken = Taken { feed: self, tasks, answers: Vec::new() };
         let mut wakes = false;
         while !cancel.is_cancelled()
             && let Some(Task { row, work, recipe, at }) = taken.tasks.pop()
         {
-            let extent_key = work.extent_key;
-            taken.answering = Some(Answer { row, work, measured: None, placed: None });
-            let laid_out = lay_out(&recipe.plan(), &extent_key, &faces, &mut measure);
+            let key = &work.extent_key;
             let is_near = near.contains(&at);
-            wakes |= is_near || laid_out.is_none();
-            if let Some(mut answer) = taken.answering.take() {
-                if let Some(placed) = laid_out {
-                    answer.measured = Some((faces, MeasuredExtent::new(placed.extent, placed.reliance)));
-                    answer.placed = is_near.then(|| Arc::new(placed));
+            let found = match lay_out(recipe, key, &mut measure) {
+                None => {
+                    measure = seed.measure();
+                    Found::Broken
                 }
-                taken.answers.push(answer);
-            }
+                // A font provider can know of other fonts by now than when the window asked it.
+                Some(placed) if measure.identity() == Some(key.measure) && faces.keep(placed.reliance, &measure.faces()) => {
+                    let extent = MeasuredExtent::new(placed.extent, placed.reliance);
+                    Found::Extent(faces, extent, is_near.then(|| Arc::new(placed)))
+                }
+                Some(_) => Found::OtherMeasure,
+            };
+            wakes |= is_near || !matches!(found, Found::Extent(..));
+            taken.answers.push(Answer { row, work, found });
         }
         crew.give_back(&seed, measure);
         let runs_low = {
@@ -195,13 +206,12 @@ impl<K: Clone + Send + Sync> Served for Feed<K> {
     }
 }
 
-/// The places of the blocks of `plan` by `key` with the faces `faces`, which the window had when it gave its seed; `None`
-/// where `measure` is not the measure of the key, or has not those faces and the row rests on them.
-fn lay_out(plan: &RowPlan, key: &ExtentKey, faces: &FacesNow, measure: &mut FontsMeasure) -> Option<PlanExtent> {
-    let placed = plan.extent(key.width(), measure, &mut PlanMemo::default());
-    // A font provider can know of other fonts by now than when the window asked it.
-    let is_alike = measure.identity() == Some(key.measure) && faces.keep(placed.reliance, &measure.faces());
-    is_alike.then_some(placed)
+/// The places of the blocks of the plan by `key`; `None` where making the plan or laying it out panics. A plan is made from
+/// what people and programs write, and one bad row must not take the list with it. What `measure` holds is not used after that.
+fn lay_out(recipe: PlanRecipe, key: &ExtentKey, measure: &mut FontsMeasure) -> Option<PlanExtent> {
+    // `measure` is given up after a panic, and the recipe is gone.
+    let made = AssertUnwindSafe(|| recipe.plan().extent(key.width(), measure, &mut PlanMemo::default()));
+    std::panic::catch_unwind(made).ok()
 }
 
 /// The jobs of a window and what they work with.
@@ -341,6 +351,9 @@ fn office(ctx: &Context) -> Option<(Arc<Crew>, Queue, usize)> {
 ///
 /// A result is used only where the worker measured with the same [`identity`](TextMeasure::identity) as the window. The
 /// worker asks for a pass when a row in or near the view is measured, and when it runs out of rows while the list has more.
+///
+/// A row whose plan panics twice while it is made or laid out is given up ([`RowWindow::give_up`]): it stays as high as it
+/// was guessed to be, all other rows are measured as ever, and [`take_broken`](Self::take_broken) names it once.
 pub struct WorkerMeasure<K> {
     feed: Option<Arc<Feed<K>>>,
     /// What the rows handed out are laid out by.
@@ -349,11 +362,17 @@ pub struct WorkerMeasure<K> {
     top: usize,
     /// The measure of the window that the worker could not come to.
     refused: Option<ExtentKey>,
+    /// The rows whose plans panicked, for what they showed then, and how often.
+    faults: HashMap<K, (Option<ContentHash>, u32)>,
+    broken: Vec<WorkRow<K>>,
 }
+
+/// How often a row is tried whose plan panics: once more, as what it needed may have been there only later.
+const TRIES: u32 = 2;
 
 impl<K> Default for WorkerMeasure<K> {
     fn default() -> Self {
-        WorkerMeasure { feed: None, key: None, top: 0, refused: None }
+        WorkerMeasure { feed: None, key: None, top: 0, refused: None, faults: HashMap::new(), broken: Vec::new() }
     }
 }
 
@@ -377,12 +396,22 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
         let Some(feed) = &self.feed else { return Vec::new() };
         let answers = std::mem::take(&mut feed.lock().answers);
         let mut placed = Vec::new();
-        for Answer { row, work, measured, placed: blocks } in answers {
-            let Some((faces, extent)) = measured else {
-                self.refused = Some(work.extent_key.faces(FacesNow::default()));
-                window.list_mut().mark_pending([&row.key]);
-                continue;
+        for Answer { row, work, found } in answers {
+            let (faces, extent, blocks) = match found {
+                Found::Extent(faces, extent, blocks) => (faces, extent, blocks),
+                Found::OtherMeasure => {
+                    self.refused = Some(work.extent_key.faces(FacesNow::default()));
+                    window.list_mut().mark_pending([&row.key]);
+                    continue;
+                }
+                Found::Broken => {
+                    self.fault(window, &work, row);
+                    continue;
+                }
             };
+            if !self.faults.is_empty() {
+                self.faults.remove(&row.key);
+            }
             let extent_key = work.extent_key.faces(faces);
             if extent_key == work.extent_key {
                 window.answer(&work, &row, extent);
@@ -392,6 +421,30 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
             placed.extend(blocks.map(|extent| PlacedRow { key: row.key, content: row.content, extent_key, extent }));
         }
         placed
+    }
+
+    /// The plan of `row` panicked.
+    fn fault(&mut self, window: &mut RowWindow<K>, work: &RowWork<K>, row: WorkRow<K>) {
+        let (content, times) = self.faults.entry(row.key.clone()).or_insert((row.content, 0));
+        if *content != row.content {
+            (*content, *times) = (row.content, 0);
+        }
+        *times = times.saturating_add(1);
+        let times = *times;
+        if times < TRIES {
+            window.list_mut().mark_pending([&row.key]);
+            return;
+        }
+        window.give_up(work, &row);
+        if times == TRIES {
+            self.broken.push(row);
+        }
+    }
+
+    /// The rows that were given up since the last call, as their plans panic. The app shows something else for them, or leaves
+    /// them out; each is named once for what it shows.
+    pub fn take_broken(&mut self) -> Vec<WorkRow<K>> {
+        std::mem::take(&mut self.broken)
     }
 
     /// Hands out rows of `source` that `window` has no height for, or measures a few of them where no job does. `measure` is
@@ -423,7 +476,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
             }
             waiting.seed = seed;
         }
-        self.feed_rows(&feed, window, source, recipe);
+        let start = Instant::now();
+        self.feed_rows(&feed, window, source, recipe, start);
         let refused = self.refused == Some(key.faces(FacesNow::default()));
         match office(ctx).filter(|_| !refused) {
             Some((crew, queue, lanes)) => {
@@ -438,14 +492,45 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> WorkerMeasure<K> {
                     motion::wake_at(ctx, crate::runtime::frame::clock(ctx));
                 }
             }
-            None => measure_here(ctx, &feed, window, measure),
+            None => self.measure_here(ctx, &feed, window, measure, start),
         }
     }
 
-    /// Fills the rows handed out up, and puts them in order where the view has moved.
-    fn feed_rows(&mut self, feed: &Feed<K>, window: &mut RowWindow<K>, source: &dyn ItemSource<K>, recipe: &dyn Fn(usize) -> PlanRecipe) {
+    /// Measures rows on this thread until the time of a pass is over, and asks for the next pass if some are left.
+    fn measure_here(&mut self, ctx: &Context, feed: &Feed<K>, window: &mut RowWindow<K>, measure: &mut FontsMeasure, start: Instant) {
+        loop {
+            let Some(Task { row, work, recipe, .. }) = feed.lock().tasks.pop() else { break };
+            // The row is painted with this measure, so its height is right whatever the measure is called.
+            match lay_out(recipe, &work.extent_key, measure) {
+                Some(placed) => {
+                    let work = measured_by(&work, work.extent_key.faces(measure.faces()));
+                    window.answer(&work, &row, MeasuredExtent::new(placed.extent, placed.reliance));
+                }
+                None => self.fault(window, &work, row),
+            }
+            if start.elapsed() >= SLICE {
+                break;
+            }
+        }
+        let waiting = feed.lock();
+        if waiting.more || !waiting.tasks.is_empty() {
+            motion::wake_at(ctx, crate::runtime::frame::clock(ctx));
+        }
+    }
+
+    /// Fills the rows handed out up, and puts them in order where the view has moved. Where the heights of rows are known, as
+    /// from an earlier run, this gives them to the list, for as long as a pass has time for that from `start` on.
+    fn feed_rows(
+        &mut self,
+        feed: &Feed<K>,
+        window: &mut RowWindow<K>,
+        source: &dyn ItemSource<K>,
+        recipe: &dyn Fn(usize) -> PlanRecipe,
+        start: Instant,
+    ) {
         let has = feed.lock().tasks.len();
-        let work = if has < LOW { window.take_work(source, A_PASS.min(BACKLOG - has)) } else { None };
+        let most = A_PASS.min(BACKLOG.saturating_sub(has));
+        let work = if has < LOW { window.take_work_while(source, most, || start.elapsed() < SLICE) } else { None };
         let mut new = Vec::new();
         let more = work.as_ref().map(|work| work.more);
         if let Some(mut work) = work {
@@ -506,24 +591,5 @@ fn call<K: Clone + Send + Sync + 'static>(crew: &Arc<Crew>, queue: &JobQueue<usi
     for lane in rested {
         let running = Running(Arc::clone(crew), lane);
         queue.submit(lane, Priority::NEAR, move |cancel| running.0.run(cancel));
-    }
-}
-
-/// Measures rows on this thread until the time of a pass is over, and asks for the next pass if some are left.
-fn measure_here<K: Clone + Eq + Hash>(ctx: &Context, feed: &Feed<K>, window: &mut RowWindow<K>, measure: &mut FontsMeasure) {
-    let start = Instant::now();
-    loop {
-        let Some(Task { row, work, recipe, .. }) = feed.lock().tasks.pop() else { break };
-        // The row is painted with this measure, so its height is right whatever the measure is called.
-        let placed = recipe.plan().extent(work.extent_key.width(), measure, &mut PlanMemo::default());
-        let work = measured_by(&work, work.extent_key.faces(measure.faces()));
-        window.answer(&work, &row, MeasuredExtent::new(placed.extent, placed.reliance));
-        if start.elapsed() >= SLICE {
-            break;
-        }
-    }
-    let waiting = feed.lock();
-    if waiting.more || !waiting.tasks.is_empty() {
-        motion::wake_at(ctx, crate::runtime::frame::clock(ctx));
     }
 }

@@ -4,8 +4,8 @@ use craft_behavior::row_plan::MAX_PLAN_DEPTH;
 use craft_behavior::testing::MonospaceMeasure;
 use craft_behavior::{
     BlockExtent, ContentHash, ExtentCache, ExtentCacheError, ExtentKey, FacesNow, FixedPart, FlowItem, Insets, KeyMismatch, KeyedExtent, MeasureId,
-    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, TextExtent, TextMeasure, TextSpan,
-    TextSpec, TextWrap,
+    MeasureParts, MemoryExtentCache, NestedBlocks, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, SharedExtentCache, TextExtent,
+    TextMeasure, TextSpan, TextSpec, TextWrap,
 };
 use craft_i18n::Direction;
 use craft_theme::{LetterCase, TypeRole, TypeTokens};
@@ -45,24 +45,42 @@ impl Draws {
     }
 
     fn block(&mut self, depth: usize) -> PlanBlock {
-        match self.upto(if depth > 0 { 6 } else { 4 }) {
+        match self.upto(if depth > 0 { 8 } else { 5 }) {
             0 | 1 => PlanBlock::Text(self.text()),
             2 => PlanBlock::Gap(self.length(12)),
             3 => fixed(self.length(40)),
             4 => PlanBlock::Flow { items: self.items(), gap: self.length(8), line_gap: self.length(8) },
-            5 => PlanBlock::Card {
+            5 => PlanBlock::Code { text: self.text(), bar: self.length(12), part: PART.into() },
+            6 => PlanBlock::Card {
                 inset: Insets::new(self.length(9), self.length(9), self.length(9), self.length(9)),
                 max_width: (self.upto(1) == 0).then(|| self.length(300)),
                 paint: depth as u32,
                 blocks: self.blocks(depth - 1).into(),
             },
-            _ => PlanBlock::Clamp { max_extent: self.length(90), more: more(self.length(20)), blocks: self.blocks(depth - 1).into() },
+            7 => lead(vec2(self.length(50), self.length(50)), self.length(9), self.blocks(depth - 1)),
+            _ => {
+                let (max_extent, more, is_open) = (self.length(90), more(self.length(20)), self.upto(2) == 0);
+                PlanBlock::Clamp { max_extent, more, is_open, blocks: self.blocks(depth - 1).into() }
+            }
         }
     }
 
     fn items(&mut self) -> Vec<FlowItem> {
-        (0..self.upto(9)).map(|_| FlowItem { size: vec2(self.length(120), self.length(30)), part: PART.into() }).collect()
+        let size = |draws: &mut Self| vec2(draws.length(120), draws.length(30));
+        let item = |draws: &mut Self| match draws.upto(1) {
+            0 => FlowItem::new(size(draws), PART),
+            _ => FlowItem::labelled(draws.text(), draws.length(20), draws.length(30), PART),
+        };
+        (0..self.upto(9)).map(|_| item(self)).collect()
     }
+}
+
+fn lead(size: Vec2, gap: f32, blocks: Vec<PlanBlock>) -> PlanBlock {
+    PlanBlock::Lead { size, part: PART.into(), gap, blocks: blocks.into() }
+}
+
+fn clamp(max_extent: f32, more: FixedPart, blocks: impl Into<NestedBlocks>) -> PlanBlock {
+    PlanBlock::Clamp { max_extent, more, is_open: false, blocks: blocks.into() }
 }
 
 fn fixed(extent: f32) -> PlanBlock {
@@ -97,8 +115,25 @@ fn assert_stacked(blocks: &[BlockExtent], top: f32) -> f32 {
 fn assert_consistent(plan: &[PlanBlock], placed: &[BlockExtent]) {
     for (block, at) in plan.iter().zip(placed) {
         assert!(at.width <= at.room, "{} of {}", at.width, at.room);
-        assert!(at.children.iter().all(|child| child.start + child.width <= at.room.max(child.start) + 1e-3));
+        let is_code = matches!(block, PlanBlock::Code { .. });
+        assert!(is_code || at.children.iter().all(|child| child.start + child.width <= at.room.max(child.start) + 1e-3));
         match block {
+            PlanBlock::Code { bar, .. } => {
+                let text = &at.children[0];
+                let bar = if text.width > at.room { *bar } else { 0.0 };
+                assert!((at.extent - text.extent - bar).abs() < 0.04, "{} for a text of {} and a bar of {bar}", at.extent, text.extent);
+            }
+            PlanBlock::Lead { size, gap, blocks, .. } => {
+                let (lead, body) = at.children.split_first().expect("the lead has a place");
+                assert_eq!(body.len(), blocks.len());
+                assert!((lead.extent - size.y).abs() < 0.04 && lead.start == 0.0);
+                let end = assert_stacked(body, body.first().map_or(0.0, |child| child.top));
+                // As high as the two of them, one of which starts at the top.
+                assert_eq!(at.extent, end.max(lead.top + lead.extent));
+                assert!(lead.top == 0.0 || body.first().is_none_or(|child| child.top == 0.0));
+                assert!(body.iter().all(|child| child.start >= (lead.width + gap - 0.04).min(at.room) && child.room <= at.room - lead.width));
+                assert_consistent(blocks, body);
+            }
             PlanBlock::Card { inset, blocks, .. } => {
                 assert_eq!(at.children.len(), blocks.len());
                 let end = assert_stacked(&at.children, at.children.first().map_or(0.0, |child| child.top));
@@ -107,7 +142,16 @@ fn assert_consistent(plan: &[PlanBlock], placed: &[BlockExtent]) {
                 }
                 assert_consistent(blocks, &at.children);
             }
-            PlanBlock::Clamp { max_extent, more, blocks } => {
+            PlanBlock::Clamp { max_extent, more, is_open: true, blocks } => {
+                let end = assert_stacked(&at.children, 0.0);
+                assert_eq!(at.children.len(), blocks.len(), "all of them show");
+                match at.cut {
+                    None => assert!(at.extent == end && end <= max_extent + 0.04),
+                    Some(cut) => assert!(cut == end && end > max_extent - 0.04 && (at.extent - end - more.extent).abs() < 0.04),
+                }
+                assert_consistent(blocks, &at.children);
+            }
+            PlanBlock::Clamp { max_extent, more, blocks, .. } => {
                 let end = assert_stacked(&at.children, 0.0);
                 assert!(at.extent <= max_extent.max(more.extent) + 0.04);
                 match at.cut {
@@ -162,15 +206,14 @@ fn a_flow_goes_on_in_a_new_line_as_a_plain_loop_does() {
     let draws = &mut Draws(5);
     let mut wrapped = 0;
     for _ in 0..2000 {
-        let items: Vec<FlowItem> =
-            (0..draws.upto(12)).map(|_| FlowItem { size: vec2(draws.upto(90) as f32, draws.upto(30) as f32), part: PART.into() }).collect();
+        let items: Vec<FlowItem> = (0..draws.upto(12)).map(|_| FlowItem::new(vec2(draws.upto(90) as f32, draws.upto(30) as f32), PART)).collect();
         let (gap, line_gap, room) = (draws.upto(9) as f32, draws.upto(9) as f32, draws.upto(200) as f32);
         let mut lines: Vec<Vec<FlowItem>> = Vec::new();
         for item in &items {
             let used = |line: &Vec<FlowItem>| line.iter().map(|item| item.size.x + gap).sum::<f32>();
             match lines.last_mut() {
-                Some(line) if used(line) + item.size.x <= room => line.push(*item),
-                _ => lines.push(vec![*item]),
+                Some(line) if used(line) + item.size.x <= room => line.push(item.clone()),
+                _ => lines.push(vec![item.clone()]),
             }
         }
         wrapped += usize::from(lines.len() > 1);
@@ -195,7 +238,7 @@ fn a_flow_goes_on_in_a_new_line_as_a_plain_loop_does() {
 
 #[test]
 fn a_clamp_shows_more_only_where_something_is_cut_and_cuts_between_lines() {
-    let clamp_block = |max_extent, blocks: Vec<_>| PlanBlock::Clamp { max_extent, more: more(20.0), blocks: blocks.into() };
+    let clamp_block = |max_extent, blocks: Vec<_>| clamp(max_extent, more(20.0), blocks);
     let clamp = |max_extent, blocks| RowPlan::new(vec![clamp_block(max_extent, blocks)]);
     // Ten lines of 16.
     let text = || PlanBlock::Text(lines(10));
@@ -223,6 +266,113 @@ fn a_clamp_shows_more_only_where_something_is_cut_and_cuts_between_lines() {
     assert_eq!(cut, 3.0 + 2.0 * line);
     // There is room for a ninth line there, but the inner clamp does not show it.
     assert_eq!(shown(168.0, vec![fixed(3.0), clamp_block(150.0, vec![text()]), fixed(30.0)]), 3.0 + 8.0 * line);
+
+    // Between the lines of code and of the text beside a lead, and not through a lead that is higher than they are.
+    let code = PlanBlock::Code { text: lines(10), bar: 12.0, part: PART.into() };
+    assert_eq!(shown(5.0 * line + 29.0, vec![code]), 5.0 * line);
+    assert_eq!(shown(5.0 * line + 29.0, vec![lead(vec2(20.0, line), 4.0, vec![text()])]), 5.0 * line);
+    let tall = lead(vec2(20.0, 120.0), 4.0, vec![PlanBlock::Text(lines(2))]);
+    assert_eq!(shown(100.0, vec![fixed(10.0), tall]), 10.0);
+}
+
+#[test]
+fn an_open_clamp_shows_less_in_just_those_rooms_where_a_closed_one_shows_more() {
+    let clamp = |is_open| {
+        let blocks = vec![PlanBlock::Text(TextSpec::new("x".repeat(40))), fixed(10.0)].into();
+        RowPlan::new(vec![PlanBlock::Clamp { max_extent: 80.0, more: more(20.0), is_open, blocks }])
+    };
+    let mut cuts = 0;
+    for width in (10..400).step_by(7) {
+        let [closed, open] = [false, true].map(|is_open| laid(&clamp(is_open), width as f32).blocks[0].clone());
+        assert_eq!(closed.cut.is_some(), open.cut.is_some(), "in {width}");
+        assert!(closed.extent <= 80.0 && open.extent >= closed.extent);
+        cuts += usize::from(open.cut.is_some());
+    }
+    assert!((5..50).contains(&cuts), "{cuts} of 56");
+}
+
+#[test]
+fn a_lead_stands_in_the_middle_of_the_first_line_beside_it() {
+    let line = 16.0;
+    let middle = |at: &BlockExtent| at.top + at.extent / 2.0;
+    for (height, body) in [
+        (10.0, vec![PlanBlock::Text(lines(3))]),
+        (40.0, vec![PlanBlock::Text(lines(3))]),
+        // Through what the text lies in, and past an empty room above it.
+        (40.0, vec![PlanBlock::Gap(6.0), lead(vec2(5.0, 30.0), 4.0, vec![PlanBlock::Text(lines(1))])]),
+        (8.0, vec![PlanBlock::Card { inset: Insets::uniform(6.0), max_width: None, paint: 0, blocks: vec![PlanBlock::Text(lines(2))].into() }]),
+    ] {
+        let whole = laid(&RowPlan::new(vec![lead(vec2(20.0, height), 4.0, body.clone())]), 300.0);
+        let (lead, rest) = whole.blocks[0].children.split_first().expect("a lead");
+        // Where that line is without a lead, and by how much the lead pushed the blocks down.
+        let alone = laid(&RowPlan::new(body.clone()), 276.0);
+        let pushed = rest[0].top - alone.blocks[0].top;
+        let first = match &body[0] {
+            PlanBlock::Text(_) => line / 2.0,
+            PlanBlock::Gap(gap) => gap + middle(&alone.blocks[1].children[0]),
+            _ => middle(&alone.blocks[0].children[0]) - line / 2.0,
+        };
+        assert_eq!(middle(lead), pushed + first, "{height} beside {body:?}");
+    }
+    // Before something that has no lines both start at the top.
+    let whole = laid(&RowPlan::new(vec![lead(vec2(20.0, 8.0), 4.0, vec![fixed(40.0)])]), 300.0);
+    assert!(whole.blocks[0].children.iter().all(|child| child.top == 0.0));
+    // The lines are as long as the room beside it allows, and the next block has all of it again.
+    let long = || PlanBlock::Text(TextSpec::new("x".repeat(30)));
+    let whole = laid(&RowPlan::new(vec![lead(vec2(20.0, 8.0), 8.0, vec![long()]), long()]), 98.0);
+    assert_eq!((whole.blocks[0].children[1].lines, whole.blocks[1].lines), (3, 3));
+    assert_eq!(whole.blocks[0].children[1].room, 70.0);
+}
+
+#[test]
+fn code_is_as_high_as_its_lines_in_any_room() {
+    let code = |bar| {
+        let mut text = lines(4);
+        text.spans.push(TextSpan::new("x".repeat(30)));
+        // None of it counts for code.
+        (text.indent, text.max_width) = (30.0, Some(20.0));
+        RowPlan::new(vec![PlanBlock::Code { text, bar, part: PART.into() }])
+    };
+    let longest = 31.0 * 7.0;
+    for width in [0.0, 20.0, longest - 1.0, longest, 900.0] {
+        let whole = laid(&code(12.0), width);
+        let bar = if width < longest { 12.0 } else { 0.0 };
+        assert_eq!(whole.extent, 4.0 * 16.0 + bar, "in {width}");
+        assert_eq!((whole.blocks[0].children[0].width, whole.blocks[0].width), (longest, longest.min(width)));
+        assert_eq!(laid(&code(0.0), width).extent, 4.0 * 16.0);
+    }
+    // A change of the width alone measures nothing again.
+    let (mut fake, mut memo) = (measure(), PlanMemo::default());
+    for width in [300.0, 200.0, 100.0] {
+        code(12.0).extent(width, &mut fake, &mut memo);
+    }
+    assert_eq!(fake.calls, 1);
+}
+
+#[test]
+fn an_item_with_a_label_is_as_large_as_its_text_says() {
+    let label = |text: &str| FlowItem::labelled(TextSpec::new(text), 10.0, 20.0, PART);
+    let sized = |letters: f32| FlowItem::new(vec2(letters * 7.0 + 10.0, 20.0), PART);
+    let flow = |items: Vec<FlowItem>| RowPlan::new(vec![PlanBlock::Flow { items, gap: 5.0, line_gap: 7.0 }]);
+    for width in (0..300).step_by(9) {
+        let labelled = laid(&flow(vec![label("abc"), label("de fgh"), label("i"), label("jklmno")]), width as f32);
+        // In one line also where the item does not fit: a label does not break.
+        assert_eq!(labelled, laid(&flow(vec![sized(3.0), sized(6.0), sized(1.0), sized(6.0)]), width as f32));
+    }
+    assert_eq!(laid(&flow(vec![label("one\ntwo")]), 300.0).extent, 32.0, "a label higher than the least");
+}
+
+#[test]
+fn the_texts_of_a_row_keep_their_numbers_whatever_shows() {
+    let text = |word: &str| PlanBlock::Text(TextSpec::new(word));
+    let code = PlanBlock::Code { text: TextSpec::new("c"), bar: 0.0, part: PART.into() };
+    let flow = PlanBlock::Flow { items: vec![FlowItem::labelled(TextSpec::new("no"), 0.0, 0.0, PART)], gap: 0.0, line_gap: 0.0 };
+    let card = PlanBlock::Card { inset: Insets::default(), max_width: None, paint: 0, blocks: vec![text("d"), flow].into() };
+    let too_deep = (0..=MAX_PLAN_DEPTH).fold(text("no"), |inside, _| clamp(9.0, more(1.0), vec![inside]));
+    let blocks = vec![text("a"), clamp(1.0, more(1.0), vec![text("b"), code, lead(Vec2::ZERO, 0.0, vec![card])]), too_deep, text("e")];
+    let plan = RowPlan::new(blocks);
+    let words: String = plan.texts().iter().flat_map(|text| &text.spans).map(|span| span.text.as_str()).collect();
+    assert_eq!(words, "abcde");
 }
 
 /// Lines of the heights given, whatever the text is.
@@ -245,8 +395,7 @@ impl TextMeasure for Tall {
 #[test]
 fn a_clamp_cuts_after_a_whole_line_whatever_the_lines_heights_are() {
     let cut = |heights: Vec<f32>, max_extent| {
-        let blocks = vec![PlanBlock::Text(TextSpec::new("text"))].into();
-        let plan = RowPlan::new(vec![PlanBlock::Clamp { max_extent, more: more(20.0), blocks }]);
+        let plan = RowPlan::new(vec![clamp(max_extent, more(20.0), vec![PlanBlock::Text(TextSpec::new("text"))])]);
         plan.extent(300.0, &mut Tall(heights), &mut PlanMemo::default()).blocks[0].cut.expect("cut")
     };
     let mut heights = vec![16.0; 10];
@@ -257,7 +406,7 @@ fn a_clamp_cuts_after_a_whole_line_whatever_the_lines_heights_are() {
     assert_eq!(cut(vec![line; 9], 72.0), 52.0);
     let alike = |max_extent| {
         let mut fake = MonospaceMeasure::new(7.0, line);
-        let plan = RowPlan::new(vec![PlanBlock::Clamp { max_extent, more: more(20.0), blocks: vec![PlanBlock::Text(lines(90))].into() }]);
+        let plan = RowPlan::new(vec![clamp(max_extent, more(20.0), vec![PlanBlock::Text(lines(90))])]);
         plan.extent(300.0, &mut fake, &mut PlanMemo::default()).blocks[0].cut.expect("cut")
     };
     for count in 1..80 {
@@ -272,8 +421,8 @@ fn a_clamp_cuts_after_a_whole_line_whatever_the_lines_heights_are() {
 #[test]
 fn a_clamp_does_not_measure_what_lies_past_its_cut() {
     let mut fake = measure();
-    let blocks = (2..500).map(|count| PlanBlock::Text(lines(count))).collect();
-    let plan = RowPlan::new(vec![PlanBlock::Clamp { max_extent: 100.0, more: more(20.0), blocks }]);
+    let blocks: NestedBlocks = (2..500).map(|count| PlanBlock::Text(lines(count))).collect();
+    let plan = RowPlan::new(vec![clamp(100.0, more(20.0), blocks)]);
     plan.extent(300.0, &mut fake, &mut PlanMemo::default());
     assert!(fake.calls < 10, "{}", fake.calls);
 }
@@ -303,7 +452,7 @@ fn what_needs_a_width_gets_no_less_and_nothing_gets_more_than_the_room() {
     let draws = &mut Draws(29);
     for _ in 0..2000 {
         let (width, extent, room) = (33.0 + draws.length(1), 9.0 + draws.length(1), 20.0 + draws.length(40));
-        let item = FlowItem { size: vec2(width, extent), part: PART.into() };
+        let item = FlowItem::new(vec2(width, extent), PART);
         let blocks = vec![
             PlanBlock::Flow { items: vec![item], gap: 0.0, line_gap: 0.0 },
             PlanBlock::Text(TextSpec::new("x")),
@@ -410,14 +559,17 @@ fn any_input_has_an_extent() {
             (text.line_spacing, text.scale, text.indent, text.max_width) = (Some(a), b, a, Some(b));
             let mut code = text.clone().wrap(TextWrap::Line);
             code.max_width = None;
-            let item = FlowItem { size: vec2(a, b), part: PART.into() };
-            let inside: NestedBlocks = vec![PlanBlock::Text(text), PlanBlock::Text(code), PlanBlock::Gap(a), fixed(b)].into();
+            let items = vec![FlowItem::new(vec2(a, b), PART), FlowItem::labelled(text.clone(), a, b, PART)];
+            let scrolled = PlanBlock::Code { text: text.clone(), bar: a, part: PART.into() };
+            let inside: NestedBlocks = vec![PlanBlock::Text(text), PlanBlock::Text(code), PlanBlock::Gap(a), scrolled, fixed(b)].into();
             let plan = RowPlan::new(vec![
-                PlanBlock::Flow { items: vec![item, item], gap: a, line_gap: b },
+                PlanBlock::Flow { items, gap: a, line_gap: b },
+                PlanBlock::Lead { size: vec2(a, b), part: PART.into(), gap: b, blocks: inside.clone() },
+                PlanBlock::Clamp { max_extent: a, more: more(b), is_open: true, blocks: inside.clone() },
                 PlanBlock::Media { size: vec2(a, b), max: vec2(b, a), part: PART.into() },
                 PlanBlock::Media { size: vec2(40.0, 30.0), max: vec2(a, b), part: PART.into() },
                 PlanBlock::Card { inset: Insets::new(a, b, a, b), max_width: Some(a), paint: 0, blocks: inside.clone() },
-                PlanBlock::Clamp { max_extent: a, more: more(b), blocks: inside },
+                clamp(a, more(b), inside),
             ]);
             for width in odd {
                 let whole = laid(&plan, width);
@@ -451,11 +603,11 @@ fn a_picture_keeps_its_proportions_and_is_never_enlarged() {
 fn blocks_nested_without_end_are_cut_off() {
     let nested = |innermost, depth: usize| {
         let put_in = |inside, at: usize| {
-            let blocks = vec![inside].into();
-            if at.is_multiple_of(2) {
-                PlanBlock::Card { inset: Insets::vertical(1.0), max_width: None, paint: 0, blocks }
-            } else {
-                PlanBlock::Clamp { max_extent: 1e6, more: more(9.0), blocks }
+            let blocks = vec![inside];
+            match at % 3 {
+                0 => PlanBlock::Card { inset: Insets::vertical(1.0), max_width: None, paint: 0, blocks: blocks.into() },
+                1 => lead(Vec2::ZERO, 0.0, blocks),
+                _ => clamp(1e6, more(9.0), blocks),
             }
         };
         RowPlan::new(vec![(0..depth).rev().fold(fixed(innermost), put_in)])
@@ -479,16 +631,19 @@ fn blocks_nested_without_end_are_cut_off() {
 fn plans_share_a_hash_only_where_they_have_one_extent() {
     let mut plans: Vec<Vec<PlanBlock>> = vec![vec![], vec![PlanBlock::Gap(1.0), PlanBlock::Gap(1.0)]];
     let text = TextSpec::new("some text");
-    let item = FlowItem { size: vec2(1.0, 2.0), part: PART.into() };
+    let item = |label| FlowItem { label, ..FlowItem::new(vec2(1.0, 2.0), PART) };
     let gap = || -> NestedBlocks { vec![PlanBlock::Gap(4.0)].into() };
     for base in [
-        PlanBlock::Text(text),
+        PlanBlock::Text(text.clone()),
+        PlanBlock::Code { text: text.clone(), bar: 1.0, part: PART.into() },
         PlanBlock::Gap(1.0),
         PlanBlock::Fixed(more(1.0)),
-        PlanBlock::Flow { items: vec![item], gap: 3.0, line_gap: 4.0 },
+        PlanBlock::Flow { items: vec![item(None)], gap: 3.0, line_gap: 4.0 },
+        PlanBlock::Flow { items: vec![item(Some(text))], gap: 3.0, line_gap: 4.0 },
+        lead(vec2(1.0, 2.0), 4.0, vec![PlanBlock::Gap(4.0)]),
         PlanBlock::Card { inset: Insets::new(1.0, 2.0, 3.0, 4.0), max_width: None, paint: 0, blocks: gap() },
         PlanBlock::Media { size: vec2(1.0, 2.0), max: vec2(3.0, 4.0), part: PART.into() },
-        PlanBlock::Clamp { max_extent: 8.0, more: more(1.0), blocks: gap() },
+        clamp(8.0, more(1.0), gap()),
     ] {
         plans.extend(changed(&base).into_iter().map(|block| vec![block]));
         plans.push(vec![base]);
@@ -519,9 +674,11 @@ fn what_does_not_change_the_extent_is_not_in_the_hash() {
         RowPlan::new(vec![
             PlanBlock::Text(text),
             PlanBlock::Fixed(FixedPart { extent: 9.0, part }),
-            PlanBlock::Flow { items: vec![FlowItem { size: vec2(1.0, 2.0), part }], gap: 1.0, line_gap: 1.0 },
+            PlanBlock::Flow { items: vec![FlowItem::new(vec2(1.0, 2.0), part)], gap: 1.0, line_gap: 1.0 },
             PlanBlock::Media { size: vec2(1.0, 2.0), max: Vec2::INFINITY, part },
-            PlanBlock::Clamp { max_extent: 9.0, more: FixedPart { extent: 9.0, part }, blocks: NestedBlocks::default() },
+            PlanBlock::Code { text: TextSpec::new("code"), bar: 1.0, part },
+            PlanBlock::Lead { size: vec2(1.0, 2.0), part, gap: 1.0, blocks: NestedBlocks::default() },
+            clamp(9.0, FixedPart { extent: 9.0, part }, NestedBlocks::default()),
         ])
     };
     assert_eq!(row(0, Align::Min, 1).content_hash(), row(7, Align::Max, 2).content_hash());
@@ -555,7 +712,9 @@ fn changed(base: &PlanBlock) -> Vec<PlanBlock> {
             change(|text| text.indent = 4.0);
             change(|text| text.max_width = Some(0.0));
             change(|text| text.max_width = Some(4.0));
-            for TextSpan { text: _, strong: _, italic: _, mono: _, role_size: _, tabular: _, paint: _ } in spans {
+            for TextSpan { text: _, strong: _, italic: _, mono: _, role_size: _, tabular: _, role: _, paint: _ } in spans {
+                change(|text| text.spans[0].role = Some(TypeRole::Body));
+                change(|text| text.spans[0].role = Some(TypeRole::Title));
                 change(|text| text.spans[0].text.push('s'));
                 change(|text| text.spans[0].strong = true);
                 change(|text| text.spans[0].italic = true);
@@ -570,9 +729,29 @@ fn changed(base: &PlanBlock) -> Vec<PlanBlock> {
             all.push(PlanBlock::Flow { items: items.clone(), gap: gap + 9.0, line_gap });
             all.push(PlanBlock::Flow { items: items.clone(), gap, line_gap: line_gap + 9.0 });
             all.push(PlanBlock::Flow { items: [items.clone(), items.clone()].concat(), gap, line_gap });
-            for FlowItem { size, part } in items {
-                all.extend(sides(size).map(|size| PlanBlock::Flow { items: vec![FlowItem { size, part }], gap, line_gap }));
+            for FlowItem { size, label, part } in items {
+                all.extend(sides(size).map(|size| PlanBlock::Flow {
+                    items: vec![FlowItem { label: label.clone(), ..FlowItem::new(size, part) }],
+                    gap,
+                    line_gap,
+                }));
+                for text in label.into_iter().flat_map(|label| changed(&PlanBlock::Text(label))) {
+                    let PlanBlock::Text(text) = text else { continue };
+                    all.push(PlanBlock::Flow { items: vec![FlowItem::labelled(text, size.x, size.y, part)], gap, line_gap });
+                }
             }
+        }
+        PlanBlock::Code { text, bar, part } => {
+            all.push(PlanBlock::Code { text: text.clone(), bar: bar + 9.0, part });
+            for text in changed(&PlanBlock::Text(text)) {
+                let PlanBlock::Text(text) = text else { continue };
+                all.push(PlanBlock::Code { text, bar, part });
+            }
+        }
+        PlanBlock::Lead { size, part, gap, blocks } => {
+            all.extend(sides(size).map(|size| PlanBlock::Lead { size, part, gap, blocks: blocks.clone() }));
+            all.push(PlanBlock::Lead { size, part, gap: gap + 9.0, blocks: blocks.clone() });
+            all.push(PlanBlock::Lead { size, part, gap, blocks: blocks.iter().flat_map(changed).collect() });
         }
         PlanBlock::Card { inset, max_width, paint, blocks } => {
             let Insets { start, end, top, bottom } = inset;
@@ -590,11 +769,13 @@ fn changed(base: &PlanBlock) -> Vec<PlanBlock> {
             all.extend(sides(size).map(|size| PlanBlock::Media { size, max, part }));
             all.extend(sides(max).map(|max| PlanBlock::Media { size, max, part }));
         }
-        PlanBlock::Clamp { max_extent, more, blocks } => {
+        PlanBlock::Clamp { max_extent, more, is_open, blocks } => {
             let FixedPart { extent, part } = more;
-            all.push(PlanBlock::Clamp { max_extent: max_extent + 9.0, more, blocks: blocks.clone() });
-            all.push(PlanBlock::Clamp { max_extent, more: FixedPart { extent: extent + 9.0, part }, blocks: blocks.clone() });
-            all.push(PlanBlock::Clamp { max_extent, more, blocks: blocks.iter().flat_map(changed).collect() });
+            let change = |max_extent, more, is_open, blocks| PlanBlock::Clamp { max_extent, more, is_open, blocks };
+            all.push(change(max_extent + 9.0, more, is_open, blocks.clone()));
+            all.push(change(max_extent, FixedPart { extent: extent + 9.0, part }, is_open, blocks.clone()));
+            all.push(change(max_extent, more, !is_open, blocks.clone()));
+            all.push(change(max_extent, more, is_open, blocks.iter().flat_map(changed).collect()));
         }
     }
     all
@@ -803,6 +984,35 @@ fn rows_that_rest_on_faces_of_this_run_are_not_saved() {
     assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(7, 0, 3)), [Some(10.0), Some(20.0), None]);
     assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(7, 1, 1)), [Some(10.0), None, None]);
     assert_eq!(after_a_restart(shelf(7, 2, 2), shelf(8, 2, 2)), [Some(10.0), None, None]);
+    // A character that no font has: found where all of that shelf is there or to come, and nothing else can bring a font.
+    let all = |shelf, loaded, coming, open| FacesNow::new(shelf, loaded, open).from_lasting_shelf(coming).from_lasting_providers();
+    let was = all(7, 2, 2, 1);
+    for now in [was, all(7, 0, 2, 1), all(7, 2, 3, 1)] {
+        assert_eq!(after_a_restart(was, now)[2], Some(32.0), "{now:?}");
+    }
+    for now in [all(7, 0, 3, 1), all(7, 3, 3, 1), all(7, 2, 2, 2), all(8, 2, 2, 1), shelf(7, 2, 2)] {
+        assert_eq!(after_a_restart(was, now)[2], None, "{now:?}");
+    }
+}
+
+/// A saved cache that comes into one in use: what was used in this run counts as used later, a row that both have is as this
+/// run has it, and the bounds hold.
+#[test]
+fn a_shared_cache_takes_a_saved_one_in() {
+    let (key, other) = (keys()[0], keys()[1]);
+    let content = |at: usize| row(at).content_hash();
+    let mut saved = MemoryExtentCache::new(3000, 2);
+    (0..3000).for_each(|at| saved.remember(content(at), &key, 1.0));
+    let own = SharedExtentCache::new(MemoryExtentCache::new(3000, 2));
+    (2900..5000).for_each(|at| own.remember(content(at), &key, 2.0));
+    own.remember(content(1), &other, 3.0);
+    own.take_in(saved);
+    let mut all = MemoryExtentCache::from_bytes(&own.to_bytes(), 9000, 9).expect("a saved cache");
+    assert_eq!(all.len(), 3001);
+    let mut has = |at: usize, key: &ExtentKey| all.get(content(at), key);
+    assert!((2900..5000).all(|at| has(at, &key) == Some(2.0)));
+    assert!((2000..2900).all(|at| has(at, &key) == Some(1.0)) && (0..2000).all(|at| has(at, &key).is_none()));
+    assert_eq!(has(1, &other), Some(3.0));
 }
 
 #[test]
@@ -967,8 +1177,8 @@ fn bytes_that_are_no_saved_cache_are_refused() {
     }
     assert_eq!(read(b"something else entirely"), Err(ExtentCacheError::NotExtentCache));
     let mut newer = body.to_vec();
-    newer[8] = 2;
-    assert_eq!(read(&signed(&newer)), Err(ExtentCacheError::UnsupportedVersion(2)));
+    newer[8] = 3;
+    assert_eq!(read(&signed(&newer)), Err(ExtentCacheError::UnsupportedVersion(3)));
 
     // With a right checksum: cut short, longer, and with counts and numbers that cannot be.
     assert!((10..body.len()).all(|len| read(&signed(&body[..len])) == Err(ExtentCacheError::Damaged)));
@@ -985,11 +1195,11 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         assert_eq!(set(first_row + 16, &extent.to_le_bytes()), Err(ExtentCacheError::Damaged));
     }
     // The first row twice, and the first key twice.
-    assert_eq!(set(first_row + 33, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
+    assert_eq!(set(first_row + 41, &body[first_row..first_row + 16]), Err(ExtentCacheError::Damaged));
     // What a row rests on: nothing that is known, and nothing with a number of faces.
     assert_eq!(set(first_row + 20, &[3]), Err(ExtentCacheError::Damaged));
     assert_eq!(set(first_row + 21, &[1]), Err(ExtentCacheError::Damaged));
-    let second_key = first_row + 5 * 33;
+    let second_key = first_row + 5 * 41;
     assert_eq!(set(second_key, &body[14..14 + 36]), Err(ExtentCacheError::Damaged));
 
     let draws = &mut Draws(77);
@@ -1001,6 +1211,6 @@ fn bytes_that_are_no_saved_cache_are_refused() {
         }
         changed.truncate(10 + draws.upto(body.len()));
         // Any answer but a panic; what is kept is never more than the bytes hold.
-        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 33);
+        assert!(read(&signed(&changed)).unwrap_or(0) <= body.len() / 41);
     }
 }

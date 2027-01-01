@@ -78,6 +78,11 @@ pub(super) fn start(ctx: &egui::Context) {
     INDEX.start(Some(ctx));
 }
 
+/// Whether a lookup found nothing as the index is not built yet.
+pub(super) fn is_awaited() -> bool {
+    INDEX.is_awaited()
+}
+
 /// Start building the index in the background, for a caller that doesn't look fonts up.
 pub(super) fn start_building() {
     INDEX.start(None);

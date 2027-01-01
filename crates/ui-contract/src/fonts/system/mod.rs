@@ -31,6 +31,14 @@ pub fn system_font_provider(_locale: &str) -> Option<Arc<dyn FontProvider>> {
     None
 }
 
+/// Whether a text was laid out without a system font it may need, as the index of them is not built yet.
+pub(crate) fn is_awaited() -> bool {
+    #[cfg(all(feature = "system_fonts", not(target_arch = "wasm32")))]
+    return fontique::is_awaited();
+    #[cfg(not(all(feature = "system_fonts", not(target_arch = "wasm32"))))]
+    false
+}
+
 /// A font provider and the function that starts its index for a context.
 type InstalledProvider = (Arc<dyn FontProvider>, fn(&Context));
 

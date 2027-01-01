@@ -27,6 +27,7 @@ pub(crate) fn drawable_size(size: f32) -> f32 {
 pub(crate) fn layout(ctx: &Context, job: LayoutJob) -> Arc<Galley> {
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_text_layout(ctx);
+    crate::fonts::on_demand::laid_out(ctx, &job.text);
     ctx.fonts_mut(|fonts| layout_with(fonts, job))
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn layout_paragraphs(ctx: &Context, mut job: LayoutJob, order: &Readi
         ReadingOrder::Each(directions) if job.wrap.max_rows > 1 => {
             #[cfg(feature = "testing")]
             crate::runtime::measure::count_text_layout(ctx);
+            crate::fonts::on_demand::laid_out(ctx, &job.text);
             ctx.fonts_mut(|fonts| stack_paragraphs(fonts, job, directions))
         }
         // One row shows the first paragraph only.

@@ -113,6 +113,10 @@ impl Role {
     pub const PARAGRAPH: Role = Role::Node(accesskit::Role::Paragraph);
     /// One line of text, with its characters' places: only a text-run sub-node (`SubNode::text_run`) has it.
     pub const TEXT_RUN: Role = Role::Node(accesskit::Role::TextRun);
+    /// A word of a text that has an explanation.
+    pub const TERM: Role = Role::Node(accesskit::Role::Term);
+    /// A marked stretch of a text: a hit of a search.
+    pub const MARK: Role = Role::Node(accesskit::Role::Mark);
     /// The marker of a list item: its bullet or number.
     pub const LIST_MARKER: Role = Role::Node(accesskit::Role::ListMarker);
 }

@@ -128,6 +128,12 @@ pub fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
     place.is_some_and(|place| current(ctx, |stage| stage.repeats.contains(&place)))
 }
 
+/// Whether a key was pressed in this pass that is not one that moves, as the arrows and Tab, and the nodes that assistive
+/// technology acted on, by owner and part: what may change a thing that the person is on.
+pub(crate) fn actions(ctx: &Context) -> (bool, Vec<(Id, Option<PartRef>)>) {
+    current(ctx, |stage| (input::acts(&stage.events), stage.acted_on.clone()))
+}
+
 /// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
 /// its typed key when the platform reports no physical key.
 pub fn key_down(ctx: &Context, key: Key) -> bool {
@@ -521,6 +527,8 @@ pub(crate) struct Stage {
     repeats: Vec<usize>,
     /// The places of this pass's Escape presses that are not repeats.
     escape_places: Vec<usize>,
+    /// The nodes that assistive technology acted on in this pass, by owner and part.
+    acted_on: Vec<(Id, Option<PartRef>)>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
     /// The text field whose focused stop the key router saw this pass.

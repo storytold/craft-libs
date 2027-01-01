@@ -86,6 +86,19 @@ pub fn painted_rows<K>(first: usize, rows: impl IntoIterator<Item = (K, f64, f32
     BuiltRows { range: first..first + rows.len(), rows }
 }
 
+/// Every row in the part `area` of the view that is in both frames and has another top edge or another height in the second, of
+/// frames between which nothing happened that a person did or that the rows show: there must be none. A font that comes, an
+/// answer of a worker and rows that are measured out of view are nothing of the kind. Where rows changed or the person
+/// scrolled, [`moved_rows`] says which rows had to stay.
+pub fn changed_rows<K: Clone + Eq + Hash>(before: &BuiltRows<K>, after: &BuiltRows<K>, area: Range<f64>) -> Vec<K> {
+    let now: HashMap<&K, &PlacedRow<K>> = after.rows.iter().map(|row| (&row.key, row)).collect();
+    let is_seen = |row: &PlacedRow<K>| row.top < area.end && row.top + f64::from(row.extent) > area.start;
+    let changed = |old: &&PlacedRow<K>| {
+        now.get(&old.key).is_some_and(|new| (is_seen(old) || is_seen(new)) && ((new.top - old.top).abs() > 1e-3 || new.extent != old.extent))
+    };
+    before.rows.iter().filter(changed).map(|row| row.key.clone()).collect()
+}
+
 /// The rows that moved although a [`ListWindow`](crate::ListWindow) promises they do not, by the windows painted `before`
 /// and `after` changes of the list that the person did not make: what a collection drawn from one checks. `area` is the part
 /// of the view between the insets `before`, from the view's top edge.
@@ -95,6 +108,9 @@ pub fn painted_rows<K>(first: usize, rows: impl IntoIterator<Item = (K, f64, f32
 /// the next largest part must have. So must have, exactly, the rows around it as far as nothing changed: up to a row of
 /// another extent, or other rows between two of them. Where the held row may be one that was not built, because it is past
 /// the view now or folded to nothing, no row is reported.
+///
+/// Rows past one of another extent are not reported, as they must give way to it: use [`changed_rows`] where no row had a
+/// reason to change.
 ///
 /// Leave out changes while the list stays at its start or follows its end, those that bring the view to an end of the
 /// content, which may move it, and changes of the insets together with the extents. After several changes of the width or

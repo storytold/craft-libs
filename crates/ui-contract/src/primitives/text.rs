@@ -317,6 +317,8 @@ impl Span<'_> {
             strong: self.strong,
             link: self.link,
             flag: self.flag,
+            role: self.role,
+            tone: self.tone,
         }
     }
 }
@@ -763,6 +765,8 @@ impl LayoutQuery<'_> {
                 strong: span.strong,
                 link: span.link,
                 flag: span.flag,
+                role: span.role,
+                tone: span.tone,
             })
             .collect();
         LayoutKey {
@@ -1095,18 +1099,19 @@ impl TextRun<'_> {
             } else if span.link {
                 self.link_color.unwrap_or(base)
             } else {
-                base
+                span.tone.map_or(base, |tone| to_color(tone.ink(env.tokens)))
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
             let mut format = span_format(env.tokens, env.fonts, (self.role, self.weight), span, color, background);
             format.font_id.size *= self.scale();
             if let Some(font) = &self.font {
                 // The optical size is the role face's; another family draws at its default, as in a text part.
-                format.font_id.family = font.family();
+                format.font_id.family = crate::fonts::earlier::family_in(ctx, env.fonts, font.family());
                 format.coords = Default::default();
             }
             if self.font.is_some() || self.line_spacing.is_some() {
-                let sized = if span.mono && !span.role_size { env.tokens.typography.mono } else { env.tokens.typography.get(self.role) };
+                let role = span.role.unwrap_or(self.role);
+                let sized = if span.mono && !span.role_size { env.tokens.typography.mono } else { env.tokens.typography.get(role) };
                 let role_line = sized.line_height * self.scale();
                 format.line_height = ctx.fonts_mut(|fonts| text_layout::spaced_line(fonts, &format.font_id, role_line, self.line_spacing));
             }
@@ -1546,6 +1551,34 @@ pub struct TextLayout {
     pub(crate) flags: Vec<(Range<usize>, Tone)>,
 }
 
+/// The rects of letters, each with a number and its row, joined where letters of one number stand side by side in a row. A
+/// word in the other direction can lie apart.
+fn joined(letters: impl Iterator<Item = (usize, usize, egui::Rect)>) -> Vec<(usize, egui::Rect)> {
+    let mut rects: Vec<(usize, egui::Rect)> = Vec::new();
+    let mut in_row = None;
+    for (number, row, letter) in letters {
+        let touches = |rect: &egui::Rect| rect.left() <= letter.right() + 0.5 && letter.left() <= rect.right() + 0.5;
+        match rects.last_mut() {
+            Some((last, rect)) if in_row == Some(row) && *last == number && touches(rect) => *rect = rect.union(letter),
+            _ => rects.push((number, letter)),
+        }
+        in_row = Some(row);
+    }
+    rects
+}
+
+/// Where byte `at` of the text `written` is in `shown`, the same text as it is laid out: in capitals, of which a letter can
+/// have more than one. `None` where no letter starts there.
+fn shown_at(written: &str, shown: &str, at: usize) -> Option<usize> {
+    let before = written.get(..at)?;
+    if shown.get(..at) == Some(before) {
+        return Some(at);
+    }
+    let same_count = written.chars().count() == shown.chars().count();
+    let letters = if same_count { before.chars().count() } else { before.chars().map(|ch| ch.to_uppercase().count()).sum() };
+    Some(shown.char_indices().nth(letters).map_or(shown.len(), |(at, _)| at))
+}
+
 impl TextLayout {
     pub(crate) fn new(galley: Arc<Galley>, elided: bool, full: String) -> TextLayout {
         let full = (galley.job.text != full).then(|| Arc::<str>::from(full));
@@ -1627,34 +1660,57 @@ impl TextLayout {
     /// Where the stretches of a [`PlanText`](super::PlanText) lie, from the layout's origin: for each stretch by its number
     /// among the spans, a rect for every part of a row that it covers, from the first row on. What a cut hides has none.
     pub(crate) fn span_rects(&self) -> Vec<(usize, egui::Rect)> {
+        let sections = &self.galley.job.sections;
+        let mut span = 0;
+        let spans = self.glyph_places().into_iter().map(|(at, row, rect)| {
+            while sections.get(span).is_some_and(|section| section.byte_range.end.0 <= at) {
+                span += 1;
+            }
+            (span, row, rect)
+        });
+        joined(spans)
+    }
+
+    /// Where each of `ranges` lies, from the layout's origin: a rect for every part of a row that it covers, with the place of
+    /// the range in the list. A range is a stretch of its text: the number of the span and bytes of that span's text, as the
+    /// texts in `spans` are written. What a cut hides has no rect, and nor has a range that is none of its text.
+    pub(crate) fn range_rects(&self, spans: &[&str], ranges: &[(usize, Range<usize>)]) -> Vec<(usize, egui::Rect)> {
         let job = &self.galley.job;
-        let (mut rects, mut at, mut span) = (Vec::<(usize, egui::Rect)>::new(), 0, 0);
-        for placed in &self.galley.rows {
-            let row_first = rects.len();
-            // Letters side by side; a word in the other direction can lie apart.
-            let touches = |rect: &egui::Rect, glyph: &egui::Rect| rect.left() <= glyph.right() + 0.5 && glyph.left() <= rect.right() + 0.5;
+        let places = self.glyph_places();
+        let mut rects = Vec::new();
+        for (nth, (span, range)) in ranges.iter().enumerate() {
+            let Some((written, section)) = spans.get(*span).zip(job.sections.get(*span)) else { continue };
+            let Some(shown) = job.text.get(section.byte_range.start.0..section.byte_range.end.0) else { continue };
+            let Some((from, to)) = shown_at(written, shown, range.start).zip(shown_at(written, shown, range.end)) else { continue };
+            let (from, to) = (section.byte_range.start.0 + from, section.byte_range.start.0 + to);
+            let first = places.partition_point(|(at, ..)| *at < from);
+            let covered = places.get(first..).unwrap_or_default().iter().take_while(|(at, ..)| *at < to);
+            rects.extend(joined(covered.map(|(_, row, rect)| (nth, *row, *rect))));
+        }
+        rects
+    }
+
+    /// Each letter shown by its first byte in the laid-out text, with its row and where it lies from the layout's origin.
+    fn glyph_places(&self) -> Vec<(usize, usize, egui::Rect)> {
+        let job = &self.galley.job;
+        let (mut places, mut at) = (Vec::new(), 0);
+        for (row, placed) in self.galley.rows.iter().enumerate() {
             for glyph in &placed.row.glyphs {
                 let Some(shown) = job.text.get(at..).and_then(|rest| rest.chars().next()) else { break };
                 if shown != glyph.chr && self.elided {
                     // The ellipsis.
                     break;
                 }
-                while job.sections.get(span).is_some_and(|section| section.byte_range.end.0 <= at) {
-                    span += 1;
-                }
-                at += shown.len_utf8();
                 let left = placed.pos.x + glyph.pos.x;
-                let of_glyph = egui::Rect::from_x_y_ranges(left..=left + glyph.advance_width, placed.pos.y..=placed.pos.y + placed.row.size.y);
-                match rects.get_mut(row_first..).and_then(|row| row.last_mut()) {
-                    Some((last, rect)) if *last == span && touches(rect, &of_glyph) => *rect = rect.union(of_glyph),
-                    _ => rects.push((span, of_glyph)),
-                }
+                let rect = egui::Rect::from_x_y_ranges(left..=left + glyph.advance_width, placed.pos.y..=placed.pos.y + placed.row.size.y);
+                places.push((at, row, rect));
+                at += shown.len_utf8();
             }
             if placed.ends_with_newline {
                 at += 1;
             }
         }
-        rects
+        places
     }
 
     /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie

@@ -421,6 +421,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             target.as_ref().filter(|rec| rec.stop.keys.owner == OwnerClass::Text && !rec.stop.keys.is_document_editor()).map(|rec| rec.stop.id);
         stage.command_enter = command_enter;
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
+        stage.acted_on = batch.access.iter().filter_map(|(request, _)| nodes.get(&request.node())).map(|node| (node.owner, node.part)).collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.repeats = batch.repeats;

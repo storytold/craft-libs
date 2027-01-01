@@ -1,23 +1,41 @@
 //! `PlanRow`: the row of a list that a [`RowPlan`] describes, painted at the places its height was measured from.
 
+use super::code_view::{CodeMark, CodeView, name_mark};
+use super::words::ListWords;
 use crate::contract::{
-    Access, Common, Component, Cx, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Role, Styled as _,
+    Access, Common, Component, Cx, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, Styled as _,
+    WordSetCx as _,
 };
-use crate::primitives::{FontsMeasure, HAlign, PaintShape, PlanText, SpanPaint};
+use crate::primitives::{Draw, FontsMeasure, HAlign, MarkKind, PaintShape, PlanText, SpanPaint, StrokePlace, StrokeWidth};
+use crate::runtime::memory::Remember as _;
+use crate::runtime::motion::{Animate as _, spec};
 use crate::style::{ComponentStyle, Corners, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::row_plan::MAX_PLAN_DEPTH;
 use craft_behavior::{
     BlockExtent, CursorIcon, Metrics, NavShape, PartKey, PartRef, PlanBlock, PlanExtent, PlanMemo, Proposal, Roving, RowPlan, Sense, TextSpec,
 };
 use craft_keymap::Mods;
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::variant::Tone;
+use craft_theme::{Rgba, Stateful, States, Tokens};
 use egui::{CornerRadius, Rect, Response, Vec2};
+use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// A text of the row by its number in the plan, as a selection part.
 const TEXT: PartKey = PartKey::new("text");
 /// A part of a link: by the number of its text and its place among the parts of links in that text.
 const LINK: PartKey = PartKey::new("link");
+/// A mark, by the number of its text and its place among the marks of that text.
+const MARK: PartKey = PartKey::new("mark");
+/// A text as a node of its own, by its number.
+const PARAGRAPH: PartKey = PartKey::new("paragraph");
+/// A code block that scrolls, by the number of its text.
+const CODE: PartKey = PartKey::new("code");
+
+/// The characters of its texts that the name of a row has. A screen reader says the whole name each time the row gets the
+/// focus, and a message can be a book.
+const NAME_LENGTH: usize = 240;
 
 /// How the frame of a [`PlanBlock::Card`] looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -48,6 +66,11 @@ pub struct CardPaint {
     pub align: HAlign,
     /// It is as wide as its room and not only as its content.
     pub is_wide: bool,
+    /// The frame, and the fill if it has one, are in this tone: a warning, an error. A quote has its line in it. Colour must
+    /// not be the only sign of what it means: say it in the card too.
+    pub tone: Option<Tone>,
+    /// It has no outline.
+    pub is_bare: bool,
 }
 
 impl CardPaint {
@@ -69,10 +92,82 @@ impl CardPaint {
         self.is_wide = true;
         self
     }
+
+    /// In `tone`.
+    #[must_use]
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// Without an outline: of a sunken or raised surface only the fill is left.
+    #[must_use]
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
+    }
+
+    /// Whether what is in it stands on a fill of its own.
+    fn is_filled(&self) -> bool {
+        matches!(self.kind, CardKind::Raised | CardKind::Sunken | CardKind::Accent)
+    }
+}
+
+/// A mark in a text of a [`PlanRow`]: a hit of a search, a place that was jumped to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlanMark {
+    /// The text by its number in [`RowPlan::texts`].
+    pub text: usize,
+    /// The bytes in the texts of its spans put together.
+    pub range: Range<usize>,
+    /// Why it is marked.
+    pub kind: MarkKind,
+}
+
+impl PlanMark {
+    /// Marks `range` of the text number `text`.
+    pub fn new(text: usize, range: Range<usize>, kind: MarkKind) -> Self {
+        PlanMark { text, range, kind }
+    }
+}
+
+/// What is painted behind all of a [`PlanRow`]. None of it changes a height.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RowBackdrop {
+    /// A wash of this tone over the whole row.
+    pub wash: Option<Tone>,
+    /// A bar of this tone along the reading start.
+    pub edge: Option<Tone>,
+    /// What it means, for assistive technology.
+    pub says: String,
+}
+
+impl RowBackdrop {
+    /// Something that means `says`, as "Found" or "Ticked". Assistive technology reads it after the name of the row; that
+    /// a row is selected it says by itself.
+    pub fn new(says: impl Into<String>) -> Self {
+        RowBackdrop { says: says.into(), ..RowBackdrop::default() }
+    }
+
+    /// Washes the row in `tone`.
+    #[must_use]
+    pub fn wash(mut self, tone: Tone) -> Self {
+        self.wash = Some(tone);
+        self
+    }
+
+    /// Has a bar in `tone` along the reading start. With a wash it makes the row stand out to those who do not see the colour.
+    #[must_use]
+    pub fn edge(mut self, tone: Tone) -> Self {
+        self.edge = Some(tone);
+        self
+    }
 }
 
 /// The room of a part of the plan that the app fills: a [`PlanBlock::Fixed`], an item of a [`PlanBlock::Flow`], a
-/// [`PlanBlock::Media`], or the `more` of a [`PlanBlock::Clamp`].
+/// [`PlanBlock::Media`], the lead of a [`PlanBlock::Lead`], or the `more` of a [`PlanBlock::Clamp`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PlanSlot {
@@ -89,6 +184,14 @@ pub enum PlanRowEvent {
     /// A link was clicked, or activated by a key or by assistive technology.
     #[non_exhaustive]
     Link {
+        /// The [`paint`](craft_behavior::TextSpan::paint) number of its text.
+        paint: u32,
+        /// The modifiers held.
+        mods: Mods,
+    },
+    /// A word with an explanation ([`PlanRow::tips`]) was clicked, or activated by a key or by assistive technology.
+    #[non_exhaustive]
+    Term {
         /// The [`paint`](craft_behavior::TextSpan::paint) number of its text.
         paint: u32,
         /// The modifiers held.
@@ -150,14 +253,17 @@ pub struct PlanRowStyle {
     pub accent_link: Stateful<StyleColor>,
     /// The line of a [`CardKind::Quote`].
     pub quote: StyleColor,
-    /// How wide that line is.
+    /// How wide that line is, and the bar at the edge of a [`RowBackdrop`].
     pub quote_width: f32,
+    /// How high the fade at a cut is ([`PlanRow::fades_cuts`]), up to half of what shows.
+    pub fade: f32,
     /// The corners of an accent card; the other kinds have those of their surface.
     pub corners: CornerRadius,
 }
 
 type SpanLooks<'r> = Box<dyn Fn(u32) -> SpanPaint + 'r>;
 type CardLooks<'r> = Box<dyn Fn(u32) -> CardPaint + 'r>;
+type Tips<'r> = Box<dyn Fn(u32) -> Option<String> + 'r>;
 type Slots<'r> = Box<dyn FnMut(&mut PaintUi<'_>, PlanSlot) + 'r>;
 
 /// A row that shows a [`RowPlan`] at the places of its [`PlanExtent`], so it is exactly as high as it was measured: texts with
@@ -165,12 +271,20 @@ type Slots<'r> = Box<dyn FnMut(&mut PaintUi<'_>, PlanSlot) + 'r>;
 ///
 /// The plan's numbers and parts get their looks here. [`spans`](Self::spans) gives the look of a stretch of text, which is a
 /// link where [`SpanPaint::link`] is set; [`cards`](Self::cards) that of a frame; and [`slots`](Self::slots) shows the
-/// app's own components in the rooms the plan keeps for them. None of the three can change the height of the row.
+/// app's own components in the rooms the plan keeps for them. [`marks`](Self::marks) shows the hits of a search,
+/// [`tips`](Self::tips) explains words, and [`backdrop`](Self::backdrop) is behind it all. None of these can change the
+/// height of the row, nor are they in the [`content_hash`](RowPlan::content_hash): all can change from one pass to the next.
 ///
-/// Its [`TextWrap::Wrap`](craft_behavior::TextWrap::Wrap) texts can be selected and copied one by one where the row is
-/// [`selectable`](Self::selectable). A press on a text is then one for the text, so leave it out where the list selects rows
-/// by a click. Assistive technology reads the texts as the row's name, after its label if it has one, and a link
-/// as a link in the row.
+/// Its texts can be selected and copied one by one where the row is [`selectable`](Self::selectable), but for those that cut
+/// what does not fit. A press on a text is then one for the text; [`press_selects_row`](Self::press_selects_row) gives it to
+/// the row while rows are selected by a click.
+///
+/// A [`PlanBlock::Code`] wider than its room scrolls sideways: by the wheel, its bar, and the Left and Right keys once Tab
+/// has reached it.
+///
+/// Assistive technology reads the start of the texts as the row's name, after its label if it has one. Where the name does
+/// not have all of them, each text is a paragraph in the row too. Links, explained words, marks and code that scrolls are
+/// nodes in the row.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct PlanRow<'r> {
     #[common]
@@ -182,19 +296,45 @@ pub struct PlanRow<'r> {
     /// Its texts can be selected and copied, each by itself. A press on a text then selects in it, and not the row.
     #[prop(flag)]
     selectable: bool,
+    /// While `true` a press on a text goes to the row, whether or not its texts are `selectable`: for a list in which a click
+    /// selects rows for now. The row looks the same and is as high.
+    #[prop]
+    press_selects_row: bool,
+    /// What does not fit in a closed [`PlanBlock::Clamp`] fades out at the cut, as a sign that there is more.
+    #[prop(flag)]
+    fades_cuts: bool,
+    /// What is painted behind the whole row, and what that means.
+    #[prop(optional)]
+    backdrop: Option<RowBackdrop>,
+    /// The row fades in when it shows for the first time: one that was just added. It has its place and its height at once.
+    /// A list keeps it up until the row has left the view, or it would fade in again there
+    /// ([`RichListState::fade_in`](super::RichListState::fade_in)).
+    #[prop]
+    appears: bool,
     spans: Option<SpanLooks<'r>>,
     cards: Option<CardLooks<'r>>,
+    tips: Option<Tips<'r>>,
     slots: Option<Slots<'r>>,
-    /// The parts of links, in reading order.
+    marks: Vec<PlanMark>,
+    /// The parts of links and of words with an explanation, in reading order.
     links: Vec<LinkPart>,
+    /// The marks near the view, each with its rect.
+    marked: Vec<(CodeMark, Rect)>,
+    /// The texts near the view, by number, where the name of the row does not have all of them.
+    paragraphs: Vec<(u64, Rect)>,
+    /// The name of the row without its label.
+    said: String,
 }
 
-/// One piece of a link: a link that goes on in a new line has two.
+/// One piece of a link, or of a word with an explanation: one that goes on in a new line has two.
 struct LinkPart {
     part: PartRef,
     /// The first piece of the link, which is its stop.
     first: PartRef,
     paint: u32,
+    /// The explanation; a link has none of its own.
+    tip: Option<String>,
+    is_link: bool,
     /// The text of the link.
     name: String,
     /// The text it is in, by number, and where it lies: a text that can be selected takes the presses on its links.
@@ -205,11 +345,49 @@ struct LinkPart {
 impl<'r> PlanRow<'r> {
     /// The row that `plan` describes.
     pub fn new(plan: Arc<RowPlan>) -> Self {
-        PlanRow { common: Common::new(), plan, placed: None, selectable: false, spans: None, cards: None, slots: None, links: Vec::new() }
+        PlanRow {
+            common: Common::new(),
+            plan,
+            placed: None,
+            selectable: false,
+            press_selects_row: false,
+            fades_cuts: false,
+            backdrop: None,
+            appears: false,
+            spans: None,
+            cards: None,
+            tips: None,
+            slots: None,
+            marks: Vec::new(),
+            links: Vec::new(),
+            marked: Vec::new(),
+            paragraphs: Vec::new(),
+            said: String::new(),
+        }
+    }
+
+    /// Marks stretches of the texts. They are painted behind the letters, and each is a node named by its words. A code block
+    /// that scrolls goes to a [`MarkKind::CurrentMatch`] in it.
+    #[must_use]
+    pub fn marks(mut self, marks: impl IntoIterator<Item = PlanMark>) -> Self {
+        self.marks = marks.into_iter().collect();
+        self
+    }
+
+    /// Gives the explanation of a stretch of text from its [`paint`](craft_behavior::TextSpan::paint) number, `None` for one
+    /// without. Such a stretch shows it as a tooltip under the pointer and the keyboard focus, and as its accessible
+    /// description, and reports [`PlanRowEvent::Term`]. Give it a look too ([`SpanPaint::dotted`]).
+    #[must_use]
+    pub fn tips(mut self, tip: impl Fn(u32) -> Option<String> + 'r) -> Self {
+        self.tips = Some(Box::new(tip));
+        self
     }
 
     /// Gives the look of a stretch of text from its [`paint`](craft_behavior::TextSpan::paint) number. Stretches with the
     /// same number side by side are one link.
+    ///
+    /// A link or an explained word ([`tips`](Self::tips)) in a [`PlanBlock::Code`] that is wider than its room has its look
+    /// only, as the block takes the presses to scroll: show such a link in a text beside the code.
     #[must_use]
     pub fn spans(mut self, look: impl Fn(u32) -> SpanPaint + 'r) -> Self {
         self.spans = Some(Box::new(look));
@@ -249,10 +427,36 @@ fn is_beside(a: &Rect, b: &Rect) -> bool {
 
 /// A thing to paint, in the order it is painted in.
 enum Piece<'p> {
-    Card { paint: CardPaint, rect: Rect },
-    Text { nth: u64, spec: &'p TextSpec, rect: Rect, room: f32, in_accent: bool },
+    Card {
+        paint: CardPaint,
+        rect: Rect,
+    },
+    Text {
+        nth: u64,
+        spec: &'p TextSpec,
+        rect: Rect,
+        room: f32,
+        ground: Ground,
+    },
+    /// A code block with the size of its text, and the height of its bar if it is wider than its room.
+    Code {
+        nth: u64,
+        spec: &'p TextSpec,
+        rect: Rect,
+        size: Vec2,
+        bar: Option<f32>,
+        ground: Ground,
+    },
     Slot(PlanSlot),
+    /// The end of what shows of a cut block.
+    Cut {
+        rect: Rect,
+        ground: Ground,
+    },
 }
+
+/// The card with a fill that something stands on, if any.
+type Ground = Option<CardPaint>;
 
 /// Goes through the blocks of a plan with their places on screen.
 struct Walk<'w> {
@@ -262,13 +466,25 @@ struct Walk<'w> {
     texts: u64,
 }
 
-/// The room of some blocks: `rect` from which they are placed, what cuts them off, and whether they are in an accent card.
+/// The room of some blocks: `rect` from which they are placed, what cuts them off, and what they stand on.
 #[derive(Clone, Copy)]
 struct Room {
     rect: Rect,
     clip: Rect,
-    in_accent: bool,
+    ground: Ground,
     depth: usize,
+}
+
+/// The texts in `blocks`, `depth` cards deep, as [`RowPlan::texts`] counts them.
+fn count_texts(blocks: &[PlanBlock], depth: usize) -> u64 {
+    let count = |block: &PlanBlock| match block {
+        PlanBlock::Text(_) | PlanBlock::Code { .. } => 1,
+        PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } if depth < MAX_PLAN_DEPTH => {
+            count_texts(blocks, depth + 1)
+        }
+        _ => 0,
+    };
+    blocks.iter().map(count).sum()
 }
 
 impl Walk<'_> {
@@ -289,7 +505,17 @@ impl Walk<'_> {
                     // the text was measured in.
                     let width = at.room.min(room.rect.width() - at.start).max(at.width);
                     let rect = self.place(room.rect, (at.start, at.top), (width, at.extent));
-                    show(Piece::Text { nth, spec, rect, room: at.room, in_accent: room.in_accent }, room.clip);
+                    show(Piece::Text { nth, spec, rect, room: at.room, ground: room.ground }, room.clip);
+                }
+                PlanBlock::Code { text: spec, bar, .. } => {
+                    let nth = self.texts;
+                    self.texts += 1;
+                    let Some(text) = at.children.first() else { continue };
+                    let width = at.room.min(room.rect.width() - at.start).max(at.width);
+                    let rect = self.place(room.rect, (at.start, at.top), (width, at.extent));
+                    let size = Vec2::new(text.width, text.extent);
+                    let bar = (text.width > at.room).then(|| bar.min(at.extent - text.extent).max(0.0));
+                    show(Piece::Code { nth, spec, rect, size, bar, ground: room.ground }, room.clip);
                 }
                 PlanBlock::Fixed(part) => show(Piece::Slot(PlanSlot { part: part.part, rect: whole }), room.clip),
                 PlanBlock::Media { part, .. } => show(Piece::Slot(PlanSlot { part: *part, rect: whole }), room.clip),
@@ -299,7 +525,14 @@ impl Walk<'_> {
                         show(Piece::Slot(PlanSlot { part: item.part, rect }), room.clip);
                     }
                 }
-                PlanBlock::Card { .. } | PlanBlock::Clamp { .. } if room.depth >= MAX_PLAN_DEPTH => {}
+                PlanBlock::Card { .. } | PlanBlock::Lead { .. } | PlanBlock::Clamp { .. } if room.depth >= MAX_PLAN_DEPTH => {}
+                PlanBlock::Lead { part, blocks, .. } => {
+                    let Some((lead, body)) = at.children.split_first() else { continue };
+                    let inner = Room { rect: self.after(room.rect, at.start).with_min_y(whole.top()), depth: room.depth + 1, ..room };
+                    let rect = self.place(inner.rect, (lead.start, lead.top), (lead.width, lead.extent));
+                    show(Piece::Slot(PlanSlot { part: *part, rect }), room.clip);
+                    self.walk(blocks, body, inner, show);
+                }
                 PlanBlock::Card { inset, paint, blocks, .. } => {
                     let paint = self.cards.map_or_else(CardPaint::default, |look| look(*paint));
                     let width = if paint.is_wide { at.room.max(at.width) } else { at.width };
@@ -319,21 +552,19 @@ impl Walk<'_> {
                     } else {
                         inner.max.x -= end
                     }
-                    let in_accent = paint.kind == CardKind::Accent || (room.in_accent && paint.kind == CardKind::Plain);
-                    self.walk(blocks, &at.children, Room { rect: inner, clip: room.clip, in_accent, depth: room.depth + 1 }, show);
+                    let ground = if paint.is_filled() { Some(paint) } else { room.ground };
+                    self.walk(blocks, &at.children, Room { rect: inner, clip: room.clip, ground, depth: room.depth + 1 }, show);
                 }
-                PlanBlock::Clamp { more, blocks, .. } => {
-                    let mut inner = Room { rect: room.rect.with_min_y(whole.top()), depth: room.depth + 1, ..room };
-                    if self.is_rtl {
-                        inner.rect.max.x -= at.start
-                    } else {
-                        inner.rect.min.x += at.start
-                    }
+                PlanBlock::Clamp { more, blocks, is_open, .. } => {
+                    let mut inner = Room { rect: self.after(room.rect, at.start).with_min_y(whole.top()), depth: room.depth + 1, ..room };
                     if let Some(cut) = at.cut {
                         inner.clip = room.clip.intersect(Rect::everything_above(whole.top() + cut));
                     }
                     self.walk(blocks, &at.children, inner, show);
                     if let Some(cut) = at.cut {
+                        if !is_open {
+                            show(Piece::Cut { rect: inner.rect.with_max_y(whole.top() + cut), ground: room.ground }, room.clip);
+                        }
                         let rect = self.place(whole, (0.0, cut), (at.width, more.extent));
                         show(Piece::Slot(PlanSlot { part: more.part, rect }), room.clip);
                     }
@@ -341,6 +572,18 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+        // What lies past the cut of a clamp has no place, but its number.
+        self.texts += count_texts(blocks.get(placed.len()..).unwrap_or_default(), room.depth);
+    }
+
+    /// `room` without its first `start` points.
+    fn after(&self, mut room: Rect, start: f32) -> Rect {
+        if self.is_rtl {
+            room.max.x -= start
+        } else {
+            room.min.x += start
+        }
+        room
     }
 }
 
@@ -354,10 +597,10 @@ fn pieces<'p>(
 ) {
     let near = view.expand2(Vec2::new(0.0, view.height()));
     let mut walk = Walk { is_rtl, cards, texts: 0 };
-    let room = Room { rect, clip: Rect::EVERYTHING, in_accent: false, depth: 0 };
+    let room = Room { rect, clip: Rect::EVERYTHING, ground: None, depth: 0 };
     walk.walk(&plan.blocks, &placed.blocks, room, &mut |piece, clip| {
         let at = match &piece {
-            Piece::Card { rect, .. } | Piece::Text { rect, .. } => rect,
+            Piece::Card { rect, .. } | Piece::Text { rect, .. } | Piece::Code { rect, .. } | Piece::Cut { rect, .. } => rect,
             Piece::Slot(slot) => &slot.rect,
         };
         if near.y_range().intersects(at.y_range()) && clip.intersects(*at) {
@@ -393,6 +636,7 @@ impl Component for PlanRow<'_> {
             quote: cx.color(colors.line.mark),
             quote_width: cx.tokens.stroke.heavy,
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
+            fade: cx.scroll_style().fade.length,
         }
     }
 
@@ -417,22 +661,53 @@ impl Component for PlanRow<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         self.links.clear();
+        self.marked.clear();
+        self.paragraphs.clear();
         let (rect, view) = (cx.content_rect, cx.clip);
         let placed = self.placed_at(cx.ui, rect.width());
         self.placed = Some(Arc::clone(&placed));
-        let (spans, selects, links) = (self.spans.as_ref(), self.selectable, &mut self.links);
+        self.said.clear();
+        let is_whole = texts_of(&self.plan.blocks, &placed.blocks, f32::INFINITY, 0, &mut self.said);
+        let selects = self.selects();
+        let (spans, tips, links) = (self.spans.as_ref(), self.tips.as_ref(), &mut self.links);
         let mut texts = Vec::new();
-        pieces((&self.plan, &placed), (rect, view), cx.flow.is_rtl(), self.cards.as_ref(), &mut |piece, clip| {
-            if let Piece::Text { nth, spec, rect, room, .. } = piece {
-                texts.push((nth, spec, rect, room, clip));
+        let paragraphs = &mut self.paragraphs;
+        pieces((&self.plan, &placed), (rect, view), cx.flow.is_rtl(), self.cards.as_ref(), &mut |piece, clip| match piece {
+            Piece::Text { nth, spec, rect, room, .. } => {
+                paragraphs.push((nth, rect.intersect(clip)));
+                texts.push((nth, Cow::Borrowed(spec), rect, room, clip));
             }
+            Piece::Code { nth, spec, rect, size, bar, .. } => {
+                paragraphs.push((nth, rect.intersect(clip)));
+                // One that scrolls is a component of its own.
+                if bar.is_none() {
+                    texts.push((nth, spec.unwrapped(), rect, size.x, clip));
+                }
+            }
+            _ => {}
         });
-        for (nth, spec, rect, room, clip) in texts {
-            let text = PlanText::new(spec, |paint| span_look(spans, paint));
+        if is_whole {
+            self.paragraphs.clear();
+        }
+        for (nth, spec, rect, room, clip) in &texts {
+            let (nth, rect, room, clip) = (*nth, *rect, *room, *clip);
+            let marks = marks_of(&self.marks, nth);
+            let text = PlanText::new(spec, |paint| span_look(spans, paint)).marks(marks.iter().map(|mark| (mark.range.clone(), mark.kind)));
             if selects {
                 cx.selectable_plan_text(TEXT.at(nth), &text);
             }
-            if !spec.spans.iter().any(|span| span_look(spans, span.paint).link) {
+            if !marks.is_empty() {
+                let named = code_marks(&marks, spec, nth);
+                let places = cx.plan_text_marks(&text, rect, room).into_iter().map(|(at, place)| (at, place.intersect(clip)));
+                let places: Vec<_> = places.filter(|(_, place)| place.is_positive()).collect();
+                for (at, mark) in named.into_iter().enumerate() {
+                    let whole = places.iter().filter(|(of, _)| *of == at).map(|(_, place)| *place).reduce(Rect::union);
+                    self.marked.extend(whole.map(|whole| (mark, whole)));
+                }
+            }
+            let tip_of = |paint: u32| tips.and_then(|tips| tips(paint));
+            let is_part = |paint: u32| span_look(spans, paint).link || tip_of(paint).is_some();
+            if !spec.spans.iter().any(|span| is_part(span.paint)) {
                 continue;
             }
             // The first span of the link that span `at` belongs to: stretches with one number side by side are one link.
@@ -443,9 +718,9 @@ impl Component for PlanRow<'_> {
             };
             let mut places: Vec<(usize, Rect)> = Vec::new();
             for (at, piece) in cx.plan_text_spans(&text, rect, room) {
-                let is_link = spec.spans.get(at).is_some_and(|span| span_look(spans, span.paint).link);
+                let is_part = spec.spans.get(at).is_some_and(|span| is_part(span.paint));
                 let place = piece.intersect(clip);
-                let Some(start) = start_of(at).filter(|_| is_link && place.is_positive()) else { continue };
+                let Some(start) = start_of(at).filter(|_| is_part && place.is_positive()) else { continue };
                 match places.last_mut() {
                     // The words of a link on one line are one part, with the spaces between them.
                     Some((of, whole)) if *of == start && is_beside(whole, &place) => *whole = whole.union(place),
@@ -455,17 +730,21 @@ impl Component for PlanRow<'_> {
             let mut last = None;
             for (count, (start, place)) in (0_u64..).zip(places) {
                 let part = LINK.at((nth << 24) | count);
-                let builder = cx.part(part, place).cursor(CursorIcon::PointingHand);
+                let of = spec.spans.get(start..).unwrap_or_default();
+                let paint = of.first().map_or(0, |span| span.paint);
+                let (is_link, tip) = (span_look(spans, paint).link, tip_of(paint));
+                let mut builder = cx.part(part, place).cursor(if is_link { CursorIcon::PointingHand } else { CursorIcon::Help });
+                if let Some(tip) = &tip {
+                    builder = builder.tooltip(tip.clone());
+                }
                 let first = links.last().filter(|_| last == Some(start)).map_or(part, |link| link.first);
                 if first == part {
                     builder.sense(Sense::CLICK | Sense::FOCUS).focusable();
                 } else {
                     builder.sense(Sense::CLICK).keyboard_via(LINK);
                 }
-                let of = spec.spans.get(start..).unwrap_or_default();
-                let paint = of.first().map_or(0, |span| span.paint);
                 let name = of.iter().take_while(|span| span.paint == paint).map(|span| span.text.as_str()).collect();
-                links.push(LinkPart { part, first, paint, name, text: nth, rect: place });
+                links.push(LinkPart { part, first, paint, tip, is_link, name, text: nth, rect: place });
                 last = Some(start);
             }
         }
@@ -475,16 +754,37 @@ impl Component for PlanRow<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let mut said = String::new();
-        if !cx.resolved.label.is_empty() {
-            said.push_str(cx.resolved.label);
+        let parts = [cx.resolved.label, self.said.as_str()];
+        access.name(Name::Text(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")));
+        if let Some(backdrop) = self.backdrop.as_ref().filter(|backdrop| !backdrop.says.is_empty()) {
+            access.description(backdrop.says.clone());
         }
-        if let Some(placed) = &self.placed {
-            texts_of(&self.plan.blocks, &placed.blocks, f32::INFINITY, 0, &mut said);
-        }
-        access.name(Name::Text(said));
         for link in self.links.iter().filter(|link| link.part == link.first) {
-            access.node(link.part, Role::LINK).name = Name::Text(link.name.clone());
+            let node = access.node(link.part, if link.is_link { Role::LINK } else { Role::TERM });
+            node.name = Name::Text(link.name.clone());
+            node.description.clone_from(&link.tip);
+        }
+        if !self.marked.is_empty() {
+            let words = cx.words::<ListWords>();
+            for (mark, rect) in &self.marked {
+                name_mark(access, mark, *rect, &words);
+            }
+        }
+        if !self.paragraphs.is_empty() {
+            let texts = self.plan.texts();
+            for (nth, rect) in &self.paragraphs {
+                let text = usize::try_from(*nth).ok().and_then(|nth| texts.get(nth)).map(|spec| written(spec)).unwrap_or_default();
+                let node = access.node(PARAGRAPH.at(*nth), Role::PARAGRAPH);
+                node.bounds(*rect);
+                node.name = Name::Text(text);
+            }
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // An animation starts from where the value was: the row was not there.
+        if self.appears && !std::mem::replace(&mut cx.memory::<Appeared>().0, true) {
+            cx.jump(APPEARS, 0.0_f32);
         }
     }
 
@@ -494,38 +794,15 @@ impl Component for PlanRow<'_> {
         // `parts` has laid it out.
         let Some(placed) = self.placed.clone() else { return };
         let plan = Arc::clone(&self.plan);
-        let (ink, link, accent_link) = (cx.resolve(&cx.style.ink), cx.resolve(&cx.style.link), cx.resolve(&cx.style.accent_link));
         let mut shown = Vec::new();
         pieces((&plan, &placed), (rect, view), cx.flow.is_rtl(), self.cards.as_ref(), &mut |piece, clip| shown.push((piece, clip)));
-        let (spans, slots, selects) = (self.spans.as_ref(), &mut self.slots, self.selectable);
-        for (piece, clip) in shown {
-            match piece {
-                Piece::Card { paint, rect } => ui.draw().clipped(clip, |draw| paint_card(draw, cx.style, paint.kind, rect, cx.flow.is_rtl())),
-                Piece::Text { nth, spec, rect, room, in_accent } => {
-                    let text = PlanText::new(spec, |paint| span_look(spans, paint));
-                    let text = text.color(ink).link_color(if in_accent { accent_link } else { link }.egui());
-                    ui.clipped(clip, |ui| {
-                        if selects {
-                            ui.selectable_plan_text(TEXT.at(nth), rect, room, &text);
-                        } else {
-                            ui.draw().plan_text(rect, room, &text);
-                        }
-                    });
-                }
-                Piece::Slot(slot) => {
-                    if let Some(show) = slots.as_mut() {
-                        let before = ui.children_rect();
-                        ui.clipped(clip.intersect(slot.rect), |ui| show(ui, slot));
-                        let within = before.map_or(slot.rect, |before| before.union(slot.rect)).expand(1.0);
-                        debug_assert!(
-                            ui.children_rect().is_none_or(|after| within.contains_rect(after)),
-                            "the slot {:?} shows a component outside of its room, which is cut off",
-                            slot.part
-                        );
-                    }
-                }
+        let ground = self.paint_backdrop(ui, cx);
+        let share = if self.appears { cx.anim(APPEARS, 1.0_f32, spec::OPEN_FADE) } else { 1.0 };
+        ui.faded(share, |ui| {
+            for (piece, clip) in shown {
+                self.paint_piece(ui, cx, (piece, clip), ground);
             }
-        }
+        });
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PlanRowOutput {
@@ -533,42 +810,202 @@ impl Component for PlanRow<'_> {
         let event = self.links.iter().find_map(|link| {
             let in_text = || cx.selection_click(TEXT.at(link.text)).filter(|click| link.rect.contains(click.pos)).map(|click| click.mods);
             let mods = cx.part_activated(link.part).map(|_| mods).or_else(in_text)?;
-            Some(PlanRowEvent::Link { paint: link.paint, mods })
+            let paint = link.paint;
+            Some(if link.is_link { PlanRowEvent::Link { paint, mods } } else { PlanRowEvent::Term { paint, mods } })
         });
         PlanRowOutput { response: cx.response.clone(), event }
     }
 }
 
-/// Adds the texts of `blocks` above `cut` to `said`, each on a line.
-fn texts_of(blocks: &[PlanBlock], placed: &[BlockExtent], cut: f32, depth: usize, said: &mut String) {
-    for (block, at) in blocks.iter().zip(placed).filter(|(_, at)| at.top < cut) {
-        match block {
-            PlanBlock::Text(spec) => {
-                if !said.is_empty() {
-                    said.push('\n');
+/// The name of the animation of a row that appears.
+const APPEARS: &str = "appears";
+
+/// Whether a row that appears was shown before.
+#[derive(Clone, Copy, Debug, Default)]
+struct Appeared(bool);
+
+impl PlanRow<'_> {
+    /// Whether a press on a text is one for the text.
+    fn selects(&self) -> bool {
+        self.selectable && !self.press_selects_row
+    }
+
+    /// Paints what is behind the row, and gives the fill that its blocks stand on.
+    fn paint_backdrop(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) -> StyleColor {
+        let over = |under: StyleColor, fill: StyleColor| StyleColor(under.egui().blend(fill.egui()));
+        let mut ground = over(ui.ground(), cx.resolve(&cx.style.surface.fill));
+        let Some(backdrop) = &self.backdrop else { return ground };
+        let rect = cx.rect;
+        let tone = |pick: fn(Tone, &Tokens) -> Rgba, tone: Tone| ui.with_style(cx.resolved.variant, |scope| scope.color(pick(tone, scope.tokens)));
+        // That a row is selected has to stay visible.
+        if let Some(wash) = backdrop.wash.filter(|_| cx.resolved.selected != Some(true)) {
+            let fill = tone(Tone::soft_fill, wash);
+            ui.draw().fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
+            ground = over(ground, fill);
+        }
+        if let Some(edge) = backdrop.edge {
+            let line = start_line(rect, cx.style.quote_width, cx.flow.is_rtl());
+            ui.draw().fill(&PaintShape::Rect(line, CornerRadius::ZERO), tone(Tone::ink, edge));
+        }
+        ground
+    }
+
+    fn paint_piece(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, (piece, clip): (Piece<'_>, Rect), row: StyleColor) {
+        let selects = self.selects();
+        let (spans, own) = (self.spans.as_ref(), &self.marks);
+        let ink = cx.resolve(&cx.style.ink);
+        let look = |spec, nth, ground: Ground, ui: &PaintUi<'_>| {
+            let link = match ground {
+                Some(CardPaint { tone: Some(tone), .. }) => ui.with_style(cx.resolved.variant, |scope| scope.color(tone.on_soft(scope.tokens))),
+                Some(CardPaint { kind: CardKind::Accent, .. }) => cx.resolve(&cx.style.accent_link),
+                _ => cx.resolve(&cx.style.link),
+            };
+            let marks = marks_of(own, nth).into_iter().map(|mark| (mark.range.clone(), mark.kind));
+            PlanText::new(spec, |paint| span_look(spans, paint)).color(ink).link_color(link.egui()).marks(marks)
+        };
+        let show = |ui: &mut PaintUi<'_>, nth: u64, rect: Rect, room: f32, text: &PlanText<'_>| {
+            ui.clipped(clip, |ui| {
+                if selects {
+                    ui.selectable_plan_text(TEXT.at(nth), rect, room, text);
+                } else {
+                    ui.draw().plan_text(rect, room, text);
                 }
-                spec.spans.iter().for_each(|span| said.push_str(&span.text));
+            });
+        };
+        match piece {
+            Piece::Card { paint, rect } => {
+                let variant = cx.resolved.variant;
+                ui.with_style(variant, |scope| ui.draw().clipped(clip, |draw| paint_card(draw, scope, cx.style, &paint, rect, cx.flow.is_rtl())));
             }
-            PlanBlock::Card { blocks, .. } if depth < MAX_PLAN_DEPTH => texts_of(blocks, &at.children, cut - at.top, depth + 1, said),
-            PlanBlock::Clamp { blocks, .. } if depth < MAX_PLAN_DEPTH => {
-                texts_of(blocks, &at.children, (cut - at.top).min(at.cut.unwrap_or(f32::INFINITY)), depth + 1, said);
+            Piece::Text { nth, spec, rect, room, ground } => {
+                let text = look(spec, nth, ground, ui);
+                show(ui, nth, rect, room, &text);
             }
-            _ => {}
+            Piece::Code { nth, spec, rect, size, bar, ground } => {
+                let spec = spec.unwrapped();
+                let text = look(&spec, nth, ground, ui);
+                let Some(bar) = bar else { return show(ui, nth, rect, size.x, &text) };
+                let (mut name, marks) = (String::new(), code_marks(&marks_of(own, nth), &spec, nth));
+                say(&spec, &mut name);
+                let view = CodeView::new(text, size, bar).reads_rtl(cx.flow.is_rtl() && !spec.ltr).selects(selects).marked(marks);
+                ui.clipped(clip, |ui| ui.child(CODE.at(nth), rect, view.label(name)));
+            }
+            Piece::Cut { rect, ground } => {
+                if self.fades_cuts {
+                    let fill = ground.map_or(row, |card| ui.with_style(cx.resolved.variant, |scope| card_fill(scope, cx.style, &card)));
+                    ui.draw().clipped(clip, |draw| draw.fade_out_below(rect, cx.style.fade.min(rect.height() / 2.0), fill));
+                }
+            }
+            Piece::Slot(slot) => {
+                if let Some(show) = self.slots.as_mut() {
+                    let before = ui.children_rect();
+                    ui.clipped(clip.intersect(slot.rect), |ui| show(ui, slot));
+                    let within = before.map_or(slot.rect, |before| before.union(slot.rect)).expand(1.0);
+                    debug_assert!(
+                        ui.children_rect().is_none_or(|after| within.contains_rect(after)),
+                        "the slot {:?} shows a component outside of its room, which is cut off",
+                        slot.part
+                    );
+                }
+            }
         }
     }
 }
 
-fn paint_card(draw: &crate::primitives::Draw<'_>, style: &PlanRowStyle, kind: CardKind, rect: Rect, is_rtl: bool) {
-    match kind {
-        CardKind::Plain => {}
-        CardKind::Raised => draw.surface(rect, SurfaceKind::Raised, Corners::All),
-        CardKind::Sunken => draw.surface(rect, SurfaceKind::Sunken, Corners::All),
-        CardKind::Outline => draw.surface(rect, SurfaceKind::Frame, Corners::All),
-        CardKind::Accent => draw.fill(&PaintShape::Rect(rect, style.corners), style.accent),
-        CardKind::Quote => {
-            let width = style.quote_width.clamp(0.0, rect.width().max(0.0));
-            let line = if is_rtl { rect.with_min_x(rect.right() - width) } else { rect.with_max_x(rect.left() + width) };
-            draw.fill(&PaintShape::Rect(line, CornerRadius::ZERO), style.quote);
+/// The marks of the text number `nth`.
+fn marks_of(marks: &[PlanMark], nth: u64) -> Vec<&PlanMark> {
+    marks.iter().filter(|mark| u64::try_from(mark.text) == Ok(nth)).collect()
+}
+
+/// What `marks` of the text `spec`, number `nth`, are to assistive technology.
+fn code_marks(marks: &[&PlanMark], spec: &TextSpec, nth: u64) -> Vec<CodeMark> {
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let written = written(spec);
+    let text = |mark: &PlanMark| written.get(mark.range.start..mark.range.end.min(written.len())).unwrap_or_default().to_owned();
+    (0_u64..).zip(marks).map(|(at, mark)| CodeMark { part: MARK.at((nth << 24) | at), kind: mark.kind, text: text(mark) }).collect()
+}
+
+/// The whole of `spec` as it is written.
+fn written(spec: &TextSpec) -> String {
+    spec.spans.iter().map(|span| span.text.as_str()).collect()
+}
+
+/// Adds the texts of `blocks` above `cut` to `said`, each on a line, until it is as long as the name of a row can be. Returns
+/// whether all of them are in it.
+fn texts_of(blocks: &[PlanBlock], placed: &[BlockExtent], cut: f32, depth: usize, said: &mut String) -> bool {
+    let inside = |blocks: &[PlanBlock], placed: &[BlockExtent], cut, said: &mut String| {
+        depth >= MAX_PLAN_DEPTH || texts_of(blocks, placed, cut, depth + 1, said)
+    };
+    blocks.iter().zip(placed).filter(|(_, at)| at.top < cut).all(|(block, at)| match block {
+        PlanBlock::Text(spec) | PlanBlock::Code { text: spec, .. } => say(spec, said),
+        PlanBlock::Card { blocks, .. } => inside(blocks, &at.children, cut - at.top, said),
+        PlanBlock::Lead { blocks, .. } => inside(blocks, at.children.get(1..).unwrap_or_default(), cut - at.top, said),
+        PlanBlock::Clamp { blocks, .. } => inside(blocks, &at.children, (cut - at.top).min(at.cut.unwrap_or(f32::INFINITY)), said),
+        _ => true,
+    })
+}
+
+/// Adds `spec` to `said` on a line of its own, cut after a word where `said` would be longer than a name can be. Returns
+/// whether all of it is there.
+fn say(spec: &TextSpec, said: &mut String) -> bool {
+    if !said.is_empty() {
+        said.push('\n');
+    }
+    let mut free = NAME_LENGTH.saturating_sub(said.chars().count());
+    let start = said.len();
+    for span in &spec.spans {
+        if let Some((end, _)) = span.text.char_indices().nth(free) {
+            said.push_str(&span.text[..end]);
+            let words = said[start..].trim_end_matches(|c: char| !c.is_whitespace()).trim_end().len();
+            // A script without spaces is cut between two characters.
+            if words > 0 {
+                said.truncate(start + words);
+            }
+            said.push('\u{2026}');
+            return false;
+        }
+        free -= span.text.chars().count();
+        said.push_str(&span.text);
+    }
+    true
+}
+
+/// A line `width` wide along the reading start of `rect`.
+fn start_line(rect: Rect, width: f32, is_rtl: bool) -> Rect {
+    let width = width.clamp(0.0, rect.width().max(0.0));
+    if is_rtl { rect.with_min_x(rect.right() - width) } else { rect.with_max_x(rect.left() + width) }
+}
+
+/// The fill of a card that has one.
+fn card_fill(scope: &StyleCx<'_>, style: &PlanRowStyle, card: &CardPaint) -> StyleColor {
+    match (card.tone, card.kind) {
+        (Some(tone), _) => scope.color(tone.soft_fill(scope.tokens)),
+        (None, CardKind::Accent) => style.accent,
+        (None, CardKind::Sunken) => StyleColor(scope.surface(SurfaceKind::Sunken).fill),
+        (None, _) => StyleColor(scope.surface(SurfaceKind::Raised).fill),
+    }
+}
+
+fn paint_card(draw: &Draw<'_>, scope: &StyleCx<'_>, style: &PlanRowStyle, card: &CardPaint, rect: Rect, is_rtl: bool) {
+    let shape = PaintShape::Rect(rect, style.corners);
+    let border = |tone: Tone| scope.color(tone.border(scope.tokens));
+    match (card.kind, card.tone) {
+        (CardKind::Plain, _) => {}
+        (CardKind::Raised, None) if !card.is_bare => draw.surface(rect, SurfaceKind::Raised, Corners::All),
+        (CardKind::Sunken, None) if !card.is_bare => draw.surface(rect, SurfaceKind::Sunken, Corners::All),
+        (CardKind::Outline, None) => draw.surface(rect, SurfaceKind::Frame, Corners::All),
+        (CardKind::Outline, Some(tone)) => draw.stroke_placed(&shape, StrokePlace::Inside, StrokeWidth::Thin, border(tone)),
+        (CardKind::Raised | CardKind::Sunken | CardKind::Accent, tone) => {
+            draw.fill(&shape, card_fill(scope, style, card));
+            if let Some(tone) = tone.filter(|_| !card.is_bare) {
+                draw.stroke_placed(&shape, StrokePlace::Inside, StrokeWidth::Thin, border(tone));
+            }
+        }
+        (CardKind::Quote, tone) => {
+            let color = tone.map_or(style.quote, |tone| scope.color(tone.ink(scope.tokens)));
+            draw.fill(&PaintShape::Rect(start_line(rect, style.quote_width, is_rtl), CornerRadius::ZERO), color);
         }
     }
 }

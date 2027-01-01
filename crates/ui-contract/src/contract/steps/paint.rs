@@ -56,7 +56,7 @@ pub(crate) fn fade(ui: &Ui, env: &Env, core: &mut CxCore<'_>) -> Option<Fade> {
 }
 
 /// The fill of the surface a component sits on.
-fn ground(env: &Env) -> Color32 {
+pub(crate) fn ground(env: &Env) -> Color32 {
     surface_style(&env.tokens, env.surface).fill
 }
 

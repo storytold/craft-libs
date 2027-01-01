@@ -86,6 +86,11 @@ impl<T: FontIndex> Shared<T> {
         }
     }
 
+    /// Whether a lookup found nothing as the index is not built yet, so what it was asked for may be found soon.
+    pub(super) fn is_awaited(&self) -> bool {
+        matches!(*self.lock(), State::Building { turned_away: true, .. })
+    }
+
     /// The index if it is built. No context reloads its fonts for having asked.
     fn built(&self) -> Option<Arc<Mutex<T>>> {
         if let State::Ready(index) = &*self.lock() { Some(Arc::clone(index)) } else { None }

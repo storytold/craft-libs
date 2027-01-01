@@ -2,6 +2,7 @@
 
 use crate::extent_index::ExtentIndex;
 use crate::row_order::{Among, Given, RowOrder, RowState};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::ops::Range;
@@ -22,6 +23,8 @@ const MOST_TURNS: usize = 32;
 const FARTHEST: f64 = (1_u64 << 60) as f64;
 /// The rows looked at for how long an unmeasured one is guessed.
 const GUESSES_LOOKED_AT: usize = 16;
+/// The most removed rows whose extents are looked at.
+const MOST_COUNTED: usize = 4096;
 /// How far, in points, the content may lie from where the held thumb stands for by rounding alone.
 const THUMB_SLIP: f64 = 0.01;
 
@@ -52,6 +55,15 @@ impl<K> RowEntry<K> {
     pub(crate) fn measured(key: K, measured: &Measurement) -> Self {
         Self { key, extent: measured.extent, stamp: Some(measured.stamp), provisional: measured.provisional }
     }
+
+    /// The measurement in it, if it is one of a measured row.
+    pub(crate) fn measurement(&self) -> Option<Measurement> {
+        Some(Measurement { extent: self.extent, stamp: self.stamp?, epoch: None, keep: None, provisional: self.provisional })
+    }
+
+    pub(crate) const fn key(&self) -> &K {
+        &self.key
+    }
 }
 
 /// A row's measured extent, for [`ListWindow::set_extent`].
@@ -77,6 +89,10 @@ impl Measurement {
     pub fn provisional(mut self) -> Self {
         self.provisional = true;
         self
+    }
+
+    pub(crate) const fn is_provisional(&self) -> bool {
+        self.provisional
     }
 
     /// It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
@@ -252,7 +268,12 @@ impl<K> WindowRows<K> {
 }
 
 /// A place in a list, to come back to: also in another run, at another width, or before the row is measured.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// It can be saved to disk where the key can. The key must then mean the same row in the next run: the id of a message, and
+/// not its number in the list. Where the keys of the list are not such, [`map_key`](Self::map_key) gives the place one that
+/// is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SavedPosition<K> {
     /// The first row in view.
@@ -269,6 +290,37 @@ impl<K> SavedPosition<K> {
     /// The place `offset` points into the row `key`, which is `extent` long; or the end, if `following`.
     pub fn new(key: K, offset: f64, extent: f32, following: bool) -> Self {
         Self { key, offset, extent, following }
+    }
+
+    /// The same place by another key, as one that is saved to disk, or the key of the list for that; `None` if `map` has none.
+    pub fn map_key<L>(self, map: impl FnOnce(K) -> Option<L>) -> Option<SavedPosition<L>> {
+        Some(SavedPosition { key: map(self.key)?, offset: self.offset, extent: self.extent, following: self.following })
+    }
+}
+
+/// After this many paints without a change a press on a row was no one that changes it, as one that copies its text.
+const NOTHING_CAME: u8 = 8;
+
+/// The row that the person acts on ([`ListWindow::hold`]).
+#[derive(Clone, Debug)]
+struct Acting<K> {
+    key: K,
+    /// Whether the change that the action made has come.
+    is_changed: bool,
+    /// Whether anything changed since the last paint.
+    is_changing: bool,
+    /// The paints of a ready window before the change came.
+    paints: u8,
+}
+
+impl<K> Acting<K> {
+    /// A ready window is painted: whether what the person did was on screen before, or nothing came of it.
+    fn is_done(&mut self) -> bool {
+        if self.is_changed {
+            return !std::mem::take(&mut self.is_changing);
+        }
+        self.paints += 1;
+        self.paints >= NOTHING_CAME
     }
 }
 
@@ -462,7 +514,8 @@ struct Hold {
 /// **The person moves the view** with `scroll_by`, `reveal`, `follow_end`, `thumb_drag_to` and `restore`. All else
 /// (`set_extent`, `splice`, `rekey`, `set_view`, `set_insets` and the methods that mark rows) changes the list under
 /// the view. What was painted last then stays by one row, the **held row**: the one that covered the largest part of the
-/// view, the first of several that covered as much.
+/// view, the first of several that covered as much. Where the person acts on a row, as by a press on its "Show more" or on the
+/// header of a group, that is the row that is held ([`hold`](Self::hold)), however small it is.
 ///
 /// - If its top was in view, its top stays. The rows before it grow and shrink upward and those after it downward.
 /// - If its top was above the view, what is at the view's top edge stays. A row whose content changed, as text that streams
@@ -550,6 +603,8 @@ pub struct ListWindow<K> {
     aim: Option<K>,
     /// The move to a row that no known key names, until the source was asked for it.
     sought: Option<Sought<K>>,
+    /// The row that is held in place of the one that covers most of the view.
+    acting: Option<Acting<K>>,
     view: f64,
     /// What the view reserves at its start and end.
     insets: (f64, f64),
@@ -587,6 +642,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             origin: None,
             aim: None,
             sought: None,
+            acting: None,
             view: length(view),
             insets: (0.0, 0.0),
             overscan,
@@ -855,6 +911,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             }
             return true;
         } else {
+            if self.acting.as_mut().is_some_and(Acting::is_done) {
+                (self.acting, self.origin) = (None, None);
+            }
             self.commit();
         }
         (self.shown, self.moved) = (shown, false);
@@ -870,7 +929,59 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.place = Place::Rest(if self.end_anchored { Rest::End } else { Rest::Start });
         (self.origin, self.aim, self.sought, self.hold) = (None, None, None, None);
         (self.toward, self.was, self.backward, self.moved) = (None, None, false, true);
+        self.acting = None;
         self.shown.clear();
+    }
+
+    /// The person acts on the row `key`: presses a control in it that opens or closes it, or a group of rows after it. Call it
+    /// before the rows change. Until that change is done the top of this row stays where it is on screen, whichever row covers
+    /// most of the view, and the rows after it make room. Nothing moves by the call. False if the row is not in the list.
+    ///
+    /// The change is one of the row's extent, its key or the rows next to it, however many paints it takes: an animated fold, or
+    /// rows that come before they are measured. It is done with the first paint of a ready window before which nothing
+    /// changed; from then on the row that covers most of the view is held again, as it is where no change comes within a few
+    /// paints. So where rows come later, as from a server, call this again as they come. The hold also ends with the next move
+    /// of the person, with a hold of another row, when all rows are laid out again
+    /// ([`mark_all_pending`](Self::mark_all_pending)), and when the row is out of view.
+    ///
+    /// Three things are stronger:
+    ///
+    /// - A list that follows its end keeps the end in place and not the row, and one that stays at its start that. Call
+    ///   [`stop_following`](Self::stop_following) too where a press shall end that.
+    /// - The content does not end above the view's bottom edge: where a fold near its end leaves too little below, all moves
+    ///   down.
+    /// - A row whose top is above the view and that is then too short to reach into it, as one that is closed by a button at its
+    ///   lower end, shows from its top at the view's top edge.
+    pub fn hold(&mut self, key: &K) -> bool {
+        let Some(at) = self.index_of(key) else { return false };
+        self.acting = Some(Acting { key: key.clone(), is_changed: false, is_changing: false, paints: 0 });
+        let (top, extent) = (self.top_to_keep(key, at), self.extents.extent(at));
+        if let (Some(top), Place::At(spot)) = (top, &mut self.place) {
+            let there = spot.rows.iter().position(|(row, _)| row == key).map(|nth| spot.rows.remove(nth).1);
+            let edge = there.filter(|edge| edge.top(extent, 0.0) == top).unwrap_or(Edge::at(top, extent));
+            spot.rows.insert(0, (key.clone(), edge));
+            self.origin = None;
+        }
+        true
+    }
+
+    /// The row that [`hold`](Self::hold) keeps in place.
+    pub fn held_row(&self) -> Option<&K> {
+        self.acting.as_ref().map(|acting| &acting.key)
+    }
+
+    /// Something changed in the list. `is_near` tells whether that can be what the person did to the row acted on.
+    fn note_change(&mut self, is_near: bool) {
+        if let Some(acting) = &mut self.acting {
+            acting.is_changed |= is_near;
+            acting.is_changing |= acting.is_changed;
+        }
+    }
+
+    /// Whether the rows at `range` are, or lie next to, the one the person acts on.
+    fn is_by_acting(&self, range: &Range<usize>) -> bool {
+        let at = self.held_row().and_then(|key| self.index_of(key));
+        at.is_some_and(|at| range.start <= at + 1 && range.end >= at)
     }
 
     /// Up to `most` rows to measure ahead of need: those `window` needs first, then outward from it, two in the direction
@@ -931,9 +1042,47 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         true
     }
 
+    /// As `read`, for a row of which `entry` says what is known.
+    pub(crate) fn read_as(&mut self, at: usize, entry: RowEntry<K>) -> bool {
+        let (key, extent, measured) = (entry.key.clone(), entry.extent, entry.measurement());
+        let is_there = self.read(at, entry.key, extent);
+        if let Some(measured) = measured.filter(|_| is_there) {
+            self.set_extent(&key, measured);
+        }
+        is_there
+    }
+
+    /// The key of the row at `at` is not known any more.
+    pub(crate) fn forget(&mut self, at: usize) {
+        self.splice_unread(at..at + 1, 1, self.extents.extent(at));
+    }
+
     /// The number of rows whose keys are known, and the position of the `nth` of them.
     pub(crate) fn read_rows(&self) -> usize {
-        self.rows.count_before(self.len(), Among::Read)
+        self.read_before(self.len())
+    }
+
+    /// The number of rows before position `at` whose keys are known.
+    pub(crate) fn read_before(&self, at: usize) -> usize {
+        self.rows.count_before(at, Among::Read)
+    }
+
+    /// The rows that name the position, the one that counts first, and the one to reveal.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &K> {
+        let spot = if let Place::At(spot) = &self.place { Some(spot) } else { None };
+        spot.into_iter().flat_map(|spot| &spot.rows).map(|(key, _)| key).chain(&self.aim)
+    }
+
+    /// Replaces the rows at each of `stretches`, which ascend, with as many as it says whose keys are read later. The row to
+    /// reveal is still that one if `then` reads its key.
+    pub(crate) fn replace_unread(&mut self, stretches: &[(Range<usize>, usize)], guess: f32, then: impl FnOnce(&mut Self)) {
+        let aim = self.aim.take();
+        for (range, count) in stretches.iter().rev() {
+            self.splice_unread(range.clone(), *count, guess);
+        }
+        then(self);
+        self.aim = aim.filter(|key| self.index_of(key).is_some());
+        self.decide_aim();
     }
 
     pub(crate) fn nth_read(&self, nth: usize) -> Option<usize> {
@@ -1028,7 +1177,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             return;
         }
         self.backward = delta < 0.0;
-        self.sought = None;
+        (self.sought, self.acting) = (None, None);
         if self.aim.is_some() {
             self.take_aim();
         }
@@ -1094,7 +1243,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     }
 
     /// How long a measured row is on average; 0 if none ever was.
-    fn typical_extent(&self) -> f64 {
+    pub(crate) fn typical_extent(&self) -> f64 {
         if self.measured.1 > 0.0 { self.measured.0 / self.measured.1 } else { self.typical }
     }
 
@@ -1320,16 +1469,22 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         let provisional = measured.provisional;
         self.rows.set_state(key, RowState { stamp: Some(measured.stamp), asked: false, counted: true, since, provisional });
 
+        let mut is_other = old != new;
         if let Place::At(spot) = &mut self.place {
             if let Some(top) = kept {
                 spot.rows.retain(|row| row.0 != *key);
                 spot.rows.insert(0, (key.clone(), Edge::at(top, new)));
                 self.origin = None;
-            } else if let Some((_, edge)) = spot.rows.iter_mut().find(|row| row.0 == *key)
-                && edge.measure(new)
-            {
-                self.origin = None;
+            } else if let Some((_, edge)) = spot.rows.iter_mut().find(|row| row.0 == *key) {
+                // Not where only the width is another.
+                is_other = edge.measure(new);
+                if is_other {
+                    self.origin = None;
+                }
             }
+        }
+        if is_other && self.acting.is_some() {
+            self.note_change(self.is_by_acting(&(at..at + 1)));
         }
         self.decide_aim();
         MeasureResult::Set
@@ -1375,6 +1530,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// fraction of it at the view's top edge if it names the position. A row that is marked both ways before it is measured
     /// keeps the fraction.
     pub fn mark_all_pending(&mut self) {
+        if self.acting.take().is_some() {
+            // Another width is not what a press does to a row: the one that covers most of the view stays.
+            self.origin = None;
+            self.commit();
+        }
         self.take_origin(true);
         if let Place::At(spot) = &mut self.place {
             for edge in spot.edges() {
@@ -1409,7 +1569,8 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             }
         };
         self.spots().flat_map(|spot| &mut spot.rows).for_each(|(key, _)| renamed(key));
-        self.aim.iter_mut().chain(&mut self.shown).for_each(renamed);
+        self.aim.iter_mut().chain(&mut self.shown).chain(self.acting.as_mut().map(|acting| &mut acting.key)).for_each(renamed);
+        self.note_change(self.held_row() == Some(&new));
         true
     }
 
@@ -1446,6 +1607,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
 
     /// Replaces the rows at `range`, which lies in the list, with `rows`, which are `extents` long.
     fn replace(&mut self, range: Range<usize>, extents: ExtentIndex, rows: impl IntoIterator<Item = Given<K>>) {
+        self.note_change(self.is_by_acting(&range));
         self.typical = self.typical_extent();
         self.count_read(&range, -1.0);
         let (start, count) = (range.start, extents.len());
@@ -1482,9 +1644,16 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.decide_aim();
     }
 
-    /// Counts the measured rows at `range` in, with 1, or out, with -1.
+    /// Counts the measured rows at `range` in, with 1, or out, with -1. Of very many that go it is taken that they were as long
+    /// as the others on average.
     fn count_read(&mut self, range: &Range<usize>, rows: f64) {
-        for nth in self.rows.count_before(range.start, Among::Read)..self.rows.count_before(range.end, Among::Read) {
+        let there = self.rows.count_before(range.start, Among::Read)..self.rows.count_before(range.end, Among::Read);
+        if rows < 0.0 && there.len() > MOST_COUNTED {
+            let left = 1.0 - there.len() as f64 / self.read_rows() as f64;
+            self.measured = if left > 0.0 { (self.measured.0 * left, self.measured.1 * left) } else { (0.0, 0.0) };
+            return;
+        }
+        for nth in there {
             if let Some(at) = self.nth_read(nth)
                 && self.rows.state_at(at).is_some_and(|state| state.counted)
             {
@@ -1591,6 +1760,10 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
                 if edge.reaches(extent) || !self.is_measured(at) {
                     return found;
                 }
+                // The person does not lose sight of what they act on.
+                if extent > 0.0 && self.held_row() == Some(key) {
+                    return Some((at, 0.0, true));
+                }
                 above = above.or(found);
             }
         }
@@ -1688,7 +1861,8 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
     }
 
-    /// The position by those of `rows` that are in view, the ones that cover more of it first.
+    /// The position by those of `rows` that are in view, the one the person acts on and then the ones that cover more of it
+    /// first.
     fn spot_at(&self, at: usize, top: f64, rows: &Range<usize>) -> Spot<K> {
         let (area, mut shown) = (self.area(), Vec::new());
         let view = self.in_view(at, top);
@@ -1701,6 +1875,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             shown.push((0.0, at, Edge::at(top, self.extents.extent(at))));
         }
         shown.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if let Some(acting) = self.held_row().and_then(|key| self.index_of(key))
+            && let Some(nth) = shown.iter().position(|(covers, row, _)| *row == acting && *covers > 0.0)
+        {
+            shown[..=nth].rotate_right(1);
+        }
         let first = shown.first().map(|(_, row, edge)| (*row, *edge));
         let rows: Vec<(K, Edge)> = shown.into_iter().filter_map(|(_, row, edge)| Some((self.key_at(row)?.clone(), edge))).collect();
         let unread = first.filter(|_| rows.is_empty());
@@ -1731,13 +1910,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             self.was = Some(rest);
         }
         (self.place, self.origin, self.aim, self.sought) = (Place::At(spot), None, None, None);
-        (self.moved, self.toward) = (true, toward);
+        (self.moved, self.toward, self.acting) = (true, toward, None);
     }
 
     /// The person moves the view to an end of the content, where it stays.
     fn stay(&mut self, rest: Rest) {
         (self.place, self.origin, self.aim, self.sought) = (Place::Rest(rest), None, None, None);
-        (self.moved, self.toward, self.was) = (true, None, None);
+        (self.moved, self.toward, self.was, self.acting) = (true, None, None, None);
     }
 
     /// Goes back to what was painted before the width or the view changed, if the rows still lie as they do from there; at
@@ -1802,6 +1981,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if !self.stays() {
             let spot = self.spot_at(at, top, &(0..self.len()));
             self.origin.get_or_insert_with(|| spot.clone());
+            self.acting.take_if(|acting| spot.rows.first().is_none_or(|(key, _)| *key != acting.key));
             self.place = Place::At(spot);
         }
     }

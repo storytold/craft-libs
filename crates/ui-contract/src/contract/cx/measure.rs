@@ -192,11 +192,24 @@ impl<C: Component> MeasureCx<'_, C> {
     /// at `rect` in the `room` of its block: each by its number, with a rect for every part of a row it covers, from the
     /// first row on. A link in the text takes its presses there. What a cut hides has none.
     pub fn plan_text_spans(&self, text: &PlanText<'_>, rect: Rect, room: f32) -> Vec<(usize, Rect)> {
+        let (layout, at) = self.plan_text_at(text, rect, room);
+        layout.span_rects().into_iter().map(|(span, place)| (span, place.translate(at))).collect()
+    }
+
+    /// Where the [marks](PlanText::marks) of a text lie, as [`plan_text_spans`](Self::plan_text_spans) tells of its stretches:
+    /// each by its number in the order they were given, with a rect for every part of a row it covers.
+    pub fn plan_text_marks(&self, text: &PlanText<'_>, rect: Rect, room: f32) -> Vec<(usize, Rect)> {
+        let (layout, at) = self.plan_text_at(text, rect, room);
+        text.mark_rects(&layout).into_iter().map(|((mark, _), place)| (mark, place.translate(at))).collect()
+    }
+
+    /// `text` laid out in `room`, and where it stands in `rect`.
+    fn plan_text_at(&self, text: &PlanText<'_>, rect: Rect, room: f32) -> (TextLayout, Vec2) {
         let layout = text.run.layout(self.ui.ctx(), &self.text_env(), room);
         let right_to_left = self.text_env().direction == craft_i18n::Direction::Rtl && !text.run.ltr;
         let before = crate::primitives::text::free_room_before(text.run.align, right_to_left);
         let at = Vec2::new(rect.left() + (rect.width() - layout.size().x).max(0.0) * before, rect.top());
-        layout.span_rects().into_iter().map(|(span, place)| (span, place.translate(at))).collect()
+        (layout, at)
     }
 
     /// `run`, a run that elides, laid out whole and its width at its readable least

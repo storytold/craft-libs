@@ -1,5 +1,6 @@
 //! `Span`: one styled stretch of a text run.
 
+use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use std::borrow::Cow;
 
@@ -33,6 +34,10 @@ pub struct Span<'a> {
     pub link: bool,
     /// Underlined in the ink of this tone.
     pub flag: Option<Tone>,
+    /// The type role that gives the span its size and its face instead of the run's. The letter case stays the run's.
+    pub role: Option<TypeRole>,
+    /// Drawn in the ink of this tone; `muted`, `shortcut` and `link` go before it.
+    pub tone: Option<Tone>,
 }
 
 impl<'a> Span<'a> {
@@ -52,7 +57,21 @@ impl<'a> Span<'a> {
             strong: false,
             link: false,
             flag: None,
+            role: None,
+            tone: None,
         }
+    }
+
+    /// Sets the span at the size and in the face of `role`: a smaller note in a line of body text.
+    pub fn role(mut self, role: TypeRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// Draws the span in the ink of `tone`.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
     }
 
     /// Makes the span a link: it takes the run's link colour and the pointer.

@@ -1,11 +1,12 @@
 //! The texts of a row plan as runs: the one way from a [`TextSpec`] to a text run, for the measure and the painter.
 
-use super::text::{HAlign, Span, TextRun, Wrap};
+use super::text::{HAlign, Span, TextLayout, TextRun, Wrap};
 use crate::style::{DataColor, StyleColor};
 use craft_behavior::{TextSpan, TextSpec, TextWrap};
 use craft_theme::variant::Tone;
 use egui::{Align, Color32};
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How a stretch of a [`TextSpec`] is painted, where that changes no size: what a painter makes of a [`TextSpan::paint`].
 /// Each field is the one of [`Span`] with its name. The colour of the text and that of its links are of the whole text
@@ -15,7 +16,7 @@ use std::borrow::Cow;
 pub struct SpanPaint {
     /// The muted text colour.
     pub muted: bool,
-    /// A shortcut hint: muted.
+    /// The faint text colour, fainter than `muted`: a shortcut hint, a time.
     pub shortcut: bool,
     /// A search match highlight.
     pub highlight: bool,
@@ -27,6 +28,24 @@ pub struct SpanPaint {
     pub link: bool,
     /// Underlined in the ink of this tone.
     pub flag: Option<Tone>,
+    /// Drawn in the ink of this tone: `Accent`, `Warn`, `Bad`. The muted and the faint colour and that of a link go before it.
+    pub tone: Option<Tone>,
+    /// On the soft fill of this tone: a name of a file, a label within a line.
+    pub background: Option<Tone>,
+    /// With a dotted line under it in the ink of this tone: a word that has an explanation.
+    pub dotted: Option<Tone>,
+}
+
+/// Why a stretch of a text is marked ([`PlanText::marks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MarkKind {
+    /// A hit of a search.
+    Match,
+    /// The hit of a search that the person is at. It has an outline too, so it does not stand out by its colour alone.
+    CurrentMatch,
+    /// Where a jump from elsewhere leads to: an outline, a link. It has a line under it.
+    Located,
 }
 
 impl SpanPaint {
@@ -83,20 +102,57 @@ impl SpanPaint {
         self.flag = Some(tone);
         self
     }
+
+    /// In the ink of `tone`.
+    #[must_use]
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// On the soft fill of `tone`.
+    #[must_use]
+    pub fn background(mut self, tone: Tone) -> Self {
+        self.background = Some(tone);
+        self
+    }
+
+    /// With a dotted line under it in the ink of `tone`.
+    #[must_use]
+    pub fn dotted(mut self, tone: Tone) -> Self {
+        self.dotted = Some(tone);
+        self
+    }
 }
 
 /// A text of a row plan with its look, for [`Draw::plan_text`](super::Draw::plan_text). It has the size that
 /// [`FontsMeasure`](super::FontsMeasure) measured, whatever its look: each stretch of the text is shaped by itself, also
-/// beside one of the same style, and only colours can be set here.
+/// beside one of the same style, and only colours and [marks](Self::marks) can be set here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanText<'a> {
     pub(crate) run: TextRun<'a>,
+    /// The spans with a background or a dotted line, by number.
+    pub(super) under: Vec<(usize, Option<Tone>, Option<Tone>)>,
+    /// The pieces of the marks.
+    pub(super) marks: Vec<MarkPiece>,
+}
+
+/// What of a mark is in one span.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MarkPiece {
+    /// The mark by number and why it is there.
+    mark: (usize, MarkKind),
+    /// The span by number with bytes of its text.
+    place: (usize, Range<usize>),
 }
 
 impl<'a> PlanText<'a> {
     /// The text `spec`. `paint` gives the look of each stretch from its [`TextSpan::paint`].
     pub fn new(spec: &'a TextSpec, paint: impl Fn(u32) -> SpanPaint) -> Self {
-        let mut run = TextRun::spans(spec.spans.iter().map(|span| plan_span(span, paint(span.paint))).collect());
+        let paints: Vec<SpanPaint> = spec.spans.iter().map(|span| paint(span.paint)).collect();
+        let under = paints.iter().enumerate().filter(|(_, paint)| paint.background.is_some() || paint.dotted.is_some());
+        let under = under.map(|(at, paint)| (at, paint.background, paint.dotted)).collect();
+        let mut run = TextRun::spans(spec.spans.iter().zip(paints).map(|(span, paint)| plan_span(span, paint)).collect());
         run.apart = true;
         run.role = spec.role;
         run.size_scale = spec.scale;
@@ -115,7 +171,46 @@ impl<'a> PlanText<'a> {
             Align::Center => HAlign::Center,
             Align::Max => HAlign::End,
         };
-        PlanText { run }
+        PlanText { run, under, marks: Vec::new() }
+    }
+
+    /// Marks stretches of the text, each a range of bytes in the texts of its spans put together. A mark is painted behind
+    /// the letters, across spans too, and lays nothing out again, so a search changes no height. One that does not start and
+    /// end between two characters is left out, as is what of it a cut hides.
+    #[must_use]
+    pub fn marks(mut self, marks: impl IntoIterator<Item = (Range<usize>, MarkKind)>) -> Self {
+        let mut ends = 0;
+        let spans: Vec<Range<usize>> = self
+            .run
+            .spans
+            .iter()
+            .map(|span| {
+                let start = ends;
+                ends += span.text.len();
+                start..ends
+            })
+            .collect();
+        for (nth, (range, kind)) in marks.into_iter().enumerate() {
+            let first = spans.partition_point(|span| span.end <= range.start);
+            for (at, span) in spans.iter().enumerate().skip(first).take_while(|(_, span)| span.start < range.end) {
+                let inside = range.start.max(span.start) - span.start..range.end.min(span.end).max(span.start) - span.start;
+                if !inside.is_empty() {
+                    self.marks.push(MarkPiece { mark: (nth, kind), place: (at, inside) });
+                }
+            }
+        }
+        self
+    }
+
+    /// Where the marks lie in `layout`, which is of this text: the number and the kind of a mark with each rect of it.
+    pub fn mark_rects(&self, layout: &TextLayout) -> Vec<((usize, MarkKind), egui::Rect)> {
+        if self.marks.is_empty() {
+            return Vec::new();
+        }
+        let written: Vec<&str> = self.run.spans.iter().map(|span| span.text.as_ref()).collect();
+        let ranges: Vec<_> = self.marks.iter().map(|piece| piece.place.clone()).collect();
+        let rects = layout.range_rects(&written, &ranges).into_iter();
+        rects.filter_map(|(piece, rect)| Some((self.marks.get(piece)?.mark, rect))).collect()
     }
 
     /// Whether the text can be selected ([`PartsCx::selectable_plan_text`](crate::contract::PartsCx::selectable_plan_text)):
@@ -147,7 +242,7 @@ impl<'a> PlanText<'a> {
 }
 
 fn plan_span(span: &TextSpan, paint: SpanPaint) -> Span<'_> {
-    let SpanPaint { muted, shortcut, highlight, underline, strikethrough, link, flag } = paint;
+    let SpanPaint { muted, shortcut, highlight, underline, strikethrough, link, flag, tone, background: _, dotted: _ } = paint;
     Span {
         text: Cow::Borrowed(&span.text),
         italic: span.italic,
@@ -162,5 +257,7 @@ fn plan_span(span: &TextSpan, paint: SpanPaint) -> Span<'_> {
         strikethrough,
         link,
         flag,
+        role: span.role,
+        tone,
     }
 }

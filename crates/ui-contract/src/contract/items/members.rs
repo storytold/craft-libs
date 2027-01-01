@@ -5,6 +5,7 @@ use super::{ITEM_NODE, ItemsHooks, key_hash};
 use crate::contract::collection::ShownRow;
 use crate::contract::run;
 use crate::contract::{Collection, Component as _, Cx, Internal, ItemOpener, ItemOutput as _, Meta as _};
+use crate::fonts::earlier::{Earlier, Look};
 use crate::primitives::sensing::{self, MemberSpec};
 use crate::runtime::access::{self, SetPosition};
 use crate::runtime::env::{ArenaId, Env};
@@ -34,6 +35,8 @@ pub(super) struct Member<K, I> {
     pub openers: Vec<ItemOpener>,
     /// The member's place in the pass's shown rows.
     pub shown: usize,
+    /// The faces the text of the row is laid out with, where these are not the ones at hand.
+    pub look: Option<Earlier>,
 }
 
 impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
@@ -56,7 +59,9 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let mut prepared: Vec<Prepared<C::Key, C::Item<'r>>> = members
             .into_iter()
             .map(|member| {
-                let Member { at, key, mut item, row, clip, body_view, flags, position, renaming, openers, shown } = member;
+                let Member { at, key, mut item, row, clip, body_view, flags, position, renaming, openers, shown, look } = member;
+                // The members can be shown while another row of this collection is built, with a look of its own.
+                let _look = Look::enter(ctx, look);
                 let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
@@ -64,7 +69,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 let automation_key = item.common(Internal::new()).automation_key.clone();
                 // Parts align with the same visible area the row gets for input, paint and access, clear of a docked bar.
                 let prep = run::member_prepare(ui, env, member_id, (row, clip), hover.find(|hit| hit.owner == member_id).is_some(), item);
-                let member = Member { at, key, item: (), row, clip, body_view, flags, position, renaming, openers, shown };
+                let member = Member { at, key, item: (), row, clip, body_view, flags, position, renaming, openers, shown, look };
                 (member, member_id, on, item_sense, automation_key, prep)
             })
             .collect();
@@ -83,7 +88,8 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         drop(specs);
         let clip = ui.clip_rect();
         for ((member, member_id, on, item_sense, automation_key, prep), sensed) in prepared.drain(..).zip(sensed) {
-            let Member { at, key, row, clip: row_clip, body_view, flags, position, renaming, openers, shown, .. } = member;
+            let Member { at, key, row, clip: row_clip, body_view, flags, position, renaming, openers, shown, look, .. } = member;
+            let _look = Look::enter(ctx, look);
             let node = run::MemberNode {
                 owner: id,
                 body_view,

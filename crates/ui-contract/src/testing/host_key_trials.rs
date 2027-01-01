@@ -817,7 +817,7 @@ fn arrows_in_an_app_popup_list_skip_the_widget_it_covers() {
 #[trial]
 fn a_menu_of_the_app_opened_by_the_mouse_takes_the_keys() {
     let (button, first, second) = (named_id("host opener"), named_id("host entry 1"), named_id("host entry 2"));
-    let rect = Rect::from_min_size(Pos2::new(300.0, 100.0), egui::vec2(80.0, 30.0));
+    let rect = Rect::from_min_max(Pos2::new(300.0, 100.0), Pos2::new(380.0, 130.0));
     let is_open = Rc::new(Cell::new(false));
     for (key, mods, expected) in
         [(Key::ArrowDown, Modifiers::NONE, first), (Key::ArrowUp, Modifiers::NONE, second), (Key::Tab, Modifiers::SHIFT, second)]

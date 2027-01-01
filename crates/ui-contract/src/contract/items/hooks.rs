@@ -15,6 +15,7 @@ use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
 use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, Meta as _, PartsCx, Props, Show as _, Sizing};
+use crate::fonts::earlier::Look;
 use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
@@ -146,7 +147,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         };
         self.selection_at_read = self.selection.clone();
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
-        self.take_window(comp);
+        self.take_window(comp, &ctx);
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
         // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
@@ -750,6 +751,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let mut members = Vec::new();
             let mut idle = None;
             let mut routed = None;
+            let outer_look = Look::current(&ctx);
             for (place, at) in order.into_iter().enumerate() {
                 if self.source.section_stop(at) {
                     let key = self.source.key(at);
@@ -767,6 +769,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let row_group = rows::row_group(item_id);
                 row_groups.push(row_group);
                 let mut row = self.screen(&layout, rect, at, offset, rtl);
+                // A row on screen keeps the faces it was laid out with when others come.
+                let (extent_key, look) = self.laid_out_by(&key, row.width());
+                let look = look.or(outer_look);
+                let _look = look.map(|look| Look::enter(&ctx, Some(look)));
                 let odd = striped && {
                     let run = self.stripe_run(stripe, at);
                     stripe = Some((at, run));
@@ -817,6 +823,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     row_index: at,
                     row_count: len,
                     column_count: columns.len(),
+                    extent_key,
                     env: view,
                     id: sub(item_id, "item"),
                     cells,
@@ -848,6 +855,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let retained = static_leaf.filter(|_| {
                     !members_mode
                         && !peek
+                        && look.is_none()
                         && cx.core.resolved.enabled
                         && tip.is_none()
                         && detail.is_none()
@@ -966,7 +974,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
                     let shown = shown_rows.len() - 1;
                     let body_view = batch.then_some(below_frozen);
-                    members.push(Member { at, key, item, row, clip, body_view, flags, position, renaming: state.renaming, openers, shown });
+                    members.push(Member { at, key, item, row, clip, body_view, flags, position, renaming: state.renaming, openers, shown, look });
                     continue;
                 };
                 // Read before the row is shown, which takes the item: its toggle cells are keyed under it.
@@ -1175,7 +1183,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             write_scroll(cx.core, comp.scroll().filter(|_| self.window.is_none()), before, after);
         }
         if !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
-            self.keep_window(comp);
+            let lane = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
+            let rows = self.rows_rect(cx);
+            let acted_on = self.row_acted_on(cx, rows, self.clear_of_bar(rows, lane, cx.core.env.direction().is_rtl()));
+            self.keep_window(comp, acted_on);
         }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
         if self.end_anchor || self.end_align {

@@ -2,10 +2,11 @@
 //! cannot make it higher, and its links and texts can be used.
 
 use craft_behavior::{FixedPart, FlowItem, Insets, PartKey, PlanBlock, PlanExtent, PlanMemo, RowPlan, TextSpan, TextSpec};
+use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{PaintUi, Props as _, Role};
-use craft_ui::list::{CardKind, CardPaint, PlanRow, PlanRowEvent, PlanSlot};
-use craft_ui::primitives::{FontsMeasure, HAlign, PaintShape, SpanPaint};
+use craft_ui::list::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanSlot, RowBackdrop};
+use craft_ui::primitives::{FontsMeasure, HAlign, MarkKind, PaintShape, SpanPaint};
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::style::DataColor;
 use craft_ui::testing::layout::in_region;
@@ -20,6 +21,10 @@ const BAR: PartKey = PartKey::new("bar");
 const CHIP: PartKey = PartKey::new("chip");
 const SHOT: PartKey = PartKey::new("shot");
 const MORE: PartKey = PartKey::new("more");
+const ICON: PartKey = PartKey::new("icon");
+const CODE: PartKey = PartKey::new("code");
+/// A line of code that is wider than any row of these trials, and a short one.
+const WIDE: &str = "let extent = plan.extent(width, &mut measure, &mut memo); // and far more of it than fits\nend();";
 
 const OWN: u32 = 1;
 const QUOTE: u32 = 2;
@@ -37,6 +42,12 @@ fn span(text: &str, paint: u32) -> TextSpan {
     span
 }
 
+fn code(text: &str) -> TextSpec {
+    let mut span = TextSpan::new(text);
+    span.mono = true;
+    TextSpec::spans(vec![span])
+}
+
 fn card(paint: u32, max_width: Option<f32>, blocks: Vec<PlanBlock>) -> PlanBlock {
     PlanBlock::Card { inset: Insets::new(14.0, 4.0, 6.0, 10.0), max_width, paint, blocks: blocks.into() }
 }
@@ -44,8 +55,11 @@ fn card(paint: u32, max_width: Option<f32>, blocks: Vec<PlanBlock>) -> PlanBlock
 /// Every kind of block.
 fn every_block() -> RowPlan {
     let chips = [90.0, 120.0, 70.0, 140.0].into_iter().enumerate();
-    let items = chips.map(|(at, width)| FlowItem { size: vec2(width, 20.0), part: CHIP.at(at as u64) }).collect();
-    let cut = PlanBlock::Clamp { max_extent: 90.0, more: FixedPart { extent: 24.0, part: MORE.into() }, blocks: vec![text(&LONG.repeat(6))].into() };
+    let items = chips.map(|(at, width)| FlowItem::new(vec2(width, 20.0), CHIP.at(at as u64))).collect();
+    let more = FixedPart { extent: 24.0, part: MORE.into() };
+    let cut = PlanBlock::Clamp { max_extent: 90.0, more, is_open: false, blocks: vec![text(&LONG.repeat(6))].into() };
+    // An icon beside a text that wraps, and under it code that is wider than the room that is left.
+    let beside = vec![text(&format!("Beside {LONG}")), PlanBlock::Code { text: code(WIDE), bar: 8.0, part: CODE.into() }];
     RowPlan::new(vec![
         text("First"),
         PlanBlock::Gap(9.0),
@@ -55,6 +69,7 @@ fn every_block() -> RowPlan {
         PlanBlock::Flow { items, gap: 5.0, line_gap: 7.0 },
         cut,
         text("Last"),
+        PlanBlock::Lead { size: vec2(14.0, 30.0), part: ICON.into(), gap: 6.0, blocks: beside.into() },
     ])
 }
 
@@ -75,6 +90,7 @@ struct Rig {
     label: &'static str,
     /// What the app shows in the slots.
     fill: fn(&mut PaintUi<'_>, PlanSlot),
+    dress: Dress,
 }
 
 impl Rig {
@@ -82,12 +98,12 @@ impl Rig {
         let mut frames = Frames::new();
         frames.root(RootEnv::new().direction(direction));
         frames.record_paint();
-        Rig { frames, plan: Arc::new(plan), is_selectable: false, label: "", fill: |_, _| {} }
+        Rig { frames, plan: Arc::new(plan), is_selectable: false, label: "", fill: |_, _| {}, dress: |row| row }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> Seen {
         let seen = RefCell::new(Seen::default());
-        let Rig { frames, plan, is_selectable, label, fill } = self;
+        let Rig { frames, plan, is_selectable, label, fill, dress } = self;
         frames.frame(events, |ui: &mut Ui| {
             // A rerun pass shows it all again.
             seen.replace(Seen::default());
@@ -105,6 +121,7 @@ impl Rig {
                         seen.borrow_mut().slots.push(slot);
                         fill(ui, slot);
                     });
+                let row = dress(row);
                 let out = show_as_only_item(ui, if *is_selectable { row.selectable() } else { row });
                 let mut seen = seen.borrow_mut();
                 seen.placed = placed;
@@ -315,6 +332,7 @@ fn text_behind_a_cut_is_not_in_the_name() {
         let hidden = PlanBlock::Clamp {
             max_extent: 60.0,
             more: FixedPart { extent: 20.0, part: MORE.into() },
+            is_open: false,
             blocks: vec![text("Shown"), PlanBlock::Gap(gap), text("Hidden")].into(),
         };
         let mut rig = Rig::new(RowPlan::new(vec![hidden]), Direction::Ltr);
@@ -338,4 +356,226 @@ fn a_selectable_text_can_be_copied() {
     rig.key(Key::A, Modifiers::COMMAND);
     rig.frame(vec![Event::Copy]);
     assert_eq!(rig.frames.copied(), ["Another text"]);
+}
+
+/// A trial's own touch to the row, after those of [`Rig`].
+type Dress = for<'r> fn(PlanRow<'r>) -> PlanRow<'r>;
+
+fn node_of(rig: &mut Rig, role: Role) -> Vec<(String, Option<String>, Rect)> {
+    // A tree can be read once.
+    rig.frame(Vec::new());
+    let tree = rig.frames.tree();
+    let node = |key| {
+        let name = tree.name_of(key).unwrap_or_default().to_owned();
+        (name, tree.description_of(key).map(str::to_owned), tree.bounds_of(key).expect("a node has bounds"))
+    };
+    let mut nodes: Vec<_> = tree.with_role(role).into_iter().map(node).collect();
+    nodes.sort_by(|a, b| a.2.top().total_cmp(&b.2.top()));
+    nodes
+}
+
+/// Marks of a search, a wash and a bar behind the row are seen and told, also across stretches and on a link, and change
+/// neither the row nor where its texts are.
+#[trial]
+fn marks_and_a_backdrop_change_only_the_paint() {
+    let mut rig = Rig::new(linked(), Direction::Ltr);
+    rig.frame(Vec::new());
+    let plain = (rig.frame(Vec::new()).row, rig.text("Before"), rig.text("Another"));
+    rig.dress = |row| {
+        let marks = [PlanMark::new(0, 7..21, MarkKind::CurrentMatch), PlanMark::new(1, 0..7, MarkKind::Match)];
+        row.marks(marks).backdrop(Some(RowBackdrop::new("Found").wash(Tone::Accent).edge(Tone::Accent)))
+    };
+    rig.frame(Vec::new());
+    assert_eq!((rig.frame(Vec::new()).row, rig.text("Before"), rig.text("Another")), plain);
+    let marks = node_of(&mut rig, Role::MARK);
+    let [(across, current, at), (other, other_says, _)] = &marks[..] else { panic!("two marks: {marks:?}") };
+    assert_eq!((across.as_str(), other.as_str()), ("the link words", "Another"));
+    assert!(current.is_some() && other_says.is_none(), "the current one is told from the others: {marks:?}");
+    assert!(plain.1.contains_rect(at.shrink(1.0)) && at.left() > plain.1.left() + 20.0, "{at:?} in {:?}", plain.1);
+    assert_eq!(node_of(&mut rig, Role::LIST_ITEM)[0].1.as_deref(), Some("Found"));
+}
+
+/// A word with an explanation is a stop of the keyboard that assistive technology reads with the explanation, and says when it
+/// is activated; it is no link.
+#[trial]
+fn a_word_with_an_explanation_can_be_reached_and_read() {
+    let mut rig = Rig::new(linked(), Direction::Ltr);
+    rig.dress = |row| row.spans(|_| SpanPaint::new()).tips(|paint| (paint == LINK).then(|| "What it means".to_owned()));
+    rig.frame(Vec::new());
+    let terms = node_of(&mut rig, Role::TERM);
+    let [(name, says, _)] = &terms[..] else { panic!("one word is explained: {terms:?}") };
+    assert!(name.starts_with("words of a link") && says.as_deref() == Some("What it means"), "{terms:?}");
+    assert!(node_of(&mut rig, Role::LINK).is_empty());
+    let mut told = 0;
+    for _ in 0..3 {
+        rig.key(Key::Tab, Modifiers::NONE);
+        told += usize::from(matches!(rig.key(Key::Enter, Modifiers::NONE).event, Some(PlanRowEvent::Term { paint: LINK, .. })));
+    }
+    assert!(told > 0, "the keyboard reaches the word");
+}
+
+/// While a click is to select rows, the press on a text that could be selected goes to the row, which looks the same.
+#[trial]
+fn a_press_on_a_text_goes_to_the_row_while_rows_are_selected() {
+    let mut rig = Rig::new(linked(), Direction::Ltr);
+    rig.is_selectable = true;
+    rig.frame(Vec::new());
+    let (row, at) = (rig.frame(Vec::new()).row, rig.text("Another"));
+    assert!(!rig.click(at.center()).is_clicked);
+    rig.dress = |row| row.press_selects_row(true);
+    rig.frame(Vec::new());
+    assert!(rig.click(at.center()).is_clicked);
+    assert_eq!((rig.frame(Vec::new()).row, rig.text("Another")), (row, at));
+}
+
+/// Code that is wider than the row scrolls sideways by key, wheel and bar, and to the hit of a search that the person is at.
+/// It starts at the left where it is written from there, whatever way the interface reads.
+#[trial]
+fn code_scrolls_sideways() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut text = code(WIDE);
+        text.ltr = true;
+        let plan = RowPlan::new(vec![PlanBlock::Code { text, bar: 8.0, part: CODE.into() }, self::text("After")]);
+        let mut rig = Rig::new(plan, direction);
+        rig.frame(Vec::new());
+        let row = rig.frame(Vec::new()).row;
+        let start = rig.text("let extent");
+        assert!((start.left() - REGION.left()).abs() < 1.0 && start.right() > REGION.right(), "{direction:?}: {start:?}");
+        assert!(start.bottom() + 7.0 < rig.text("After").top(), "the bar is under the code");
+
+        let most = start.width() - REGION.width();
+        let moved = |rig: &Rig| start.left() - rig.text("let extent").left();
+        rig.frame(vec![pointer::moved(start.left_center() + vec2(30.0, 0.0))]);
+        let sideways = |dx: f32| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(dx, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        rig.frame(vec![sideways(-40.0)]);
+        rig.frame(Vec::new());
+        assert!((moved(&rig) - 40.0).abs() < 1.0, "{direction:?}: the wheel moved it by {}", moved(&rig));
+
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            rig.key(Key::Tab, Modifiers::NONE);
+            let tree = rig.frames.tree();
+            stops.push(tree.name_of(tree.focused_key()).unwrap_or_default().to_owned());
+            if stops.last().is_some_and(|name| *name == WIDE.replace('\n', " ")) {
+                break;
+            }
+        }
+        assert!(stops.len() < 4, "the keyboard reaches the code: {stops:?}");
+        for _ in 0..12 {
+            rig.key(Key::ArrowRight, Modifiers::NONE);
+        }
+        rig.frame(Vec::new());
+        assert!((moved(&rig) - most).abs() < 1.0, "{direction:?}: the keys moved it by {} of {most}", moved(&rig));
+        for _ in 0..12 {
+            rig.key(Key::ArrowLeft, Modifiers::NONE);
+        }
+        rig.frame(Vec::new());
+        assert!(moved(&rig).abs() < 1.0);
+
+        // The track pages, at either end of it.
+        rig.click(pos2(REGION.right() - 3.0, start.bottom() + 4.0));
+        rig.frame(Vec::new());
+        assert!(moved(&rig) > 100.0, "{direction:?}: the bar moved it by {}", moved(&rig));
+        rig.click(pos2(REGION.left() + 3.0, start.bottom() + 4.0));
+        rig.frame(Vec::new());
+
+        rig.dress = |row| {
+            let at = WIDE.find("far more").expect("words at the end of the long line");
+            row.marks([PlanMark::new(0, at..at + 8, MarkKind::CurrentMatch)])
+        };
+        (0..3).for_each(|_| drop(rig.frame(Vec::new())));
+        let marks = node_of(&mut rig, Role::MARK);
+        let shows = |mark: Rect| REGION.left() <= mark.left() && mark.right() <= REGION.right();
+        assert!(marks.len() == 1 && shows(marks[0].2), "{direction:?}: {marks:?}");
+        // The person can go on from there.
+        rig.key(Key::ArrowLeft, Modifiers::NONE);
+        let after = (rig.frame(Vec::new()).row, moved(&rig));
+        assert_eq!((rig.frame(Vec::new()).row, moved(&rig)), after);
+        assert_eq!(after.0, row);
+    }
+}
+
+/// The name of a row is short however long its texts are, and then each text is a paragraph of its own; a mark, a link and the
+/// texts are found by number also past those that a cut hides.
+#[trial]
+fn a_long_row_has_a_short_name_and_all_its_texts() {
+    let more = FixedPart { extent: 20.0, part: MORE.into() };
+    let cut = PlanBlock::Clamp { max_extent: 60.0, more, is_open: false, blocks: vec![text(&LONG.repeat(4)), text("Hidden"), text("Too")].into() };
+    let mut rig = Rig::new(RowPlan::new(vec![cut, text("Another text")]), Direction::Ltr);
+    rig.dress = |row| row.marks([PlanMark::new(3, 0..7, MarkKind::Match)]);
+    rig.frame(Vec::new());
+    let name = node_of(&mut rig, Role::LIST_ITEM).remove(0).0;
+    assert!(name.len() < 400 && name.ends_with('\u{2026}') && LONG.repeat(3).starts_with(name.trim_end_matches('\u{2026}')), "{name:?}");
+    let paragraphs: Vec<String> = node_of(&mut rig, Role::PARAGRAPH).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(paragraphs, [LONG.repeat(4), "Another text".to_owned()]);
+    assert_eq!(node_of(&mut rig, Role::MARK)[0].0, "Another");
+
+    let mut short = Rig::new(linked(), Direction::Ltr);
+    short.frame(Vec::new());
+    assert!(node_of(&mut short, Role::PARAGRAPH).is_empty(), "the name of a short row has all of it");
+}
+
+/// The colour of the text that starts with `text`.
+fn ink_of(rig: &mut Rig, text: &str) -> Color32 {
+    fn find(shape: &Shape, text: &str) -> Option<Color32> {
+        match shape {
+            Shape::Text(shape) if shape.galley.text().starts_with(text) => shape.galley.job.sections.first().map(|section| section.format.color),
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            _ => None,
+        }
+    }
+    let mut paint = rig.frames.take_paint().unwrap_or_default();
+    paint.textures_delta.clear();
+    paint.shapes.iter().find_map(|clipped| find(&clipped.shape, text)).unwrap_or_else(|| panic!("{text:?} is painted"))
+}
+
+/// A link has the ink that reads on what is behind it: that of an accent card also where a card without a fill is between the
+/// two, and not that in a card with a fill of its own.
+#[trial]
+fn a_link_has_the_ink_of_the_fill_it_stands_on() {
+    const FILLED: u32 = 9;
+    let link = |text: &str| PlanBlock::Text(TextSpec::spans(vec![span(text, LINK)]));
+    let own = card(OWN, None, vec![link("on accent"), card(0, None, vec![link("in an outline")]), card(FILLED, None, vec![link("on raised")])]);
+    let mut rig = Rig::new(RowPlan::new(vec![link("on the row"), own]), Direction::Ltr);
+    rig.dress = |row| {
+        row.cards(|paint| {
+            CardPaint::new(match paint {
+                OWN => CardKind::Accent,
+                FILLED => CardKind::Raised,
+                _ => CardKind::Outline,
+            })
+        })
+    };
+    let mut ink = |text: &str| {
+        rig.frame(Vec::new());
+        ink_of(&mut rig, text)
+    };
+    let (row, accent) = (ink("on the row"), ink("on accent"));
+    assert_ne!(row, accent, "the theme has two inks for them");
+    assert_eq!((ink("in an outline"), ink("on raised")), (accent, row));
+}
+
+/// A cut text fades out above "Show more", and an opened one does not.
+#[trial]
+fn a_closed_cut_fades_out() {
+    for is_open in [false, true] {
+        let more = FixedPart { extent: 20.0, part: MORE.into() };
+        let blocks = vec![text(&LONG.repeat(6))].into();
+        let mut rig = Rig::new(RowPlan::new(vec![PlanBlock::Clamp { max_extent: 90.0, more, is_open, blocks }]), Direction::Ltr);
+        rig.dress = |row| row.fades_cuts();
+        let seen = rig.frame(Vec::new());
+        assert_eq!(seen.slots.len(), 1, "what opens and closes it shows either way");
+        let mut paint = rig.frames.take_paint().unwrap_or_default();
+        paint.textures_delta.clear();
+        let fades = paint.shapes.iter().filter_map(|clipped| if let Shape::Mesh(mesh) = &clipped.shape { Some(mesh.calc_bounds()) } else { None });
+        let fades: Vec<Rect> = fades.collect();
+        assert_eq!(fades.len(), usize::from(!is_open), "{fades:?}");
+        assert!(fades.iter().all(|fade| (fade.bottom() - seen.slots[0].rect.top()).abs() < 1.0), "{fades:?}");
+    }
 }

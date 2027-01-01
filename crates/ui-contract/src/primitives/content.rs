@@ -3,6 +3,7 @@
 use super::draw::{Draw, DrawEnv, StrokeWidth};
 use super::record::PaintRecord;
 use super::text::{HAlign, TextLayout, TextRun, aligned_rows, shown_ends, starts_right, words_of};
+use crate::fonts::earlier::family_in;
 use crate::fonts::{FontRef, SEMIBOLD, stack_facts};
 use crate::runtime::egui::text_layout;
 use crate::runtime::env::Env;
@@ -194,12 +195,13 @@ impl<'a> DocText<'a> {
             job.direction = TextDirection::RightToLeft;
         }
         let semibold = FontFamily::Name(SEMIBOLD.into());
-        let has_semibold = stack_facts(ctx).semibold;
+        let facts = stack_facts(ctx);
         for run in self.runs {
             let family = match run.font.family() {
-                FontFamily::Proportional if run.weight >= BOLD_FROM && has_semibold => semibold.clone(),
+                FontFamily::Proportional if run.weight >= BOLD_FROM && facts.semibold => semibold.clone(),
                 family => family,
             };
+            let family = family_in(ctx, facts, family);
             let line = |on: bool| if on { Stroke::new(tokens.stroke.thin, run.color.0) } else { Stroke::NONE };
             job.append(
                 run.text.as_ref(),

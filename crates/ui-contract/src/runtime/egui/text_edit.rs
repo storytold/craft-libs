@@ -126,7 +126,7 @@ impl Typeset {
         let own = edit.font.filter(|own| super::fonts::has_family(ctx, own));
         if let Some(own) = own {
             // The optical size is the role face's; another family draws at its default, as in a measured run.
-            font.family = own.family();
+            font.family = crate::fonts::earlier::family_in(ctx, facts, own.family());
             optical_size = None;
         }
         let spacing = edit.line_spacing.and_then(super::text_layout::usable_spacing);

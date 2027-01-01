@@ -1,13 +1,19 @@
 //! Measures a `RichList` of long messages in several scripts as a person meets it: opened at its end without and with saved
-//! heights, scrolled, dragged by the thumb and made narrower, for 4,500 and 100,000 messages.
+//! heights, scrolled, dragged by the thumb, made narrower, written to at either end and in view, filtered, and shown with
+//! fonts that are found late, for 4,500 and 100,000 messages.
 //!
 //! It runs on this machine's fonts and threads, with frames at most 60 times a second as a window has them, so its numbers
-//! are no gate. `conversation <messages>` runs one size. It fails if a message on screen moved that the person did not move.
+//! are no gate. `conversation <messages>` runs one size. It fails if a message on screen moved that nothing moved: each frame
+//! is compared with the one before by what happened between them ([`Moves`]).
 
-use craft_behavior::testing::{moved_rows, painted_rows};
+use craft_behavior::testing::{changed_rows, painted_rows};
 use craft_behavior::{ContentHash, DisplayOrder, FixedPart, Insets, PartKey, PlanBlock, RowPlan, TextSpan, TextSpec};
+use craft_host::Wake;
 use craft_host::target::ShellInfo;
-use craft_ui::fonts::{FontRef, I18nScripts, OnDemandFaces, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions};
+use craft_ui::fonts::{
+    FontCandidates, FontRef, Han, I18nScripts, OnDemandFaces, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
+    on_demand_registered,
+};
 use craft_ui::list::{PlanRow, RichList, RichListState, RichRows};
 use craft_ui::primitives::{ExtentBytes, ExtentStore, PlanRecipe, set_measure_lanes};
 use craft_ui::runtime::env::RootEnv;
@@ -17,8 +23,9 @@ use craft_window::system::NoWindows;
 use egui::{Context, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Vec2, vec2};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,13 +37,32 @@ const MARK: PartKey = PartKey::new("mark");
 const LATIN: &str = "The rows are measured away from the window, so a long conversation opens at its end and scrolls without a stop. ";
 const ARABIC: &str = "تقاس الصفوف بعيدا عن النافذة لذلك تفتح المحادثة الطويلة عند نهايتها ";
 const CODE: &str = "let total: f32 = rows.iter().map(|row| row.extent).sum();\n";
+/// Scripts that no other message is written in.
+const NEW: [&str; 4] = ["ข้อความใหม่ในภาษาที่ยังไม่มีแบบอักษร ", "नई लिपि में लिखा गया एक संदेश ", "አዲስ መልእክት በሌላ ፊደል ", "အက္ခရာအသစ်ဖြင့် ရေးထားသော စာ "];
 
-/// Messages of 100 to 2,500 characters, made when they are asked for.
+/// Messages of 100 to 2,500 characters, made when they are asked for. Their keys follow each other from `first` on.
 struct Messages {
+    first: i64,
     count: usize,
-    plans: RefCell<HashMap<usize, Arc<RowPlan>>>,
+    /// Every `step`th message shows: 1 without a filter.
+    step: i64,
+    /// What was written instead of the message, and how often.
+    written: HashMap<i64, (String, u32)>,
+    plans: RefCell<HashMap<i64, Arc<RowPlan>>>,
     /// How many were laid out by jobs.
     made: Arc<AtomicUsize>,
+}
+
+impl Messages {
+    fn last(&self) -> i64 {
+        self.first + self.count as i64 - 1
+    }
+
+    fn write(&mut self, key: i64, text: String) {
+        let (now, times) = self.written.entry(key).or_default();
+        (*now, *times) = (text, *times + 1);
+        self.plans.borrow_mut().remove(&key);
+    }
 }
 
 fn mixed(at: usize) -> usize {
@@ -46,14 +72,14 @@ fn mixed(at: usize) -> usize {
 fn message(at: usize) -> RowPlan {
     let turn = mixed(at);
     let text = |text: String| PlanBlock::Text(TextSpec::new(text));
-    let mut blocks = vec![PlanBlock::Fixed(FixedPart { extent: 4.0, part: MARK.into() })];
+    let mut blocks = vec![mark()];
     for part in 0..1 + turn % 5 {
-        let turn = mixed(at * 7 + part);
+        let turn = mixed(at.wrapping_mul(7).wrapping_add(part));
         blocks.push(match turn % 10 {
             0..=5 => text(format!("{at}. {}", LATIN.repeat(1 + turn / 10 % 4))),
             6 => {
                 // Of the 3,000 characters that Chinese and Japanese texts mostly use, other ones in each message.
-                let han = |nth: usize| char::from_u32(0x4E00 + (mixed(at * 31 + nth) % 3_000) as u32).unwrap_or('中');
+                let han = |nth: usize| char::from_u32(0x4E00 + (mixed(at.wrapping_mul(31).wrapping_add(nth)) % 3_000) as u32).unwrap_or('中');
                 text((0..60 + turn / 10 % 200).map(han).collect())
             }
             7 => text(ARABIC.repeat(1 + turn / 10 % 4)),
@@ -70,34 +96,51 @@ fn message(at: usize) -> RowPlan {
     RowPlan::new(blocks)
 }
 
-impl DisplayOrder<usize> for Messages {
+fn mark() -> PlanBlock {
+    PlanBlock::Fixed(FixedPart { extent: 4.0, part: MARK.into() })
+}
+
+fn written(text: &str) -> RowPlan {
+    RowPlan::new(vec![mark(), PlanBlock::Text(TextSpec::new(text)), PlanBlock::Gap(8.0)])
+}
+
+impl DisplayOrder<i64> for Messages {
     fn len(&self) -> usize {
-        self.count
+        self.count.div_ceil(self.step as usize)
     }
 
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.count).then_some(*key)
+    fn key(&self, at: usize) -> i64 {
+        self.first + at as i64 * self.step
     }
 }
 
-impl RichRows<usize> for Messages {
+impl RichRows<i64> for Messages {
     fn plan(&self, at: usize) -> Arc<RowPlan> {
-        Arc::clone(self.plans.borrow_mut().entry(at).or_insert_with(|| Arc::new(message(at))))
+        let key = self.key(at);
+        let make = || Arc::new(self.written.get(&key).map_or_else(|| message(key as usize), |(text, _)| written(text)));
+        Arc::clone(self.plans.borrow_mut().entry(key).or_insert_with(make))
     }
 
     fn content(&self, at: usize) -> ContentHash {
-        ContentHash(at as u128 + 1)
+        let key = self.key(at);
+        let times = self.written.get(&key).map_or(0, |(_, times)| *times);
+        ContentHash(u128::from(key as u64) << 32 | u128::from(times))
+    }
+
+    fn position(&self, key: &i64) -> Option<usize> {
+        let from = key - self.first;
+        (from >= 0 && from % self.step == 0).then(|| (from / self.step) as usize).filter(|at| *at < self.len())
     }
 
     fn recipe(&self, at: usize) -> PlanRecipe {
+        let key = self.key(at);
+        if self.written.contains_key(&key) {
+            return PlanRecipe::Ready(self.plan(at));
+        }
         let made = Arc::clone(&self.made);
         PlanRecipe::Make(Box::new(move || {
             made.fetch_add(1, Ordering::Relaxed);
-            Arc::new(message(at))
+            Arc::new(message(key as usize))
         }))
     }
 
@@ -119,6 +162,53 @@ impl ExtentBytes for Bytes {
     }
 }
 
+/// This machine's fonts, which are found once `is_there`.
+struct Found {
+    is_there: AtomicBool,
+    wakes: Mutex<Vec<Wake>>,
+}
+
+impl Found {
+    fn come(&self) {
+        self.is_there.store(true, Ordering::Relaxed);
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner).drain(..).for_each(|wake| wake.wake());
+    }
+}
+
+impl FontCandidates for Found {
+    fn files(&self, script: &str, han: Option<Han>) -> Vec<PathBuf> {
+        if self.is_there.load(Ordering::Relaxed) { SystemCandidates.files(script, han) } else { Vec::new() }
+    }
+
+    fn covers(&self, data: &[u8], c: char) -> Option<u32> {
+        SystemCandidates.covers(data, c)
+    }
+
+    fn pending(&self) -> bool {
+        !self.is_there.load(Ordering::Relaxed) || SystemCandidates.pending()
+    }
+
+    fn wake_when_ready(&self, wake: Wake) {
+        if self.is_there.load(Ordering::Relaxed) {
+            return SystemCandidates.wake_when_ready(wake);
+        }
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner).push(wake);
+    }
+}
+
+/// What may be another between a frame and the one before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Moves {
+    /// Nothing.
+    None,
+    /// All messages by one distance, and none in its height: the person scrolled, or one came at the end that shows.
+    Together,
+    /// The height of this message, and the place of those on one side of it.
+    Of(i64),
+    /// The width, so all heights: one message in view keeps its place.
+    Width,
+}
+
 /// What the frames of a scenario took.
 #[derive(Default)]
 struct Frames {
@@ -138,13 +228,19 @@ impl Frames {
         sorted.get(at).copied().unwrap_or(0.0) * 1000.0
     }
 
+    /// The number of the frame that took longest.
+    fn slowest(&self) -> usize {
+        self.seconds.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(at, _)| at + 1)
+    }
+
     fn print(&self, count: usize, name: &str, more: &str) {
         println!(
-            "| {count} | {name} | {} | {:.2} | {:.2} | {:.2} | {} | {} of {} | {more} |",
+            "| {count} | {name} | {} | {:.2} | {:.2} | {:.2} (frame {}) | {} | {} of {} | {more} |",
             self.seconds.len(),
             self.millis(0.5),
             self.millis(0.99),
             self.millis(1.0),
+            self.slowest(),
             self.waiting,
             self.moved,
             self.compared
@@ -152,27 +248,48 @@ impl Frames {
     }
 }
 
-type Shown = Vec<(usize, f64, f32)>;
+type Shown = Vec<(i64, f64, f32)>;
+
+/// Whether a message moved between `before` and `now`, in a view `height` high, that should not have.
+fn is_wrong(before: &Shown, now: &Shown, moves: Moves, height: f32) -> bool {
+    let both: Vec<_> = before.iter().filter_map(|was| Some((was, now.iter().find(|is| is.0 == was.0)?))).collect();
+    let resized = |(was, is): &(&(i64, f64, f32), &(i64, f64, f32))| (was.2 - is.2).abs() > 0.05;
+    let by = |(was, is): &(&(i64, f64, f32), &(i64, f64, f32))| is.1 - was.1;
+    match moves {
+        Moves::None => {
+            let rows = |shown: &Shown| painted_rows(shown.first().map_or(0, |row| row.0 as usize), shown.iter().copied());
+            !changed_rows(&rows(before), &rows(now), 0.0..f64::from(height)).is_empty()
+        }
+        Moves::Together => both.iter().any(resized) || both.windows(2).any(|pair| (by(&pair[0]) - by(&pair[1])).abs() > 0.05),
+        Moves::Of(key) => {
+            let other: Vec<_> = both.iter().filter(|(was, _)| was.0 != key).collect();
+            other.iter().any(|row| resized(row)) || (!other.is_empty() && other.iter().all(|row| by(row).abs() > 0.05))
+        }
+        Moves::Width => !both.is_empty() && both.iter().all(|row| by(row).abs() > 1.0),
+    }
+}
 
 /// A window with the list.
 struct App {
     ctx: Context,
     rows: Messages,
-    state: RichListState<usize>,
+    state: RichListState<i64>,
     root: RootEnv,
     size: Vec2,
     start: Instant,
     shown: Shown,
+    found: Arc<Found>,
 }
 
 impl App {
-    fn new(count: usize, lanes: usize, bytes: Option<&Arc<Bytes>>) -> (Self, Option<ExtentStore>) {
+    fn new(count: usize, lanes: usize, bytes: Option<&Arc<Bytes>>, has_fonts: bool) -> (Self, Option<ExtentStore>) {
         let start = Instant::now();
         let ctx = Context::default();
         if let Err(error) = install(&ctx, InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows))) {
             panic!("the runtime did not install: {error:?}");
         }
-        let shelf = OnDemandFaces::new(Arc::new(SystemCandidates));
+        let found = Arc::new(Found { is_there: AtomicBool::new(has_fonts), wakes: Mutex::default() });
+        let shelf = OnDemandFaces::new(Arc::clone(&found) as Arc<dyn FontCandidates>);
         let own = |name: &str| deflated_default_definitions().font_data.get(name).map(|data| (**data).clone());
         let mut fonts = UiFonts::new(&I18nScripts);
         if let (Some(text), Some(mono)) = (own("Inter-Regular"), own("Hack")) {
@@ -185,11 +302,11 @@ impl App {
         if let Some(store) = &store {
             state = state.store(store.clone());
         }
-        let rows = Messages { count, plans: RefCell::default(), made: Arc::default() };
-        (App { ctx, rows, state, root: RootEnv::default(), size: WINDOW, start, shown: Vec::new() }, store)
+        let rows = Messages { first: 0, count, step: 1, written: HashMap::new(), plans: RefCell::default(), made: Arc::default() };
+        (App { ctx, rows, state, root: RootEnv::default(), size: WINDOW, start, shown: Vec::new(), found }, store)
     }
 
-    fn frame(&mut self, events: Vec<Event>, is_moved: bool, frames: &mut Frames) {
+    fn frame(&mut self, events: Vec<Event>, moves: Moves, frames: &mut Frames) {
         let begin = Instant::now();
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -215,18 +332,17 @@ impl App {
         frames.waiting += usize::from(self.state.is_waiting());
 
         // What is on screen: the rows by their marks, each as high as the way to the next.
-        let mut tops: Vec<(usize, f32)> = marks.borrow().iter().map(|(key, top)| (*key, *top)).collect();
+        let mut tops: Vec<(i64, f32)> = marks.borrow().iter().map(|(key, top)| (*key, *top)).collect();
         tops.sort_by_key(|row| row.0);
         let shown: Shown = tops
             .windows(2)
-            .filter(|pair| pair[1].0 == pair[0].0 + 1 && pair[1].1 > 0.0 && pair[0].1 < self.size.y)
+            .filter(|pair| pair[1].0 == pair[0].0 + self.rows.step && pair[1].1 > 0.0 && pair[0].1 < self.size.y)
             .map(|pair| (pair[0].0, f64::from(pair[0].1), pair[1].1 - pair[0].1))
             .collect();
         let before = std::mem::replace(&mut self.shown, shown);
-        if !is_moved && !before.is_empty() && !self.shown.is_empty() {
+        if !before.is_empty() && !self.shown.is_empty() {
             frames.compared += 1;
-            let rows = |shown: &Shown| painted_rows(shown.first().map_or(0, |row| row.0), shown.iter().copied());
-            frames.moved += usize::from(!moved_rows(&rows(&before), &rows(&self.shown), 0.0..f64::from(self.size.y)).is_empty());
+            frames.moved += usize::from(is_wrong(&before, &self.shown, moves, self.size.y));
         }
         if self.rows.plans.borrow().len() > 4_000 {
             self.rows.plans.borrow_mut().clear();
@@ -234,14 +350,25 @@ impl App {
         std::thread::sleep(FRAME.saturating_sub(begin.elapsed()));
     }
 
+    fn still(&mut self, count: usize, frames: &mut Frames) {
+        for _ in 0..count {
+            self.frame(Vec::new(), Moves::None, frames);
+        }
+    }
+
     /// Frames until every message has its height. How long it took since the app started.
     fn finish(&mut self, frames: &mut Frames) -> Duration {
         let mut still = 0;
         while still < 3 {
-            self.frame(Vec::new(), false, frames);
+            self.frame(Vec::new(), Moves::None, frames);
             still = if self.state.is_measuring() { 0 } else { still + 1 };
         }
         self.start.elapsed()
+    }
+
+    /// How many fonts were read for the texts.
+    fn fonts(&self) -> usize {
+        on_demand_registered(&self.ctx).len()
     }
 }
 
@@ -262,12 +389,12 @@ fn wheel(by: f32) -> Vec<Event> {
 fn drag(app: &mut App, steps: u16, frames: &mut Frames) {
     let (x, from) = (WINDOW.x - 4.0, WINDOW.y - 10.0);
     let press = |pressed, y| Event::PointerButton { pos: Pos2::new(x, y), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    app.frame(vec![Event::PointerMoved(Pos2::new(x, from)), press(true, from)], true, frames);
+    app.frame(vec![Event::PointerMoved(Pos2::new(x, from)), press(true, from)], Moves::Together, frames);
     for step in 0..=steps {
         let y = from * (1.0 - f32::from(step) / f32::from(steps));
-        app.frame(vec![Event::PointerMoved(Pos2::new(x, y))], true, frames);
+        app.frame(vec![Event::PointerMoved(Pos2::new(x, y))], Moves::Together, frames);
     }
-    app.frame(vec![press(false, 0.0)], true, frames);
+    app.frame(vec![press(false, 0.0)], Moves::Together, frames);
 }
 
 fn seconds(time: Duration) -> String {
@@ -282,11 +409,11 @@ fn run(count: usize) -> usize {
     };
     let bytes = Arc::new(Bytes::default());
     for lanes in [1, 4, 8] {
-        let (mut app, store) = App::new(count, lanes, (lanes == 8).then_some(&bytes));
+        let (mut app, store) = App::new(count, lanes, (lanes == 8).then_some(&bytes), true);
         let mut frames = Frames::default();
         let mut first = None;
         while first.is_none() {
-            app.frame(Vec::new(), false, &mut frames);
+            app.frame(Vec::new(), Moves::None, &mut frames);
             first = (!app.state.is_waiting() && app.state.is_at_end()).then(|| (app.start.elapsed(), frames.seconds.len()));
         }
         let all = app.finish(&mut frames);
@@ -299,18 +426,27 @@ fn run(count: usize) -> usize {
         }
     }
 
-    let (mut app, _store) = App::new(count, 4, Some(&bytes));
+    let (mut app, _store) = App::new(count, 4, Some(&bytes), true);
     let mut frames = Frames::default();
     let all = app.finish(&mut frames);
     let size = bytes.load().map_or(0, |bytes| bytes.len());
     let more = format!("all exact after {}, {} laid out by jobs, {} KB saved", seconds(all), app.rows.made.load(Ordering::Relaxed), size / 1024);
     done(&frames, "warm open", &more);
+    writes(&mut app, &mut done);
 
-    let (mut app, _) = App::new(count, 4, None);
+    let (mut app, _) = App::new(count, 4, None, true);
     let mut frames = Frames::default();
-    app.frame(Vec::new(), false, &mut Frames::default());
+    app.frame(Vec::new(), Moves::None, &mut Frames::default());
     drag(&mut app, 300, &mut frames);
     done(&frames, "thumb over all, nothing measured", "");
+
+    // The fonts are found when the conversation was read for a while without them.
+    let (mut app, _) = App::new(count, 4, None, false);
+    app.finish(&mut Frames::default());
+    let mut frames = Frames::default();
+    app.found.come();
+    app.still(180, &mut frames);
+    done(&frames, "fonts found long after the opening, at rest", &format!("{} fonts came", app.fonts()));
     moved
 }
 
@@ -318,7 +454,7 @@ fn run(count: usize) -> usize {
 fn scrolls(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
     let mut frames = Frames::default();
     for _ in 0..600 {
-        app.frame(wheel(120.0), true, &mut frames);
+        app.frame(wheel(120.0), Moves::Together, &mut frames);
     }
     done(&frames, "wheel, 120 points a frame", "");
 
@@ -331,11 +467,85 @@ fn scrolls(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
     let mut frames = Frames::default();
     for step in 0..120_u16 {
         app.size.x = WINDOW.x - 2.0 * f32::from(step);
-        app.frame(Vec::new(), true, &mut frames);
+        app.frame(Vec::new(), Moves::Width, &mut frames);
+        if step % 10 == 0 {
+            app.still(1, &mut frames);
+        }
     }
     let begin = Instant::now();
     app.finish(&mut frames);
     done(&frames, "narrower with each of 120 frames", &format!("all exact {} after the last", seconds(begin.elapsed())));
+}
+
+/// The scenarios of messages that come and change.
+fn writes(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
+    let mut frames = Frames::default();
+    for _ in 0..30 {
+        app.rows.count += 1;
+        // It shows in a frame or some, with a moment to wait for its fonts.
+        (0..6).for_each(|_| app.frame(Vec::new(), Moves::Together, &mut frames));
+    }
+    done(&frames, "a message comes at the end, 30 times", "");
+
+    let last = app.rows.last();
+    app.rows.write(last, String::new());
+    app.finish(&mut Frames::default());
+    let mut frames = Frames::default();
+    for words in 1..200 {
+        app.rows.write(last, LATIN.split_inclusive(' ').cycle().take(words).collect());
+        app.frame(Vec::new(), Moves::Together, &mut frames);
+    }
+    done(&frames, "the last message is written, a word a frame", "");
+
+    let mut frames = Frames::default();
+    let had = app.fonts();
+    for text in &NEW[..2] {
+        app.rows.count += 1;
+        app.rows.write(app.rows.last(), text.repeat(6));
+        (0..60).for_each(|_| app.frame(Vec::new(), Moves::Together, &mut frames));
+    }
+    done(&frames, "messages in new scripts come at the end", &format!("{} fonts came", app.fonts() - had));
+
+    // Away from both ends, where nothing else may move at all.
+    for _ in 0..20 {
+        app.frame(wheel(200.0), Moves::Together, &mut Frames::default());
+    }
+    app.finish(&mut Frames::default());
+    let mut frames = Frames::default();
+    let had = app.fonts();
+    for text in &NEW[2..] {
+        let key = app.shown.get(app.shown.len() / 2).map_or(app.rows.last(), |row| row.0);
+        app.rows.write(key, text.repeat(6));
+        app.frame(Vec::new(), Moves::Of(key), &mut frames);
+        app.still(60, &mut frames);
+    }
+    done(&frames, "messages in view are written in new scripts", &format!("{} fonts came", app.fonts() - had));
+
+    let mut frames = Frames::default();
+    for _ in 0..20 {
+        app.rows.first -= 50;
+        app.rows.count += 50;
+        app.still(3, &mut frames);
+    }
+    done(&frames, "50 older messages come, 20 times", "");
+
+    let mut frames = Frames::default();
+    for _ in 0..20 {
+        app.rows.first -= 50;
+        app.rows.count += 51;
+        app.still(3, &mut frames);
+    }
+    done(&frames, "50 older messages and a new one in a frame, 20 times", "");
+
+    let mut frames = Frames::default();
+    for _ in 0..5 {
+        for step in [2, 1] {
+            app.rows.step = step;
+            app.frame(Vec::new(), Moves::Width, &mut frames);
+            app.still(5, &mut frames);
+        }
+    }
+    done(&frames, "every other message is filtered out and comes back, 5 times", "");
 }
 
 fn main() -> std::process::ExitCode {

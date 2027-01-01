@@ -2,7 +2,7 @@
 
 use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
-use super::plan_text::PlanText;
+use super::plan_text::{MarkKind, PlanText};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
 use super::surface::{Surface, shrink_radius};
@@ -456,8 +456,52 @@ impl<'a> Draw<'a> {
     /// a line.
     pub fn plan_text(&self, rect: Rect, room: f32, text: &PlanText<'_>) -> TextLayout {
         let (layout, at, painted) = self.place_plan_text(rect, room, text, true);
+        self.under_plan_text(at, &layout, text);
         self.painted_galley(at, &layout, painted);
         layout
+    }
+
+    /// Paints what lies behind the letters of `text`, whose `layout` stands at `at`: backgrounds, dotted lines and marks.
+    pub(crate) fn under_plan_text(&self, at: Pos2, layout: &TextLayout, text: &PlanText<'_>) {
+        if text.under.is_empty() && text.marks.is_empty() {
+            return;
+        }
+        let tokens = self.env.tokens;
+        let color = |color: craft_theme::Rgba| StyleColor(crate::style::rgba_color(color));
+        if !text.under.is_empty() {
+            let rects = layout.span_rects();
+            for (span, background, dotted) in &text.under {
+                for rect in rects.iter().filter(|(of, _)| of == span).map(|(_, rect)| rect.translate(at.to_vec2())) {
+                    if let Some(tone) = background {
+                        self.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), color(tone.soft_fill(tokens)));
+                    }
+                    if let Some(tone) = dotted {
+                        let look = crate::style::RuleLook {
+                            color: color(tone.ink(tokens)).egui(),
+                            width: crate::style::RuleWidth::Points(tokens.stroke.thin),
+                        };
+                        let y = rect.bottom() - tokens.stroke.thin / 2.0;
+                        self.dotted_rule_with(&look, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y), 2.0 * tokens.stroke.thin);
+                    }
+                }
+            }
+        }
+        for ((_, kind), rect) in text.mark_rects(layout) {
+            let rect = rect.translate(at.to_vec2());
+            let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+            match kind {
+                MarkKind::Match => self.fill(&shape, color(tokens.color.state.r#match)),
+                MarkKind::CurrentMatch => {
+                    self.fill(&shape, color(tokens.color.state.match_current));
+                    self.stroke(&shape, StrokeWidth::Thin, color(tokens.color.text.normal));
+                }
+                MarkKind::Located => {
+                    self.fill(&shape, color(tokens.color.accent.soft));
+                    let line = rect.with_min_y(rect.bottom() - self.width(StrokeWidth::Heavy));
+                    self.fill(&PaintShape::Rect(line, CornerRadius::ZERO), color(tokens.color.accent.indicator));
+                }
+            }
+        }
     }
 
     /// `text` laid out in `room`, where [`plan_text`](Self::plan_text) paints it; `sharp` is that of
@@ -1288,6 +1332,15 @@ impl<'a> Draw<'a> {
             part: self.part,
             owner: self.owner,
         });
+    }
+
+    /// Shades off what is painted so far at the bottom of `rect`: over the lowest `length` points, from nothing to `ground`,
+    /// the fill under it. So a text that is cut there looks as if it went on.
+    pub fn fade_out_below(&self, rect: Rect, length: f32, ground: StyleColor) {
+        let band = rect.with_min_y(rect.bottom() - length.clamp(0.0, rect.height().max(0.0)));
+        if band.is_positive() {
+            self.painter.add(Shape::gradient_rect(band, egui::Direction::TopDown, [Color32::TRANSPARENT, ground.egui()]));
+        }
     }
 
     /// Paints `shape` with its stroke where [`stroke`](Self::stroke) puts it.

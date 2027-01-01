@@ -7,6 +7,7 @@ use egui::{Context, FontData, FontDefinitions, FontFamily, FontProvider};
 
 use super::{CjkRows, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, row_face};
 use crate::fonts::digest::read_ahead;
+use crate::fonts::earlier::{AsEarlier, Earlier};
 use crate::fonts::faces::{Installed, InstalledFaces, RowFaces, on_baseline};
 use crate::fonts::served::loader;
 use crate::fonts::system::installed_system_font_provider;
@@ -35,6 +36,8 @@ struct State {
     installs: u64,
     /// The configured row faces read by the context's system provider.
     system_rows: RowFaces,
+    /// The look its text is laid out in now.
+    earlier: Option<Earlier>,
 }
 
 /// How many stacks were installed in `ctx`.
@@ -99,11 +102,25 @@ pub(crate) struct StackFacts {
     pub tab_title: bool,
     /// The line height per point of text of the face that leads the proportional family; 0 before a stack installs.
     pub line_ratio: f32,
+    /// The look that text is laid out in instead of with all faces at hand ([`crate::fonts::earlier::Look`]).
+    pub earlier: Option<Earlier>,
 }
 
-/// The facts of the font definitions `ctx` was given last.
+/// The facts of the font definitions `ctx` was given last, and the look its text has now.
 pub(crate) fn stack_facts(ctx: &Context) -> StackFacts {
-    memory::with::<State, _>(ctx, |state| state.facts)
+    memory::with::<State, _>(ctx, |state| StackFacts { earlier: state.earlier, ..state.facts })
+}
+
+/// Has the text of `ctx` laid out in the look `look` from now on. The look before.
+pub(in crate::fonts) fn set_earlier(ctx: &Context, look: Option<Earlier>) -> Option<Earlier> {
+    memory::with::<State, _>(ctx, |state| std::mem::replace(&mut state.earlier, look))
+}
+
+/// The families that the interface's text is laid out in.
+pub(in crate::fonts) fn interface_families(ctx: &Context) -> Vec<FontFamily> {
+    let facts = stack_facts(ctx);
+    let named = [(facts.semibold, SEMIBOLD), (facts.tab_title, TAB_TITLE)].into_iter().filter(|(is_there, _)| *is_there);
+    [FontFamily::Proportional, FontFamily::Monospace].into_iter().chain(named.map(|(_, name)| FontFamily::Name(name.into()))).collect()
 }
 
 /// Updates the system provider's row faces before egui takes the new definitions and rebuilds its fonts.
@@ -133,6 +150,7 @@ pub(in crate::fonts) fn record_facts(ctx: &Context, definitions: &FontDefinition
         semibold: definitions.families.contains_key(&FontFamily::Name(SEMIBOLD.into())),
         tab_title: definitions.families.contains_key(&FontFamily::Name(TAB_TITLE.into())),
         line_ratio: GlyphProbe::new(definitions.clone(), providers).row_height(&FontRef::proportional(), LINE_PROBE_SIZE) / LINE_PROBE_SIZE,
+        earlier: None,
     };
     memory::with::<State, _>(ctx, |state| state.facts = facts);
 }
@@ -309,6 +327,6 @@ impl Stack {
     fn regular_weight(&self, provider: Arc<dyn FontProvider>, rows: RowFaces) -> Arc<dyn FontProvider> {
         let weighted =
             self.weights.iter().fold(RegularWeight::new(provider), |p, (family, weight): &(FontRef, u16)| p.with_weight(family.clone(), *weight));
-        on_baseline(Arc::new(weighted), rows)
+        Arc::new(AsEarlier(on_baseline(Arc::new(weighted), rows)))
     }
 }

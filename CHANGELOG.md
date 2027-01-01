@@ -109,6 +109,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pictures, chips and "Show more". The app gives the numbers in the plan their looks and shows its own components in the
   rooms that the plan keeps for them, which cannot make the row higher.
 - `RowWindow::reveal_row` also works before the first frame.
+- A font that comes late changes no row on screen. A row that would show while a font for it is on its way waits up to a
+  quarter of a second as a bubble; a row that was seen keeps its look until it is out of view.
+- `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
+  `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
+  without an outline. None of these changes a height or the `content_hash` of a plan.
+- New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which
+  scroll sideways by the wheel, a bar and the Left and Right keys. A `Clamp` has `is_open`, a chip can be as wide as its
+  text (`FlowItem::labelled`), and a stretch of text has a type size of its own (`TextSpan::role`). `FlowItem` is made by
+  `FlowItem::new`.
+- The row that the person presses, or acts on by the keyboard or assistive technology, stays where it is while it opens or
+  closes, or rows after it do. `RichListState::hold` and `ListWindow::hold` do this for a change that comes from elsewhere.
+- A `SavedPosition` can be saved to disk with serde, by a key that `map_key` gives it where the list's own has none.
+- `RichListState::reveal_and_focus` gives the keyboard focus to the row it goes to, and `fade_in` fades a new row in.
+- The accessible name of a long row is its start, and each of its texts is a paragraph in it.
+- A plan that panics loses its own row only, in place of which a line says so (`RichListState::take_broken`).
+- `RichRows` has to give `content` and `position`: the ways they had by default go through all of a text or of the list.
+- Adding rows at both ends, filtering or sorting a list of a million rows does not go through all of them in one frame.
 
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 

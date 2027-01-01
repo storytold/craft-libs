@@ -1,10 +1,15 @@
 //! `RowWindow`: a `ListWindow` joined to the source its rows come from, for a view that builds only the rows near it.
 
+mod changes;
+mod faces;
+
 use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache, SharedExtentCache};
 use crate::extent_index::{ExtentIndex, stored};
 use crate::item_source::{ItemSource, RowExtent};
-use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, RevealAlign, RowEntry, SavedPosition, WindowRows};
-use crate::row_plan::{ContentHash, Reliance};
+use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, SavedPosition, WindowRows};
+use crate::row_plan::{ContentHash, FacesNow, Reliance};
+use faces::FaceWait;
+use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -21,16 +26,15 @@ const HOLD: f64 = 0.12;
 const MOST_HELD: u32 = 8;
 /// The most rounds of giving heights in a frame. Each gives one row its height at least, and nearly always all in view.
 const MOST_ROUNDS: usize = 64;
+/// How often the list is brought in line with the source in a frame, at most.
+const MOST_ALIGNED: usize = 4;
 /// The most rows whose keys are read in a round.
 const MOST_READ: usize = 1024;
 /// The most placeholders drawn.
 const MOST_PLACEHOLDERS: usize = 256;
-/// The most rows whose heights turn out to be known while work is looked for.
+/// About the most rows whose heights turn out to be known while work is looked for, and how many are looked at at once.
 const MOST_KNOWN: usize = 512;
-/// Up to this many rows are read at once where they come; of more, each is read when it is needed.
-const READ_AT_ONCE: usize = 256;
-/// The rows looked at for how high the rows that are not read are.
-const GUESSES: usize = 16;
+const LOOKED_AT: usize = 32;
 
 /// What a [`RowWindow`] shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +73,8 @@ pub struct Arranged<K> {
     pub offset: f64,
     /// The width the rows are laid out in.
     pub width: f32,
-    /// The positions of the rows to build, ascending: those in view and in the overscan.
+    /// The positions of the rows to build, ascending: those in view and in the overscan. Lay each out with the faces of the
+    /// key, or with its [`earlier_faces`](RowWindow::earlier_faces) if it has some.
     pub rows: Vec<usize>,
     /// Where to draw a placeholder, from the top down.
     pub placeholders: Vec<Placeholder>,
@@ -86,8 +91,15 @@ pub struct Arranged<K> {
 struct Frame<K> {
     /// Each row with its top in the view and its extent.
     rows: Vec<(K, f64, f32)>,
+    /// What each was measured for.
+    stamps: Vec<u64>,
     has_placeholders: bool,
     width: f32,
+    /// How high the view was.
+    view: f64,
+    /// The faces at hand then, and the rows that were laid out with others.
+    faces: FacesNow,
+    earlier: HashMap<K, FacesNow>,
 }
 
 /// A row to measure.
@@ -134,7 +146,23 @@ struct Spent {
 ///
 /// Every row in view is measured in the frame that shows it, so a list whose width changes, and a row that grows while it is
 /// written, are laid out anew in that frame. The worker measures ahead of the scroll. A placeholder stands only for a row
-/// that is [slow](ItemSource::is_slow) or that nobody measures in a frame.
+/// that is [slow](ItemSource::is_slow) or that nobody measures in a frame, and for a moment for one that waits for a face.
+///
+/// # Faces that come late
+///
+/// A face that comes while the list is on screen changes the key in its [`faces`](ExtentKey::faces) only, and with it the
+/// heights of the rows that rest on them ([`MeasuredExtent::reliance`]). Nothing that is seen moves by that:
+///
+/// - A row that is seen when a face comes keeps its height, and is to be painted with the faces it had
+///   ([`earlier_faces`](Self::earlier_faces)). Once it is out of the view and the overscan it is measured with the faces at
+///   hand. Until then its extent in the [`list`](Self::list) is the one it is painted at, and not the one that a measure of
+///   now gives. The same holds however many faces come. It takes the new faces while it is seen only where it is laid out
+///   anew anyway: its content changes, or all rows get another width, scale or measure.
+/// - A row that would be seen for the first time while a face that it needs is on its way
+///   ([`awaits_faces`](ItemSource::awaits_faces)) waits for it, for a quarter of a second at most, and so do the new rows past
+///   it. Then it shows with the faces at hand, and keeps that look as above. A placeholder stands for it. Where it came into
+///   the view by a change of the list, as a message that is added, the last frame stays instead, for eight frames at most.
+/// - All other rows that rest on the faces are measured again.
 ///
 /// # Changes of the source
 ///
@@ -142,30 +170,35 @@ struct Spent {
 /// the view or is measured. [`ListWindow::index_of`] and the methods that take a key therefore know a row only from then on;
 /// [`find`](Self::find) asks the source too.
 ///
-/// These changes need no word from the app:
+/// No change needs a word from the app, and none costs a pass over a long list:
 ///
-/// - Rows were added or removed in one place, as at the end or before the first. The place is found with a few looks at the
+/// - Where rows were added or removed in one place, as at the end or before the first, that is found with a few looks at the
 ///   keys that are known.
-/// - An entry shows something else ([`content`](ItemSource::content)), or has another exact [`extent`](ItemSource::extent). It
-///   is noticed when the entry is near the view, but for one that was given the height 0: use
-///   [`mark_pending`](ListWindow::mark_pending) for a row that is folded away and comes back.
-/// - An entry near the view has another key, or changed places with one near it.
+/// - Where they were in several places, some hundred rows at most are looked for in the source
+///   ([`index_of`](crate::DisplayOrder::index_of), which must be fast for a long source). Heights that are known stay so.
+/// - Where that does not suffice, as when the list is filtered or sorted, the rows around the view get their places at once
+///   and all others are read as they are needed. A height that is known counts again when its row is read. Until then the
+///   scroll bar goes by a guess.
+/// - An entry that shows something else ([`content`](ItemSource::content)), has another exact
+///   [`extent`](ItemSource::extent) or another key is noticed when it is near the view, but for one that was given the height
+///   0: use [`mark_pending`](ListWindow::mark_pending) for a row that is folded away and comes back.
 ///
-/// After any other change the list is brought in line, when the view comes near a row that is not the one of the source, with
-/// one pass over the keys of all entries, in that frame. [`splice`](ListWindow::splice) on [`list_mut`](Self::list_mut) saves
-/// that pass.
+/// [`splice`](ListWindow::splice) on [`list_mut`](Self::list_mut) is the fast path: it tells the list what changed, so that it
+/// need not look, and leaves every other height as it is.
 ///
 /// The keys of the source must be unique: of two entries with the same key the list has only the first, and shows others at
 /// the wrong places.
-///
-/// When a font comes that a text may need, the key changes in its [`faces`](ExtentKey::faces) only. The rows that rest on
-/// them ([`MeasuredExtent::reliance`]) are then measured again, and all others keep their heights.
 ///
 /// A clone is cheap, and shares the memory of heights.
 #[derive(Clone, Debug)]
 pub struct RowWindow<K> {
     list: ListWindow<K>,
+    /// The list before most of its rows had to be read again, for what it knew of them.
+    before: Option<ListWindow<K>>,
     key: Option<ExtentKey>,
+    /// The rows that are laid out with other faces than those of the key.
+    earlier: HashMap<K, FacesNow>,
+    waits_for_face: Option<FaceWait<K>>,
     memory: SharedExtentCache,
     budget: usize,
     /// What the last frame that measured rows measured.
@@ -174,6 +207,8 @@ pub struct RowWindow<K> {
     /// Since when rows in view wait for their heights, and the frames that showed an older one since.
     waits_since: Option<f64>,
     held: u32,
+    /// Whether the last call of `arrange` gave the last frame again.
+    is_holding: bool,
     /// The number of entries of a source that has a key twice, which no pass brings in line.
     uneven: Option<usize>,
     /// Where the thumb was pressed, and where the list was then.
@@ -185,13 +220,17 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn new(list: ListWindow<K>) -> Self {
         Self {
             list,
+            before: None,
             key: None,
+            earlier: HashMap::new(),
+            waits_for_face: None,
             memory: SharedExtentCache::new(MemoryExtentCache::new(KEPT_ROWS, KEPT_KEYS)),
             budget: BUDGET,
             spent: None,
             frame: None,
             waits_since: None,
             held: 0,
+            is_holding: false,
             uneven: None,
             press: None,
         }
@@ -250,183 +289,11 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
     }
 
-    /// The position of `key`, from the list or, where it did not read the row yet, from the source.
-    pub fn find(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &K) -> Option<usize> {
-        if let Some(at) = self.list.index_of(key) {
-            return Some(at);
-        }
-        if !self.list.has_unread() {
-            return None;
-        }
-        let at = source.index_of(key)?;
-        if let Some(by) = self.key
-            && self.list.len() == source.len()
-        {
-            self.read(source, at, &by);
-        }
-        Some(at)
-    }
-
-    /// As [`ListWindow::reveal`] for entry `at` of the source, whose key the list may not have read yet. Before the first
-    /// [`arrange`](Self::arrange), and where the source changed since the last, the list goes there as it is arranged.
-    pub fn reveal_row(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, align: RevealAlign) {
-        if at >= source.len() {
-            return;
-        }
-        let Some(key) = self.key.filter(|_| self.list.len() == source.len()) else {
-            self.list.reveal_later(source.key(at), align);
-            return;
-        };
-        self.read(source, at, &key);
-        self.list.reveal(&source.key(at), align);
-    }
-
-    /// The height of entry `at`, if nothing has to be measured for it, and what it is for.
-    fn known(&self, source: &(impl ItemSource<K> + ?Sized), at: usize, key: &ExtentKey) -> Result<Measurement, f32> {
-        let guess = match source.extent(at, key) {
-            RowExtent::Exact(extent) => return Ok(given(extent, source.content(at))),
-            RowExtent::Pending { guess } => guess,
-        };
-        let content = source.content(at).ok_or(guess)?;
-        self.memory.find(content, key).map(|extent| measurement(extent, Some(content))).ok_or(guess)
-    }
-
-    /// Reads the key of the row at `at`. False if the list has the key elsewhere.
-    fn read(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, key: &ExtentKey) -> bool {
-        !self.list.is_unread(at) || self.list.read(at, source.key(at), source.extent(at, key).about())
-    }
-
-    /// Reads the keys of the rows at `rows`, and brings the whole list in line if the list has one of them elsewhere.
-    fn read_all(&mut self, source: &(impl ItemSource<K> + ?Sized), rows: &[usize], key: &ExtentKey) {
-        for &at in rows.iter().filter(|at| **at < source.len()) {
-            if !self.read(source, at, key) {
-                self.align(source, key);
-                return;
-            }
-        }
-    }
-
-    /// About how high the entries at `rows` are, by a few of them.
-    fn guess(source: &(impl ItemSource<K> + ?Sized), rows: &Range<usize>, key: &ExtentKey) -> f32 {
-        let looked_at: Vec<f32> =
-            rows.clone().step_by(rows.len().div_ceil(GUESSES).max(1)).map(|at| source.extent(at, key).about().max(0.0)).collect();
-        if looked_at.is_empty() { 0.0 } else { looked_at.iter().sum::<f32>() / looked_at.len() as f32 }
-    }
-
-    /// Puts the entries at `new` in place of the rows at `old`. A row the list has keeps what is known of it.
-    fn put(&mut self, source: &(impl ItemSource<K> + ?Sized), old: Range<usize>, new: Range<usize>, key: &ExtentKey) {
-        if new.len() > READ_AT_ONCE {
-            self.list.splice_unread(old, new.len(), Self::guess(source, &new, key));
-            return;
-        }
-        let entry = |at: usize| {
-            let row = source.key(at);
-            self.list.entry(&row).unwrap_or_else(|| match self.known(source, at, key) {
-                Ok(measured) => RowEntry::measured(row, &measured),
-                Err(guess) => RowEntry::pending(row, guess),
-            })
-        };
-        let entries: Vec<RowEntry<K>> = new.map(entry).collect();
-        self.list.splice(old, entries);
-    }
-
-    /// Brings the list to the length of the source by the one stretch of rows that changed: with one change in one place the
-    /// known keys before it are at the places they had, and those after it all moved alike.
-    fn resize(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey) {
-        let (old, new, read) = (self.list.len(), source.len(), self.list.read_rows());
-        let is_at = |nth: usize, to: Option<usize>| {
-            let at = self.list.nth_read(nth);
-            let to = to.filter(|to| *to < new);
-            at.zip(to).is_some_and(|(at, to)| self.list.key_at(at).is_some_and(|listed| *listed == source.key(to)))
-        };
-        let stayed = |nth: usize| is_at(nth, self.list.nth_read(nth));
-        let moved = |nth: usize| is_at(nth, self.list.nth_read(nth).and_then(|at| (at + new).checked_sub(old)));
-        // The usual cases first: nothing known is after the change, or before it.
-        let first = if read == 0 || stayed(read - 1) { read } else { first_where(0..read - 1, |nth| !stayed(nth)) };
-        let last = if first == read || !moved(read - 1) { read } else { first_where(first..read - 1, moved) };
-        let start = first.checked_sub(1).and_then(|nth| self.list.nth_read(nth)).map_or(0, |at| at + 1);
-        let end = if last == read { old } else { self.list.nth_read(last).unwrap_or(old) };
-        let Some(until) = (end + new).checked_sub(old).filter(|until| *until >= start) else {
-            self.align(source, key);
-            return;
-        };
-        if first == last && end > start {
-            // None of the rows there was ever read, so any of them may be the ones that came or went.
-            let changed = new.abs_diff(old);
-            let (gone, came) = if new < old { (end - changed..end, until..until) } else { (end..end, end..until) };
-            self.put(source, gone, came, key);
-        } else if first < last && self.would_lose(source, start..end, start..until) {
-            self.align(source, key);
-        } else {
-            self.put(source, start..end, start..until, key);
-        }
-    }
-
-    /// Whether a row that was painted last and is still in the source would be gone with the entries at `new` in place of the
-    /// rows at `old`: where more than one stretch of rows changed, or where `new` is too long to be read at once.
-    fn would_lose(&self, source: &(impl ItemSource<K> + ?Sized), old: Range<usize>, new: Range<usize>) -> bool {
-        let painted = self.frame.iter().flat_map(|frame| &frame.rows).map(|(key, ..)| key);
-        painted
-            .filter(|key| self.list.index_of(key).is_some_and(|at| old.contains(&at)))
-            .any(|key| source.index_of(key).is_some_and(|at| new.len() > READ_AT_ONCE || !new.contains(&at)))
-    }
-
-    /// Makes the list one of the entries of the source, through a pass over both.
-    fn align(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey) {
-        let (old, new) = (self.list.len(), source.len());
-        let same = |from: usize, to: usize| self.list.key_at(from).is_some_and(|listed| *listed == source.key(to));
-        let first = (0..old.min(new)).take_while(|&at| same(at, at)).count();
-        let last = (1..=old.min(new) - first).take_while(|back| same(old - back, new - back)).count();
-        let guess = Self::guess(source, &(first..new - last), key);
-        let entry = |at: usize| {
-            let row = source.key(at);
-            self.list.entry(&row).unwrap_or_else(|| RowEntry::pending(row, guess))
-        };
-        let entries: Vec<RowEntry<K>> = (first..new - last).map(entry).collect();
-        self.list.splice(first..old - last, entries);
-        self.uneven = (self.list.len() != new).then_some(new);
-    }
-
-    /// Brings the rows around those at `rows`, which are not the ones of the source, in line, if that is a change of these
-    /// rows only.
-    fn align_near(&mut self, source: &(impl ItemSource<K> + ?Sized), rows: &[usize], key: &ExtentKey) {
-        let (Some(first), Some(last)) = (rows.iter().min(), rows.iter().max()) else { return };
-        let (mut start, mut end) = (*first, last + 1);
-        while start > 0 && end - start <= READ_AT_ONCE && self.differs(source, start - 1) {
-            start -= 1;
-        }
-        while end - start <= READ_AT_ONCE && self.differs(source, end) {
-            end += 1;
-        }
-        if end - start <= READ_AT_ONCE {
-            self.put(source, start..end, start..end, key);
-        }
-    }
-
-    /// Whether the entry at position `at` of the list is another one in the source.
-    fn differs(&self, source: &(impl ItemSource<K> + ?Sized), at: usize) -> bool {
-        self.uneven.is_none() && self.list.key_at(at).is_some_and(|key| at >= source.len() || *key != source.key(at))
-    }
-
-    /// Gives the list as many rows as the source has, and goes to the row that a move to an unknown key waits for.
-    fn follow_source(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey) {
-        if self.list.len() != source.len() && self.uneven != Some(source.len()) {
-            self.uneven = None;
-            self.resize(source, key);
-            if self.list.len() != source.len() {
-                self.align(source, key);
-            }
-        }
-        if let Some(sought) = self.list.sought().cloned() {
-            self.find(source, &sought);
-            self.list.go_to_sought();
-        }
-    }
-
     /// Gives the rows near the view the heights that are known, and measures those in view, and as many of the others as the
     /// budget allows. The rows in view that the source does not measure, and whether the frame had to stop before all were.
     fn settle(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, now: f64) -> (Vec<usize>, bool) {
         self.follow_source(source, key);
+        self.go_on(key);
         // A second call in a frame goes on with what the first left.
         let mut spent = self.spent.filter(|spent| spent.now == now).unwrap_or(Spent { now, in_view: 0, near: 0 });
         let (mut aligned, mut unmeasured) = (0, Vec::new());
@@ -442,31 +309,19 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             };
             let looked_at = placed.iter().map(|row| &row.key).chain(&in_view).chain(&near);
             let others: Vec<usize> = looked_at.filter_map(|key| self.list.index_of(key)).filter(|at| self.differs(source, *at)).collect();
-            if aligned < 2 && !others.is_empty() {
+            if aligned < MOST_ALIGNED && !others.is_empty() {
                 if aligned == 0 {
                     self.align_near(source, &others, key);
                 }
-                if aligned == 1 || self.list.len() != source.len() {
-                    self.align(source, key);
+                if aligned > 0 || self.list.len() != source.len() {
+                    self.align(source, key, &others);
                 }
                 aligned += 1;
                 continue;
             }
             let mut changed = false;
             for row in &placed {
-                let Some(at) = self.list.index_of(&row.key).filter(|at| *at < source.len()) else { continue };
-                match source.extent(at, key) {
-                    // Also one that is as high as it was measured before: from now on it is the source's.
-                    RowExtent::Exact(extent) if stored(extent.extent) != row.extent || !stamp(source.content(at)) != row.stamp => {
-                        self.list.set_extent(&row.key, given(extent, source.content(at)));
-                        changed = true;
-                    }
-                    RowExtent::Pending { .. } if stamp(source.content(at)) != row.stamp => {
-                        self.list.mark_pending([&row.key]);
-                        changed = true;
-                    }
-                    _ => {}
-                }
+                changed |= self.look_again(source, key, row.extent, row.stamp, &row.key);
             }
             unmeasured.clear();
             for (row, shows) in in_view.iter().map(|row| (row, true)).chain(near.iter().map(|row| (row, false))) {
@@ -486,6 +341,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                     }
                 };
                 if let Some(measured) = measured {
+                    self.earlier.remove(row);
                     self.list.set_extent(row, measured);
                     changed = true;
                 }
@@ -496,7 +352,36 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
         unmeasured.truncate(MOST_IN_FRAME.saturating_sub(spent.in_view));
         self.spent = Some(spent);
+        if unmeasured.is_empty() {
+            self.wait_for_faces(source, key, now);
+        }
         (unmeasured, spent.in_view >= MOST_IN_FRAME)
+    }
+
+    /// Whether the row `row`, measured as `extent` for `measured_for`, is another one in the source: it then has the height of
+    /// now, or must be measured.
+    fn look_again(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, extent: f32, measured_for: u64, row: &K) -> bool {
+        let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { return false };
+        let content = source.content(at);
+        let faces = self.earlier.get(row).copied().unwrap_or(key.faces);
+        let mut now = source.extent(at, &key.faces(faces));
+        let is_same = match now {
+            // One that is as high as it was measured before is another too: from now on it is the source's.
+            RowExtent::Exact(exact) => stored(exact.extent) == extent && !stamp(content) == measured_for,
+            RowExtent::Pending { .. } => stamp(content) == measured_for,
+        };
+        if is_same {
+            return false;
+        }
+        // It is laid out anew, so with the faces at hand.
+        if self.earlier.remove(row).is_some() {
+            now = source.extent(at, key);
+        }
+        match now {
+            RowExtent::Exact(exact) => drop(self.list.set_extent(row, given(exact, content))),
+            RowExtent::Pending { .. } => self.list.mark_pending([row]),
+        }
+        true
     }
 
     fn was_painted(&self, key: &K) -> bool {
@@ -516,7 +401,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn set_measured(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, extent: impl Into<MeasuredExtent>) {
         let Some(key) = self.key.filter(|_| at < source.len()) else { return };
         let measured = self.remember(source.content(at), &key, extent.into());
-        self.list.set_extent(&source.key(at), measured);
+        let row = source.key(at);
+        self.earlier.remove(&row);
+        self.list.set_extent(&row, measured);
         if let Some(spent) = &mut self.spent {
             spent.in_view += 1;
         }
@@ -527,18 +414,22 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
         if self.key != Some(key) {
             match self.key {
-                Some(before) if same_but_faces(&before, &key) && before.faces.keep(Reliance::Loaded, &key.faces) => {
-                    self.list.mark_provisional_pending();
+                Some(before) if same_but_faces(&before, &key) => self.take_faces(&before, &key),
+                Some(_) => {
+                    self.list.mark_all_pending();
+                    self.earlier.clear();
+                    self.before = None;
                 }
-                Some(_) => self.list.mark_all_pending(),
                 None => {}
             }
             self.key = Some(key);
         }
+        self.let_go();
         if self.list.view() != f64::from(view) {
             self.list.set_view(f64::from(view));
         }
         let (unmeasured, ran_out) = self.settle(source, &key, now);
+        self.is_holding = false;
 
         let (known, gaps, moved, last_shows) = match self.list.window() {
             WindowRows::Ready { rows, .. } => {
@@ -549,17 +440,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         };
         let since = *self.waits_since.get_or_insert(now);
         // While rows are left that the source can measure by itself, the next frame goes on with them.
-        let again = ran_out.then_some(now);
+        let again = ran_out.then_some(now).or(self.face_wait_ends());
         let shows_enough = !moved || (known.rows.is_empty() && last_shows);
-        // Placeholders give way to each row as it comes.
-        let is_whole = self.frame.as_ref().is_some_and(|frame| !frame.has_placeholders);
         let mut arranged = if shows_enough
-            && is_whole
-            && now < since + HOLD
-            && self.held < MOST_HELD
+            && self.can_hold(since, now)
             && let Some(held) = self.held()
         {
-            Arranged { wake: again.or(Some(since + HOLD)), ..held }
+            self.is_holding = true;
+            Arranged { wake: Some(again.map_or(since + HOLD, |again| again.min(since + HOLD))), ..held }
         } else {
             let placeholders =
                 gaps.iter().flat_map(|gap| self.placeholders(gap.range.clone(), gap.top, f64::from(view))).take(MOST_PLACEHOLDERS).collect();
@@ -599,6 +487,15 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             }
         }
         found
+    }
+
+    /// Whether the last frame may stay on screen for rows that wait since `since`: only for a moment, not where a row in it
+    /// shows something else by now, which would not fit in its place, and not one with placeholders, which give way to each
+    /// row as it comes.
+    fn can_hold(&self, since: f64, now: f64) -> bool {
+        let is_as_it_was = |(row, stamp): (&(K, f64, f32), &u64)| self.list.stamp(&row.0).is_none_or(|now| now == *stamp);
+        let holds = |frame: &Frame<K>| !frame.has_placeholders && frame.rows.iter().zip(&frame.stamps).all(is_as_it_was);
+        now < since + HOLD && self.held < MOST_HELD && self.frame.as_ref().is_some_and(holds)
     }
 
     /// The last frame again, as far as its rows are still there: at the places and in the size it had.
@@ -641,7 +538,12 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let is_known = self.list.painted(built) || (built.rows.is_empty() && arranged.showing == Showing::Placeholders);
         if is_known {
             let rows = built.rows.iter().map(|row| (row.key.clone(), row.top, row.extent)).collect();
-            self.frame = Some(Frame { rows, has_placeholders: !arranged.placeholders.is_empty(), width: arranged.width });
+            let has_placeholders = !arranged.placeholders.is_empty();
+            let faces = self.key.map(|key| key.faces).unwrap_or_default();
+            let earlier = self.earlier.clone();
+            let stamps = built.rows.iter().map(|row| row.stamp).collect();
+            self.frame = Some(Frame { rows, stamps, has_placeholders, width: arranged.width, view: self.list.view(), faces, earlier });
+            self.waited_for_faces();
         }
         is_known
     }
@@ -657,34 +559,50 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     }
 
     /// Up to `most` rows to measure, those in view first and then those nearest to it. Rows whose heights are known after
-    /// all get them here and are not given out. A row is given once: call [`ListWindow::forget_work`] if the work is given
-    /// up. `None` before the first [`arrange`](Self::arrange), when the width is not known.
+    /// all get them here and are not given out, some hundred of them in a call. A row is given once: call
+    /// [`ListWindow::forget_work`] if the work is given up. `None` before the first [`arrange`](Self::arrange), when the width
+    /// is not known.
     pub fn take_work(&mut self, source: &(impl ItemSource<K> + ?Sized), most: usize) -> Option<RowWork<K>> {
+        let mut looks = 0;
+        self.take_work_while(source, most, || {
+            looks += LOOKED_AT;
+            looks <= most.saturating_add(MOST_KNOWN)
+        })
+    }
+
+    /// As [`take_work`](Self::take_work), for as long as `goes_on` says: it is asked before each few rows that are looked at,
+    /// so that a caller with a clock spends no more of a frame than it wants.
+    pub fn take_work_while(&mut self, source: &(impl ItemSource<K> + ?Sized), most: usize, mut goes_on: impl FnMut() -> bool) -> Option<RowWork<K>> {
         let extent_key = self.key?;
         let mut work = RowWork { extent_key, rows: Vec::new(), more: false, epoch: 0 };
-        let mut known = 0;
         let is_even = self.list.len() == source.len() || self.uneven == Some(source.len());
-        while known <= MOST_KNOWN && is_even {
-            let wanted = most - work.rows.len();
-            if wanted == 0 {
+        let mut aligned = 0;
+        while work.rows.len() < most && is_even {
+            if aligned >= MOST_ALIGNED || !goes_on() {
+                work.more = true;
                 break;
             }
+            let wanted = (most - work.rows.len()).min(LOOKED_AT);
             let next = self.list.wanted(wanted);
+            // Reading a row may give it the height it had.
+            work.more = next.len() == wanted;
             self.read_all(source, &next, &extent_key);
+            let others: Vec<usize> = next.into_iter().filter(|at| self.differs(source, *at)).collect();
+            if !others.is_empty() {
+                self.align(source, &extent_key, &others);
+                aligned += 1;
+                continue;
+            }
             let taken = self.list.take_measure_work(wanted);
-            work.more = taken.keys.len() == wanted;
             work.epoch = taken.epoch;
             for key in taken.keys {
                 let Some(at) = self.list.index_of(&key).filter(|at| *at < source.len()) else { continue };
-                // What is no more there is brought in line once the view comes near it.
-                let measured = if self.differs(source, at) { None } else { Some(self.known(source, at, &extent_key)) };
-                match measured {
-                    Some(Ok(measured)) => {
-                        known += 1;
-                        self.list.set_extent(&key, measured.answers(taken.epoch));
-                    }
-                    Some(Err(_)) => work.rows.push(WorkRow { key, at, content: source.content(at) }),
-                    None => known += 1,
+                if self.is_held_back(&key) || self.differs(source, at) {
+                    continue;
+                }
+                match self.known(source, at, &extent_key) {
+                    Ok(measured) => drop(self.list.set_extent(&key, measured.answers(taken.epoch))),
+                    Err(_) => work.rows.push(WorkRow { key, at, content: source.content(at) }),
                 }
             }
             if !work.more {
@@ -707,7 +625,21 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             }
             return MeasureResult::Stale;
         }
+        if self.earlier.contains_key(&row.key) {
+            // It is seen as it was laid out before.
+            return MeasureResult::Stale;
+        }
         self.list.set_extent(&row.key, measured.answers(work.epoch))
+    }
+
+    /// The row `row` of `work` cannot be measured. It stays as high as it was guessed to be and is not given out again until it
+    /// shows something else or the rows get another width. That height is not remembered.
+    pub fn give_up(&mut self, work: &RowWork<K>, row: &WorkRow<K>) -> MeasureResult {
+        let Some(at) = self.list.index_of(&row.key).filter(|_| self.key.is_some_and(|now| same_but_faces(&work.extent_key, &now))) else {
+            return MeasureResult::Stale;
+        };
+        let guess = MeasuredExtent::from(self.list.extents().extent(at));
+        self.list.set_extent(&row.key, measurement(guess, row.content).answers(work.epoch))
     }
 
     /// The person takes hold of the scroll bar's thumb.
@@ -739,20 +671,6 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn is_thumb_held(&self) -> bool {
         self.press.is_some()
     }
-}
-
-/// The first of `range` for which `holds` is true, where it is true for all after one; the end of `range` if for none.
-fn first_where(range: Range<usize>, holds: impl Fn(usize) -> bool) -> usize {
-    let (mut low, mut high) = (range.start, range.end);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if holds(middle) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    low
 }
 
 /// Whether rows are laid out alike by both keys, but for the faces at hand.

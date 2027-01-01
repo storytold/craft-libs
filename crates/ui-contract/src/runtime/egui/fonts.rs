@@ -17,6 +17,7 @@ use egui::epaint::text::{FontCacheRevision, Fonts, FontsView, GlyphRasterizer, L
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontPriority, FontProvider, FullOutput, InsertFontFamily};
 use egui::{Plugin, Ui, ViewportId};
 
+use crate::fonts::earlier::Earlier;
 use crate::fonts::{FontRef, refresh_system_rows};
 use crate::runtime::egui::{memory, pass, repaint};
 use crate::runtime::frame;
@@ -28,6 +29,7 @@ pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
+    served.earlier.write().unwrap_or_else(PoisonError::into_inner).clear();
     let (in_pass, pass) = (frame::in_pass(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
     memory::with::<Providers, _>(ctx, |providers| {
         if in_pass || providers.in_begin_hook {
@@ -61,6 +63,40 @@ struct ServedFace {
 struct Served {
     families: RwLock<HashMap<String, ServedFace>>,
     interface: RwLock<InterfaceFaces>,
+    /// The faces of the looks text on screen has from before a face came, by the names of their families.
+    earlier: RwLock<HashMap<FontFamily, Vec<FontInsert>>>,
+}
+
+/// The most families of earlier looks kept: a list has one look for each face that came while it was on screen.
+const MOST_EARLIER: usize = 256;
+
+/// Serves the looks that `families` had with the faces `look`. False where egui does not ask for served faces yet, so that
+/// text must be laid out with the faces at hand.
+pub(crate) fn serve_earlier(ctx: &Context, look: Earlier, families: &[FontFamily]) -> bool {
+    if !is_served(ctx) {
+        return false;
+    }
+    let (served, kept) = memory::with::<Providers, _>(ctx, |providers| (Arc::clone(&providers.served), providers.kept.clone()));
+    let lacks = |family: &&FontFamily| !served.earlier.read().unwrap_or_else(PoisonError::into_inner).contains_key(&look.family(family));
+    let lacking: Vec<&FontFamily> = families.iter().filter(lacks).collect();
+    if lacking.is_empty() {
+        return true;
+    }
+    // The faces that came since. Of another shelf none is known to have come.
+    let shelf = crate::fonts::on_demand::shelf_use(ctx).1.filter(|shelf| shelf.id == look.shelf);
+    let since: Vec<&String> = shelf.iter().flat_map(|shelf| shelf.faces.iter().skip(look.loaded as usize).flatten()).collect();
+    for family in lacking {
+        let configured = configured(ctx, family).into_iter().map(|(name, data)| FontInsert::new(&name, data, Vec::new()));
+        let provided =
+            kept.iter().map(|provider| &**provider).chain([&*served as &dyn FontProvider]).flat_map(|provider| provider.fonts_for_family(family));
+        let faces: Vec<FontInsert> = configured.chain(provided).filter(|face| !since.contains(&&face.name)).collect();
+        let mut earlier = served.earlier.write().unwrap_or_else(PoisonError::into_inner);
+        if earlier.len() >= MOST_EARLIER {
+            earlier.clear();
+        }
+        earlier.insert(look.family(family), faces);
+    }
+    true
 }
 
 #[derive(Default)]
@@ -98,6 +134,9 @@ impl InterfaceFaces {
 impl FontProvider for Served {
     fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
         let FontFamily::Name(name) = family else { return Vec::new() };
+        if let Some(faces) = self.earlier.read().unwrap_or_else(PoisonError::into_inner).get(family) {
+            return faces.clone();
+        }
         let families = self.families.read().unwrap_or_else(PoisonError::into_inner);
         let Some(face) = families.get(&**name) else { return Vec::new() };
         let mut faces = vec![FontInsert::new(name, face.data.clone(), Vec::new())];
@@ -158,6 +197,13 @@ pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>
         known.changes += 1;
     });
     reload_providers(ctx);
+}
+
+/// Gives egui the served faces' provider if it does not have it: for a context that was never given definitions by us.
+pub(crate) fn ensure_served(ctx: &Context) {
+    if memory::with::<Providers, _>(ctx, |providers| providers.served_since.is_none()) {
+        reload_providers(ctx);
+    }
 }
 
 /// Adds a font provider after the context's others. Callable from any thread.
@@ -431,6 +477,13 @@ pub(crate) fn first_without_glyph(ctx: &Context, chars: impl IntoIterator<Item =
     // Whether a face has a glyph does not depend on the size.
     let font = FontId::default();
     ctx.fonts_mut(|fonts| chars.into_iter().find(|c| !fonts.has_glyph(&font, *c)))
+}
+
+/// Those of `chars` that the proportional family has no glyph for.
+pub(crate) fn without_glyph(ctx: &Context, mut chars: Vec<char>) -> Vec<char> {
+    let font = FontId::default();
+    ctx.fonts_mut(|fonts| chars.retain(|c| !fonts.has_glyph(&font, *c)));
+    chars
 }
 
 /// Asks every viewport for a pass. Callable from any thread.

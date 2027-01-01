@@ -5,6 +5,7 @@
 //! characters all have a face of the first kind keeps its size whatever else is loaded.
 
 use super::digest::{Numbers, named, unique};
+use super::earlier;
 use super::on_demand::{self, ShelfUse};
 use super::stack::{self, Stack};
 use super::{FontRef, SEMIBOLD, TAB_TITLE};
@@ -119,19 +120,22 @@ impl FontSet {
     pub(crate) fn faces(&self, ctx: &Context) -> FacesNow {
         static NUMBERS: Numbers<dyn FontProvider> = Numbers::new();
         // What a provider finds is named by its fingerprint. Without one it is another provider in every run.
-        let mut lasting = self.shelf.is_none();
+        let mut lasting = true;
         let known = egui_fonts::with_view(ctx, |fonts| fonts.provider_fingerprints());
         let others = self.providers.iter().zip(known).filter(|(provider, _)| !provider.is_own);
         let numbers = others.map(|(provider, known)| {
             lasting &= known.is_some();
             known.unwrap_or_else(|| NUMBERS.of(&provider.asked))
         });
-        let open = stable_id(numbers.map(u64::to_le_bytes)).max(1);
+        let numbers: Vec<u64> = numbers.collect();
+        let open = stable_id(numbers.iter().map(|number| number.to_le_bytes())).max(1);
+        earlier::tell(open, &numbers);
         match &self.shelf {
             Some(shelf) => {
                 let is_loaded = |copies: &&Vec<String>| copies.iter().any(|name| self.loaded.contains(name));
                 let loaded = shelf.faces.iter().filter(is_loaded).count();
                 let faces = FacesNow::new(shelf.id, u32::try_from(loaded).unwrap_or(u32::MAX), open);
+                let faces = if lasting { faces.from_lasting_providers() } else { faces };
                 shelf.coming.map_or(faces, |coming| faces.from_lasting_shelf(coming))
             }
             None if lasting => FacesNow::lasting(open),

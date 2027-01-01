@@ -1936,7 +1936,7 @@ The facade of the UI library ([3.2](#32-the-ui-library-crates)). It re-exports t
 
 #### craft-ui-bench
 
-Release-mode benchmark of the library's performance scenarios: the scenario list, the measurement and the report, with a counting allocator. The `conversation` binary measures a `RichList` of 4,500 and of 100,000 long messages on this machine's fonts, and fails if a message on screen moves by itself. Not published.
+Release-mode benchmark of the library's performance scenarios: the scenario list, the measurement and the report, with a counting allocator. The `conversation` binary measures a `RichList` of 4,500 and of 100,000 long messages on this machine's fonts, also while messages come, are written, filtered and need other fonts, and fails if a message on screen moves by itself. Not published.
 
 #### craft-ui-canvas
 

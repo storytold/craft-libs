@@ -11,6 +11,7 @@ use skrifa::MetadataProvider as _;
 
 use super::FontRef;
 use super::digest::named;
+use super::earlier::plain;
 use super::stack::{cjk_ink_extent, fitted_name, into_row};
 
 /// Sets a variable face's weight axis to `weight`, within the axis's range.
@@ -313,6 +314,7 @@ impl Installed {
 impl FontProvider for Installed {
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
         let InstalledFaces { packed, faces, miss } = &*self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let request = &FallbackRequest { cluster: request.cluster, family: &plain(request.family) };
         let ask = |provider: &Option<Arc<dyn FontProvider>>| provider.as_ref()?.font_for(request);
         ask(packed).or_else(|| faces.font_for(request)).or_else(|| ask(miss))
     }

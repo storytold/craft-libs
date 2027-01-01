@@ -78,6 +78,11 @@ impl Tone {
         tokens.color.get(ToneTokens::of(self).fg)
     }
 
+    /// The line around an area of the tone: `accent.border`, the status border, and the edge of a button for no status.
+    pub fn border(self, tokens: &Tokens) -> Rgba {
+        tokens.color.get(ToneTokens::of(self).edge)
+    }
+
     /// The ink text and icons read in on the tone's [`soft_fill`](Self::soft_fill): `accent.on_soft`, the status
     /// foreground, and the normal text for no status.
     pub fn on_soft(self, tokens: &Tokens) -> Rgba {

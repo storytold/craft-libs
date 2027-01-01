@@ -1,6 +1,6 @@
 //! `ExtentStore`: row heights that outlive the app, loaded and saved by its jobs.
 
-use crate::fonts::OnDemandFaces;
+use crate::fonts::{OnDemandFaces, on_demand};
 use crate::runtime::egui::{pass, repaint};
 use crate::runtime::env::Env;
 use crate::runtime::frame;
@@ -22,6 +22,13 @@ pub trait ExtentBytes: Send + Sync {
     /// What was saved last, `None` where there is nothing. Do not read more than the app would ever save.
     fn load(&self) -> Option<Vec<u8>>;
     /// Keeps `bytes` in place of what was saved before. It may fail: nothing is lost but the time to measure the rows again.
+    ///
+    /// Write the whole at once: to a file beside the one there is, which then takes its name. What is cut off by a crash is
+    /// noticed when it is loaded, but then all of it counts as nothing saved.
+    ///
+    /// Of two instances of the app that run at once, each saves what it knows, and the one that saves last is the one whose
+    /// heights the next run finds. None of them is wrong, as each says what it was measured for; what only the other one
+    /// measured is measured again. Give the temporary files of the two names of their own.
     fn save(&self, bytes: Vec<u8>);
 }
 
@@ -56,11 +63,13 @@ struct State {
     /// How many heights were kept when they were saved last, and when that was.
     saved: u64,
     saved_at: Option<Instant>,
+    /// Whether the log says that the window reads its faces from others than the store keeps.
+    is_shelf_reported: bool,
 }
 
 impl ExtentStore {
     /// Heights of up to `rows` rows for each of the `keys` widths, scales and fonts used last, kept in `bytes`. A row takes
-    /// 33 bytes there, and about 130 in memory.
+    /// 41 bytes there, and about 130 in memory.
     pub fn new(rows: usize, keys: usize, bytes: Arc<dyn ExtentBytes>) -> Self {
         let cache = SharedExtentCache::new(MemoryExtentCache::new(rows, keys));
         ExtentStore(Arc::new(Inner { cache, faces: Mutex::default(), bytes, rows, keys, state: Mutex::default() }))
@@ -68,7 +77,8 @@ impl ExtentStore {
 
     /// Keeps with the heights which faces were read and in which order, and reads those of the last run when the heights are
     /// loaded: `faces` are the ones the app installed its fonts with
-    /// ([`UiFonts::on_demand_from`](crate::fonts::UiFonts::on_demand_from)). Call it before anything is loaded.
+    /// ([`UiFonts::on_demand_from`](crate::fonts::UiFonts::on_demand_from)). Call it before anything is loaded. With others
+    /// the heights of texts in these fonts are of no use to the next run, which the log reports as an error.
     #[must_use]
     pub fn on_demand(self, faces: &OnDemandFaces) -> Self {
         *self.0.faces.lock().unwrap_or_else(PoisonError::into_inner) = Some(faces.clone());
@@ -115,7 +125,11 @@ impl ExtentStore {
         let ctx = ui.ctx();
         self.load(ctx);
         let kept = self.0.cache.kept();
+        let is_other_shelf = self.0.faces().is_some_and(|faces| !on_demand::reads_from(ctx, &faces));
         let mut state = self.0.lock();
+        if is_other_shelf && !std::mem::replace(&mut state.is_shelf_reported, true) {
+            log::error!("the fonts were installed with other `OnDemandFaces` than `ExtentStore::on_demand` was given: heights are measured anew");
+        }
         if !state.is_loaded && state.loading.is_some_and(|since| since.elapsed() < MOST_WAIT) {
             motion::wake_at(ctx, frame::clock(ctx) + MOST_WAIT.as_secs_f64());
             return true;

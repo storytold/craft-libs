@@ -6,6 +6,7 @@
 pub(super) mod files;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 use craft_behavior::stable_id;
@@ -24,6 +25,7 @@ use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::egui::memory;
+use crate::runtime::env::Env;
 
 /// Candidate font files per script, most preferred first. Each is read only when a character of
 /// that script is missing, at most [`MAX_SCRIPT_READS`] files per script and one face per pass.
@@ -442,8 +444,8 @@ pub(crate) struct ShelfUse {
 ///
 /// After each pass it looks for a missing glyph among the shapes drawn and the texts measured
 /// ([`FontsMeasure`](crate::primitives::FontsMeasure)), picks the script of the first such
-/// character, reads that script's candidates until one covers it, and registers that face after
-/// the craft faces of every family (lowest priority, so it follows the stack's own chain). It keeps
+/// character, has a job ([`InstallSpec::jobs`](crate::runtime::InstallSpec::jobs)) read that script's candidates until one
+/// covers it, and registers that face after the craft faces of every family (lowest priority, so it follows the stack's own chain). It keeps
 /// the registration until the definitions drop the face and refits CJK copies when their rows change.
 ///
 /// The baseline copies used to refit CJK faces share their font bytes with egui. Memory is bounded by
@@ -470,6 +472,8 @@ pub struct OnDemandFonts {
     adding: bool,
     /// The candidates were asked to wake the UI when their running lookup ends.
     waiting: bool,
+    /// Whether a job looks for a face.
+    reading: Arc<AtomicBool>,
     /// How rows treat the CJK faces it registers ([`OnDemandFonts::cjk_rows`]).
     cjk_rows: CjkRows,
 }
@@ -536,6 +540,7 @@ impl OnDemandFonts {
             skip_pass: false,
             adding: false,
             waiting: false,
+            reading: Arc::default(),
             cjk_rows: CjkRows::default(),
         }
     }
@@ -545,7 +550,12 @@ impl OnDemandFonts {
         self.named = self.shelf.name();
         let of = self.own_order.unwrap_or(self.named.id);
         let id = stable_id([&of.to_le_bytes()[..], format!("{:?}", self.cjk_rows).as_bytes()]);
-        let faces = self.registered.iter().map(|face| face.copies.clone()).collect();
+        // The copy on the baseline, which documents use, is called by the base name.
+        let names = |face: &RegisteredFace| {
+            let base = (!face.copies.contains(&face.base_name)).then(|| face.base_name.clone());
+            face.copies.iter().cloned().chain(base).collect()
+        };
+        let faces = self.registered.iter().map(names).collect();
         self.used = Arc::new(ShelfUse { id, faces, coming: self.own_order.is_none().then_some(self.named.count) });
         self.generation = unique();
     }
@@ -580,6 +590,8 @@ impl OnDemandFonts {
             loader.0 = Some(self);
         });
         egui_fonts::ensure_plugin(ctx);
+        // Text on screen keeps its look when a face comes, through faces that are served.
+        egui_fonts::ensure_served(ctx);
     }
 
     /// What stands for the order of the faces when `face`, which is `data` before it is fitted, comes first: `None` where
@@ -631,28 +643,70 @@ impl OnDemandFonts {
         !self.adding && !egui_fonts::has_face(ctx, &face.name)
     }
 
-    /// The next face to register for `c`: the first unread candidate of its script whose
-    /// character map has it. `None` when nothing is left, or while a background lookup may still
-    /// add candidates for the preferred script.
-    fn next_face(&mut self, ctx: &Context, read: &mut FilesRead, c: char, script: &'static str) -> Option<ShelfFace> {
-        let candidates = Arc::clone(&self.shelf.0.candidates);
-        let cjk = is_cjk(script);
-        let pending = cjk && candidates.pending();
+    /// Starts a job that looks for a face for `c`, so no pass waits for a font file. It puts the face on the shelf and wakes
+    /// the UI.
+    fn look_for(&mut self, ctx: &Context, c: char, script: &'static str) {
+        let candidates = &self.shelf.0.candidates;
+        let pending = is_cjk(script) && candidates.pending();
         if pending && !self.waiting {
-            self.waiting = true;
             let ctx = ctx.clone();
             candidates.wake_when_ready(Wake::new(move || egui_fonts::wake(&ctx)));
-        } else if !pending {
-            self.waiting = false;
         }
+        self.waiting = pending;
+        self.reading.store(true, Ordering::Release);
+        let mut done = Done { reading: Arc::clone(&self.reading), ctx: Some(ctx.clone()) };
+        let (shelf, han, known) = (self.shelf.clone(), self.han, self.shelf.name().count);
+        let job = move || {
+            let mut read = shelf.0.read.lock().unwrap_or_else(PoisonError::into_inner);
+            // Another context can have read the face meanwhile.
+            if read.count() != known {
+                return;
+            }
+            let face = shelf.next_face(&mut read, c, script, han, pending);
+            if let Some(face) = face {
+                shelf.push(&mut read, face);
+            } else if pending {
+                // The lookup's wake requests the next frame.
+                done.ctx = None;
+            }
+            drop(read);
+            drop(done);
+        };
+        Env::jobs_of(ctx).spawn("craft-font", Box::new(job));
+    }
+}
+
+/// Ends the search of a job, also of one that was never run.
+struct Done {
+    reading: Arc<AtomicBool>,
+    /// Woken at the end.
+    ctx: Option<Context>,
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.reading.store(false, Ordering::Release);
+        if let Some(ctx) = &self.ctx {
+            egui_fonts::wake(ctx);
+        }
+    }
+}
+
+impl OnDemandFaces {
+    /// The next face to register for `c`: the first unread candidate of its script whose
+    /// character map has it. `None` when nothing is left, or while a lookup that is `pending` may still
+    /// add candidates for the preferred script.
+    fn next_face(&self, read: &mut FilesRead, c: char, script: &'static str, han: Option<Han>, pending: bool) -> Option<ShelfFace> {
+        let candidates = &self.0.candidates;
+        let cjk = is_cjk(script);
         let reads_before = read.reads_of(script);
         let region = match script {
             "Kana" => Some(Han::Japanese),
             "Hang" => Some(Han::Korean),
             "Bopo" => Some(Han::Traditional),
-            _ => self.han,
+            _ => han,
         };
-        let files = candidates.files(script, self.han);
+        let files = candidates.files(script, han);
         for path in files.iter().cloned() {
             if read.reads_of(script) >= MAX_SCRIPT_READS {
                 break;
@@ -682,7 +736,7 @@ impl OnDemandFonts {
             if !face_is_readable(&bytes, index) {
                 continue;
             }
-            let choice = Some(Choice::new(&files, &path, script, self.han));
+            let choice = Some(Choice::new(&files, &path, script, han));
             return Some(ShelfFace { path, data: registered_data(bytes, index), choice });
         }
         if pending {
@@ -711,30 +765,37 @@ impl OnDemandFonts {
             egui_fonts::wake(ctx);
             return;
         }
+        if self.reading.load(Ordering::Acquire) {
+            return;
+        }
         let shelf = self.shelf.clone();
-        let Some(mut read) = shelf.try_read() else {
+        let Some(read) = shelf.try_read() else {
             egui_fonts::wake(ctx);
             return;
         };
-        let lacks = |face: &&ShelfFace| !self.registered.iter().any(|known| face.is(&known.path, known.index));
-        if let Some(face) = read.faces.iter().find(lacks) {
-            self.add(ctx, face);
+        if self.add_next(ctx, &read) {
             return;
         }
-        let Some(c) = self.missing_char(ctx, &read, shapes) else { return };
-        let Some(script) = face_script(c) else { return };
-        let pending = is_cjk(script) && self.shelf.0.candidates.pending();
-        match self.next_face(ctx, &mut read, c, script) {
-            Some(face) => {
-                let added = face.clone();
-                shelf.push(&mut read, face);
-                self.add(ctx, &added);
-            }
-            // The lookup's wake requests the next frame.
-            None if pending => {}
-            // The script ran out of candidates for this character; another script may still load.
-            None => egui_fonts::wake(ctx),
+        let missing = self.missing_char(ctx, &read, shapes);
+        drop(read);
+        let Some((c, script)) = missing.and_then(|c| Some((c, face_script(c)?))) else { return };
+        self.look_for(ctx, c, script);
+        // A job that ran at once has the face by now.
+        if !self.reading.load(Ordering::Acquire)
+            && let Some(read) = shelf.try_read()
+        {
+            self.add_next(ctx, &read);
         }
+    }
+
+    /// Registers the first face of the shelf that the context lacks. Whether there was one.
+    fn add_next(&mut self, ctx: &Context, read: &FilesRead) -> bool {
+        let lacks = |face: &&ShelfFace| !self.registered.iter().any(|known| face.is(&known.path, known.index));
+        let next = read.faces.iter().find(lacks);
+        if let Some(face) = next {
+            self.add(ctx, face);
+        }
+        next.is_some()
     }
 
     /// Registers `face` after the others. egui adds it at the start of the next pass.
@@ -838,6 +899,11 @@ pub(crate) fn shelf_use(ctx: &Context) -> (u64, Option<Arc<ShelfUse>>) {
     own.unwrap_or_else(|| memory::with::<Given, _>(ctx, |given| given.0.clone()))
 }
 
+/// Whether the loader of `ctx` reads its faces from `faces`; true without a loader.
+pub(crate) fn reads_from(ctx: &Context, faces: &OnDemandFaces) -> bool {
+    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().is_none_or(|loader| Arc::ptr_eq(&loader.shelf.0, &faces.0)))
+}
+
 /// Tells `ctx`, which has the fonts of another context and no loader, what [`shelf_use`] says of that one.
 pub(crate) fn give_shelf_use(ctx: &Context, shelf: (u64, Option<Arc<ShelfUse>>)) {
     memory::with::<Given, _>(ctx, |given| given.0 = shelf);
@@ -874,14 +940,45 @@ pub(crate) fn ask(ctx: &Context, chars: &[char]) {
     }
 }
 
-/// Whether faces are on their way to `ctx`: those its shelf has more, and those for a measured text that has none.
+/// Whether faces are on their way to `ctx`: those its shelf has more, those for a measured text that has none, and the
+/// system's while the first look at them goes on.
 pub(crate) fn is_loading(ctx: &Context) -> bool {
-    memory::with::<Loader, _>(ctx, |loader| {
-        loader
-            .0
-            .as_ref()
-            .is_some_and(|loader| loader.adding || !loader.measured.is_empty() || loader.registered.len() < loader.shelf.name().count as usize)
-    })
+    let has_more = |loader: &OnDemandFonts| {
+        loader.adding
+            || loader.reading.load(Ordering::Acquire)
+            || !loader.measured.is_empty()
+            || loader.registered.len() < loader.shelf.name().count as usize
+    };
+    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().is_some_and(has_more)) || super::system::is_awaited()
+}
+
+thread_local! {
+    /// Whether the texts laid out on this thread have their faces loaded, although nothing paints them yet.
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `measure`, and has faces loaded for the characters of the texts laid out in it that have none: before a row that is
+/// measured is painted, and not after.
+pub(crate) fn loading_ahead<R>(measure: impl FnOnce() -> R) -> R {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            AHEAD.set(self.0);
+        }
+    }
+    let _before = Before(AHEAD.replace(true));
+    measure()
+}
+
+/// Asks for faces for `text`, which was laid out, in [`loading_ahead`].
+pub(crate) fn laid_out(ctx: &Context, text: &str) {
+    if !AHEAD.get() || text.is_ascii() {
+        return;
+    }
+    let mut chars: Vec<char> = text.chars().filter(|c| face_script(*c).is_some()).collect();
+    chars.sort_unstable();
+    chars.dedup();
+    ask(ctx, &egui_fonts::without_glyph(ctx, chars));
 }
 
 /// The proportional copy's name for the last registration if egui still has its insertion queued.

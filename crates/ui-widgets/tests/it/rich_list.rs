@@ -1,21 +1,27 @@
 //! `RichList` with the real measure of its texts and the real worker: what is on screen in each frame while the app writes,
 //! the person scrolls, the window changes and fonts come.
 
-use craft_behavior::testing::{moved_rows, painted_rows};
+use craft_behavior::testing::{changed_rows, moved_rows, painted_rows};
 use craft_behavior::{
-    ContentHash, DisplayOrder, FacesNow, FixedPart, Insets, MotionMode, PartKey, PlanBlock, PlanMemo, RevealAlign, RowPlan, TextMeasure as _,
-    TextSpec,
+    ContentHash, DisplayOrder, FacesNow, FixedPart, Insets, MotionMode, PartKey, PlanBlock, PlanMemo, RevealAlign, RowPlan, Selection,
+    TextMeasure as _, TextSpec,
 };
 use craft_host::{AppInfo, Host, Jobs, ManualJobs, ThreadJobs, Wake};
 use craft_i18n::{Han, I18n};
-use craft_ui::fonts::{FontCandidates, FontRef, I18nScripts, OnDemandFaces, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, SelectMode};
+use craft_ui::fonts::{
+    CjkRows, FontCandidates, FontRef, I18nScripts, OnDemandFaces, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
+};
 use craft_ui::list::{PlanRow, RichList, RichListState, RichRows};
 use craft_ui::primitives::{ExtentBytes, ExtentStore, FontsMeasure, PlanRecipe, set_measure_lanes};
 use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, pointer, trial};
-use egui::{Event, Pos2, Rect, Shape, Ui, Vec2, vec2};
-use std::cell::Cell;
+use craft_ui::testing::{Frames, input, pointer, trial};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, vec2};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,6 +44,8 @@ struct Messages {
     made: Arc<AtomicUsize>,
     /// All are in English.
     is_plain: bool,
+    /// How high the line in each is.
+    line: f32,
 }
 
 /// The fonts of the trials have every character of these.
@@ -50,7 +58,7 @@ const PROSE: [&str; 5] = [
 ];
 
 /// A message that starts and ends with words of its own, by which a frame tells where it is.
-fn message(key: u64, written: u32, is_plain: bool) -> RowPlan {
+fn message(key: u64, written: u32, is_plain: bool, line: f32) -> RowPlan {
     let body = PROSE[if is_plain { 0 } else { key as usize % PROSE.len() }].repeat(1 + key as usize * 7 % 4 + written as usize);
     let text = |text: String| PlanBlock::Text(TextSpec::new(text));
     let body = if key.is_multiple_of(3) {
@@ -58,13 +66,13 @@ fn message(key: u64, written: u32, is_plain: bool) -> RowPlan {
     } else {
         text(body)
     };
-    let line = PlanBlock::Fixed(FixedPart { extent: 2.0, part: LINE.into() });
+    let line = PlanBlock::Fixed(FixedPart { extent: line, part: LINE.into() });
     RowPlan::new(vec![text(format!("from {key}")), line, body, text(format!("to {key}")), PlanBlock::Gap(TAIL)])
 }
 
 impl Messages {
     fn new(rows: u64) -> Self {
-        let mut messages = Messages { keys: (0..rows).collect(), plans: HashMap::new(), made: Arc::default(), is_plain: false };
+        let mut messages = Messages { keys: (0..rows).collect(), plans: HashMap::new(), made: Arc::default(), is_plain: false, line: 2.0 };
         (0..rows).for_each(|key| messages.write(key, 0));
         messages
     }
@@ -76,7 +84,7 @@ impl Messages {
     }
 
     fn write(&mut self, key: u64, written: u32) {
-        let plan = message(key, written, self.is_plain);
+        let plan = message(key, written, self.is_plain, self.line);
         let content = plan.content_hash();
         self.plans.insert(key, (Arc::new(plan), content, written));
     }
@@ -105,6 +113,10 @@ impl RichRows<u64> for Messages {
 
     fn content(&self, at: usize) -> ContentHash {
         self.plans[&self.keys[at]].1
+    }
+
+    fn position(&self, key: &u64) -> Option<usize> {
+        self.keys.iter().position(|known| known == key)
     }
 
     fn recipe(&self, at: usize) -> PlanRecipe {
@@ -164,14 +176,27 @@ struct Rig {
     frames: Frames,
     rows: Messages,
     state: RichListState<u64>,
+    /// Of a list whose rows can be selected.
+    selection: Option<Selection<u64>>,
     view: Vec2,
     fonts: Arc<Late>,
     shelf: OnDemandFaces,
     seen: Vec<Shown>,
+    /// How each message was that was seen in the last frame: its height, how often it was written and how wide it was.
+    looks: HashMap<u64, (f32, u32, f32)>,
     /// The fonts at hand in the last frame.
     faces: FacesNow,
     /// The width of the messages.
     width: Rc<Cell<f32>>,
+    /// The buttons in the messages, where they have some.
+    buttons: Option<Rc<Buttons>>,
+}
+
+/// A button in each message: where it is and its id, and the message whose button was last activated.
+#[derive(Default)]
+struct Buttons {
+    at: RefCell<HashMap<u64, (Rect, Id)>>,
+    opened: Cell<Option<u64>>,
 }
 
 impl Rig {
@@ -185,32 +210,62 @@ impl Rig {
         UiFonts::new(&I18nScripts)
             .app_face("Inter", own("Inter-Regular"), &[FontRef::proportional()])
             .system_fonts(SystemFonts::Off)
+            // Every font that comes changes the height of the lines it is in.
+            .cjk_rows(CjkRows::Grow)
             .on_demand_from(&shelf)
             .install(&frames.ctx);
         frames.record_paint();
-        Rig { frames, rows, state, view: VIEW, fonts, shelf, seen: Vec::new(), faces: FacesNow::default(), width: Rc::default() }
+        let (seen, looks) = (Vec::new(), HashMap::new());
+        let (faces, width) = (FacesNow::default(), Rc::default());
+        Rig { frames, rows, state, selection: None, view: VIEW, fonts, shelf, seen, looks, faces, width, buttons: None }
     }
 
-    /// Shows a frame, in which every message on screen is as high as the window's fonts make it and stands right under the
-    /// one before.
+    /// Shows a frame, in which every message on screen stands right under the one before. One that was seen in the frame
+    /// before, and shows the same as wide as then, is as high as then; every other is as high as the window's fonts make it.
     fn frame(&mut self, events: Vec<Event>) {
-        let Rig { frames, rows, state, view, faces, width, .. } = self;
+        let Rig { frames, rows, state, selection, view, faces, width, looks, buttons, .. } = self;
         let mut heights = HashMap::new();
+        // For a few frames those of the last one may stay, wherever the list went.
+        let stay: Vec<u64> = looks.keys().copied().filter(|key| rows.keys.contains(key)).collect();
         frames.frame(events, |ui: &mut Ui| {
             in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
-                let _ = RichList::new("Messages", &mut *state).show_rows(ui, &*rows, |_, row: PlanRow<'_>| {
-                    let width = Rc::clone(width);
-                    row.slots(move |_, slot| width.set(slot.rect.width()))
+                let list = RichList::new("Messages", &mut *state);
+                let list = match selection {
+                    Some(selection) => list.select(SelectMode::Single).selection(Bind::bound(selection)),
+                    None => list,
+                };
+                let _ = list.show_rows(ui, &*rows, |key, row: PlanRow<'_>| {
+                    let (key, width, buttons) = (*key, Rc::clone(width), buttons.clone());
+                    row.slots(move |ui, slot| {
+                        width.set(slot.rect.width());
+                        if let Some(buttons) = &buttons {
+                            let rect = Rect::from_min_size(slot.rect.min, vec2(60.0, 24.0));
+                            let shown = ui.child("open", rect, Button::new("Open"));
+                            buttons.at.borrow_mut().insert(key, (rect, shown.id));
+                            if shown.clicked() {
+                                buttons.opened.set(Some(key));
+                            }
+                        }
+                    })
                 });
                 let mut fonts = FontsMeasure::of(ui);
                 *faces = fonts.faces();
                 heights = near(rows, state)
                     .into_iter()
+                    .chain(stay.iter().copied())
                     .map(|key| (key, rows.plans[&key].0.extent(width.get(), &mut fonts, &mut PlanMemo::default()).extent))
                     .collect();
             });
         });
+        let (width, looks) = (self.width.get(), std::mem::take(&mut self.looks));
+        for (key, height) in &mut heights {
+            let look = looks.get(key).filter(|look| (look.1, look.2) == (self.rows.plans[key].2, width));
+            if let Some(look) = look {
+                *height = look.0;
+            }
+        }
         self.read(&heights);
+        self.looks = self.seen.iter().map(|(key, _, height)| (*key, (*height, self.rows.plans[key].2, width))).collect();
     }
 
     fn read(&mut self, heights: &HashMap<u64, f32>) {
@@ -227,7 +282,12 @@ impl Rig {
         self.seen.clear();
         for (key, at) in ends {
             // Of a message that is cut off by the edge of the view one end is painted.
-            let height = heights.get(&key).unwrap_or_else(|| panic!("message {key} is on screen and not near the view"));
+            let Some(height) = heights.get(&key) else {
+                // The one with the focus stays built, wherever the list goes.
+                let is_out = at.1.or(at.0).is_some_and(|end| end < ORIGIN.y) || at.0.or(at.1).is_some_and(|top| top > bottom);
+                assert!(is_out, "message {key} is on screen and not near the view");
+                continue;
+            };
             let (top, end) = match at {
                 (Some(top), end) => (top, end.unwrap_or(top + height)),
                 (None, Some(end)) => (end - height, end),
@@ -293,12 +353,19 @@ impl Rig {
         panic!("the rows are never all measured");
     }
 
-    /// Every message, also those far from the view, has the height that the window's fonts give it.
+    /// Every message, also those far from the view, has the height that the window's fonts give it. One that is built since
+    /// before a font came may have the height it had then.
     fn check_all(&mut self) {
-        let Rig { frames, rows, state, width, .. } = self;
+        let Rig { frames, rows, state, width, faces, view, .. } = self;
+        let (list, reach) = (state.list(), 600.0);
+        let is_built = |at: usize| {
+            let top = list.extents().start(at) - list.offset();
+            top < f64::from(view.y) + reach && top + f64::from(list.extents().extent(at)) > -reach
+        };
         frames.frame(Vec::new(), |ui: &mut Ui| {
             let mut fonts = FontsMeasure::of(ui);
             let wrong: Vec<_> = (0..rows.len())
+                .filter(|at| faces.loaded == 0 || !is_built(*at))
                 .map(|at| {
                     let extent = rows.plan(at).extent(width.get(), &mut fonts, &mut PlanMemo::default());
                     (at, state.list().extents().extent(at), extent.extent, extent.reliance)
@@ -381,6 +448,20 @@ fn a_conversation_opens_with_its_fonts() {
     }
 }
 
+/// A character that no font has, and none is looked for, holds nothing back.
+#[trial]
+fn a_character_without_a_font_keeps_no_message_waiting() {
+    let mut rows = Messages::plain(300);
+    let line = PlanBlock::Fixed(FixedPart { extent: 2.0, part: LINE.into() });
+    let text = |text: &str| PlanBlock::Text(TextSpec::new(text));
+    let plan = RowPlan::new(vec![text("from 299"), line, text("No font has \u{378}"), text("to 299"), PlanBlock::Gap(TAIL)]);
+    rows.plans.insert(299, (Arc::new(plan.clone()), plan.content_hash(), 1));
+    let mut rig = Rig::new(rows, RichListState::at_end(), jobs() as Arc<dyn Jobs>);
+    rig.fonts.come();
+    rig.frame(Vec::new());
+    assert!(!rig.state.is_waiting() && rig.below_view().abs() < 0.1);
+}
+
 /// The list stays at its end while an answer is written and messages come, until the person scrolls up, and again once
 /// it is told to.
 #[trial]
@@ -445,6 +526,186 @@ fn a_message_is_revealed_and_a_place_restored_from_the_first_frame() {
     next.settle(|| {});
     let (was, is) = (top(&rig, 17).expect("it shows"), top(&next, 17).expect("it shows"));
     assert!((was - is).abs() < 0.1, "{was} and {is}");
+}
+
+/// The message that assistive technology reads as the one with the focus, by the words its name starts with.
+fn focused(rig: &mut Rig) -> Option<u64> {
+    let tree = rig.frames.tree();
+    let name = tree.name_of(tree.focused_key())?;
+    name.strip_prefix("from ")?.split(' ').next()?.parse().ok()
+}
+
+/// A selectable list of `rows` messages that shows its first one, which has the focus.
+fn walked(rows: u64, jobs: &Arc<ManualJobs>) -> Rig {
+    let mut rig = Rig::new(Messages::plain(rows), RichListState::new(), Arc::clone(jobs) as Arc<dyn Jobs>);
+    rig.selection = Some(Selection::default());
+    rig.frame(Vec::new());
+    rig.frame(vec![input::key_press(Key::Tab, Modifiers::NONE)]);
+    rig.frame(vec![input::key_press(Key::Home, Modifiers::NONE)]);
+    assert_eq!(focused(&mut rig), Some(0));
+    rig
+}
+
+/// The arrow keys go from row to row through the whole list, though only the rows near the view are built: each next row is
+/// built by the time it is reached, whether or not a job measured it, stands whole in view and is what assistive technology
+/// has the focus at. Page keys go further, also onto rows that no frame has built.
+#[trial]
+fn the_keyboard_goes_through_all_rows() {
+    for is_measured in [false, true] {
+        let jobs = jobs();
+        let mut rig = walked(700, &jobs);
+        if is_measured {
+            while rig.state.is_measuring() {
+                jobs.run_all();
+                rig.frame(Vec::new());
+            }
+        }
+        for key in 1..=500 {
+            rig.frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE)]);
+            rig.frame(Vec::new());
+            assert_eq!(focused(&mut rig), Some(key), "measured: {is_measured}");
+            let at = *rig.seen.iter().find(|row| row.0 == key).unwrap_or_else(|| panic!("{key} is in view: {:?}", rig.seen));
+            assert!(at.1 > -0.1 && at.1 + f64::from(at.2) < f64::from(VIEW.y) + 0.1, "{at:?} is whole in view");
+        }
+        let mut was = Some(500);
+        for (press, goes_down) in [(Key::PageDown, true), (Key::PageDown, true), (Key::PageUp, false)] {
+            rig.frame(vec![input::key_press(press, Modifiers::NONE)]);
+            rig.frame(Vec::new());
+            let now = focused(&mut rig);
+            assert!(now.is_some() && if goes_down { now > was } else { now < was }, "{press:?} from {was:?} to {now:?}");
+            was = now;
+        }
+        rig.frame(vec![input::key_press(Key::End, Modifiers::NONE)]);
+        rig.settle(|| ());
+        assert_eq!(focused(&mut rig), Some(699));
+    }
+}
+
+/// A jump to a message leaves the focus at it once it shows, and the arrow keys go on from there. One that only shows a
+/// message leaves the focus where it was.
+#[trial]
+fn a_revealed_message_can_take_the_focus() {
+    let jobs = jobs();
+    let mut rig = walked(3000, &jobs);
+    rig.state.reveal(40, RevealAlign::Start);
+    rig.settle(|| ());
+    assert!(focused(&mut rig).is_none_or(|key| key == 0), "only the view moved");
+    rig.state.reveal_and_focus(1234, RevealAlign::Center);
+    rig.settle(|| ());
+    assert_eq!(focused(&mut rig), Some(1234));
+    let place = rig.seen.clone();
+    rig.frame(Vec::new());
+    assert_eq!(rig.seen, place);
+    assert!(place.iter().any(|row| row.0 == 1234 && (20.0..380.0).contains(&row.1)), "{place:?}");
+    rig.frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    assert_eq!(focused(&mut rig), Some(1235));
+
+    rig.state.reveal_and_focus(99_999, RevealAlign::Center);
+    rig.settle(|| ());
+    assert_eq!(focused(&mut rig), Some(1235), "there is no such message");
+}
+
+/// A message whose button is activated, by the pointer, a key or assistive technology, and that then is longer and has others
+/// after it, stays where it is from then on, though the message after it covers more of the view: also where the new ones
+/// have to wait for jobs.
+#[trial]
+fn a_message_that_is_opened_stays_where_it_is() {
+    for way in ["the pointer", "a key", "assistive technology"] {
+        let jobs = jobs();
+        let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
+        rows.insert(0, 0..300);
+        let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let buttons = Rc::new(Buttons::default());
+        rig.buttons = Some(Rc::clone(&buttons));
+        rig.state.reveal(100, RevealAlign::Start);
+        rig.finish(&jobs);
+        let covers = |row: &Shown| (row.1 + f64::from(row.2)).min(f64::from(VIEW.y)) - row.1.max(0.0);
+        let most = |rig: &Rig| rig.seen.iter().copied().max_by(|a, b| covers(a).total_cmp(&covers(b))).expect("some are in view");
+        let whole = |rig: &Rig| *rig.seen.iter().find(|row| row.1 > 0.0).expect("one is whole in view");
+        for _ in 0..200 {
+            if covers(&most(&rig)) > covers(&whole(&rig)) + 8.0 && most(&rig).1 > whole(&rig).1 {
+                break;
+            }
+            rig.wheel(-7.0);
+            rig.settle(|| {
+                jobs.run_all();
+            });
+        }
+        let (key, top, height) = whole(&rig);
+        assert!(most(&rig).1 > top, "one after it covers more: {:?}", rig.seen);
+        let (rect, id) = buttons.at.borrow()[&key];
+        let at = rect.center();
+        if way == "the pointer" {
+            rig.frame(vec![pointer::moved(at), pointer::press(at)]);
+            rig.frame(vec![pointer::release(at)]);
+        } else if way == "a key" {
+            request(&rig.frames.ctx, FocusTarget::Id(id));
+            (0..20).for_each(|_| rig.frame(Vec::new()));
+            rig.frame(vec![input::key_press(Key::Enter, Modifiers::NONE)]);
+            rig.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
+        } else {
+            rig.frame(vec![access_request(AccessActionKind::Click, id)]);
+        }
+        assert_eq!(buttons.opened.get(), Some(key), "{way}");
+        let place = rig.rows.keys.iter().position(|row| *row == key).expect("it is there");
+        rig.rows.write(key, 4);
+        rig.rows.insert(place + 1, 1_000..1_040);
+        for frame in 0..40 {
+            rig.frame(Vec::new());
+            let now = rig.seen.iter().find(|row| row.0 == key).map(|row| row.1);
+            assert!(now.is_some_and(|now| (now - top).abs() < 0.1), "{way}, frame {frame}: {key} went from {top} to {now:?}");
+            jobs.run_next();
+        }
+        assert!(rig.height_of(key).is_some_and(|now| now > height + 20.0), "it is open");
+    }
+}
+
+/// How much of the ink of message `key` there is, by its first words.
+fn ink(rig: &mut Rig, key: u64) -> Option<u8> {
+    fn find(shape: &Shape, text: &str) -> Option<u8> {
+        match shape {
+            Shape::Text(shape) if shape.galley.text() == text => {
+                let letters = shape.galley.rows.iter().flat_map(|row| &row.row.visuals.mesh.vertices).map(|vertex| vertex.color.a()).max()?;
+                Some(letters.min(shape.fallback_color.a()).min(shape.override_text_color.map_or(u8::MAX, |color| color.a())))
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            _ => None,
+        }
+    }
+    let mut paint = rig.frames.take_paint()?;
+    paint.textures_delta.clear();
+    paint.shapes.iter().find_map(|clipped| find(&clipped.shape, &format!("from {key}")))
+}
+
+/// A new message that fades in has its whole height at once, and is there at once where motion is off. It does not fade in
+/// again when it comes back into view.
+#[trial]
+fn a_new_message_fades_in_at_its_whole_height() {
+    for motion in [MotionMode::Full, MotionMode::Off] {
+        let jobs = jobs();
+        let mut rig = Rig::new(Messages::plain(300), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        rig.frames.root(RootEnv::new().motion(motion));
+        rig.finish(&jobs);
+        rig.frame(Vec::new());
+        rig.rows.insert(300, 300..301);
+        rig.state.fade_in(300);
+        rig.frame(Vec::new());
+        assert!(rig.below_view().abs() < 0.1, "it has its whole height");
+        let (at_first, place) = (ink(&mut rig, 300).expect("it is painted"), rig.seen.clone());
+        for _ in 0..60 {
+            rig.frame(Vec::new());
+            assert_eq!(rig.seen, place, "nothing moves while it fades in");
+        }
+        let full = ink(&mut rig, 300).expect("it is painted");
+        assert!(full > 100 && if motion == MotionMode::Off { at_first == full } else { at_first < full / 2 }, "{motion:?}: {at_first} of {full}");
+
+        rig.state.reveal(0, RevealAlign::Start);
+        rig.settle(|| ());
+        rig.state.follow_end();
+        rig.frame(Vec::new());
+        assert_eq!(ink(&mut rig, 300), Some(full), "it was there before");
+    }
 }
 
 /// A text so long that no frame has the time for it shows as a bubble, whose light moves, or stands still where motion is
@@ -558,6 +819,198 @@ fn heights_outlive_a_run(rows: impl Fn() -> Messages) {
     assert_eq!(runs[1], (0, runs[0].1));
 }
 
+impl Rig {
+    /// Frames in which `work` gives the app and the jobs a turn, until the fonts came and nothing goes on. In each no message
+    /// that is seen, and was in the frame before, has another place or another height, but where `work` says that it changed
+    /// one. Those of `new` make room for themselves in the frame that shows them for the first time.
+    fn watch(&mut self, new: &[u64], mut work: impl FnMut(&mut Rig, usize) -> bool) {
+        let (mut still, mut faces) = (0, self.faces);
+        let mut new = new.to_vec();
+        for step in 0..400 {
+            let before = self.seen.clone();
+            let is_changed = work(self, step);
+            self.frame(Vec::new());
+            let (left, seen) = (new.len(), &self.seen);
+            new.retain(|key| !seen.iter().any(|row| row.0 == *key));
+            if new.len() == left && !is_changed && !before.is_empty() {
+                let changed = self.changed_since(&before);
+                assert!(changed.is_empty(), "step {step}: {changed:?} changed, {before:?} to {:?}", self.seen);
+            }
+            still = if is_changed || self.state.is_waiting() || self.faces != faces { 0 } else { still + 1 };
+            faces = self.faces;
+            if still > 30 {
+                return;
+            }
+        }
+        panic!("it does not come to an end");
+    }
+
+    fn changed_since(&self, before: &[Shown]) -> Vec<u64> {
+        let first = |rows: &[Shown]| rows.first().map_or(0, |row| self.rows.keys.iter().position(|key| *key == row.0).unwrap_or(0));
+        let (was, is) = (painted_rows(first(before), before.to_vec()), painted_rows(first(&self.seen), self.seen.clone()));
+        changed_rows(&was, &is, 0.0..f64::from(self.view.y))
+    }
+
+    fn height_of(&self, key: u64) -> Option<f32> {
+        self.seen.iter().find(|row| row.0 == key).map(|row| row.2)
+    }
+
+    /// The height of the message `key` with the fonts at hand.
+    fn own_height(&mut self, key: u64) -> f32 {
+        let (plan, width, mut height) = (Arc::clone(&self.rows.plans[&key].0), self.width.get(), 0.0);
+        self.frames.frame(Vec::new(), |ui: &mut Ui| {
+            height = plan.extent(width, &mut FontsMeasure::of(ui), &mut PlanMemo::default()).extent;
+        });
+        height
+    }
+}
+
+/// A list in English whose fonts can all be read, with every height known.
+fn read_list(state: RichListState<u64>, rows: u64) -> (Rig, Arc<ManualJobs>) {
+    let jobs = jobs();
+    let mut rig = Rig::new(Messages::plain(rows), state, Arc::clone(&jobs) as Arc<dyn Jobs>);
+    rig.fonts.come();
+    rig.finish(&jobs);
+    rig.rows.is_plain = false;
+    (rig, jobs)
+}
+
+/// The messages with these keys are in a script no message was in before.
+const ARABIC: u64 = 301;
+const HAN: u64 = 303;
+
+/// A message in a script whose font was not read yet is seen with that font, wherever it comes into view by itself: added
+/// at the end that the list follows, shown by its key, and scrolled to.
+#[trial]
+fn a_message_in_a_new_script_is_seen_with_its_font_only() {
+    for way in ["append", "reveal", "wheel"] {
+        let (mut rig, jobs) = read_list(RichListState::at_end(), 300);
+        let at = if way == "append" { 300 } else { 40 };
+        rig.rows.insert(at, ARABIC..ARABIC + 1);
+        if way == "wheel" {
+            rig.state.reveal(47, RevealAlign::Start);
+        }
+        let mut found = Vec::new();
+        rig.watch(&[ARABIC], |rig, step| {
+            jobs.run_all();
+            found.extend(rig.height_of(ARABIC));
+            match way {
+                "reveal" if step == 0 => rig.state.reveal(ARABIC, RevealAlign::Center),
+                "wheel" if step > 0 && step < 40 && rig.height_of(ARABIC).is_none() => rig.wheel(30.0),
+                _ => return step == 0,
+            }
+            true
+        });
+        let own = rig.own_height(ARABIC);
+        assert!(rig.faces.loaded > 0 && !found.is_empty(), "{way}: the font was not read or the message not shown");
+        assert!(found.iter().all(|height| *height == own), "{way}: {found:?} and not {own}");
+    }
+}
+
+/// Messages in view that are written anew in other scripts grow for what was written, once, and not again as the fonts for
+/// them come, one after the other. They have those once they were out of view.
+#[trial]
+fn messages_rewritten_in_view_grow_once() {
+    let jobs = jobs();
+    let mut rig = Rig::new(Messages::plain(304), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+    rig.fonts.come();
+    rig.finish(&jobs);
+    rig.rows.is_plain = false;
+    assert!(rig.faces.loaded == 0 && [ARABIC, HAN].iter().all(|key| rig.height_of(*key).is_some()));
+    let mut loaded = Vec::new();
+    rig.watch(&[], |rig, step| {
+        if step == 0 {
+            [ARABIC, HAN].iter().for_each(|key| rig.rows.write(*key, 1));
+        }
+        jobs.run_all();
+        loaded.push(rig.faces.loaded);
+        step == 0
+    });
+    loaded.dedup();
+    assert_eq!(loaded, [0, 1, 2], "the fonts come one after the other");
+    let own = [ARABIC, HAN].map(|key| rig.own_height(key));
+    let shown = |rig: &Rig| [ARABIC, HAN].map(|key| rig.height_of(key).unwrap_or(0.0));
+    assert_ne!(shown(&rig), own, "the fonts change nothing here, so nothing was tried");
+    rig.state.reveal(20, RevealAlign::Start);
+    rig.finish(&jobs);
+    rig.state.follow_end();
+    rig.finish(&jobs);
+    assert_eq!(shown(&rig), own);
+}
+
+/// What was opened without a font stays as it is when that is found: at rest, while the person holds the thumb, and while an
+/// answer is written at the end.
+#[trial]
+fn fonts_that_come_late_change_nothing_in_view() {
+    for way in ["rest", "thumb", "stream"] {
+        let jobs = jobs();
+        let run = || {
+            jobs.run_all();
+        };
+        let mut rig = Rig::new(Messages::new(500), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        rig.finish(&jobs);
+        if way == "thumb" {
+            let bar = |y: f32| ORIGIN + vec2(VIEW.x - 4.0, y);
+            rig.frame(vec![pointer::moved(bar(VIEW.y - 6.0))]);
+            rig.frame(vec![pointer::press(bar(VIEW.y - 6.0))]);
+            rig.frame(vec![pointer::moved(bar(VIEW.y / 2.0))]);
+            rig.settle(run);
+            assert!(!rig.state.is_at_end(), "the thumb is not held");
+        }
+        let (before, bare, drawn) = (rig.seen.clone(), rig.faces.loaded, letters(&mut rig));
+        rig.watch(&[], |rig, step| {
+            if step == 3 {
+                rig.fonts.come();
+            }
+            jobs.run_all();
+            let writes = way == "stream" && step % 3 == 0 && step < 30;
+            if writes {
+                rig.rows.write(499, step as u32 / 3);
+            }
+            writes
+        });
+        assert!(rig.faces.loaded > bare, "{way}: the font never came");
+        if way != "stream" {
+            assert_eq!(rig.seen, before);
+            assert!(letters(&mut rig) == drawn, "{way}: the texts in view are drawn with the font that came");
+        }
+        let changed = rig.seen.clone().into_iter().filter(|row| rig.own_height(row.0) != row.2).count();
+        assert!(changed > 0, "{way}: the fonts change nothing here, so nothing was tried");
+        if way == "thumb" {
+            rig.frame(vec![pointer::release(ORIGIN + vec2(VIEW.x - 4.0, VIEW.y / 2.0))]);
+        }
+        // Once out of view all have the fonts.
+        rig.state.reveal(100, RevealAlign::Start);
+        rig.settle(run);
+        rig.state.reveal(before[0].0, RevealAlign::Start);
+        rig.settle(run);
+        for (key, _, height) in rig.seen.clone() {
+            assert_eq!(rig.own_height(key), height, "{way}: message {key}");
+        }
+    }
+}
+
+/// The texts that are on screen, each with the widths of its letters.
+fn letters(rig: &mut Rig) -> Vec<(String, Vec<f32>)> {
+    fn add(shape: &Shape, texts: &mut Vec<(String, Vec<f32>)>) {
+        match shape {
+            Shape::Text(shape) => {
+                let glyphs = shape.galley.rows.iter().flat_map(|row| &row.row.glyphs);
+                texts.push((shape.galley.text().to_owned(), glyphs.map(|glyph| glyph.advance_width).collect()));
+            }
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| add(shape, texts)),
+            _ => {}
+        }
+    }
+    rig.frame(Vec::new());
+    let mut paint = rig.frames.take_paint().expect("a frame was shown");
+    paint.textures_delta.clear();
+    let mut texts = Vec::new();
+    paint.shapes.iter().for_each(|clipped| add(&clipped.shape, &mut texts));
+    assert!(!texts.is_empty(), "no text is on screen");
+    texts
+}
+
 /// Any mix of what the app, the person, the window, the jobs and the fonts do: in each frame each message on screen has
 /// its height, and what the person did not move stays where it was.
 fn nothing_moves(seed: u64, jobs: Arc<dyn Jobs>, mut work: impl FnMut(usize)) {
@@ -572,7 +1025,7 @@ fn nothing_moves(seed: u64, jobs: Arc<dyn Jobs>, mut work: impl FnMut(usize)) {
     let mut rig = Rig::new(Messages::new(600), start, jobs);
     rig.settle(|| work(2));
     let (mut frames, mut compared, mut next) = (0, 0, 10_000);
-    // What was on screen before the first of some new widths and fonts, which hold the same row until one in view changes.
+    // What was on screen before the first of some new widths, which hold the same row until one in view changes.
     let mut first_look: Option<Vec<Shown>> = None;
     let faces = rig.faces;
     for step in 0..220 {
@@ -583,18 +1036,11 @@ fn nothing_moves(seed: u64, jobs: Arc<dyn Jobs>, mut work: impl FnMut(usize)) {
             } else {
                 rig.wheel(random(1_600) as f32 - 800.0);
             }
-            let mut had = rig.faces;
             rig.settle(|| work(2));
-            while rig.faces != had {
-                // A row is held since before the font came. The next move ends that.
-                had = rig.faces;
-                rig.wheel(-3.0);
-                rig.settle(|| work(2));
-            }
             first_look = None;
         }
         let was_at_an_end = rig.at_an_end();
-        let (before, had) = (rig.seen.clone(), rig.faces);
+        let (before, width) = (rig.seen.clone(), rig.width.get());
         let change = random(7);
         match change {
             0 => rig.rows.insert(0, next..next + 1 + random(4)),
@@ -614,7 +1060,7 @@ fn nothing_moves(seed: u64, jobs: Arc<dyn Jobs>, mut work: impl FnMut(usize)) {
         }
         rig.frame(Vec::new());
         frames += 1;
-        let is_laid_out_anew = change == 2 || rig.faces != had;
+        let is_laid_out_anew = change == 2 || rig.width.get() != width;
         if is_laid_out_anew {
             first_look.get_or_insert_with(|| before.clone());
         }
@@ -625,6 +1071,11 @@ fn nothing_moves(seed: u64, jobs: Arc<dyn Jobs>, mut work: impl FnMut(usize)) {
                 let (was, is) = (painted_rows(first(before), before.to_vec()), painted_rows(first(&rig.seen), rig.seen.clone()));
                 moved_rows(&was, &is, 0.0..f64::from(VIEW.y))
             };
+            if change != 3 && !is_laid_out_anew {
+                // Nothing that is seen has another height either.
+                let changed = rig.changed_since(&before);
+                assert!(changed.is_empty(), "seed {seed}, step {step}, change {change}: {changed:?} changed, {before:?} to {:?}", rig.seen);
+            }
             let since_first = first_look.as_ref().filter(|_| is_laid_out_anew);
             assert!(
                 moved(&before).is_empty() || since_first.is_some_and(|before| moved(before).is_empty()),

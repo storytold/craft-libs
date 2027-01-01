@@ -11,7 +11,7 @@ use craft_i18n::{Direction, I18n};
 use craft_theme::variant::Tone;
 use craft_theme::{LetterCase, TextSize, TypeRole};
 use craft_ui::fonts::{FaceList, Family, FontRef, I18nScripts, SEMIBOLD, SystemFonts, UiFonts, deflated_default_definitions};
-use craft_ui::primitives::{Draw, FontsMeasure, HAlign, PlanText, Span, SpanPaint, TextLayout, TextRun, Wrap};
+use craft_ui::primitives::{Draw, FontsMeasure, HAlign, MarkKind, PlanText, Span, SpanPaint, TextLayout, TextRun, Wrap};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{Ink, UiTokens};
 use craft_ui::testing::style::paint_frame;
@@ -178,6 +178,7 @@ pub(super) fn id(measure: &FontsMeasure) -> MeasureId {
 /// All that a painter can add to a stretch.
 fn loud(paint: u32) -> SpanPaint {
     let mut look = SpanPaint::new().highlight().underline().strikethrough().flag(Tone::Bad);
+    look = look.tone(Tone::Warn).background(Tone::Accent).dotted(Tone::Info);
     look.muted = paint % 2 == 1;
     look.shortcut = paint % 3 == 1;
     look.link = !paint.is_multiple_of(5);
@@ -248,6 +249,18 @@ pub(super) fn texts() -> Vec<(&'static str, TextSpec)> {
     rich.spans = twice;
     all.push(("bold, italic and mono", rich.clone()));
     all.push(("a title", rich.role(TypeRole::Title)));
+    let sized = |text: &str, role, mono| {
+        span(text, |span| {
+            (span.role, span.mono, span.role_size) = (Some(role), mono, mono);
+        })
+    };
+    let sizes = vec![
+        sized("Small words first, ", TypeRole::Caption, false),
+        sized("then a heading 漢文 ", TypeRole::Heading, false),
+        sized("code_of_its_size() ", TypeRole::Body, true),
+        span("and the rest in the size of the text, until the line is full. ", |_| {}),
+    ];
+    all.push(("several sizes in a line", TextSpec::spans([sizes.clone(), sizes].concat()).role(TypeRole::Label)));
     all.extend(mixed(24));
     all
 }
@@ -290,6 +303,7 @@ fn mixed(count: usize) -> Vec<(&'static str, TextSpec)> {
             span(&text, |span| {
                 (span.strong, span.italic, span.mono) = (style % 4 == 0, style % 5 == 0, style % 3 == 0);
                 (span.role_size, span.tabular) = (style % 2 == 0, style % 7 == 0);
+                span.role = roles.get(style % 11).copied();
             })
         });
         let mut text = TextSpec::spans(spans.collect()).role(roles[draw(roles.len())]);
@@ -386,7 +400,17 @@ fn paint_texts<'e>(
         let rect = Rect::from_x_y_ranges(start.min(end)..=start.max(end), top + at.top..=top + at.top + at.extent);
         match block {
             PlanBlock::Text(text) => painted.push((at, rect, draw.plan_text(rect, at.room, &PlanText::new(text, loud)))),
-            PlanBlock::Card { blocks, .. } => paint_texts(draw, (blocks, &at.children), (rect.left(), rect.right(), rect.top()), direction, painted),
+            PlanBlock::Code { text, .. } => {
+                let (text, whole) = (text.unwrapped(), &at.children[0]);
+                let rect = Rect::from_min_size(rect.min, vec2(whole.width, whole.extent));
+                painted.push((whole, rect, draw.plan_text(rect, whole.room, &PlanText::new(&text, loud))));
+            }
+            PlanBlock::Lead { blocks, .. } => {
+                paint_texts(draw, (blocks, &at.children[1..]), (rect.left(), rect.right(), rect.top()), direction, painted);
+            }
+            PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. } => {
+                paint_texts(draw, (blocks, &at.children), (rect.left(), rect.right(), rect.top()), direction, painted);
+            }
             _ => {}
         }
     }
@@ -406,7 +430,16 @@ fn a_row_painted_from_its_plan_is_as_high_as_the_plan_says() {
                 (text.indent, text.max_width) = (17.3, Some(211.7));
             }
             // At least one text stays out of the card, and ends the row.
-            let inside = texts.split_off(texts.len().div_ceil(2));
+            let mut inside = texts.split_off(texts.len().div_ceil(2));
+            // One is code, and one is open under its "Show less" beside a lead.
+            if let Some(PlanBlock::Text(text)) = inside.pop() {
+                inside.push(PlanBlock::Code { text, bar: 8.0, part: PartKey::new("code").into() });
+            }
+            if let Some(first) = inside.first_mut() {
+                let more = FixedPart { extent: 12.0, part: PartKey::new("more").into() };
+                let open = PlanBlock::Clamp { max_extent: 30.0, more, is_open: true, blocks: vec![first.clone()].into() };
+                *first = PlanBlock::Lead { size: vec2(15.0, 19.0), part: PartKey::new("icon").into(), gap: 6.0, blocks: vec![open].into() };
+            }
             let card = PlanBlock::Card { inset: Insets::new(9.0, 7.5, 6.0, 5.25), max_width: Some(400.0), paint: 0, blocks: inside.into() };
             let plan = RowPlan::new([vec![part(11.4), card, PlanBlock::Gap(3.3)], texts].concat());
             let width = WIDTHS[at % WIDTHS.len()];
@@ -468,6 +501,9 @@ fn no_look_of_a_stretch_changes_a_size() {
         plain().strikethrough(),
         plain().link(),
         plain().flag(Tone::Bad),
+        plain().tone(Tone::Accent),
+        plain().background(Tone::Warn),
+        plain().dotted(Tone::Info),
     ];
     let mut app = App::new(PLAIN);
     let wrong = app.pass(|measure, draw| {
@@ -483,7 +519,8 @@ fn no_look_of_a_stretch_changes_a_size() {
                     let measured = measure.measure(&text, width);
                     for look in looks {
                         let some = |paint: u32| if paint % 2 == 1 { *look } else { SpanPaint::new() };
-                        let colored = PlanText::new(&text, some).link_color(egui::Color32::RED);
+                        let marks = [(1..4, MarkKind::Match), (3..9, MarkKind::CurrentMatch), (0..usize::MAX, MarkKind::Located)];
+                        let colored = PlanText::new(&text, some).link_color(egui::Color32::RED).marks(marks);
                         wrong.extend(
                             mismatch(&measured, &paint(draw, pos2(0.0, 0.0), width, &colored)).map(|why| format!("{look:?} in {width}: {why}")),
                         );
@@ -494,6 +531,41 @@ fn no_look_of_a_stretch_changes_a_size() {
         wrong
     });
     assert!(wrong.0.is_empty(), "{} texts, the first: {:#?}", wrong.0.len(), &wrong.0[..wrong.0.len().min(6)]);
+}
+
+/// A mark covers the letters it is of and no others, whatever spans, lines and capitals they are in, and is painted under
+/// them: the galley of the text is the same one.
+#[trial]
+fn a_mark_covers_its_letters_and_lays_nothing_out() {
+    let mut text = TextSpec::spans(vec![TextSpan::new("see the stra"), TextSpan::new("ße and "), TextSpan::new("the end")]);
+    let written: String = text.spans.iter().map(|span| span.text.as_str()).collect();
+    for case in [None, Some(LetterCase::Upper)] {
+        text.case = case;
+        let ((plain, marked), shown) = App::new(PLAIN).pass(|_, draw| {
+            let at = |word: &str| written.find(word).map(|from| from..from + word.len()).expect("a word of the text");
+            let marks = [(at("straße"), MarkKind::Match), (at("and"), MarkKind::CurrentMatch), (at("end"), MarkKind::Located)];
+            let plain = PlanText::new(&text, |_| SpanPaint::new());
+            // In this room there is a line for about two words.
+            let (layout, marked) = (paint(draw, pos2(0.0, 0.0), 90.0, &plain), plain.clone().marks(marks));
+            let under = paint(draw, pos2(0.0, 0.0), 90.0, &marked);
+            let places = marked.mark_rects(&under);
+            (layout, (under, places))
+        });
+        let (layout, places) = marked;
+        assert!(Arc::ptr_eq(&plain.galley, &layout.galley), "{case:?}: the text was laid out again");
+        assert_eq!(shown.iter().filter(|(_, galley)| Arc::ptr_eq(galley, &layout.galley)).count(), 2);
+        // The letters in the middle of each mark, by the galley.
+        let covered = |nth: usize| -> String {
+            let rects: Vec<Rect> = places.iter().filter(|((mark, _), _)| *mark == nth).map(|(_, rect)| *rect).collect();
+            let rows = layout.galley.rows.iter();
+            let glyphs = rows.flat_map(|row| {
+                row.glyphs.iter().map(move |glyph| (glyph.chr, row.pos + vec2(glyph.pos.x + glyph.advance_width / 2.0, row.size.y / 2.0)))
+            });
+            glyphs.filter(|(_, at)| rects.iter().any(|rect| rect.contains(*at))).map(|(chr, _)| chr).collect()
+        };
+        let words = if case.is_none() { ["straße", "and", "end"] } else { ["STRASSE", "AND", "END"] };
+        assert_eq!([covered(0), covered(1), covered(2)], words, "{case:?}: {places:?}");
+    }
 }
 
 /// A text whose longest line fills its room to the last bit keeps its lines wherever it is painted: the edges of its rect

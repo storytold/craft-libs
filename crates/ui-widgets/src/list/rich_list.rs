@@ -1,23 +1,24 @@
 //! `RichList`: very many rows of text, cards and pictures, each as high as its [`RowPlan`] says: a conversation, a log.
 
-use super::{PlanRow, PlanRowEvent};
+use super::{CardKind, CardPaint, ListWords, PlanRow, PlanRowEvent};
 use crate::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, ShowCollection as _,
     Sizing,
 };
 use crate::primitives::{ExtentStore, FontsMeasure, PlacedRow, PlanRecipe, WorkerMeasure};
-use crate::runtime::env::Label;
-use crate::runtime::frame;
+use crate::runtime::env::{Env, Label};
+use crate::runtime::{focus, frame, measure};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{
-    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, ItemSource, ListWindow, MeasuredExtent, Metrics, Overscan, PlanBlock,
-    PlanExtent, PlanMemo, Reliance, RevealAlign, RowExtent, RowPlan, RowWindow, SavedPosition, Selection,
+    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, Insets, ItemSource, ListWindow, MeasuredExtent, Metrics, Overscan, PlanBlock,
+    PlanExtent, PlanMemo, RevealAlign, RowExtent, RowPlan, RowWindow, SavedPosition, Selection, TextSpec,
 };
 use egui::Ui;
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 /// The rows built above and below the view, in points: two turns of a wheel, so that scrolling waits for nothing.
@@ -27,21 +28,27 @@ const OVERSCAN: f64 = 600.0;
 const HEAVY: usize = 64 * 1024;
 /// The rows whose places are kept from pass to pass.
 const PLACED: usize = 1024;
-/// The seconds a list that is shown for the first time waits for the fonts of the rows it opens at.
-const OPENING: f64 = 0.25;
-/// The rows to each side that it looks at for that.
-const OPENS_WITH: usize = 64;
+/// The room around the words in place of a row that cannot be shown, and under it.
+const BROKEN_INSET: f32 = 8.0;
 
 /// The rows of a [`RichList`]: what each of them shows, as a plan.
+///
+/// A list of a million rows asks this of a few dozen in a pass, so every method must answer at once, whatever `at` is.
 pub trait RichRows<K>: DisplayOrder<K> {
     /// What row `at` shows. It is asked of the rows on screen in every pass, so keep the plans.
+    ///
+    /// Where it panics, or the plan does when it is laid out, a line that says so stands in place of the row
+    /// ([`RichListState::take_broken`]). No other method may panic.
     fn plan(&self, at: usize) -> Arc<RowPlan>;
 
-    /// The [`content_hash`](RowPlan::content_hash) of the plan of row `at`. The default makes and hashes the plan. It is asked
-    /// of the rows near the view in every pass, and of each other row once as it is measured, so keep it with the row.
-    fn content(&self, at: usize) -> ContentHash {
-        self.plan(at).content_hash()
-    }
+    /// The [`content_hash`](RowPlan::content_hash) of the plan of row `at`. Hashing goes through the whole text, and this is
+    /// asked of the rows near the view in every pass, and of each other row as it is measured: hash a plan when it is made,
+    /// and keep the hash with the row.
+    fn content(&self, at: usize) -> ContentHash;
+
+    /// Where the row of `key` is, `None` if there is none. The list asks here and not
+    /// [`index_of`](DisplayOrder::index_of), which goes through all rows unless the app wrote another one: keep a map.
+    fn position(&self, key: &K) -> Option<usize>;
 
     /// The plan of row `at` for a worker, which can also make it: for a plan that takes long to make, as from markup.
     fn recipe(&self, at: usize) -> PlanRecipe {
@@ -77,66 +84,59 @@ struct Rest<K> {
     store: Option<ExtentStore>,
     /// The row to show when the rows are at hand.
     reveal: Option<(K, RevealAlign)>,
-    opening: Opening<K>,
+    /// The row that gets the focus once it shows.
+    focus: Option<K>,
+    /// The rows that fade in, each with the pass it was shown in last.
+    appear: HashMap<K, Option<u64>>,
+    broken: Broken<K>,
     pass: u64,
-}
-
-/// A list that opens. Rows that were shown without their fonts would move all others as these come.
-enum Opening<K> {
-    /// It was not shown yet, and opens at the row of this key, or else at its start or its end.
-    At(Option<K>),
-    /// Bubbles stand for the rows since this time.
-    Since(f64, Option<K>),
-    /// It shows its rows.
-    Done,
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Rest<K> {
     fn new() -> Self {
-        Rest { worker: WorkerMeasure::new(), placed: HashMap::new(), store: None, reveal: None, opening: Opening::At(None), pass: 0 }
-    }
-
-    /// The list opens at the row of `key`, if it did not open yet.
-    fn open_at(&mut self, key: Option<K>) {
-        match &mut self.opening {
-            Opening::At(at) | Opening::Since(_, at) => *at = key,
-            Opening::Done => {}
+        Rest {
+            worker: WorkerMeasure::new(),
+            placed: HashMap::new(),
+            store: None,
+            reveal: None,
+            focus: None,
+            appear: HashMap::new(),
+            broken: Broken::default(),
+            pass: 0,
         }
-    }
-
-    /// Whether the rows the list opens at wait for a font, which is only so for a moment.
-    fn waits_for_fonts(&mut self, ui: &Ui, rows: &(impl RichRows<K> + ?Sized), at_end: bool, measure: &mut FontsMeasure) -> bool {
-        let now = frame::clock(ui.ctx());
-        let (since, key) = match std::mem::replace(&mut self.opening, Opening::Done) {
-            Opening::At(key) => (now, key),
-            Opening::Since(since, key) => (since, key),
-            Opening::Done => return false,
-        };
-        let at = key.as_ref().and_then(|key| rows.index_of(key)).unwrap_or(if at_end { rows.len() } else { 0 });
-        if now < since + OPENING && lacks_fonts(rows, at, (ui.available_width(), ui.clip_rect().height()), measure) {
-            frame::request_repaint_after(ui.ctx(), since + OPENING - now);
-            self.opening = Opening::Since(since, key);
-        }
-        matches!(self.opening, Opening::Since(..))
     }
 }
 
-/// Whether a font is on its way for one of the rows around `at` that fill a view of the size `view`.
-fn lacks_fonts<K>(rows: &(impl RichRows<K> + ?Sized), at: usize, view: (f32, f32), measure: &mut FontsMeasure) -> bool {
-    let mut is_open = |rest: &mut f32, at: usize| {
-        let plan = rows.plan(at);
-        if weight(&plan.blocks, HEAVY) >= HEAVY {
-            *rest = 0.0;
-            return false;
+/// The rows whose plans panicked.
+struct Broken<K> {
+    /// Each with what it showed: once it shows something else it is tried again.
+    rows: HashMap<K, ContentHash>,
+    /// Those the app was not told of.
+    new: Vec<K>,
+}
+
+impl<K> Default for Broken<K> {
+    fn default() -> Self {
+        Broken { rows: HashMap::new(), new: Vec::new() }
+    }
+}
+
+impl<K: Clone + Eq + Hash> Broken<K> {
+    fn has(&self, key: &K, content: ContentHash) -> bool {
+        self.rows.get(key) == Some(&content)
+    }
+
+    fn add(&mut self, key: K, content: ContentHash) {
+        if self.rows.insert(key.clone(), content) != Some(content) {
+            log::error!("a row of a rich list cannot be shown: its plan panicked");
+            self.new.push(key);
         }
-        let placed = plan.extent(view.0, measure, &mut PlanMemo::default());
-        *rest -= placed.extent;
-        placed.reliance == Reliance::Open
-    };
-    let (mut above, mut below) = (view.1, view.1);
-    let is_open = (0..at).rev().take(OPENS_WITH).any(|at| above > 0.0 && is_open(&mut above, at))
-        || (at..rows.len()).take(OPENS_WITH).any(|at| below > 0.0 && is_open(&mut below, at));
-    is_open && measure.is_loading()
+    }
+}
+
+/// What `made` gives, or `None` if it panics. What it works on is not used after that, but for what may be left half done.
+fn unless_it_panics<R>(made: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(AssertUnwindSafe(made)).ok()
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Default for RichListState<K> {
@@ -146,13 +146,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Default for RichListState<K> 
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
-    /// A list that shows its first rows.
+    /// A list that starts at its first row. It stays there until the person scrolls away: rows that are put before the first
+    /// one show, and push the others down. From then on what is in view stays where it is, wherever rows come.
+    ///
+    /// So this is for lists that are read from their start, as a feed or a log with the newest entry first. A conversation
+    /// that loads older messages before the first one is [`at_end`](Self::at_end), also where it opens elsewhere
+    /// ([`reveal`](Self::reveal), [`restore`](Self::restore)).
     pub fn new() -> Self {
         // The view's height comes with the first pass.
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)))
     }
 
-    /// A list that shows its last rows, and new ones as they come until the person scrolls up: a conversation.
+    /// A list that shows its last rows, and new ones as they come until the person scrolls up, and again once the person
+    /// scrolls back down to the end: a conversation. Rows that are put before the first one move nothing in view.
     pub fn at_end() -> Self {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)).end_anchored())
     }
@@ -172,14 +178,35 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
 
     /// Shows the row of `key` at `align` when the list is shown next. Nothing moves if there is no such row then.
     pub fn reveal(&mut self, key: K, align: RevealAlign) {
-        self.rest.open_at(Some(key.clone()));
+        self.rest.focus = None;
         self.rest.reveal = Some((key, align));
+    }
+
+    /// [`reveal`](Self::reveal)s the row of `key` and gives it the keyboard focus as soon as it shows, so assistive technology
+    /// says its name and the arrow keys go on from there: for a jump to a hit of a search or to an entry of an outline. The
+    /// list has to be one whose rows the keyboard can reach. Nothing happens if there is no such row then.
+    pub fn reveal_and_focus(&mut self, key: K, align: RevealAlign) {
+        self.reveal(key.clone(), align);
+        self.rest.focus = Some(key);
+    }
+
+    /// Keeps the top of the row of `key` where it is on screen while the person opens or closes it, or a group of rows after it
+    /// ([`ListWindow::hold`]); false if there is no such row. The list does this by itself for the row that is pressed, or has
+    /// the focus while a key is pressed, also where a control in it is. So this is for a change that comes from elsewhere, as
+    /// from a menu or a command, and for rows that come long after the press, as from a server: call it before they are added.
+    pub fn hold(&mut self, key: &K) -> bool {
+        self.window.list_mut().hold(key)
+    }
+
+    /// Lets the row of `key` fade in when it is next shown:one that the app is adding. It has its place and its whole height
+    /// from the start, and so do the rows around it. Where motion is turned off it is there at once.
+    pub fn fade_in(&mut self, key: K) {
+        self.rest.appear.insert(key, None);
     }
 
     /// Goes to the last row and stays there while rows are added.
     pub fn follow_end(&mut self) {
-        self.rest.reveal = None;
-        self.rest.open_at(None);
+        (self.rest.reveal, self.rest.focus) = (None, None);
         self.window.list_mut().follow_end();
     }
 
@@ -193,16 +220,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         self.window.list().at_end()
     }
 
-    /// Where the list is, by a row and not in points, to be saved and [`restore`](Self::restore)d; `None` before rows were
-    /// shown.
+    /// Where the list is, by a row and not in points, to be [`restore`](Self::restore)d later, or saved to disk for the next run
+    /// of the app: it serializes where the key does ([`SavedPosition`]). `None` before rows were shown.
     pub fn position(&self) -> Option<SavedPosition<K>> {
         self.window.list().position()
     }
 
     /// Shows the list where it was at `position`, also before it was ever shown. Nothing moves if the row is gone.
     pub fn restore(&mut self, position: &SavedPosition<K>) {
-        self.rest.reveal = None;
-        self.rest.open_at((!position.following).then(|| position.key.clone()));
+        (self.rest.reveal, self.rest.focus) = (None, None);
         self.window.restore(position);
     }
 
@@ -213,7 +239,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
 
     /// Whether some row, wherever it is, has no exact height yet.
     pub fn is_measuring(&self) -> bool {
-        self.rest.worker.is_measuring() || matches!(self.rest.opening, Opening::Since(..))
+        self.rest.worker.is_measuring() || self.window.is_busy()
+    }
+
+    /// The rows that cannot be shown, as their plans panicked when they were made or laid out, but for those that an earlier
+    /// call gave. In place of each stands a line that says so, until the row has another [`content`](RichRows::content).
+    pub fn take_broken(&mut self) -> Vec<K> {
+        std::mem::take(&mut self.rest.broken.new)
     }
 
     /// The list of the rows with their places.
@@ -221,9 +253,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         self.window.list()
     }
 
-    /// The list of the rows. The state finds rows that were added, removed and changed in one place by itself with a few
-    /// looks. Where rows changed in several places between two passes it goes through the keys of all of them, unless the list
-    /// is told of the changes ([`ListWindow::splice`], [`ListWindow::rekey`]).
+    /// The list of the rows. The state finds by itself which rows were added, removed and changed, with a few looks however
+    /// long the list is ([`RowWindow`]). An app that knows what changed can tell the list instead
+    /// ([`ListWindow::splice`], [`ListWindow::rekey`]): then no height that is known is looked up again.
     pub fn list_mut(&mut self) -> &mut ListWindow<K> {
         self.window.list_mut()
     }
@@ -235,25 +267,58 @@ struct Source<'s, K, S: ?Sized> {
     measure: RefCell<FontsMeasure>,
     placed: RefCell<&'s mut HashMap<K, Placed>>,
     pass: u64,
-    /// What the rows are laid out by.
-    key: Cell<Option<ExtentKey>>,
-    /// Bubbles stand for all rows.
-    is_opening: bool,
+    broken: RefCell<&'s mut Broken<K>>,
+    /// What stands in place of a row that panics.
+    stand_in: (Arc<RowPlan>, ContentHash),
 }
 
 impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> Source<'_, K, S> {
-    /// The places of the blocks of row `at`, laid out now if they are not at hand.
-    fn placed(&self, row: &K, at: usize, plan: &RowPlan, width: f32) -> Arc<PlanExtent> {
-        let content = Some(self.rows.content(at));
-        let key = self.key.get();
+    fn is_broken(&self, at: usize) -> bool {
+        let broken = self.broken.borrow();
+        !broken.rows.is_empty() && broken.has(&self.rows.key(at), self.rows.content(at))
+    }
+
+    /// What `made` gives, or `None` where row `at` panics in it: from then on another one stands there.
+    fn guarded<R>(&self, at: usize, made: impl FnOnce() -> R) -> Option<R> {
+        let made = unless_it_panics(made);
+        if made.is_none() {
+            self.broken.borrow_mut().add(self.rows.key(at), self.rows.content(at));
+        }
+        made
+    }
+
+    /// What row `at` shows, also where its own plan panics.
+    fn plan(&self, at: usize) -> Arc<RowPlan> {
+        let own = if self.is_broken(at) { None } else { self.guarded(at, || self.rows.plan(at)) };
+        own.unwrap_or_else(|| Arc::clone(&self.stand_in.0))
+    }
+
+    /// What stands for what row `at` shows.
+    fn shows(&self, at: usize) -> ContentHash {
+        if self.is_broken(at) { self.stand_in.1 } else { self.rows.content(at) }
+    }
+
+    /// The places of the blocks of row `at`, `width` wide.
+    fn lay_out(&self, at: usize, width: f32) -> Arc<PlanExtent> {
+        let extent = |plan: &RowPlan| Arc::new(plan.extent(width, &mut *self.measure.borrow_mut(), &mut PlanMemo::default()));
+        let plan = self.plan(at);
+        if self.is_broken(at) {
+            return extent(&plan);
+        }
+        self.guarded(at, || extent(&plan)).unwrap_or_else(|| extent(&self.stand_in.0))
+    }
+
+    /// The places of the blocks of row `at`, laid out by `key`, now if they are not at hand.
+    fn placed(&self, row: &K, at: usize, key: Option<ExtentKey>, width: f32) -> Arc<PlanExtent> {
+        let content = Some(self.shows(at));
         if let Some(found) = self.placed.borrow_mut().get_mut(row).filter(|found| found.content == content && Some(found.key) == key) {
             found.used = self.pass;
             return Arc::clone(&found.extent);
         }
         // The rect of a row is not always as wide to the last bit as what it was measured in.
-        let extent = Arc::new(plan.extent(key.map_or(width, |key| key.width()), &mut *self.measure.borrow_mut(), &mut PlanMemo::default()));
+        let extent = self.lay_out(at, key.map_or(width, |key| key.width()));
         if let Some(key) = key {
-            self.keep(row.clone(), content, key, Arc::clone(&extent));
+            self.keep(row.clone(), Some(self.shows(at)), key, Arc::clone(&extent));
         }
         extent
     }
@@ -276,7 +341,7 @@ impl<K, S: RichRows<K> + ?Sized> DisplayOrder<K> for Source<'_, K, S> {
     where
         K: PartialEq,
     {
-        self.rows.index_of(key)
+        self.rows.position(key)
     }
 
     fn is_section(&self, at: usize) -> bool {
@@ -310,25 +375,32 @@ impl<K, S: RichRows<K> + ?Sized> DisplayOrder<K> for Source<'_, K, S> {
 
 impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> ItemSource<K> for Source<'_, K, S> {
     fn extent(&self, at: usize, key: &ExtentKey) -> RowExtent {
-        self.key.set(Some(*key));
         RowExtent::Pending { guess: self.rows.guess(at, key.width()) }
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
-        // Also a row whose height is remembered shows with its fonts only.
-        (!self.is_opening).then(|| self.rows.content(at))
+        Some(self.shows(at))
     }
 
     fn is_slow(&self, at: usize) -> bool {
-        self.is_opening || weight(&self.rows.plan(at).blocks, HEAVY) >= HEAVY
+        weight(&self.plan(at).blocks, HEAVY) >= HEAVY
     }
 
     fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
-        let extent = Arc::new(self.rows.plan(at).extent(key.width(), &mut *self.measure.borrow_mut(), &mut PlanMemo::default()));
+        let extent = self.lay_out(at, key.width());
         let measured = MeasuredExtent::new(extent.extent, extent.reliance);
-        self.keep(self.rows.key(at), Some(self.rows.content(at)), *key, extent);
+        self.keep(self.rows.key(at), Some(self.shows(at)), *key, extent);
         Some(measured)
     }
+}
+
+/// The row that says `text` in place of one that cannot be shown, with its content.
+fn stand_in(text: &str) -> (Arc<RowPlan>, ContentHash) {
+    let blocks = vec![PlanBlock::Text(TextSpec::new(text))];
+    let card = PlanBlock::Card { inset: Insets::uniform(BROKEN_INSET), max_width: None, paint: 0, blocks: blocks.into() };
+    let plan = RowPlan::new(vec![card, PlanBlock::Gap(BROKEN_INSET)]);
+    let content = plan.content_hash();
+    (Arc::new(plan), content)
 }
 
 /// The bytes of the texts of `blocks`, counted up to `most`.
@@ -338,8 +410,8 @@ fn weight(blocks: &[PlanBlock], most: usize) -> usize {
     while let Some(blocks) = waiting.pop() {
         for block in blocks {
             match block {
-                PlanBlock::Text(text) => bytes += text.spans.iter().map(|span| span.text.len()).sum::<usize>(),
-                PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. } => waiting.push(blocks),
+                PlanBlock::Text(text) | PlanBlock::Code { text, .. } => bytes += text.spans.iter().map(|span| span.text.len()).sum::<usize>(),
+                PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } => waiting.push(blocks),
                 _ => {}
             }
             if bytes >= most {
@@ -370,10 +442,19 @@ pub struct RichListStyle {
 /// messages scrolls as one of ten.
 ///
 /// Show it with [`show_rows`](Self::show_rows). Only the rows near the view are built, and none is shown before its height is
-/// known: nothing on screen moves when a row is measured, when a font comes or when the window gets another width. The few rows
-/// that come into view are measured in the pass; the rest, those near the view first, by the jobs of the app
-/// ([`WorkerMeasure`]). Bubbles with a wave of light stand for rows that take longer, and for all rows in the few passes in
-/// which a list that opens waits for a font of the rows it opens at.
+/// known. The few rows that come into view are measured in the pass; the rest, those near the view first, by the jobs of the
+/// app ([`WorkerMeasure`]). Bubbles with a wave of light stand for rows that take longer.
+///
+/// # What moves
+///
+/// Nothing in view moves when a row is measured, or when rows change outside of the view. A row in view grows or shrinks only
+/// when what it shows changes; where the list gets another width all are laid out anew, around the first one in view.
+///
+/// Fonts that are read when a text needs them ([`OnDemandFaces`](crate::fonts::OnDemandFaces)) are waited for: a row that
+/// comes into view while one is on its way is a bubble for up to a quarter of a second. A font that comes later changes no row
+/// that is in view. Such a row keeps the look it has, with other fonts or boxes for the characters that had none, until it is
+/// out of view; its height in [`RichListState::list`] is that of this look, and not the one its plan has with the fonts of
+/// now. [`RowWindow`] has the rules in full.
 ///
 /// The app keeps a [`RichListState`] for each list, and gives it an [`ExtentStore`] where the heights shall outlive the app.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -390,6 +471,8 @@ pub struct RichList<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     selection: Option<Bind<'a, Selection<K>>>,
     window: &'a mut RowWindow<K>,
     rest: Option<&'a mut Rest<K>>,
+    /// The row that becomes the current one in this pass.
+    lead: Option<K>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
@@ -402,6 +485,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
             selection: None,
             window: &mut state.window,
             rest: Some(&mut state.rest),
+            lead: None,
         }
         .label(label)
     }
@@ -413,7 +497,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
         rows: &S,
         mut dress: impl FnMut(&K, PlanRow<'r>) -> PlanRow<'r> + 'r,
     ) -> CollectionResponse<K, PlanRowEvent> {
-        let RichList { common, props, items, selection, window, rest } = self;
+        let RichList { common, props, items, selection, window, rest, .. } = self;
         let mut spare = Rest::new();
         let rest = rest.unwrap_or(&mut spare);
         rest.pass += 1;
@@ -421,33 +505,58 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
         for PlacedRow { key, content, extent_key, extent, .. } in rest.worker.collect(window) {
             rest.placed.insert(key, Placed { content, key: extent_key, extent, used: pass });
         }
+        for row in rest.worker.take_broken() {
+            window.list_mut().mark_pending([&row.key]);
+            if let Some(content) = row.content {
+                rest.broken.add(row.key, content);
+            }
+        }
         let is_measured = !rest.worker.is_measuring();
         // The rows in view do not wait for the heights of earlier runs, but the worker does.
         let waits = rest.store.as_ref().is_some_and(|store| store.tend(ui, is_measured));
-        let mut measure = FontsMeasure::of(ui);
-        let is_opening = rest.waits_for_fonts(ui, rows, window.list().follows_end(), &mut measure);
-
         let source = Source {
             rows,
-            measure: RefCell::new(measure),
+            measure: RefCell::new(FontsMeasure::of(ui)),
             placed: RefCell::new(&mut rest.placed),
             pass,
-            key: Cell::new(window.extent_key()),
-            is_opening,
+            broken: RefCell::new(&mut rest.broken),
+            stand_in: stand_in(Env::of(ui).words::<ListWords>().broken_row.as_str()),
         };
+        let mut is_revealing = false;
         if let Some((key, align)) = rest.reveal.take()
-            && let Some(at) = window.find(&source, &key).or_else(|| rows.index_of(&key))
+            && let Some(at) = window.find(&source, &key).or_else(|| rows.position(&key))
         {
             window.reveal_row(&source, at, align);
+            is_revealing = true;
         }
-        let list = RichList { common, props, items, selection, window: &mut *window, rest: None };
+        // The row is where it goes to only once the list was laid out with it.
+        let lead = if is_revealing || window.is_busy() { None } else { rest.focus.take_if(|_| !measure::active(ui.ctx())) };
+        let is_known = lead.as_ref().is_some_and(|key| window.find(&source, key).or_else(|| rows.position(key)).is_some());
+        let list = RichList { common, props, items, selection, window: &mut *window, rest: None, lead };
+        let appear = RefCell::new(&mut rest.appear);
         let out = list.show_items(ui, &source, &mut |key, cx| {
-            let plan = source.rows.plan(cx.at);
-            let placed = source.placed(key, cx.at, &plan, cx.rect.width());
-            dress(key, PlanRow::new(plan).placed(placed))
+            let placed = source.placed(key, cx.at, cx.extent_key, cx.rect.width());
+            let row = PlanRow::new(source.plan(cx.at)).placed(placed);
+            let appears = appear.borrow_mut().get_mut(key).map(|shown| *shown = Some(pass)).is_some();
+            let row = if appears { row.appears(true) } else { row };
+            if source.is_broken(cx.at) { row.cards(|_| CardPaint::new(CardKind::Outline)) } else { dress(key, row) }
         });
-        if !waits && !is_opening {
-            rest.worker.hand_out(ui, window, &source, &mut source.measure.borrow_mut(), &|at| rows.recipe(at));
+        // One that has left the view was there, and is when it comes back.
+        rest.appear.retain(|_, shown| shown.is_none_or(|shown| shown == pass));
+        if is_known {
+            focus::request(ui.ctx(), focus::FocusTarget::Id(out.response.id));
+        }
+        if rest.focus.is_some() {
+            frame::request_repaint(ui.ctx());
+        }
+        if !waits {
+            let recipe = |at: usize| {
+                let own = if source.is_broken(at) { None } else { source.guarded(at, || rows.recipe(at)) };
+                own.unwrap_or_else(|| PlanRecipe::Ready(source.plan(at)))
+            };
+            // A measure of its own, as a row that panics is found out about by the source.
+            let mut measure = FontsMeasure::of(ui);
+            rest.worker.hand_out(ui, window, &source, &mut measure, &recipe);
         }
         drop(source);
         if rest.placed.len() > PLACED {
@@ -489,6 +598,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for RichList<'_, K
 
     fn item_layout(&self, _: &dyn ItemSource<K>, width: f32, _: &StyleCx<'_>) -> ExtentLayout {
         ExtentLayout::new(ExtentIndex::default(), width)
+    }
+
+    fn reveal(&self) -> Option<&K> {
+        self.lead.as_ref()
     }
 
     fn window(&mut self) -> Option<&mut RowWindow<K>> {

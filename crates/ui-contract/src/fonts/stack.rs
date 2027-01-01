@@ -56,7 +56,7 @@ pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
 pub(crate) use fit::descent;
 pub(in crate::fonts) use fit::{cjk_ink_extent, fit_cjk, fitted_name, into_row, row_face};
 pub(crate) use install::{StackCopy, StackFacts, installed_covers, refresh_system_rows, stack_facts};
-pub(in crate::fonts) use install::{installed, installs, record_facts};
+pub(in crate::fonts) use install::{installed, installs, interface_families, record_facts, set_earlier};
 
 use super::FontRef;
 use super::coverage::script_sample;

@@ -339,7 +339,8 @@ impl Rig {
                 let is_covered = self.skeletons.iter().any(|skeleton| skeleton.intersects(place));
                 assert!(is_covered || self.window.is_busy(), "row {key} at {place:?} is not painted");
             }
-            self.rows.push((key, f64::from(place.top() - ORIGIN.y), place.height()));
+            // Heights are whole points: what the sums on screen round off would make one of two equal rows the larger.
+            self.rows.push((key, f64::from(place.top() - ORIGIN.y), place.height().round()));
         }
         self.rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         shown.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
@@ -759,7 +760,7 @@ fn nothing_in_view_moves_but_by_the_person() {
                 match moves {
                     0 => rig.wheel(random(1_200) as f32 - 600.0),
                     1 => {
-                        let grip = Pos2::new(ORIGIN.x + VIEW.x - LANE, ORIGIN.y + random(VIEW.y as u64 - 10) as f32 + 5.0);
+                        let grip = Pos2::new(ORIGIN.x + rig.view.x - LANE, ORIGIN.y + random(VIEW.y as u64 - 10) as f32 + 5.0);
                         rig.frame(vec![pointer::moved(grip), pointer::press(grip)]);
                         rig.frame(vec![pointer::moved(grip + Vec2::new(0.0, random(200) as f32 - 100.0))]);
                         rig.frame(vec![pointer::release(grip)]);
@@ -839,6 +840,56 @@ fn nothing_in_view_moves_but_by_the_person() {
     }
 }
 
+/// A row that the person presses, or has the focus on while they press a key, and that then gets another height or rows
+/// after it, stays where it is while the rows that came are measured over several frames, however small it is beside the
+/// others in view.
+#[trial]
+fn a_row_that_is_pressed_stays_while_it_opens() {
+    for (measures, by_key) in [(Measures::Worker, false), (Measures::Source, false), (Measures::Item, true), (Measures::Worker, true)] {
+        let mut rig = Rig::new(400, list());
+        rig.source.measures = measures;
+        rig.ready();
+        rig.wheel(-4_000.0);
+        rig.settle();
+        let (mut next, mut smaller) = (10_000, 0);
+        for press in 0..24_usize {
+            let seen = rig.seen();
+            let whole = |row: &&(u64, f64, f32)| row.1 >= 0.0 && row.1 + f64::from(row.2) <= f64::from(VIEW.y);
+            let rows: Vec<(u64, f64, f32)> = seen.iter().filter(whole).copied().collect();
+            let Some(&(key, top, height)) = rows.get(press % rows.len().max(1)) else {
+                rig.wheel(-200.0);
+                rig.settle();
+                continue;
+            };
+            smaller += usize::from(seen.iter().any(|row| row.2 > height));
+            rig.click(key);
+            if by_key {
+                // The press itself is long done when the key comes.
+                (0..20).for_each(|_| rig.frame(Vec::new()));
+                rig.key(Key::Enter);
+            }
+            let at = rig.source.keys.iter().position(|row| *row == key).unwrap_or_else(|| panic!("row {key} is gone"));
+            if press % 3 != 0 {
+                *rig.source.written.entry(key).or_default() += 2;
+            }
+            if press % 3 != 1 {
+                rig.source.keys.splice(at + 1..at + 1, next..next + 6);
+                next += 6;
+            }
+            for frame in 0..12 {
+                rig.frame(Vec::new());
+                let now = rig.seen().iter().find(|row| row.0 == key).map(|row| row.1);
+                assert_eq!(now, Some(top), "press {press} on row {key}, frame {frame}, {}", if by_key { "by key" } else { "by pointer" });
+                rig.work(2);
+            }
+            rig.settle();
+            rig.wheel(if press % 2 == 0 { -130.0 } else { 90.0 });
+            rig.settle();
+        }
+        assert!(smaller > 8, "{smaller} presses were on a row smaller than another in view");
+    }
+}
+
 /// While the width changes with every frame, and a row is written with every frame, each frame shows all rows as they are,
 /// whoever measures them.
 #[trial]
@@ -875,8 +926,12 @@ fn rows_that_nobody_else_measures_are_measured_by_their_items() {
     rig.wheel(-3_000.0);
     assert!(!rig.window.is_busy() && rig.skeletons.is_empty());
     assert!(rig.rows.iter().all(|row| row.2 == height(row.0, 0, VIEW.x)));
-    // An item may show any text, so a face that comes measures it again.
+    // An item may show any text, so a face that comes measures it again, but no row that is on screen.
     rig.source.faces = 1;
+    let before = rig.seen();
+    rig.frame(Vec::new());
+    assert_eq!(rig.seen(), before);
+    rig.window.list_mut().reveal(&300, craft_behavior::RevealAlign::Start);
     rig.frame(Vec::new());
     assert!(rig.seen().iter().all(|row| row.2 == height(row.0, 0, VIEW.x) + 1.0));
 }

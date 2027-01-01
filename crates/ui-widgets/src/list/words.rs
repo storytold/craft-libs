@@ -29,6 +29,10 @@ craft_ui::words! {
         expand_tip: "listRow.expandTip" = "Expand (Alt-click: all groups)";
         collapse_tip: "listRow.collapseTip" = "Collapse (Alt-click: all groups)";
         more: "listRow.more" = "More ({row})";
+        broken_row: "richList.brokenRow" = "This row cannot be shown";
+        scrolls_sideways: "planRow.scrollsSideways" = "Scrolls sideways";
+        current_match: "planRow.currentMatch" = "Current match";
+        located: "planRow.located" = "Jumped to here";
         cells_value: "listRow.cellsValue" = "{row}: {cells}";
     }
 }

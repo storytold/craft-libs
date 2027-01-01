@@ -50,6 +50,10 @@ pub struct ItemCx<'a, 'r, K> {
     pub row_count: usize,
     /// The number of columns the rows show, 0 without columns.
     pub column_count: usize,
+    /// What the row is laid out by in a collection with a [window](crate::contract::Collection::window), `None` in any other.
+    /// Its faces are the ones the text of the row is laid out with, which on a row that is on screen may be those of before
+    /// the last ones came: what a component keeps of a layout belongs to this key.
+    pub extent_key: Option<craft_behavior::ExtentKey>,
     /// What the inherited context holds that component code may read.
     pub env: EnvView<'a>,
     /// Base id of the item's stage: `sub(item_id, "item")`.

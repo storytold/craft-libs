@@ -1,5 +1,6 @@
 //! `List` and its rows: `ListRow`, `FindingsList`, `EventList` and `UndoList`.
 
+mod code_view;
 pub(crate) mod events;
 pub(crate) mod findings;
 pub(crate) mod plan_row;
@@ -20,9 +21,10 @@ pub(crate) mod view_stories;
 mod view_words;
 mod words;
 
+pub use code_view::PlanCodeStyle;
 pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent, LogListLook};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
-pub use plan_row::{CardKind, CardPaint, PlanRow, PlanRowEvent, PlanRowOutput, PlanRowStyle, PlanSlot};
+pub use plan_row::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanRowOutput, PlanRowStyle, PlanSlot, RowBackdrop};
 pub use predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTab, RowTest, RowText};
 pub use rich_list::{RichList, RichListState, RichListStyle, RichRows};
 pub use row::{

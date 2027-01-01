@@ -13,6 +13,7 @@ use craft_ui::primitives::{ExtentBytes, ExtentStore, FontsMeasure, PlanRecipe, W
 use craft_ui::testing::{Frames, trial};
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
 use egui::{FontData, Ui};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,9 +39,14 @@ struct Chat {
     woken: Arc<Mutex<Vec<usize>>>,
     /// How long it takes at least to make a plan.
     takes: Duration,
+    /// The rows handed out so far.
+    handed: Cell<usize>,
+    /// The row whose plan always panics.
+    broken: Option<usize>,
 }
 
-struct Rows<'a>(&'a [Arc<RowPlan>]);
+/// The rows, and whether a font is on its way.
+struct Rows<'a>(&'a [Arc<RowPlan>], bool);
 
 impl DisplayOrder<u64> for Rows<'_> {
     fn len(&self) -> usize {
@@ -59,6 +65,10 @@ impl ItemSource<u64> for Rows<'_> {
 
     fn content(&self, at: usize) -> Option<ContentHash> {
         Some(self.0[at].content_hash())
+    }
+
+    fn awaits_faces(&self, _: usize) -> bool {
+        self.1
     }
 }
 
@@ -86,25 +96,41 @@ impl Chat {
             wakes: Arc::default(),
             woken: Arc::default(),
             takes: Duration::ZERO,
+            handed: Cell::new(0),
+            broken: None,
         }
+    }
+
+    /// Passes until `rows` more rows are handed out: how many a pass gets to depends on how fast it is.
+    fn hand_out(&mut self, app: &mut App, rows: usize) {
+        self.handed.set(0);
+        for _ in 0..1_000 {
+            app.frames.idle(1, |ui| self.pass(ui));
+            if self.handed.get() >= rows {
+                return;
+            }
+        }
+        panic!("{} of {rows} rows were handed out", self.handed.get());
     }
 
     fn pass(&mut self, ui: &Ui) {
         let mut measure = FontsMeasure::of(ui);
         let id = measure.identity().expect("the fonts have a name");
         let key = ExtentKey::new(self.width, ui.ctx().pixels_per_point(), id).faces(measure.faces());
-        let rows = Rows(&self.plans);
+        let rows = Rows(&self.plans, measure.is_loading());
         self.worker.collect(&mut self.window);
         let arranged = self.window.arrange(&rows, key, VIEW, 0.0);
         self.window.painted(&arranged);
         self.worker.hand_out(ui, &mut self.window, &rows, &mut measure, &|at| {
             let (made, fault, plan) = (Arc::clone(&self.made), Arc::clone(&self.fault), Arc::clone(&self.plans[at]));
             let (wakes, woken, row, takes) = (Arc::clone(&self.wakes), Arc::clone(&self.woken), self.first + at, self.takes);
+            let is_broken = self.broken == Some(at);
+            self.handed.set(self.handed.get() + 1);
             PlanRecipe::Make(Box::new(move || {
                 std::thread::sleep(takes);
                 made.lock().expect("no panic held it").push(row);
                 woken.lock().expect("no panic held it").push(wakes.load(Ordering::Relaxed));
-                assert!(!fault.swap(false, Ordering::Relaxed), "a fault in the app's plan");
+                assert!(!is_broken && !fault.swap(false, Ordering::Relaxed), "a fault in the app's plan");
                 plan
             }))
         });
@@ -140,7 +166,7 @@ fn the_rows_near_the_view_come_first_and_all_get_the_heights_of_the_window() {
         let mut app = with(setup, Arc::clone(&jobs) as Arc<dyn Jobs>);
         set_measure_lanes(&app.frames.ctx, 1);
         let mut chat = Chat::new(400);
-        app.frames.idle(1, |ui| chat.pass(ui));
+        chat.hand_out(&mut app, 400);
         chat.window.list_mut().reveal(&200, RevealAlign::Start);
         app.frames.idle(1, |ui| chat.pass(ui));
         assert!(chat.made().is_empty(), "nothing is measured in a pass");
@@ -188,12 +214,12 @@ fn a_new_width_leaves_the_rows_of_the_old_one() {
     let mut chat = Chat::new(300);
     app.frames.idle(1, |ui| chat.pass(ui));
     chat.width = 210.0;
-    app.frames.idle(1, |ui| chat.pass(ui));
+    chat.hand_out(&mut app, 300);
     jobs.run_all();
     assert_eq!(chat.made().len(), 300, "each row once");
     // These answers wait when the width is another one again.
     chat.width = 260.0;
-    app.frames.idle(1, |ui| chat.pass(ui));
+    chat.hand_out(&mut app, 300);
     jobs.run_all();
     app.frames.idle(1, |ui| chat.pass(ui));
     chat.assert_exact(&mut app);
@@ -242,7 +268,8 @@ fn rows_far_from_the_view_do_not_wake_the_window_until_they_run_out() {
     };
     let (near, _) = round(&chat);
     assert!(near[0] == 0 && near[near.len() / 2] > 0, "{near:?}");
-    app.frames.idle(1, |ui| chat.pass(ui));
+    // Fewer than a list runs low at.
+    chat.hand_out(&mut app, 128);
     // egui asks for a second pass after each that was asked for, and tells of no other request until then.
     app.frames.idle(1, |_| {});
     let (far, after) = round(&chat);
@@ -341,6 +368,47 @@ fn a_plan_that_panics_loses_no_row() {
     chat.assert_exact(&mut app);
 }
 
+/// A row whose plan always panics is given up and named once. All others are measured, where there are jobs by those: the
+/// row costs the list neither them nor a pass, wherever it is measured.
+#[trial]
+fn a_row_that_always_panics_is_given_up_alone() {
+    for lanes in [1, 0] {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = app(&jobs);
+        set_measure_lanes(&app.frames.ctx, lanes);
+        let mut chat = Chat::distinct(700);
+        chat.broken = Some(3);
+        let (mut named, mut in_passes) = (Vec::new(), 0);
+        for frame in 0.. {
+            assert!(frame < 5_000, "it does not come to an end");
+            chat.made();
+            app.frames.idle(1, |ui| chat.pass(ui));
+            in_passes += chat.made().len();
+            named.extend(chat.worker.take_broken().into_iter().map(|row| row.key));
+            // A job that panics is no job of the crew's any more, so this one must not.
+            jobs.run_all();
+            if frame > 3 && !chat.worker.is_measuring() {
+                break;
+            }
+        }
+        assert_eq!(named, [3]);
+        assert!(lanes == 0 || in_passes == 0, "{in_passes} rows were measured in a pass");
+        assert!(!chat.window.is_busy());
+        // It keeps the height it was guessed to have.
+        assert_eq!(chat.window.list().extents().extent(3), 60.0);
+        chat.plans.truncate(3);
+        chat.assert_exact(&mut app);
+        // What it shows later is another try.
+        let mut chat = Chat { broken: None, ..chat };
+        chat.plans.push(Arc::new(RowPlan::new(vec![PlanBlock::Text(TextSpec::new("Mended"))])));
+        for _ in 0..10 {
+            app.frames.idle(1, |ui| chat.pass(ui));
+            jobs.run_all();
+        }
+        chat.assert_exact(&mut app);
+    }
+}
+
 /// Where jobs run inline, as on the web, and with no lane, a pass measures a few rows by itself and asks for the next one.
 #[trial]
 fn without_jobs_the_passes_measure_the_rows() {
@@ -419,7 +487,8 @@ fn saved_heights_of_texts_in_fonts_read_on_demand_are_there_in_the_next_run() {
         let store = ExtentStore::new(100, 4, Arc::clone(bytes) as Arc<dyn ExtentBytes>);
         let store = if keeps_order { store.on_demand(&faces) } else { store };
         let mut chat = Chat::new(0);
-        let texts = ["ภาษาไทย", "A name", "العربي", "漢文名称", "Both ภาษาไทย and العربي"];
+        // The last has a character that no font draws.
+        let texts = ["ภาษาไทย", "A name", "العربي", "漢文名称", "Both ภาษาไทย and العربي", "No font has \u{378}"];
         chat.plans = texts.iter().map(|text| Arc::new(RowPlan::new(vec![PlanBlock::Text(TextSpec::new(*text))]))).collect();
         let made = run_with_store(&mut app, &jobs, &store, chat);
         // The app quits before it is time to save again.
@@ -427,7 +496,7 @@ fn saved_heights_of_texts_in_fonts_read_on_demand_are_there_in_the_next_run() {
         made
     };
     let kept = Arc::new(Kept::default());
-    assert!(run(&kept, true) >= 5);
+    assert!(run(&kept, true) >= 6);
     assert_eq!(run(&kept, true), 0);
     let without = Arc::new(Kept::default());
     run(&without, false);

@@ -9,11 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use craft_behavior::{TextMeasure as _, TextSpec};
 use craft_i18n::Han;
 use craft_ui::fonts::{
-    CjkRows, FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts,
-    deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
+    CjkRows, FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, NoCandidates, OnDemandFaces, OnDemandFonts, SEMIBOLD, SystemCandidates,
+    SystemFonts, UiFonts, deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
 };
+use craft_ui::primitives::FontsMeasure;
 use craft_ui::testing::{Frames, trial};
 use egui::epaint::text::FallbackAlign;
 use egui::{FontFamily, FontId};
@@ -63,6 +65,9 @@ impl FontCandidates for Files {
     }
 
     fn pending(&self) -> bool {
+        if let Some(run) = AS_IT_LOOKS.take() {
+            run();
+        }
         self.pending.load(Ordering::Relaxed)
     }
 }
@@ -298,6 +303,62 @@ fn a_running_lookup_keeps_the_script_waiting_instead_of_exhausting_it() {
     files.cover_all.store(true, Ordering::Relaxed);
     show(&mut frames, "日");
     assert_eq!(registered(&frames), [(other, 0)]);
+}
+
+thread_local! {
+    /// What runs when the loader next asks whether a lookup runs, which it does while it looks for a face of a CJK script.
+    static AS_IT_LOOKS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A text that is measured just while the loader is at work gets its face too, although no frame paints it.
+#[trial]
+fn a_text_measured_while_the_loader_works_gets_its_face() {
+    let (han, arabic) = (write("as-it-looks-cjk.otf", CJK), write("as-it-looks-arabic.ttf", ARABIC));
+    let files = Files::new(vec![("Hani", vec![han.clone()]), ("Arab", vec![arabic.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    frames.frame(vec![], |ui| {
+        let mut measure = FontsMeasure::of(ui);
+        let measured = move || {
+            measure.measure(&TextSpec::new("العربي"), 400.0);
+        };
+        AS_IT_LOOKS.set(Some(Box::new(measured)));
+        ui.label("漢");
+    });
+    show(&mut frames, "漢");
+    assert!(AS_IT_LOOKS.take().is_none(), "the loader looked for a face");
+    assert_eq!(registered(&frames), [(han, 0), (arabic, 0)]);
+}
+
+/// The faces of an earlier run are there again only where they are still the ones that would be chosen. While the system's
+/// fonts are looked up, the list for a CJK script can lack some, so there the files themselves decide.
+#[trial]
+fn faces_of_an_earlier_run_are_restored_where_they_would_be_chosen_now() {
+    for (script, text, font) in [("Arab", "العربي", ARABIC), ("Hani", "漢", CJK)] {
+        let (own, better) = (write("restored.ttf", font), write("better.ttf", font));
+        let run = |listed: Vec<PathBuf>, is_pending: bool, before: &[u8]| {
+            let files = Files::new(vec![(script, listed)]);
+            files.pending.store(is_pending, Ordering::Relaxed);
+            let shelf = OnDemandFaces::new(Arc::clone(&files) as Arc<dyn FontCandidates>);
+            let is_restored = shelf.restore(before);
+            let mut frames = Frames::new();
+            UiFonts::new(&I18nScripts)
+                .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+                .system_fonts(SystemFonts::Off)
+                .on_demand_from(&shelf)
+                .install(&frames.ctx);
+            files.pending.store(false, Ordering::Relaxed);
+            show(&mut frames, text);
+            (is_restored, registered(&frames).remove(0).0, shelf.to_bytes())
+        };
+        let (_, first, kept) = run(vec![own.clone()], false, &[]);
+        assert_eq!(first, own);
+        assert!(run(vec![own.clone()], false, &kept).0);
+        let installed = vec![better.clone(), own.clone()];
+        let (is_restored, chosen, _) = run(installed.clone(), false, &kept);
+        assert_eq!((is_restored, chosen), (false, better.clone()), "{script}: one that comes first was installed");
+        assert_eq!(run(installed, true, &kept).0, script == "Hani", "{script}: a lookup runs");
+    }
 }
 
 #[trial]

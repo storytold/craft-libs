@@ -1,7 +1,7 @@
 //! `ExtentCache`: extents of rows kept by what the row shows and how it was laid out, so a list that opens again needs to
 //! measure nothing.
 //!
-//! # Saved form, version 1
+//! # Saved form, version 2
 //!
 //! [`MemoryExtentCache::to_bytes`] and [`from_bytes`](MemoryExtentCache::from_bytes) turn a cache into bytes and back;
 //! reading and writing a file is the caller's. All numbers are little-endian.
@@ -9,7 +9,7 @@
 //! | Size | Field |
 //! |---|---|
 //! | 8 | Magic `CRFTEXTC` |
-//! | 2 | Version, 1 |
+//! | 2 | Version, 2 |
 //! | 4 | Number of keys |
 //! | … | The keys, the one used last first |
 //! | 16 | Checksum of all bytes before it: 128-bit FNV-1a. It catches damage, not forgery |
@@ -17,8 +17,8 @@
 //! Each key is its `width_px` (4 bytes), `scale_bits` (4), `measure` (8), `mode` (8), `language` (8), `version` (4), the
 //! number of its rows (4), and its rows, the one used last first. A row is its content hash (16), its extent (4, `f32`, from
 //! 0 to 2^40), the faces it rests on (1: 0 for none, 1 for faces of a shelf, 2 for all that can bring a face), how many of
-//! the shelf's (4) and what stands for them (8, [`FacesNow::shelf`] or [`FacesNow::open`]); the last two are 0 where the
-//! row rests on none. Rows that rest on what only this run of the app has are not saved.
+//! the shelf's (4), what stands for the shelf (8, [`FacesNow::shelf`]) and for all else (8, [`FacesNow::open`]); each is 0
+//! where the row does not rest on it. Rows that rest on what only this run of the app has are not saved.
 //!
 //! A saved cache can be lost at any time: at any error start with an empty one.
 
@@ -30,11 +30,13 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const MAGIC: [u8; 8] = *b"CRFTEXTC";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const CHECKSUM: usize = 16;
 /// The bytes of a key without its rows.
 const KEY_BYTES: usize = 40;
-const ROW_BYTES: usize = 33;
+const ROW_BYTES: usize = 41;
+/// The rows that a [`SharedExtentCache`] reads before it lets others go on.
+const COPIED_AT_ONCE: usize = 1024;
 
 /// How a row was laid out: all that changes its extent besides its content. If any of it but [`faces`](Self::faces) changes,
 /// every extent does, so a cache drops extents by the key and not one by one.
@@ -81,6 +83,12 @@ impl ExtentKey {
     pub const fn faces(mut self, faces: FacesNow) -> Self {
         self.faces = faces;
         self
+    }
+
+    /// The key of the same rows in a room of `width` points.
+    #[must_use]
+    pub fn at_width(self, width: f32) -> Self {
+        ExtentKey { width_px: ExtentKey::new(width, f32::from_bits(self.scale_bits), self.measure).width_px, ..self }
     }
 
     /// The width in points that rows are laid out and painted in.
@@ -178,25 +186,31 @@ struct Row {
 
 impl Row {
     /// What the saved form names the faces with; `None` where the row is not to be saved.
-    fn saved_faces(&self) -> Option<(u8, u32, u64)> {
+    fn saved_faces(&self) -> Option<SavedFaces> {
+        let FacesNow { shelf, loaded, shelf_lasts, open, lasting, .. } = self.faces;
         match self.reliance {
-            Reliance::Fixed => Some((0, 0, 0)),
-            Reliance::Loaded if self.faces.shelf_lasts => Some((1, self.faces.loaded, self.faces.shelf)),
-            Reliance::Open if self.faces.lasting => Some((2, 0, self.faces.open)),
+            Reliance::Fixed => Some((0, 0, 0, 0)),
+            Reliance::Loaded if shelf_lasts => Some((1, loaded, shelf, 0)),
+            Reliance::Open if lasting && (shelf_lasts || (shelf, loaded) == (0, 0)) => Some((2, loaded, shelf, open)),
             _ => None,
         }
     }
 
     /// The reliance and the faces that [`saved_faces`](Self::saved_faces) named.
-    fn read_faces(saved: (u8, u32, u64)) -> Option<(Reliance, FacesNow)> {
+    fn read_faces(saved: SavedFaces) -> Option<(Reliance, FacesNow)> {
+        let on_shelf = |shelf, loaded, open| FacesNow::new(shelf, loaded, open).from_lasting_shelf(loaded);
         match saved {
-            (0, 0, 0) => Some((Reliance::Fixed, FacesNow::default())),
-            (1, loaded, shelf) => Some((Reliance::Loaded, FacesNow::new(shelf, loaded, 0).from_lasting_shelf(loaded))),
-            (2, 0, open) => Some((Reliance::Open, FacesNow::lasting(open))),
+            (0, 0, 0, 0) => Some((Reliance::Fixed, FacesNow::default())),
+            (1, loaded, shelf, 0) => Some((Reliance::Loaded, on_shelf(shelf, loaded, 0))),
+            (2, 0, 0, open) => Some((Reliance::Open, FacesNow::lasting(open))),
+            (2, loaded, shelf, open) => Some((Reliance::Open, on_shelf(shelf, loaded, open).from_lasting_providers())),
             _ => None,
         }
     }
 }
+
+/// What a row rests on, how many faces of the shelf, the shelf and what stands for all else, as saved.
+type SavedFaces = (u8, u32, u64, u64);
 
 impl Table {
     fn new(key: ExtentKey) -> Self {
@@ -270,27 +284,36 @@ impl MemoryExtentCache {
         self.tables.push(table);
     }
 
-    /// Adds the extents of `other` that this cache has not, within the bounds: its own count as used later.
-    fn take_in(&mut self, mut other: MemoryExtentCache) {
-        for own in std::mem::take(&mut self.tables) {
-            let at = other.tables.iter().position(|table| table.key == own.key);
-            let mut into = at.map_or_else(|| Table::new(own.key), |at| other.tables.remove(at));
-            for content in own.turns.values() {
-                if let Some(row) = own.extents.get(content) {
-                    into.put(*content, *row, self.rows);
-                }
-            }
-            other.tables.push(into);
+    /// Adds the extents of `later`, which were used after those here.
+    fn merge(&mut self, later: MemoryExtentCache) {
+        for table in &later.tables {
+            self.merge_table(table, 0);
         }
-        other.tables.drain(..other.tables.len().saturating_sub(self.keys));
-        for table in &mut other.tables {
+        self.bound();
+    }
+
+    /// Adds the extents of `later` that were used in the turn `from` or after it. The key is then the one used last.
+    fn merge_table(&mut self, later: &Table, from: u64) {
+        let at = self.tables.iter().position(|table| table.key == later.key);
+        let mut into = at.map_or_else(|| Table::new(later.key), |at| self.tables.remove(at));
+        for content in later.turns.range(from..).map(|(_, content)| content) {
+            if let Some(row) = later.extents.get(content) {
+                into.put(*content, *row, self.rows);
+            }
+        }
+        self.tables.push(into);
+    }
+
+    /// Drops what is more than the bounds allow, the keys and the rows used longest ago.
+    fn bound(&mut self) {
+        self.tables.drain(..self.tables.len().saturating_sub(self.keys));
+        for table in &mut self.tables {
             while table.extents.len() > self.rows
                 && let Some((_, oldest)) = table.turns.pop_first()
             {
                 table.extents.remove(&oldest);
             }
         }
-        self.tables = other.tables;
     }
 
     /// What `get` finds, with how far it rests on the faces of `key`.
@@ -324,14 +347,15 @@ impl MemoryExtentCache {
             bytes.extend(language.to_le_bytes());
             bytes.extend(version.to_le_bytes());
             let saved = |content: &ContentHash| extents.get(content).and_then(|row| Some((*content, row.extent, row.saved_faces()?)));
-            let rows: Vec<(ContentHash, f32, (u8, u32, u64))> = turns.values().rev().filter_map(saved).collect();
+            let rows: Vec<(ContentHash, f32, SavedFaces)> = turns.values().rev().filter_map(saved).collect();
             bytes.extend((rows.len() as u32).to_le_bytes());
-            for (content, extent, (rests_on, loaded, stands_for)) in rows {
+            for (content, extent, (rests_on, loaded, shelf, open)) in rows {
                 bytes.extend(content.0.to_le_bytes());
                 bytes.extend(extent.to_le_bytes());
                 bytes.push(rests_on);
                 bytes.extend(loaded.to_le_bytes());
-                bytes.extend(stands_for.to_le_bytes());
+                bytes.extend(shelf.to_le_bytes());
+                bytes.extend(open.to_le_bytes());
             }
         }
         let sum = checksum(&bytes);
@@ -385,7 +409,7 @@ impl MemoryExtentCache {
             let content = ContentHash(u128::from_le_bytes(read.take()?));
             let extent = f32::from_le_bytes(read.take()?);
             let [rests_on] = read.take()?;
-            let faces = (rests_on, u32::from_le_bytes(read.take()?), u64::from_le_bytes(read.take()?));
+            let faces = (rests_on, u32::from_le_bytes(read.take()?), u64::from_le_bytes(read.take()?), u64::from_le_bytes(read.take()?));
             let (reliance, faces) = Row::read_faces(faces).ok_or(ExtentCacheError::Damaged)?;
             if !(0.0..=MAX_EXTENT).contains(&extent) || table.extents.contains_key(&content) {
                 return Err(ExtentCacheError::Damaged);
@@ -411,7 +435,8 @@ impl ExtentCache for MemoryExtentCache {
     }
 }
 
-/// A [`MemoryExtentCache`] that several lists use together, and that a thread can save. A clone is the same cache.
+/// A [`MemoryExtentCache`] that several lists use together, and that a thread can load and save while they do. A clone is the
+/// same cache.
 #[derive(Clone, Debug)]
 pub struct SharedExtentCache(Arc<Mutex<Counted>>);
 
@@ -436,9 +461,58 @@ impl SharedExtentCache {
         own.cache.remember(content, key, extent);
     }
 
-    /// Adds what `saved` has and this cache has not: a cache that was loaded after the list opened.
-    pub fn take_in(&self, saved: MemoryExtentCache) {
-        self.lock().cache.take_in(saved);
+    /// Adds what `saved` has and this cache has not: a cache that was loaded after the list opened. Others go on using this
+    /// one meanwhile: none of them waits for more than a few rows.
+    pub fn take_in(&self, mut saved: MemoryExtentCache) {
+        let (own, seen) = self.copy();
+        {
+            let bounds = self.lock();
+            (saved.rows, saved.keys) = (bounds.cache.rows, bounds.cache.keys);
+        }
+        saved.merge(own);
+        let old = {
+            let mut own = self.lock();
+            // What was used since it was copied, which is little.
+            for table in &own.cache.tables {
+                let from = seen.iter().find(|(key, _)| *key == table.key).map_or(0, |(_, next)| *next);
+                saved.merge_table(table, from);
+            }
+            saved.bound();
+            std::mem::replace(&mut own.cache, saved)
+        };
+        drop(old);
+    }
+
+    /// The rows, read a few at a time so that nobody waits, with the turn of each table up to which they are read.
+    fn copy(&self) -> (MemoryExtentCache, Vec<(ExtentKey, u64)>) {
+        let (mut copy, keys) = {
+            let own = self.lock();
+            let keys: Vec<ExtentKey> = own.cache.tables.iter().map(|table| table.key).collect();
+            (MemoryExtentCache::new(own.cache.rows, own.cache.keys), keys)
+        };
+        let mut seen = Vec::with_capacity(keys.len());
+        for key in keys {
+            let mut table = Table::new(key);
+            let mut next = 0;
+            loop {
+                let rows: Vec<(ContentHash, Row)> = {
+                    let own = self.lock();
+                    // A table that was dropped meanwhile has no more rows.
+                    let Some(from) = own.cache.tables.iter().find(|table| table.key == key) else { break };
+                    // Rows that are used meanwhile get a later turn and are read again there.
+                    let turns = from.turns.range(next..).take(COPIED_AT_ONCE);
+                    turns.filter_map(|(_, content)| Some((*content, *from.extents.get(content)?))).collect()
+                };
+                let Some((_, last)) = rows.last() else { break };
+                next = last.turn + 1;
+                for (content, row) in rows {
+                    table.put(content, row, usize::MAX);
+                }
+            }
+            seen.push((key, next));
+            copy.tables.push(table);
+        }
+        (copy, seen)
     }
 
     /// How many extents were kept that [`to_bytes`](Self::to_bytes) can save: with another number than when it was saved
@@ -447,10 +521,10 @@ impl SharedExtentCache {
         self.lock().kept
     }
 
-    /// The saved form ([`MemoryExtentCache::to_bytes`]), made while others go on using the cache.
+    /// The saved form ([`MemoryExtentCache::to_bytes`]). Others go on using the cache meanwhile: none of them waits for more
+    /// than a few rows.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let copy = self.lock().cache.clone();
-        copy.to_bytes()
+        self.copy().0.to_bytes()
     }
 
     pub(crate) fn find(&self, content: ContentHash, key: &ExtentKey) -> Option<MeasuredExtent> {

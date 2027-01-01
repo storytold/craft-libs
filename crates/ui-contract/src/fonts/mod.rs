@@ -2,6 +2,7 @@
 
 mod defaults;
 pub(crate) mod document;
+pub(crate) mod earlier;
 mod faces;
 pub(crate) mod on_demand;
 pub(crate) mod script;
@@ -26,6 +27,7 @@ mod stack;
 
 pub use coverage::{Missing, Sample, assert_covers, assert_covers_with_system, missing_glyphs};
 pub use craft_fonts_build::{EmbeddedFace, PackedFace, PackedFont, ServedFace};
+pub use craft_i18n::Han;
 pub use language::{I18nScripts, LanguageScripts};
 pub(crate) use on_demand::ShelfUse;
 pub(crate) use reliance::FontSet;

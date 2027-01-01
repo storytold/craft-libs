@@ -5,6 +5,7 @@ use crate::stable_hash::StableHash;
 use craft_i18n::Direction;
 use craft_theme::{LetterCase, TypeRole, TypeTokens};
 use emath::{Align, Vec2, vec2};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -68,6 +69,10 @@ pub struct TextSpan {
     pub role_size: bool,
     /// Figures of one width.
     pub tabular: bool,
+    /// The type role that gives the stretch its size and its face, where it is another one than the text's: a smaller note in
+    /// a line of body text. The `scale` of the text counts for it too. It changes the height of the lines it is on, but not
+    /// the letter case, which is that of the whole text.
+    pub role: Option<TypeRole>,
     /// A number of the caller's own for what changes no size, which the painter turns into the other fields of `Span`: a
     /// colour, a highlight, a link, a line under or through the text. It is in no hash, so a text that changes only its
     /// colours keeps its extent.
@@ -124,6 +129,15 @@ impl TextSpec {
         self
     }
 
+    /// The text with lines that break only where it has a line break, and that start at the edge of the room: as a
+    /// [`PlanBlock::Code`](super::PlanBlock::Code) and the label of a [`FlowItem`](super::FlowItem) are laid out.
+    pub fn unwrapped(&self) -> Cow<'_, TextSpec> {
+        if self.wrap == TextWrap::Line && self.indent == 0.0 && self.max_width.is_none() {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(TextSpec { wrap: TextWrap::Line, indent: 0.0, max_width: None, ..self.clone() })
+    }
+
     /// The lines the text has where none is wrapped, for a [`TextMeasure`] that counts instead of laying out; there is one
     /// after a line break at the end. `None` where the text has a break other than `\n` and `\r\n` (a lone `\r`, a form feed,
     /// U+2028): whether a line ends there is the text engine's to say.
@@ -146,9 +160,12 @@ impl TextSpec {
     pub(super) fn hash(&self, hash: &mut StableHash) {
         let TextSpec { spans, role, scale, case, wrap, line_spacing, ltr, align: _, indent, max_width } = self;
         hash.count(spans.len());
-        for TextSpan { text, strong, italic, mono, role_size, tabular, paint: _ } in spans {
+        for TextSpan { text, strong, italic, mono, role_size, tabular, role, paint: _ } in spans {
             hash.part(text.as_bytes());
-            hash.bytes(&[strong, italic, mono, role_size, tabular].map(|set| u8::from(*set)));
+            hash.bytes(&[*strong, *italic, *mono, *role_size, *tabular, role.is_some()].map(u8::from));
+            if let Some(role) = role {
+                hash.part(format!("{role:?}").as_bytes());
+            }
         }
         // Writing into a hash never fails.
         let _ = write!(hash, "{role:?}/{case:?}/{wrap:?}");
@@ -234,7 +251,7 @@ pub struct FacesNow {
     pub shelf_lasts: bool,
     /// Stands for all else that a character without a face can get one from.
     pub open: u64,
-    /// `open` means the same in every run of the app, and nothing is loaded.
+    /// `open` means the same in every run of the app.
     pub lasting: bool,
 }
 
@@ -258,14 +275,27 @@ impl FacesNow {
         self
     }
 
+    /// These faces where `open` means the same in every run of the app: with a shelf that lasts too, also what rests on all
+    /// of it can be saved, as a text with a character that no installed font has.
+    #[must_use]
+    pub const fn from_lasting_providers(mut self) -> Self {
+        self.lasting = true;
+        self
+    }
+
     /// Whether a text measured with these faces, which rests on them as `reliance` says, has the same size with the faces
     /// `now`.
     pub fn keep(&self, reliance: Reliance, now: &FacesNow) -> bool {
         match reliance {
             Reliance::Fixed => true,
             Reliance::Loaded => self.shelf == now.shelf && self.loaded <= now.loaded.max(now.coming),
-            // Those that are to come change it when they are there.
-            Reliance::Open => FacesNow { coming: now.coming, ..*self } == *now,
+            // One that is not on the shelf yet can change it. Those of the shelf that are to come make it what it was with all
+            // of them.
+            Reliance::Open => {
+                let has_all = self.loaded == now.coming && now.loaded < now.coming;
+                let loaded = if has_all { now.loaded } else { self.loaded };
+                FacesNow { coming: now.coming, loaded, ..*self } == *now
+            }
         }
     }
 }
@@ -398,6 +428,15 @@ impl TextExtent {
 }
 
 impl LineEnds {
+    /// The end of the first line, which is its height; `None` where there is none.
+    pub(super) fn first(&self) -> Option<f32> {
+        let end = match self {
+            LineEnds::Alike(line) => *line,
+            LineEnds::Each(ends) => *ends.first()?,
+        };
+        (end > 0.0).then(|| length(end))
+    }
+
     /// The end of the last whole line at or above `most`, on the grid; `None` where not even one line ends there.
     pub(super) fn last_until(&self, most: f32) -> Option<f32> {
         let end = match self {

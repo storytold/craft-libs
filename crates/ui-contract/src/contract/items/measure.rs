@@ -285,6 +285,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             row_index: at,
             row_count: len,
             column_count,
+            extent_key: self.measured_by(),
             env: view,
             id: sub(item_id, "item"),
             cells,

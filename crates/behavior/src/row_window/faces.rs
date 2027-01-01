@@ -1,0 +1,165 @@
+//! What a [`RowWindow`] does about faces that come while it is on screen: a row that is seen keeps its look, and one that waits
+//! for a face is not seen before the face is there.
+
+use super::{RowWindow, same_but_faces};
+use crate::extent_cache::ExtentKey;
+use crate::item_source::ItemSource;
+use crate::list_window::{PlacedRow, RowEntry, WindowRows};
+use crate::row_plan::{FacesNow, Reliance};
+use std::collections::HashSet;
+use std::hash::Hash;
+
+/// How long, in seconds, rows that would show for the first time wait for a face.
+const WAIT: f64 = 0.25;
+
+/// Rows that are measured and do not show yet, as a face is on its way for one of them.
+#[derive(Clone, Debug)]
+pub(super) struct FaceWait<K> {
+    since: f64,
+    /// What they were measured by.
+    key: ExtentKey,
+    rows: Vec<RowEntry<K>>,
+}
+
+impl<K: Clone + Eq + Hash> RowWindow<K> {
+    /// The faces the row `key` is to be laid out with in what the last [`arrange`](Self::arrange) gave, where these are not
+    /// the ones of [`extent_key`](Self::extent_key): it was on screen when a face came, and is painted as it was until it is
+    /// out of view. `None` for every other row.
+    pub fn earlier_faces(&self, key: &K) -> Option<FacesNow> {
+        match &self.frame {
+            // All of a frame that stays is as it was, also rows that were measured anew since.
+            Some(frame) if self.is_holding => {
+                let faces = frame.earlier.get(key).copied().unwrap_or(frame.faces);
+                Some(faces).filter(|faces| self.key.is_some_and(|now| now.faces != *faces))
+            }
+            _ => self.earlier.get(key).copied(),
+        }
+    }
+
+    /// The keys of the rows that were seen in the last frame.
+    fn seen(&self) -> impl Iterator<Item = &K> {
+        let view = self.frame.as_ref().map_or(0.0, |frame| frame.view);
+        let shows = move |row: &&(K, f64, f32)| row.1 < view && row.1 + f64::from(row.2) > 0.0;
+        self.frame.iter().flat_map(|frame| &frame.rows).filter(shows).map(|(key, ..)| key)
+    }
+
+    /// Other faces are at hand now, by `key`. The rows that rest on them are measured again, but for those that are seen.
+    pub(super) fn take_faces(&mut self, before: &ExtentKey, key: &ExtentKey) {
+        if before.faces.loaded == key.faces.loaded && before.faces.keep(Reliance::Open, &key.faces) {
+            // More are to come, and none has yet.
+            return;
+        }
+        let seen: Vec<RowEntry<K>> = self.seen().filter_map(|key| self.list.entry(key)).collect();
+        for list in std::iter::once(&mut self.list).chain(&mut self.before) {
+            if before.faces.keep(Reliance::Loaded, &key.faces) { list.mark_provisional_pending() } else { list.mark_all_pending() }
+        }
+        for row in seen {
+            if let Some(measured) = row.measurement().filter(|_| self.list.stamp(row.key()).is_none()) {
+                self.earlier.entry(row.key().clone()).or_insert(before.faces);
+                self.list.set_extent(row.key(), measured);
+            }
+        }
+    }
+
+    /// Lets go of the looks of rows that are not built any more: they are measured with the faces at hand.
+    pub(super) fn let_go(&mut self) {
+        let (Some(frame), Some(key)) = (&self.frame, &self.key) else { return };
+        if self.earlier.is_empty() {
+            return;
+        }
+        let built: HashSet<&K> = frame.rows.iter().map(|(key, ..)| key).collect();
+        let gone: Vec<K> = self.earlier.keys().filter(|key| !built.contains(key)).cloned().collect();
+        self.earlier.retain(|row, faces| built.contains(row) && *faces != key.faces);
+        self.list.mark_pending(&gone);
+    }
+
+    /// Gives the rows that waited in the last frame their heights again, where these are still theirs.
+    pub(super) fn go_on(&mut self, key: &ExtentKey) {
+        let Some(wait) = &mut self.waits_for_face else { return };
+        let (measured_by, rows) = (wait.key, std::mem::take(&mut wait.rows));
+        for row in rows {
+            let is_fixed = row.measurement().is_some_and(|measured| !measured.is_provisional());
+            let holds =
+                measured_by == *key || (is_fixed && same_but_faces(&measured_by, key) && measured_by.faces.keep(Reliance::Loaded, &key.faces));
+            if self.list.stamp(row.key()).is_some() {
+                continue;
+            }
+            match row.measurement().filter(|_| holds) {
+                Some(measured) => drop(self.list.set_extent(row.key(), measured)),
+                // While it was held back it was not given out, and passed over if it was its turn.
+                None => self.list.mark_pending([row.key()]),
+            }
+        }
+    }
+
+    /// Whether the row `row`, which was not seen yet, has a text that a face is on its way for.
+    fn awaits_face(&self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, row: &K) -> bool {
+        let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { return false };
+        if self.list.entry(row).and_then(|entry| entry.measurement()).is_some_and(|measured| measured.is_provisional()) {
+            return source.awaits_faces(at);
+        }
+        // Its height is that with the faces that are to come next.
+        key.faces.loaded < key.faces.coming
+            && source.content(at).and_then(|content| self.memory.find(content, key)).is_some_and(|found| found.reliance == Reliance::Loaded)
+    }
+
+    /// Holds back the rows that would be seen for the first time while a face is on its way for one of them, and those past
+    /// it, which would move when it is measured again. Rows that are seen never give way to that, and it is only for a moment.
+    pub(super) fn wait_for_faces(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, now: f64) {
+        let since = self.waits_for_face.as_ref().map_or(now, |wait| wait.since);
+        // Also when the rows are arranged again before a frame shows them.
+        if now >= since + WAIT {
+            return;
+        }
+        self.waits_for_face = None;
+        let WindowRows::Ready { rows, .. } = self.list.window() else { return };
+        let view = self.list.view();
+        let shows = |row: &&PlacedRow<K>| row.top < view && row.top + f64::from(row.extent) > 0.0;
+        let in_view: Vec<K> = rows.rows.iter().filter(shows).map(|row| row.key.clone()).collect();
+        let seen: HashSet<&K> = self.seen().collect();
+        let is_new: Vec<bool> = in_view.iter().map(|row| !seen.contains(row)).collect();
+        let waits: Vec<bool> = in_view.iter().zip(&is_new).map(|(row, is_new)| *is_new && self.awaits_face(source, key, row)).collect();
+        if !waits.contains(&true) {
+            return;
+        }
+        // Before the first row that is seen, all up to the last one that waits; after it, all from the first one on.
+        let stays = is_new.iter().position(|is_new| !is_new);
+        let is_past_one = |at: usize| match stays {
+            Some(stays) if at < stays => waits[at..stays].contains(&true),
+            Some(stays) => waits[stays..=at].contains(&true),
+            None => true,
+        };
+        let held = in_view.iter().enumerate().filter(|(at, _)| is_new[*at] && is_past_one(*at));
+        let held: Vec<K> = held.map(|(_, row)| row.clone()).collect();
+        let stay: Vec<K> = in_view.iter().filter(|row| seen.contains(row)).cloned().collect();
+        let rows: Vec<RowEntry<K>> = held.iter().filter_map(|row| self.list.entry(row)).collect();
+        self.list.mark_pending(&held);
+        self.waits_for_face = Some(FaceWait { since, key: *key, rows });
+        if let WindowRows::NotReady { known, moved, last_shows, .. } = self.list.window() {
+            let since = self.waits_since.unwrap_or(now);
+            let is_held = self.frame.as_ref().is_some_and(|frame| !frame.rows.is_empty())
+                && self.can_hold(since, now)
+                && (!moved || (known.rows.is_empty() && last_shows));
+            let all_stay = stay.iter().all(|row| known.rows.iter().any(|known| known.key == *row));
+            if !is_held && !all_stay {
+                self.go_on(key);
+                self.waits_for_face = Some(FaceWait { since: f64::NEG_INFINITY, key: *key, rows: Vec::new() });
+            }
+        }
+    }
+
+    /// Rows that waited too long are on screen now.
+    pub(super) fn waited_for_faces(&mut self) {
+        self.waits_for_face.take_if(|wait| wait.rows.is_empty());
+    }
+
+    /// When rows that wait for a face are shown without it.
+    pub(super) fn face_wait_ends(&self) -> Option<f64> {
+        self.waits_for_face.as_ref().filter(|wait| !wait.rows.is_empty()).map(|wait| wait.since + WAIT)
+    }
+
+    /// Whether the row `key` has its height and waits for a face.
+    pub(super) fn is_held_back(&self, key: &K) -> bool {
+        self.waits_for_face.as_ref().is_some_and(|wait| wait.rows.iter().any(|row| row.key() == key))
+    }
+}

@@ -491,34 +491,38 @@ impl World {
         self.changed.insert(key);
     }
 
+    /// A scroll of the person, painted and checked.
+    fn scroll(&mut self, before: &Built) -> Built {
+        let (was, was_at_start) = (self.following, self.at_start);
+        let far = if self.draws.one_in(4) { 3_000 } else { 200 };
+        let deltas: Vec<f64> = (0..=self.draws.upto(2)).map(|_| (self.draws.upto(2 * far) as f64 - far as f64) / 4.0).collect();
+        // Several notches in one direction before the next paint, or one.
+        let deltas: Vec<f64> = deltas.iter().copied().filter(|delta| delta.signum() == deltas[0].signum() && *delta != 0.0).collect();
+        deltas.iter().for_each(|&delta| self.list.scroll_by(delta));
+        let (moved, after) = (-deltas.iter().sum::<f64>(), self.paint(true));
+        let ((start, end), fits) = (self.edges(&after), self.fits(&after));
+        for (key, old) in self.in_view(before) {
+            if let Some(&(_, new)) = self.in_view(&after).iter().find(|row| row.0 == key) {
+                let went = new - old;
+                let at_edge = if moved > 0.0 { start } else { end };
+                assert!(went == moved || (at_edge && went * moved >= 0.0 && went.abs() < moved.abs()), "row {key} went {went} of {moved}");
+            }
+        }
+        if moved > 0.0 {
+            self.following = was && fits;
+            self.at_start = was_at_start || (self.start_anchored && start && !self.following);
+        } else if moved < 0.0 {
+            self.at_start = was_at_start && fits;
+            self.following = was || (self.anchored && end && !self.at_start);
+        }
+        after
+    }
+
     /// A move of the person, painted and checked.
     fn act(&mut self, before: &Built) -> Built {
         let (was, was_at_start) = (self.following, self.at_start);
         match self.draws.upto(9) {
-            0..=5 => {
-                let far = if self.draws.one_in(4) { 3_000 } else { 200 };
-                let deltas: Vec<f64> = (0..=self.draws.upto(2)).map(|_| (self.draws.upto(2 * far) as f64 - far as f64) / 4.0).collect();
-                // Several notches in one direction before the next paint, or one.
-                let deltas: Vec<f64> = deltas.iter().copied().filter(|delta| delta.signum() == deltas[0].signum() && *delta != 0.0).collect();
-                deltas.iter().for_each(|&delta| self.list.scroll_by(delta));
-                let (moved, after) = (-deltas.iter().sum::<f64>(), self.paint(true));
-                let ((start, end), fits) = (self.edges(&after), self.fits(&after));
-                for (key, old) in self.in_view(before) {
-                    if let Some(&(_, new)) = self.in_view(&after).iter().find(|row| row.0 == key) {
-                        let went = new - old;
-                        let at_edge = if moved > 0.0 { start } else { end };
-                        assert!(went == moved || (at_edge && went * moved >= 0.0 && went.abs() < moved.abs()), "row {key} went {went} of {moved}");
-                    }
-                }
-                if moved > 0.0 {
-                    self.following = was && fits;
-                    self.at_start = was_at_start || (self.start_anchored && start && !self.following);
-                } else if moved < 0.0 {
-                    self.at_start = was_at_start && fits;
-                    self.following = was || (self.anchored && end && !self.at_start);
-                }
-                after
-            }
+            0..=5 => self.scroll(before),
             6 if !self.keys.is_empty() => {
                 let at = self.somewhere(before).min(self.keys.len() - 1);
                 let (key, align) = (self.keys[at], ALIGNS[self.draws.upto(3)]);
@@ -666,6 +670,126 @@ fn what_is_painted_keeps_the_rules_after_any_operations() {
     assert!(held > 2_000 && at_ends > 100, "{held} changes away from a kept end, {at_ends} of them at the end");
     assert!(known > 1_000, "{known} rows were known before all were measured");
     assert!(partial > 100, "{partial} frames were painted with some of the rows");
+}
+
+/// The person presses any row in view, which then opens, closes or gets another key, or the rows after it come and go, in
+/// one step or many, measured or not, while other rows stream: its top stays where it is on screen, though another row
+/// covers more of the view.
+#[test]
+fn a_row_that_is_acted_on_stays_under_the_pointer() {
+    let (mut kept, mut smaller, mut shown_again) = (0, 0, 0);
+    for (seed, kind) in [(11, Kind::Plain), (12, Kind::Chat), (13, Kind::Free), (14, Kind::Feed), (15, Kind::Chat)] {
+        let mut world = World::new(seed, kind);
+        world.splice(0..0, 40);
+        let mut before = world.paint(true);
+        for press in 0..600 {
+            for _ in 0..=world.draws.upto(1) {
+                before = world.scroll(&before);
+            }
+            let in_view: Vec<_> =
+                before.rows.iter().filter(|row| row.top < world.area().end && row.top + f64::from(row.extent) > world.area().start).collect();
+            if in_view.is_empty() {
+                world.splice(0..0, 20);
+                before = world.paint(false);
+                continue;
+            }
+            let row = in_view[world.draws.upto(in_view.len() - 1)];
+            smaller += usize::from(in_view.iter().any(|other| other.extent > row.extent));
+            let (mut key, mut top, mut extent) = (row.key, row.top, row.extent);
+            assert!(world.list.hold(&key));
+            for step in 0..=world.draws.upto(5) {
+                let at = world.keys.iter().position(|&row| row == key).unwrap();
+                drop(world.list.window());
+                let change = if step == 0 { world.draws.upto(2) } else { world.draws.upto(4) };
+                match change {
+                    0 => {
+                        extent = 1.0 + world.draws.upto(900) as f32;
+                        *world.grown.entry(key).or_default() += extent - world.height(key);
+                        extent = world.height(key);
+                        world.measure(key, None);
+                    }
+                    1 => {
+                        let end = (at + 1 + world.draws.upto(6)).min(world.keys.len());
+                        let count = world.draws.upto(12);
+                        world.splice(at + 1..end, count);
+                    }
+                    2 => {
+                        let new = world.next;
+                        world.next += 1;
+                        world.renamed.insert(new, world.renamed.get(&key).copied().unwrap_or(key));
+                        if let Some(&grown) = world.grown.get(&key) {
+                            world.grown.insert(new, grown);
+                        }
+                        assert!(world.list.rekey(&key, new));
+                        (world.keys[at], key) = (new, new);
+                    }
+                    // Another row streams in the same frame as what the press did.
+                    3 => {
+                        let other = world.somewhere(&before).min(world.keys.len() - 1);
+                        world.grow(world.keys[other], 5.0);
+                        extent = world.height(key);
+                        world.splice(at + 1..at + 1, 1);
+                    }
+                    _ => {
+                        world.splice(at + 1..at + 1, 3);
+                    }
+                }
+                let after = world.paint(false);
+                let now = after.rows.iter().find(|row| row.key == key).map(|row| row.top);
+                let (start, end) = world.edges(&after);
+                let context = format!("seed {seed}, press {press}, step {step}, change {change}: row {key} went from {top} to {now:?}");
+                let area = world.area();
+                // What the row's closed form leaves in view of it, or its top where that is nothing.
+                let expected = if top + f64::from(extent) <= area.start { area.start } else { top };
+                shown_again += usize::from(expected != top);
+                if world.following || world.at_start {
+                    assert!(if world.following { end } else { start }, "{context}");
+                } else if !(start || end) {
+                    assert!(now.is_some_and(|now| (now - expected).abs() < 1e-6), "{context}");
+                    kept += 1;
+                } else {
+                    assert!(now.is_none_or(|now| (now - expected).abs() < 1e-6 || if start { now < expected } else { now > expected }), "{context}");
+                }
+                before = after;
+                let Some(now) = now.filter(|now| *now < area.end) else { break };
+                top = now;
+            }
+            for _ in 0..8 {
+                before = world.paint(false);
+            }
+            assert_eq!(world.list.held_row(), None, "it is done");
+        }
+    }
+    assert!(kept > 2_000 && smaller > 1_000, "{kept} steps kept the row, of {smaller} presses on a row that is not the largest");
+    assert!(shown_again > 20, "{shown_again} rows closed above the view");
+}
+
+/// The hold ends when the person scrolls, when nothing comes of the press, and when the row goes out of view, so later
+/// changes hold the row that covers most of the view.
+#[test]
+fn the_hold_on_a_row_ends() {
+    let ends: [(&str, Change); 5] = [
+        ("another width", |list| list.mark_all_pending()),
+        ("a scroll", |list| list.scroll_by(1.0)),
+        ("a reveal", |list| assert!(list.reveal(&30, RevealAlign::Center))),
+        ("other content", |list| list.reset()),
+        ("paints without a change", |list| {
+            for _ in 0..100 {
+                let built = now(list);
+                assert!(list.painted(&built));
+            }
+        }),
+    ];
+    for (what, end) in ends {
+        let mut list = ListWindow::new(500.0, Overscan::new(0.0, 0.0)).start_attached(false);
+        list.splice(0..0, (0..60).map(|key| RowEntry::exact(key, if key % 2 == 0 { 30.0 } else { 300.0 }, 1)));
+        assert!(list.reveal(&20, RevealAlign::Start));
+        let built = now(&list);
+        assert!(list.painted(&built) && list.hold(&20) && !list.hold(&1_000));
+        assert_eq!(list.held_row(), Some(&20));
+        end(&mut list);
+        assert_eq!(list.held_row(), None, "{what}");
+    }
 }
 
 /// There and back again, from any place in the list, also its ends: every row is where it was, to the last bit.
@@ -2003,6 +2127,22 @@ fn an_operation_looks_at_and_copies_a_small_part_of_a_long_list() {
         assert!(looked_at.max(written) < ROWS as usize / 20, "{name} looked at {looked_at} rows and wrote {written}");
     }
     assert!((0..ROWS).step_by(997).all(|key| list.stamp(&key).is_none()), "all are marked");
+
+    // Most rows go, and some of them come back before the list forgot them.
+    let old = list.clone();
+    list.take_work();
+    let end = list.index_of(&(ROWS - 100)).unwrap();
+    list.splice(100..end, []);
+    assert_eq!(list.splice(100..100, guessed(200..300)), 100);
+    let (looked_at, written) = (list.take_work(), list.written_since(&old));
+    assert!(looked_at < ROWS as usize / 20 && written < ROWS as usize / 5, "removal looked at {looked_at} rows and wrote {written}");
+    assert_eq!((list.index_of(&200), list.index_of(&299), list.index_of(&(ROWS - 100))), (Some(100), Some(199), Some(200)));
+    assert_eq!((list.index_of(&301), list.index_of(&(ROWS / 2)), old.index_of(&(ROWS - 100))), (None, None, Some(end)));
+    // By and by all are forgotten, and nothing else is.
+    for key in 0..3_000 {
+        list.splice(150..151, guessed(ROWS * 4 + key..ROWS * 4 + key + 1));
+    }
+    assert_eq!((list.len(), list.index_of(&299), list.index_of(&301)), (300, Some(199), None));
 }
 
 /// Any mix of measuring, changes and marks: the rows to measure are those that a plain list of what was said of each row has.

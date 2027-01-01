@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// No node.
 const NONE: usize = usize::MAX;
+/// The removed rows that a splice forgets at once.
+const RELEASED: usize = 64;
 
 /// What is known of a row's extent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,8 +180,8 @@ impl Clone for WorkCount {
 }
 
 /// The keys of a list in order. A key's position, the key at a position, a change of a row's state and the nearest row
-/// that is not measured take a walk of O(log n) steps; `splice` takes O(log n + k) for `k` rows given and removed. A clone
-/// shares the rows: a change after it copies the parts it writes.
+/// that is not measured take a walk of O(log n) steps; `splice` takes O(log n + k) for `k` rows given, however many it
+/// removes. A clone shares the rows: a change after it copies the parts it writes.
 ///
 /// A binary tree over the positions, each node with its parent, so a key's position is found from its node upward: an
 /// array, or a map from key to position, would renumber every row after an insert. A node lies above those of lesser
@@ -195,6 +197,9 @@ pub(crate) struct RowOrder<K> {
     by_key: SlotMap,
     /// The first of the nodes no row uses.
     free: usize,
+    /// The trees of rows that are not in the list any more. Of very many removed at once each later splice forgets a few,
+    /// so that none takes long.
+    gone: Vec<usize>,
     root: usize,
     /// The nodes ever used, which the priorities are made from.
     made: u64,
@@ -210,6 +215,7 @@ impl<K> Default for RowOrder<K> {
             keys: Pages::default(),
             by_key: SlotMap::default(),
             free: NONE,
+            gone: Vec::new(),
             root: NONE,
             made: 0,
             marked: Marked::default(),
@@ -228,7 +234,8 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     }
 
     fn node_of(&self, key: &K) -> Option<usize> {
-        self.by_key.find(hash(key), |node| matches!(self.keys.get(node), Some(Some(held)) if held == key))
+        let is_it = |node: usize| matches!(self.keys.get(node), Some(Some(held)) if held == key);
+        self.by_key.find(hash(key), |node| is_it(node) && (self.gone.is_empty() || self.is_there(node)))
     }
 
     /// The position of `key`.
@@ -350,13 +357,36 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
     pub(crate) fn splice(&mut self, range: Range<usize>, rows: impl IntoIterator<Item = Given<K>>) {
         let (kept, after) = self.split(self.root, range.end);
         let (before, gone) = self.split(kept, range.start);
-        self.release(gone);
+        if gone != NONE {
+            self.cut_off(gone);
+        }
+        let given = self.made;
+        self.release(RELEASED);
         let added = self.tree(rows);
         let joined = self.merge(before, added);
         self.root = self.merge(joined, after);
         if let Some(root) = self.node_mut(self.root) {
             root.up = NONE;
         }
+        // So many rows given never leave more behind than they take.
+        self.release((self.made - given) as usize);
+    }
+
+    /// Takes the tree under `node`, which is in no other any more, for one of rows that are gone.
+    fn cut_off(&mut self, node: usize) {
+        if let Some(root) = self.node_mut(node) {
+            root.up = NONE;
+            self.gone.push(node);
+        }
+    }
+
+    /// Whether `node` is of a row of the list, and not of one that is gone and not forgotten yet.
+    fn is_there(&self, mut node: usize) -> bool {
+        while let Some(up) = self.node(node).map(|held| held.up).filter(|&up| up != NONE) {
+            self.work.step();
+            node = up;
+        }
+        node == self.root
     }
 
     fn tally(&self, node: usize) -> Tally {
@@ -461,13 +491,14 @@ impl<K: Clone + Eq + Hash> RowOrder<K> {
         (at, priority)
     }
 
-    /// Forgets the rows under `node`.
-    fn release(&mut self, node: usize) {
-        let mut left = vec![node];
-        while let Some(node) = left.pop() {
+    /// Forgets up to `most` of the rows that are gone.
+    fn release(&mut self, most: usize) {
+        for _ in 0..most {
+            let Some(node) = self.gone.pop() else { return };
             let Some(held) = self.node(node) else { continue };
             self.work.step();
-            left.extend([held.left, held.right]);
+            self.cut_off(held.left);
+            self.cut_off(held.right);
             if let Some(key) = self.keys.get_mut(node).and_then(Option::take) {
                 self.by_key.remove(hash(&key), node);
             }

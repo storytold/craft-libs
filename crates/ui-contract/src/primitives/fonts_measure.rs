@@ -171,7 +171,10 @@ impl TextMeasure for FontsMeasure {
             let jobs = [Some(&*layout.galley.job), whole.as_ref()];
             jobs.into_iter().flatten().fold(Reliance::Fixed, |reliance, job| {
                 let (of, without) = fonts.reliance(&self.ctx, job);
-                on_demand::ask(window, &without);
+                // A look from before lacks faces that are there now.
+                if fonts::stack_facts(&self.ctx).earlier.is_none() {
+                    on_demand::ask(window, &without);
+                }
                 reliance.max(of)
             })
         });
@@ -182,7 +185,8 @@ impl TextMeasure for FontsMeasure {
         let fonts = FontSet::of(&self.ctx)?;
         let measured = Measured {
             fonts: fonts.number,
-            facts: fonts::stack_facts(&self.ctx),
+            // The faces at hand are told apart from the identity.
+            facts: StackFacts { earlier: None, ..fonts::stack_facts(&self.ctx) },
             pixels_per_point: self.ctx.pixels_per_point(),
             options: egui_fonts::glyph_placing(&self.ctx),
             language: Env::host_of(&self.ctx).map_or_else(|| "en".to_owned(), |host| host.language_code().to_owned()),
@@ -198,6 +202,9 @@ impl TextMeasure for FontsMeasure {
     }
 
     fn faces(&self) -> FacesNow {
+        if let Some(look) = fonts::stack_facts(&self.ctx).earlier {
+            return look.faces();
+        }
         FontSet::of(&self.ctx).map_or_else(FacesNow::default, |fonts| fonts.faces(&self.ctx))
     }
 }

@@ -1,6 +1,7 @@
 //! `RowWindow` over a source: what a frame shows while rows are measured late, when the source changes without a word, and
 //! when the width changes; and how much of a source a frame reads.
 
+use craft_behavior::testing::{changed_rows, painted_rows};
 use craft_behavior::{
     Arranged, ContentHash, DisplayOrder, ExtentKey, FacesNow, ItemLayout as _, ItemSource, ListWindow, MeasureId, MeasureResult, MeasuredExtent,
     MemoryExtentCache, Overscan, Reliance, RowExtent, RowWindow, ScrollPos, Showing,
@@ -30,6 +31,9 @@ struct Rows {
     keyed: bool,
     /// The heights the source keeps itself, each with the faces of the key it was measured by.
     kept: Option<RefCell<HashMap<u64, (MeasuredExtent, FacesNow)>>>,
+    /// Whether a face is on its way.
+    loading: Cell<bool>,
+    places: HashMap<u64, usize>,
     /// The questions asked of the source.
     reads: Cell<usize>,
     measures: Cell<usize>,
@@ -44,9 +48,16 @@ impl Rows {
             slow: false,
             keyed: true,
             kept: None,
+            loading: Cell::new(false),
+            places: HashMap::new(),
             reads: Cell::new(0),
             measures: Cell::new(0),
         }
+    }
+
+    /// Keeps where each row is, until the rows change: for lists that are too long to look for one.
+    fn index(&mut self) {
+        self.places = self.keys.iter().enumerate().map(|(at, key)| (*key, at)).collect();
     }
 
     fn count(&self) {
@@ -94,7 +105,7 @@ impl DisplayOrder<u64> for Rows {
     /// As one that keeps an index does.
     fn index_of(&self, key: &u64) -> Option<usize> {
         self.count();
-        self.keys.iter().position(|row| row == key)
+        if self.places.is_empty() { self.keys.iter().position(|row| row == key) } else { self.places.get(key).copied() }
     }
 }
 
@@ -110,6 +121,10 @@ impl ItemSource<u64> for Rows {
 
     fn is_slow(&self, _: usize) -> bool {
         self.slow
+    }
+
+    fn awaits_faces(&self, at: usize) -> bool {
+        self.loading.get() && waits(self.keys[at])
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
@@ -321,7 +336,7 @@ fn an_answer_for_another_width_is_kept_for_that_width_only() {
 }
 
 /// When a face comes, the rows that wait for one are measured again and the others are not, also those that no memory of
-/// heights has. The rows in view stay as they are until they all have their new heights.
+/// heights has. Those that are seen stay as they are until they are out of view.
 #[test]
 fn a_face_that_comes_measures_only_the_rows_again_that_wait_for_one() {
     let rows = Rows::new(300);
@@ -344,17 +359,256 @@ fn a_face_that_comes_measures_only_the_rows_again_that_wait_for_one() {
     window.list_mut().reveal(&150, craft_behavior::RevealAlign::Start);
     let before = seen(&paint(&mut window, 1, LATER), &rows);
 
-    let held = paint(&mut window, 9, LATER + FRAME);
-    assert_eq!((held.showing, seen(&held, &rows)), (Showing::Held, before.clone()));
+    let after = paint(&mut window, 9, LATER + FRAME);
+    assert_eq!((after.showing, seen(&after, &rows)), (Showing::Rows, before.clone()));
+    let is_seen = |key: u64| before.iter().any(|row| row.0 == key);
+    assert_eq!(window.earlier_faces(&150), Some(FacesNow::new(0, 0, 1)));
+    assert!((0..300).all(|key| window.earlier_faces(&key).is_some() == (waits(key) && is_seen(key))));
     let mut again = all(&mut window);
     again.sort_unstable();
-    assert_eq!(again, rows.keys.iter().copied().filter(|key| waits(*key)).collect::<Vec<_>>());
-    let after = paint(&mut window, 9, LATER + 2.0 * FRAME);
-    assert_eq!(after.showing, Showing::Rows);
-    let after = seen(&after, &rows);
-    assert_eq!(after[0].0, 150);
-    for (key, _, height) in &after {
+    assert_eq!(again, rows.keys.iter().copied().filter(|key| waits(*key) && !is_seen(*key)).collect::<Vec<_>>());
+
+    // They take the new face once they are gone, for the next time.
+    window.list_mut().reveal(&10, craft_behavior::RevealAlign::Start);
+    paint(&mut window, 9, 2.0 * LATER);
+    paint(&mut window, 9, 2.0 * LATER + FRAME);
+    all(&mut window);
+    window.list_mut().reveal(&150, craft_behavior::RevealAlign::Start);
+    let back = seen(&paint(&mut window, 9, 2.0 * LATER + 2.0 * FRAME), &rows);
+    assert_eq!(back[0].0, 150);
+    for (key, _, height) in &back {
         assert_eq!(*height, rows.height(*key, 400.0) + if waits(*key) { 9.0 } else { 0.0 });
+    }
+}
+
+/// Paints with the face `face` at hand, and checks that all that was in view before and is now stayed as it was.
+fn still(window: &mut RowWindow<u64>, rows: &Rows, face: u64, now: f64, before: &Arranged<u64>, what: &str) -> Arranged<u64> {
+    let after = painted_with(window, rows, face, now);
+    assert_eq!(changed_rows(&built(before, rows), &built(&after, rows), 0.0..f64::from(VIEW)), Vec::<u64>::new(), "{what}");
+    after
+}
+
+fn painted_with(window: &mut RowWindow<u64>, rows: &Rows, face: u64, now: f64) -> Arranged<u64> {
+    let arranged = window.arrange(rows, wide(400.0).faces(FacesNow::new(0, 0, face)), VIEW, now);
+    assert!(window.painted(&arranged));
+    arranged
+}
+
+fn built(arranged: &Arranged<u64>, rows: &Rows) -> craft_behavior::BuiltRows<u64> {
+    painted_rows(0, seen(arranged, rows))
+}
+
+fn shows(arranged: &Arranged<u64>, rows: &Rows, key: u64) -> Option<f32> {
+    seen(arranged, rows).iter().find(|row| row.0 == key).map(|row| row.2)
+}
+
+/// A row that waits for a face and comes into the view by itself, by a reveal, by a scroll or by the thumb is not seen before
+/// it has the face. What was in view stays, and only while the frame may be held do the others wait with it.
+#[test]
+fn a_new_row_is_seen_with_the_face_it_waits_for() {
+    for way in ["append", "reveal", "scroll", "thumb"] {
+        let mut rows = Rows::new(501).in_frame();
+        rows.keys.pop();
+        let mut window = window();
+        window.list_mut().follow_end();
+        painted_with(&mut window, &rows, 1, 0.0);
+        if way != "append" {
+            window.list_mut().reveal(&(if way == "scroll" { 101 } else { 7 }), craft_behavior::RevealAlign::Start);
+        }
+        let before = painted_with(&mut window, &rows, 1, 0.0);
+        rows.loading.set(true);
+        let new = match way {
+            "append" => {
+                rows.keys.push(500);
+                500
+            }
+            "reveal" => {
+                window.list_mut().reveal(&300, craft_behavior::RevealAlign::Start);
+                300
+            }
+            "scroll" => {
+                window.list_mut().scroll_by(-f64::from(rows.height(100, 400.0)));
+                100
+            }
+            _ => {
+                window.press_thumb();
+                window.drag_thumb(0.5);
+                0
+            }
+        };
+        let first = painted_with(&mut window, &rows, 1, LATER);
+        assert_ne!(first.showing, Showing::Rows, "{way}");
+        assert!(first.wake.is_some_and(|wake| wake <= LATER + 0.3), "{way}");
+        let is_new = |row: u64| waits(row) && shows(&before, &rows, row).is_none();
+        assert!(!seen(&first, &rows).iter().any(|row| is_new(row.0)), "{way}: {:?}", seen(&first, &rows));
+        if way == "append" {
+            assert!(same_places(&seen(&first, &rows), &seen(&before, &rows)));
+        }
+        rows.loading.set(false);
+        // One more at the end pushes the others up.
+        let there = if way == "append" {
+            painted_with(&mut window, &rows, 40, LATER + FRAME)
+        } else {
+            still(&mut window, &rows, 40, LATER + FRAME, &first, way)
+        };
+        assert_eq!(there.showing, Showing::Rows, "{way}");
+        let new = if way == "thumb" { seen(&there, &rows).iter().map(|row| row.0).find(|key| waits(*key)).unwrap() } else { new };
+        assert_eq!(shows(&there, &rows, new), Some(rows.height(new, 400.0) + 40.0), "{way}");
+    }
+}
+
+/// A face that does not come is not waited for longer than a moment. The row then keeps the look it was given, whatever comes
+/// later and however often, until it is out of the view.
+#[test]
+fn a_row_that_was_seen_without_its_face_keeps_that_look() {
+    let mut rows = Rows::new(501).in_frame();
+    rows.keys.pop();
+    let mut window = window();
+    window.list_mut().follow_end();
+    painted_with(&mut window, &rows, 1, 0.0);
+    rows.loading.set(true);
+    rows.keys.push(500);
+    let mut shown = painted_with(&mut window, &rows, 1, LATER);
+    for at in 1..60 {
+        shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
+        let waited = f64::from(at) * FRAME;
+        assert_eq!(shown.showing == Showing::Rows, shows(&shown, &rows, 500).is_some());
+        assert!(waited < 0.25 || shown.showing == Showing::Rows, "after {waited}");
+    }
+    let old = rows.height(500, 400.0) + 1.0;
+    for face in 2..5 {
+        shown = still(&mut window, &rows, face, 2.0 * LATER + f64::from(face as u32), &shown, "a late face");
+        assert_eq!((shown.showing, shows(&shown, &rows, 500)), (Showing::Rows, Some(old)));
+        assert_eq!(window.earlier_faces(&500), Some(FacesNow::new(0, 0, 1)));
+    }
+    // A row that comes while it is there, as in a stream.
+    rows.loading.set(false);
+    rows.keys.push(501);
+    shown = painted_with(&mut window, &rows, 4, 3.0 * LATER);
+    assert_eq!(shows(&shown, &rows, 500), Some(old));
+    window.list_mut().reveal(&5, craft_behavior::RevealAlign::Start);
+    for at in 0..3 {
+        painted_with(&mut window, &rows, 4, 4.0 * LATER + f64::from(at) * FRAME);
+    }
+    assert_eq!(window.earlier_faces(&500), None);
+    window.list_mut().reveal(&500, craft_behavior::RevealAlign::End);
+    let back = painted_with(&mut window, &rows, 4, 5.0 * LATER);
+    assert_eq!(shows(&back, &rows, 500), Some(rows.height(500, 400.0) + 4.0));
+}
+
+/// Where no face is on its way, a row with a character that none has does not wait for one.
+#[test]
+fn nothing_waits_for_a_face_that_is_not_on_its_way() {
+    let mut rows = Rows::new(40).in_frame();
+    let mut window = window();
+    window.list_mut().follow_end();
+    assert_eq!(painted_with(&mut window, &rows, 1, 0.0).showing, Showing::Rows);
+    rows.keys.push(500);
+    let shown = painted_with(&mut window, &rows, 1, FRAME);
+    assert!(waits(500) && shows(&shown, &rows, 500).is_some());
+}
+
+/// Rows that a worker measured, and that waited for a face, are given out again when it is there, also where the worker asked
+/// for more while they waited.
+#[test]
+fn rows_that_waited_for_a_face_are_given_out_again() {
+    let rows = Rows::new(40);
+    let mut window = window();
+    rows.loading.set(true);
+    for at in 0..6 {
+        let shown = painted_with(&mut window, &rows, 1, f64::from(at) * FRAME);
+        assert_ne!(shown.showing, Showing::Rows);
+        work(&mut window, &rows, 100);
+    }
+    rows.loading.set(false);
+    for at in 6..8 {
+        painted_with(&mut window, &rows, 2, f64::from(at) * FRAME);
+        work(&mut window, &rows, 100);
+    }
+    let shown = painted_with(&mut window, &rows, 2, 9.0 * FRAME);
+    assert_eq!((shown.showing, shows(&shown, &rows, 0)), (Showing::Rows, Some(rows.height(0, 400.0) + 2.0)));
+}
+
+/// A row in view that shows something else is laid out with the faces of that frame, and does not change again when one comes.
+#[test]
+fn a_row_that_is_written_in_view_grows_once() {
+    let rows = Rows::new(500).in_frame();
+    let mut window = window();
+    painted_with(&mut window, &rows, 1, 0.0);
+    window.list_mut().reveal(&99, craft_behavior::RevealAlign::Start);
+    painted_with(&mut window, &rows, 1, 0.0);
+    painted_with(&mut window, &rows, 2, FRAME);
+    assert_eq!(window.earlier_faces(&100), Some(FacesNow::new(0, 0, 1)));
+    rows.loading.set(true);
+    rows.write(100);
+    let written = painted_with(&mut window, &rows, 2, LATER);
+    let height = rows.height(100, 400.0) + 2.0;
+    assert_eq!((written.showing, shows(&written, &rows, 100)), (Showing::Rows, Some(height)));
+    let after = still(&mut window, &rows, 3, LATER + FRAME, &written, "a late face");
+    assert_eq!(shows(&after, &rows, 100), Some(height));
+}
+
+/// Whatever the person and the source do while faces come at any time: a frame in which neither did a thing leaves all that
+/// is in view as it was.
+#[test]
+fn nothing_in_view_moves_by_a_face_at_any_time() {
+    for seed in 1..=200_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        let mut rows = Rows::new(150 + random(2_000) as u64);
+        rows.in_frame = random(4) > 0;
+        let mut window = window().budget(random(5));
+        if random(2) == 0 {
+            window.list_mut().follow_end();
+        }
+        let (mut now, mut face, mut next) = (0.0, 1, 1_000_000);
+        let mut shown = painted_with(&mut window, &rows, face, now);
+        for step in 0..120 {
+            now += if random(10) == 0 { 0.3 } else { FRAME };
+            let mut happened = true;
+            let at = random(rows.keys.len());
+            match random(14) {
+                0 => {
+                    rows.keys.push(next);
+                    next += 1;
+                }
+                1 => rows.keys.insert(at, next + 5_000_000 + step),
+                2 => rows.write(rows.keys[at]),
+                3 => rows.write(seen(&shown, &rows).get(1).map_or(0, |row| row.0)),
+                4 => window.list_mut().scroll_by(random(2_000) as f64 - 1_000.0),
+                5 => drop(window.list_mut().reveal(&rows.keys[at], craft_behavior::RevealAlign::Center)),
+                _ => happened = false,
+            }
+            if random(3) == 0 {
+                face += 1;
+            }
+            rows.loading.set(random(3) == 0);
+            work(&mut window, &rows, random(20));
+            let was_whole = shown.showing == Showing::Rows;
+            let before = shown;
+            shown = if happened || !was_whole {
+                painted_with(&mut window, &rows, face, now)
+            } else {
+                let after = still(&mut window, &rows, face, now, &before, &format!("seed {seed}, step {step}"));
+                assert_eq!(after.showing, Showing::Rows, "seed {seed}, step {step}: a face takes nothing from the view");
+                after
+            };
+            let there = seen(&shown, &rows);
+            assert!(there.windows(2).all(|pair| (pair[0].1 + f64::from(pair[0].2) - pair[1].1).abs() < 1e-3 || shown.showing != Showing::Rows));
+        }
+        // Nothing waits for ever, and a view that is new has the faces.
+        rows.loading.set(false);
+        rows.in_frame = true;
+        window.list_mut().reveal(&rows.keys[rows.keys.len() / 2], craft_behavior::RevealAlign::Start);
+        for at in 0..3 {
+            shown = painted_with(&mut window, &rows, face, now + LATER * f64::from(at + 1));
+        }
+        assert_eq!(shown.showing, Showing::Rows, "seed {seed}");
     }
 }
 
@@ -475,9 +729,14 @@ fn a_height_the_source_takes_back_is_measured_again() {
         panic!("the rows never came");
     };
     let before = settle(&mut window, 1, 0.0);
-    let after = settle(&mut window, 30, LATER);
     assert!(before.iter().any(|row| waits(row.0)));
-    for (key, _, height) in after {
+    // Not those that are seen.
+    assert_eq!(settle(&mut window, 30, LATER), before);
+    window.list_mut().reveal(&150, craft_behavior::RevealAlign::Start);
+    settle(&mut window, 30, LATER);
+    settle(&mut window, 30, LATER);
+    window.list_mut().scroll_by(-1e9);
+    for (key, _, height) in settle(&mut window, 30, LATER) {
         assert_eq!(height, rows.height(key, 400.0) + if waits(key) { 30.0 } else { 0.0 }, "row {key}");
     }
     // One that the source forgets for a reason of its own is not known either.
@@ -632,7 +891,22 @@ fn a_long_list_that_is_read_as_it_is_needed_shows_what_the_source_has() {
             let came: Vec<u64> = (0..random(6) as u64).map(|nth| next + nth).collect();
             next += 100;
             let at = random(rows.keys.len());
-            match random(9) {
+            match random(13) {
+                9 => {
+                    rows.keys.splice(0..0, came);
+                    rows.keys.insert(at, next + 50);
+                    rows.keys.push(next + 51);
+                }
+                10 => rows.keys.retain(|key| key % 7 != 0),
+                11 => {
+                    let other = random(rows.keys.len());
+                    let row = rows.keys.remove(at);
+                    rows.keys.insert(other.min(rows.keys.len()), row);
+                }
+                12 => {
+                    rows.keys.remove(at);
+                    rows.keys.extend(came);
+                }
                 0 => rows.keys.extend(came),
                 1 => drop(rows.keys.splice(0..0, came)),
                 2 => drop(rows.keys.splice(at..at, came)),
@@ -682,13 +956,127 @@ fn a_long_list_that_is_read_as_it_is_needed_shows_what_the_source_has() {
             work.rows.iter().for_each(|row| {
                 window.answer(&work, row, rows.measured(row.key, &wide(400.0)));
             });
-            work.rows.is_empty()
+            !work.more && work.rows.is_empty()
         }) {}
         let total: f64 = rows.keys.iter().map(|key| f64::from(rows.measured(*key, &wide(400.0)).extent)).sum();
         let far = (window.list().total() - total).abs();
         // A row that was written, or replaced twice over, out of view is found when the view comes there.
         assert!(far <= 72.0 * 80.0, "seed {seed}: {far} points of {total}");
     }
+}
+
+/// Several changes at once that nobody tells of, in lists of a thousand and of a million rows: a frame reads as much of
+/// both, the rows in view stay, and the list has the rows of the source from then on.
+#[test]
+fn no_change_of_a_long_list_costs_a_pass_over_it() {
+    let far = |len: u64| len as usize / 10;
+    type Change = (&'static str, fn(&mut Vec<u64>, usize), bool);
+    let changes: [Change; 8] = [
+        (
+            "both ends",
+            |keys, _| {
+                keys.splice(0..0, 2_000_000..2_000_050);
+                keys.push(3_000_000);
+            },
+            true,
+        ),
+        (
+            "both ends shorter",
+            |keys, _| {
+                keys.drain(..50);
+                keys.pop();
+            },
+            true,
+        ),
+        (
+            "far insert and append",
+            |keys, far| {
+                keys.insert(far, 2_000_000);
+                keys.push(3_000_000);
+            },
+            true,
+        ),
+        (
+            "far removal and append",
+            |keys, far| {
+                keys.remove(far);
+                keys.push(3_000_000);
+            },
+            true,
+        ),
+        ("filter", |keys, _| keys.retain(|key| key % 3 == 0), true),
+        ("no filter", |keys, _| *keys = (0..keys.len() as u64 * 3).collect(), true),
+        ("order", |keys, _| keys.reverse(), false),
+        (
+            "move",
+            |keys, far| {
+                let row = keys.remove(far);
+                keys.insert(far * 3, row);
+            },
+            true,
+        ),
+    ];
+    for (what, change, stays) in changes {
+        let mut counts = Vec::new();
+        for len in [2_000_u64, 1_000_000] {
+            let mut rows = Rows::new(len).in_frame();
+            if what == "no filter" {
+                rows.keys = (0..len).filter(|key| key % 3 == 0).collect();
+            }
+            rows.index();
+            let mut window = window();
+            frame(&mut window, &rows, 400.0, 0.0);
+            // Rows all over the list were seen.
+            for at in 0..20 {
+                window.list_mut().reveal(&(rows.keys[rows.keys.len() * at / 20]), craft_behavior::RevealAlign::Start);
+                frame(&mut window, &rows, 400.0, FRAME * at as f64);
+            }
+            window.list_mut().reveal(&(len / 2 / 3 * 3), craft_behavior::RevealAlign::Center);
+            let before = seen(&frame(&mut window, &rows, 400.0, LATER), &rows);
+            change(&mut rows.keys, far(len));
+            rows.index();
+            rows.reads.set(0);
+            let after = frame(&mut window, &rows, 400.0, 2.0 * LATER);
+            counts.push(rows.reads.get());
+            assert_eq!((after.showing, window.list().len()), (Showing::Rows, rows.keys.len()), "{what}");
+            let after = seen(&after, &rows);
+            let held = before.iter().any(|row| after.iter().any(|now| now.0 == row.0 && (now.1 - row.1).abs() < 1e-3));
+            assert!(held, "{what}: {before:?} became {after:?}");
+            if stays && !what.contains("filter") {
+                assert!(same_places(&after, &before), "{what}: {before:?} became {after:?}");
+            }
+            // The next frames, there and elsewhere, need no more.
+            rows.reads.set(0);
+            window.list_mut().scroll_by(5_000.0);
+            let next = seen(&frame(&mut window, &rows, 400.0, 3.0 * LATER), &rows);
+            assert!(rows.reads.get() < 3_000, "{what}: {} reads", rows.reads.get());
+            assert!(next.iter().all(|row| window.list().index_of(&row.0) == rows.places.get(&row.0).copied()), "{what}");
+        }
+        assert!(counts[1] < counts[0] * 3 + 100 && counts[1] < 10_000, "{what}: {counts:?}");
+    }
+}
+
+/// A filter goes, and rows come between all that are in view: the frame reads those it needs, however many came.
+#[test]
+fn rows_that_come_in_many_places_are_read_when_they_are_needed() {
+    let counted = |apart: u64| {
+        let all: Vec<u64> = (0..20_000).collect();
+        let mut rows = Rows::new(20_000).in_frame();
+        rows.keys.retain(|key| key % apart == 0);
+        rows.index();
+        let mut window = window();
+        frame(&mut window, &rows, 400.0, 0.0);
+        window.list_mut().scroll_by(5_000.0);
+        frame(&mut window, &rows, 400.0, LATER / 2.0);
+        rows.keys = all;
+        rows.index();
+        rows.reads.set(0);
+        let shown = frame(&mut window, &rows, 400.0, LATER);
+        assert_eq!((shown.showing, window.list().len()), (Showing::Rows, 20_000));
+        rows.reads.get()
+    };
+    let (few, many) = (counted(10), counted(100));
+    assert!(many < few * 2, "{few} and {many} reads");
 }
 
 /// What a frame reads of the source does not grow with the source, in the first frame and in the frame after any common

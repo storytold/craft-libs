@@ -185,6 +185,15 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         None
     }
 
+    /// Whether a face is on its way for a text of entry `at` that has none, so that its height may be another one in a frame or
+    /// some. A row window does not show such an entry for the first time without it, but for a moment
+    /// ([`RowWindow`](crate::RowWindow)). It asks this of entries whose height rests on that
+    /// ([`Reliance::Open`](crate::Reliance::Open)). A source whose answer is for all entries together is right too: some then
+    /// wait for nothing. A collection knows of the faces that it loads itself; the default says no.
+    fn awaits_faces(&self, _at: usize) -> bool {
+        false
+    }
+
     /// Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does. A placeholder stands for it
     /// until somebody takes the window's work. One that is on screen is measured in the frame all the same when it changes or
     /// the width does, so that it never gives way to a placeholder.

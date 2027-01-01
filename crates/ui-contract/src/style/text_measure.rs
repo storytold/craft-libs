@@ -29,7 +29,7 @@ pub(crate) fn span_format(
     color: Color32,
     background: Color32,
 ) -> TextFormat {
-    let (mono, italics) = (span.mono, span.italic);
+    let (mono, italics, role) = (span.mono, span.italic, span.role.unwrap_or(role));
     let mut font_id = tokens.font_weighted(fonts, role, mono, if span.strong { Some(TextWeight::Semibold) } else { weight });
     if mono && span.role_size {
         font_id.size = tokens.typography.get(role).size;

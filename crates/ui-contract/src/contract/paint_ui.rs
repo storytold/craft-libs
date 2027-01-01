@@ -107,6 +107,7 @@ impl PaintUi<'_> {
             return;
         }
         let (layout, at, _) = self.draw().place_plan_text(rect, room, text, false);
+        self.draw().under_plan_text(at, &layout, text);
         // The block is as wide as its widest line, and the text takes presses in all of its room.
         let rect = Rect::from_min_max(rect.min.min(at), rect.max.max(at + layout.size()));
         self.show_selection(part, rect, &text.run, layout, at);
@@ -160,6 +161,29 @@ impl PaintUi<'_> {
             kids.set_clip_rect(kids_kept.unwrap_or(kept));
         }
         out
+    }
+
+    /// Runs `paint` with this `PaintUi` painting `share` as opaque as it would, the children shown inside too, as
+    /// [`Draw::faded`] does for a `Draw`: content that fades in. A share outside 0 to 1 is clamped, and a non-finite one
+    /// leaves the opacity as it was.
+    pub fn faded<R>(&mut self, share: f32, paint: impl FnOnce(&mut Self) -> R) -> R {
+        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 1.0 };
+        let (kept, kids_kept) = (self.ui.opacity(), self.kids.as_ref().map(Ui::opacity));
+        self.ui.set_opacity(kept * share);
+        if let Some(kids) = &mut self.kids {
+            kids.set_opacity(kids.opacity() * share);
+        }
+        let out = paint(self);
+        self.ui.set_opacity(kept);
+        if let Some(kids) = &mut self.kids {
+            kids.set_opacity(kids_kept.unwrap_or(kept));
+        }
+        out
+    }
+
+    /// The fill of the surface the component sits on, without what the component itself paints.
+    pub fn ground(&self) -> StyleColor {
+        StyleColor(super::steps::ground(self.env))
     }
 
     /// Runs `f` with the style context of this component's env, so app hooks called from `paint` pick colours and

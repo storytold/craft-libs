@@ -7,19 +7,24 @@
 //! themselves, as each has a rule of its own there.
 
 use super::measure::RowMeasure;
+use super::members::{item_hash, item_id};
+use super::rows::row_group;
 use super::{ItemsHooks, SCROLL, Source};
 use crate::contract::cx::{CxCore, Pointer as _, THUMB};
 use crate::contract::steps;
 use crate::contract::{Collection, Cx, Internal, PaintUi, Resolved, Sizing};
+use crate::fonts::earlier::Earlier;
+use crate::fonts::on_demand;
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::egui::{alloc, child, repaint};
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::memory::MemoryStage;
-use crate::runtime::{frame, layout_memory, motion};
+use crate::runtime::{focus, frame, keys, layout_memory, motion, pointer};
 use crate::style::UiTokens;
 use craft_behavior::{
     Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent, NavMove,
-    NavShape, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _, Showing, SizeHint,
+    NavShape, PointerButton, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _, Showing,
+    SizeHint,
 };
 use craft_theme::Contrast;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -97,11 +102,11 @@ impl<K: Clone + Eq + Hash> Placed<K> {
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Takes the collection's window for the pass, if it has one and its layout can place rows by it.
-    pub(super) fn take_window(&mut self, comp: &mut C) {
+    pub(super) fn take_window(&mut self, comp: &mut C, ctx: &Context) {
         let places = self.scrolls && !self.in_view && C::ItemLayout::of_extents(&ExtentIndex::default(), 0.0, &[]).is_some();
         let Source::Given(given) = self.source else { return };
         if let Some(rows) = places.then(|| comp.window()).flatten() {
-            self.source = Source::Listed(Box::new(Listed { given, list: rows.list().clone() }));
+            self.source = Source::Listed(Box::new(Listed { given, list: rows.list().clone(), ctx: ctx.clone() }));
             self.window = Some(Placed::new(rows.clone()));
         }
     }
@@ -210,14 +215,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let mut cells = Vec::new();
                 layout.cells(at, ScrollPos::default(), &mut cells);
                 let row = RowMeasure { at, rect: layout.rect(at, ScrollPos::default()), cells, state, flags, tree };
-                let height = layout_memory::boundary(&ctx, true, || {
-                    steps::measuring(&ctx, || {
-                        self.measure_row(comp, ui, (id, view, installed), &mut memory, row, |measure, detail, _| {
-                            // Nothing here knows how high a detail body is: such a row waits for a height from the app.
-                            (!detail).then(|| measure(Proposal::Width(width)).0.y)
-                        })
+                let measure_row = || {
+                    self.measure_row(comp, ui, (id, view, installed), &mut memory, row, |measure, detail, _| {
+                        // Nothing here knows how high a detail body is: such a row waits for a height from the app.
+                        (!detail).then(|| measure(Proposal::Width(width)).0.y)
                     })
-                });
+                };
+                // The faces its texts lack are loaded before it shows.
+                let height = layout_memory::boundary(&ctx, true, || steps::measuring(&ctx, || on_demand::loading_ahead(measure_row)));
                 if let (Some(height), Some(window)) = (height, &mut self.window) {
                     // The item may show any text, also one a face is missing for.
                     window.rows.set_measured(&*self.source, at, MeasuredExtent::new(height, Reliance::Open));
@@ -234,6 +239,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The rows in view that wait for a height that only their items give.
     fn unmeasured(&self) -> &[usize] {
         self.window.as_ref().and_then(|window| window.arranged.as_ref()).map_or(&[], |arranged| &arranged.unmeasured)
+    }
+
+    /// What the row `key`, `width` wide, is laid out by, and the look its text has where that is not the one of now.
+    pub(super) fn laid_out_by(&self, key: &C::Key, width: f32) -> (Option<ExtentKey>, Option<Earlier>) {
+        let Some(window) = &self.window else { return (None, None) };
+        let faces = window.rows.earlier_faces(key);
+        // The frame that is held is as wide as it was.
+        let by = window.key.map(|by| by.faces(faces.unwrap_or(by.faces)).at_width(width));
+        (by, faces.map(|faces| Earlier::new(&faces)))
+    }
+
+    /// What the rows are measured by in this pass.
+    pub(super) fn measured_by(&self) -> Option<ExtentKey> {
+        self.window.as_ref().and_then(|window| window.key)
     }
 
     /// The rows the pass builds.
@@ -417,11 +436,46 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.window.as_ref().is_some_and(|window| window.showing() != Some(Showing::Rows))
     }
 
-    /// Gives the window back to the collection, with what the pass painted.
-    pub(super) fn keep_window(&mut self, comp: &mut C) {
+    /// The row that the person acts on in this pass: the one that is pressed or let go of, has the focus while a key is
+    /// pressed that does not move it, or is acted on by assistive technology, each also by a control in it. `rect` is the
+    /// rows' and `clear` the part of it beside the scroll bar.
+    pub(super) fn row_acted_on(&self, cx: &Cx<'_, C>, rect: Rect, clear: Rect) -> Option<C::Key> {
+        self.window.as_ref()?;
+        let (ctx, id) = (&cx.core.ctx, cx.core.id);
+        // A thumb can be let go of beside the bar.
+        if cx.core.part_if_declared(SCROLL.at(THUMB)).is_some_and(|part| part.press.phase.start().is_some()) {
+            return None;
+        }
+        let pressed = pointer::with_pass_raw(ctx, |pass| {
+            let frame = pass.frame.as_ref()?;
+            let released = frame.releases.iter().find(|release| release.button == PointerButton::Primary).map(|release| release.pos);
+            released.or_else(|| frame.press.filter(|press| press.button == PointerButton::Primary).map(|press| press.origin))
+        });
+        if let Some(pos) = pressed.map(|pos| self.xf.map_or(pos, |map| map.to_layer(pos))).filter(|pos| clear.contains(*pos)) {
+            return self.row_at(self.seen_offset(cx.core, rect) + f64::from(pos.y - rect.min.y)).map(|(key, _)| key);
+        }
+        let (is_keyed, mut on) = keys::actions(ctx);
+        on.extend(focus::focused_stop(ctx).filter(|_| is_keyed));
+        if on.contains(&(id, None)) && is_keyed {
+            return self.lead.key.clone();
+        }
+        let groups: Vec<Id> = on.iter().filter_map(|stop| focus::stop_rec(ctx, *stop)?.stop.group).collect();
+        let is_on = |key: &C::Key| {
+            let item = item_id(ctx, id, key);
+            groups.contains(&row_group(item)) || on.contains(&(id, Some(keys::ITEM_NODE.at(item_hash(ctx, id, key)))))
+        };
+        if on.is_empty() { None } else { self.shown.iter().map(|row| &row.key).find(|key| is_on(key)).cloned() }
+    }
+
+    /// Gives the window back to the collection, with what the pass painted and the row that the person acted on, which stays
+    /// where it is while that changes the rows.
+    pub(super) fn keep_window(&mut self, comp: &mut C, acted_on: Option<C::Key>) {
         let Some(mut placed) = self.window.take() else { return };
         if let Some(arranged) = &placed.arranged {
             placed.rows.painted(arranged);
+        }
+        if let Some(key) = acted_on {
+            placed.rows.list_mut().hold(&key);
         }
         if let Some(window) = comp.window() {
             *window = placed.rows;
@@ -442,6 +496,8 @@ fn to_end(mv: NavMove) -> Option<f64> {
 pub(super) struct Listed<'s, K> {
     given: &'s dyn ItemSource<K>,
     list: ListWindow<K>,
+    /// Loads the faces of the rows' texts.
+    ctx: Context,
 }
 
 impl<K: Clone + Eq + Hash> DisplayOrder<K> for Listed<'_, K> {
@@ -534,6 +590,10 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
 
     fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {
         self.given.measure_extent(at, key)
+    }
+
+    fn awaits_faces(&self, at: usize) -> bool {
+        on_demand::is_loading(&self.ctx) || self.given.awaits_faces(at)
     }
 
     fn is_slow(&self, at: usize) -> bool {

@@ -38,7 +38,7 @@ pub const MAX_PLAN_DEPTH: usize = 64;
 
 /// The version of the rules in this module. It is part of every [`ContentHash`]: raise it with a change that gives any plan
 /// another extent, so no saved extent of the old rules is used.
-const RULES: u32 = 2;
+const RULES: u32 = 3;
 
 /// What a row shows, from top to bottom.
 ///
@@ -63,7 +63,8 @@ pub enum PlanBlock {
     /// Something of a height known without measuring, as wide as the room.
     Fixed(FixedPart),
     /// Items of a fixed size side by side, going on in a new line where the next one no longer fits: chips, buttons. An item
-    /// wider than the room gets a line of its own and the width of the room. Items of a line are centred on each other.
+    /// wider than the room gets a line of its own and the width of the room. Items of a line are centred on each other. The
+    /// size of an item can come from its text ([`FlowItem::labelled`]).
     ///
     /// The painter must put each item where the [children](BlockExtent::children) say. A wrapping layout of its own could
     /// break a line elsewhere.
@@ -97,9 +98,39 @@ pub enum PlanBlock {
         /// The picture.
         part: PartRef,
     },
+    /// Something at the reading start with blocks beside it: an icon and its text, the number of a step and what it says, a
+    /// picture of a person and the message. The blocks have the room that the lead and `gap` leave, and do not go on under
+    /// the lead.
+    ///
+    /// Where the blocks start with a text, the lead stands in the middle of its first line; the higher of the two starts at
+    /// the top. Before anything else, and before nothing, it starts at the top with it.
+    Lead {
+        /// Its size. A lead wider than the room has the width of the room.
+        size: Vec2,
+        /// What it is.
+        part: PartRef,
+        /// From the lead to the blocks.
+        gap: f32,
+        /// The blocks, each under the one before.
+        blocks: NestedBlocks,
+    },
+    /// A text whose lines break only where it has a line break, in a part that scrolls sideways: code, a log. So its height is
+    /// that of its lines, whatever the room is, and `bar` under them where the longest is wider than the room.
+    Code {
+        /// The text. Its wrap counts as [`TextWrap::Line`], and its indent and greatest width as none.
+        text: TextSpec,
+        /// The height kept for the scroll bar. 0 where the bar lies over the last line.
+        bar: f32,
+        /// The part that scrolls.
+        part: PartRef,
+    },
     /// Blocks of which only the first `max_extent` points show, with `more` under them ("Show more"). Where all of them fit
     /// in `max_extent`, all show and `more` does not. Otherwise the blocks shown and `more` together are no higher than
     /// `max_extent`, unless `more` alone is. So the block can get lower when its content grows: by up to a line and `more`.
+    /// `more` counts for the limit on purpose: a closed clamp is never higher than what it is to keep within.
+    ///
+    /// Once opened (`is_open`) all of its blocks show. `more` is then under them ("Show less") in just those rooms where
+    /// a closed one would cut something off.
     ///
     /// The cut is after the last line of text or the last block that fits, also within a card or another clamp, and the
     /// painter clips the blocks there. Where not even the first fits, it is cut in the middle. Blocks that lie wholly past
@@ -108,16 +139,18 @@ pub enum PlanBlock {
     /// For a cut after a number of lines of one text use [`TextWrap::Clamp`]; for one within a card put this into the card,
     /// so the frame shows whole.
     Clamp {
-        /// The greatest height of all of it.
+        /// The greatest height of all of it while it is closed.
         max_extent: f32,
-        /// What shows under the cut.
+        /// What shows under the cut, or under all of it where it is open.
         more: FixedPart,
+        /// The person opened it.
+        is_open: bool,
         /// The blocks, each under the one before.
         blocks: NestedBlocks,
     },
 }
 
-/// The blocks in a card or a clamp: a `Vec` that is safe where content nests without end, as quotes in a message can.
+/// The blocks in a card, a lead or a clamp: a `Vec` that is safe where content nests without end, as quotes in a message can.
 /// Dropping, copying, comparing and printing any depth of them does not run a thread out of its stack.
 ///
 /// What lies more than [`MAX_PLAN_DEPTH`] cards deep in the blocks is not copied, compared or printed: it has no place in a
@@ -135,29 +168,64 @@ pub struct FixedPart {
 }
 
 /// One item of a [`PlanBlock::Flow`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FlowItem {
-    /// Its size.
+    /// Its size; with a `label`, what it is wider than that and its least height.
     pub size: Vec2,
+    /// The text on it, which is measured with the texts of the row. It is never wrapped: the item is the part that goes on in
+    /// a new line, and in an item that is wider than the room the painter cuts it.
+    pub label: Option<TextSpec>,
     /// What it is.
     pub part: PartRef,
 }
 
+impl FlowItem {
+    /// An item of this size.
+    pub fn new(size: Vec2, part: impl Into<PartRef>) -> Self {
+        FlowItem { size, label: None, part: part.into() }
+    }
+
+    /// An item as wide as `label` and `around`, its insets at both sides together with an icon if it has one, and at least
+    /// `height` high. Give the label the type role and the letter case that the component in the slot has.
+    pub fn labelled(label: TextSpec, around: f32, height: f32, part: impl Into<PartRef>) -> Self {
+        FlowItem { size: vec2(around, height), label: Some(label), part: part.into() }
+    }
+}
+
 impl PlanBlock {
-    /// The blocks in a card or a clamp.
+    /// The blocks in a card, a lead or a clamp.
     fn nested(&self) -> Option<&NestedBlocks> {
         match self {
-            PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. } => Some(blocks),
+            PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } => Some(blocks),
             _ => None,
         }
     }
 
-    /// This block with `blocks` in it, for a card or a clamp.
+    /// This block with `blocks` in it, for a card, a lead or a clamp.
     fn with_nested(&self, blocks: NestedBlocks) -> Self {
         match self {
             PlanBlock::Card { inset, max_width, paint, .. } => PlanBlock::Card { inset: *inset, max_width: *max_width, paint: *paint, blocks },
-            PlanBlock::Clamp { max_extent, more, .. } => PlanBlock::Clamp { max_extent: *max_extent, more: *more, blocks },
+            PlanBlock::Lead { size, part, gap, .. } => PlanBlock::Lead { size: *size, part: *part, gap: *gap, blocks },
+            PlanBlock::Clamp { max_extent, more, is_open, .. } => {
+                PlanBlock::Clamp { max_extent: *max_extent, more: *more, is_open: *is_open, blocks }
+            }
             _ => self.clone(),
+        }
+    }
+}
+
+/// Adds the texts of `blocks` to `texts` as [`RowPlan::texts`] counts them, where they lie `depth` cards deep.
+fn add_texts<'p>(blocks: &'p [PlanBlock], depth: usize, texts: &mut Vec<&'p TextSpec>) {
+    for block in blocks {
+        match block {
+            PlanBlock::Text(text) | PlanBlock::Code { text, .. } => texts.push(text),
+            _ if depth >= MAX_PLAN_DEPTH => {}
+            _ => {
+                if let Some(blocks) = block.nested() {
+                    add_texts(blocks, depth + 1, texts);
+                }
+            }
         }
     }
 }
@@ -209,7 +277,7 @@ impl Drop for NestedBlocks {
     fn drop(&mut self) {
         let mut waiting = std::mem::take(&mut self.0);
         while let Some(mut block) = waiting.pop() {
-            if let PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. } = &mut block {
+            if let PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } = &mut block {
                 waiting.append(&mut blocks.0);
             }
         }
@@ -299,7 +367,16 @@ impl RowPlan {
         ContentHash(hash.finish())
     }
 
-    /// Whether a card or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show. An app that wants to show all of
+    /// The texts of the row in reading order, code among them. The place of a text in this list is its number for a painter
+    /// that marks some of it: a hit of a search. It counts the texts behind a cut too, so opening a clamp changes no number. The
+    /// labels of a flow are not in it, as the app shows those.
+    pub fn texts(&self) -> Vec<&TextSpec> {
+        let mut texts = Vec::new();
+        add_texts(&self.blocks, 0, &mut texts);
+        texts
+    }
+
+    /// Whether a card, a lead or a clamp lies deeper than [`MAX_PLAN_DEPTH`], so it does not show. An app that wants to show all of
     /// such content puts what it finds at that depth into the blocks there as plain text.
     pub fn is_cut_off(&self) -> bool {
         fn too_deep(blocks: &[PlanBlock], depth: usize) -> bool {
@@ -432,16 +509,19 @@ pub struct BlockExtent {
     /// Its height.
     pub extent: f32,
     /// The width it covers, never more than `room`: the longest line of a text, a picture as it shows, a card around what
-    /// its blocks cover. A frame that hugs its content is this wide. Code that is not wrapped can be wider than the room,
-    /// which its layout tells.
+    /// its blocks cover. A frame that hugs its content is this wide. A [`PlanBlock::Text`] that is not wrapped can be wider
+    /// than the room, which its layout tells.
     pub width: f32,
     /// The width it was measured in. Lay a text out in this, so its lines break where they did.
     pub room: f32,
     /// The lines of a text, 0 for any other block.
     pub lines: u32,
-    /// Where the blocks of a [`PlanBlock::Clamp`] are cut off and its `more` starts; `None` where all of them show.
+    /// Where the `more` of a [`PlanBlock::Clamp`] starts: at the cut, or under all blocks where it is open. `None` where it
+    /// does not show, as nothing is cut off.
     pub cut: Option<f32>,
-    /// What lies in it: the items of a flow, the blocks of a card, those of a clamp as far as they were measured.
+    /// What lies in it: the items of a flow, the blocks of a card, those of a clamp as far as they were measured. In a
+    /// [`PlanBlock::Lead`] the lead comes first and then its blocks. In a [`PlanBlock::Code`] it is the text, whose width is
+    /// that of its longest line, also where that is more than the room.
     pub children: Vec<BlockExtent>,
     ends: LineEnds,
 }
@@ -533,12 +613,32 @@ impl Pass<'_> {
             PlanBlock::Text(text) => self.text(text, room),
             PlanBlock::Gap(extent) => BlockExtent { extent: length(*extent), ..whole },
             PlanBlock::Fixed(part) => BlockExtent { extent: length(part.extent), width: room.min(MAX_EXTENT), ..whole },
-            PlanBlock::Flow { items, gap, line_gap } => flow(items, length(*gap), length(*line_gap), room),
+            PlanBlock::Flow { items, gap, line_gap } => {
+                let sizes: Vec<Vec2> = items.iter().map(|item| self.item(item)).collect();
+                flow(&sizes, length(*gap), length(*line_gap), room)
+            }
+            PlanBlock::Code { text, bar, .. } => self.code(text, length(*bar), room),
             PlanBlock::Media { size, max, .. } => {
                 let shown = media_size(*size, *max, room);
                 BlockExtent { extent: length(shown.y), width: holding(shown.x).min(room), ..whole }
             }
-            PlanBlock::Card { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => whole,
+            PlanBlock::Card { .. } | PlanBlock::Lead { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => whole,
+            PlanBlock::Lead { size, gap, blocks, .. } => {
+                let lead = vec2(holding(size.x).min(room), length(size.y));
+                let start = (lead.x + length(*gap)).min(room);
+                let (mut body, sum) = self.column(blocks, room - start, depth + 1, f64::INFINITY);
+                // How much further down the middle of the first line is than that of the lead.
+                let below = first_line(blocks, &body).map_or(0.0, |(top, line)| f64::from(top) + f64::from(line - lead.y) / 2.0);
+                let (lead_top, body_top) = (below.max(0.0), (-below).max(0.0));
+                for child in &mut body {
+                    child.top = given(f64::from(child.top) + f64::from(given(body_top)));
+                    child.start += start;
+                }
+                let lead = BlockExtent { top: given(lead_top), extent: lead.y, width: lead.x, room, ..BlockExtent::default() };
+                let extent = (f64::from(given(body_top)) + sum).max(f64::from(lead.top) + f64::from(lead.extent));
+                let children: Vec<BlockExtent> = std::iter::once(lead).chain(body).collect();
+                BlockExtent { extent: given(extent), width: covered(&children).min(room), children, ..whole }
+            }
             PlanBlock::Card { inset, max_width, blocks, .. } => {
                 let room = max_width.map_or(room, |most| room.min(length(most)));
                 let [start, end, top, bottom] = [inset.start, inset.end, inset.top, inset.bottom].map(length);
@@ -550,16 +650,16 @@ impl Pass<'_> {
                 let width = (covered(&children).max(start) + end).min(room);
                 BlockExtent { extent: given(sum + f64::from(top) + f64::from(bottom)), width, room, children, ..whole }
             }
-            PlanBlock::Clamp { max_extent, more, blocks } => {
+            PlanBlock::Clamp { max_extent, more, is_open, blocks } => {
                 let most = length(*max_extent);
-                let (children, sum) = self.column(blocks, room, depth + 1, f64::from(most));
+                let (children, sum) = self.column(blocks, room, depth + 1, if *is_open { f64::INFINITY } else { f64::from(most) });
                 let width = covered(&children);
                 if sum <= f64::from(most) {
                     return BlockExtent { extent: given(sum), width, children, ..whole };
                 }
                 let more = length(more.extent);
                 let shown = (most - more).max(0.0);
-                let cut = clean_cut(blocks, &children, shown).unwrap_or(shown);
+                let cut = if *is_open { given(sum) } else { clean_cut(blocks, &children, shown).unwrap_or(shown) };
                 let extent = given(f64::from(cut) + f64::from(more));
                 BlockExtent { extent, width: room.min(MAX_EXTENT), cut: Some(cut), children, ..whole }
             }
@@ -570,24 +670,58 @@ impl Pass<'_> {
         let start = length(text.indent).min(room);
         let left = room - start;
         let room = text.max_width.map_or(left, |most| left.min(length(most)));
+        let TextExtent { size, lines, ends, .. } = self.measured(text, room);
+        BlockExtent { start, extent: length(size.y), width: holding(size.x).min(room), room, lines, ends, ..BlockExtent::default() }
+    }
+
+    /// The size of `text` in `room`, from the memo where that has it.
+    fn measured(&mut self, text: &TextSpec, room: f32) -> TextExtent {
         let mut hash = StableHash::new();
         text.hash(&mut hash);
         let kept = self.memo.texts.entry((hash.finish(), room.to_bits()));
         let kept = kept.or_insert_with(|| Kept { text: self.measure.measure(text, room), used: true });
         kept.used = true;
-        let TextExtent { size, lines, ends, reliance } = kept.text.clone();
-        self.reliance = self.reliance.max(reliance);
-        BlockExtent { start, extent: length(size.y), width: holding(size.x).min(room), room, lines, ends, ..BlockExtent::default() }
+        self.reliance = self.reliance.max(kept.text.reliance);
+        kept.text.clone()
+    }
+
+    /// A text that scrolls sideways where it is wider than the room. It is the same in every room, so it is measured in one.
+    fn code(&mut self, text: &TextSpec, bar: f32, room: f32) -> BlockExtent {
+        let TextExtent { size, lines, ends, .. } = self.measured(&text.unwrapped(), MAX_EXTENT);
+        let (longest, extent) = (holding(size.x), length(size.y));
+        let bar = if longest > room { bar } else { 0.0 };
+        let text = BlockExtent { extent, width: longest, room: longest, lines, ends: ends.clone(), ..BlockExtent::default() };
+        let extent = given(f64::from(extent) + f64::from(bar));
+        BlockExtent { extent, width: longest.min(room), room, lines, ends, children: vec![text], ..BlockExtent::default() }
+    }
+
+    /// The size of an item of a flow.
+    fn item(&mut self, item: &FlowItem) -> Vec2 {
+        let Some(label) = &item.label else { return item.size };
+        let text = self.measured(&label.unwrapped(), MAX_EXTENT).size;
+        vec2(holding(text.x) + length(item.size.x), length(text.y).max(length(item.size.y)))
     }
 }
 
-/// The items in lines, each line as high as its highest item.
-fn flow(items: &[FlowItem], gap: f32, line_gap: f32, room: f32) -> BlockExtent {
+/// The top and the height of the first line of `blocks` where they start with a text.
+fn first_line(blocks: &[PlanBlock], placed: &[BlockExtent]) -> Option<(f32, f32)> {
+    let (block, at) = blocks.iter().zip(placed).find(|(block, _)| !matches!(block, PlanBlock::Gap(_)))?;
+    let (top, line) = match block {
+        PlanBlock::Text(_) | PlanBlock::Code { .. } => (0.0, at.ends.first()?),
+        PlanBlock::Lead { blocks, .. } => first_line(blocks, at.children.get(1..)?)?,
+        PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. } => first_line(blocks, &at.children)?,
+        _ => return None,
+    };
+    Some((at.top + top, line))
+}
+
+/// The items of these sizes in lines, each line as high as its highest item.
+fn flow(items: &[Vec2], gap: f32, line_gap: f32, room: f32) -> BlockExtent {
     let mut children: Vec<BlockExtent> = Vec::with_capacity(items.len());
     let (mut line_top, mut line_extent, mut line_from) = (0.0_f64, 0.0_f32, 0);
     let mut end = 0.0_f64;
     for (at, item) in items.iter().enumerate() {
-        let (width, extent) = (holding(item.size.x), length(item.size.y));
+        let (width, extent) = (holding(item.x), length(item.y));
         let mut start = if at == line_from { 0.0 } else { end + f64::from(gap) };
         if at > line_from && start + f64::from(width) > f64::from(room) {
             centre(&mut children, line_from, line_top, line_extent);
@@ -631,8 +765,12 @@ fn clean_cut(blocks: &[PlanBlock], placed: &[BlockExtent], most: f32) -> Option<
         }
         let left = most - at.top;
         let inside = match (block, at.cut) {
-            (PlanBlock::Text(_), _) => at.ends.last_until(left),
+            (PlanBlock::Text(_) | PlanBlock::Code { .. }, _) => at.ends.last_until(left),
             (PlanBlock::Clamp { .. }, Some(cut)) if cut <= left => Some(cut),
+            (PlanBlock::Lead { blocks, .. }, _) => at.children.split_first().and_then(|(lead, body)| {
+                // Not through the lead.
+                clean_cut(blocks, body, left).map(|cut| cut.max(lead.top + lead.extent)).filter(|cut| *cut <= left)
+            }),
             (PlanBlock::Card { blocks, .. } | PlanBlock::Clamp { blocks, .. }, _) => clean_cut(blocks, &at.children, left),
             _ => None,
         };
@@ -669,6 +807,10 @@ fn hash_blocks(blocks: &[PlanBlock], depth: usize, hash: &mut StableHash) {
                 for item in items {
                     hash.number(holding(item.size.x));
                     hash.number(length(item.size.y));
+                    hash.bytes(&[u8::from(item.label.is_some())]);
+                    if let Some(label) = &item.label {
+                        label.hash(hash);
+                    }
                 }
                 hash.number(length(*gap));
                 hash.number(length(*line_gap));
@@ -677,15 +819,25 @@ fn hash_blocks(blocks: &[PlanBlock], depth: usize, hash: &mut StableHash) {
                 hash.bytes(b"M");
                 [size.x, size.y, max.x, max.y].into_iter().for_each(|side| hash.number(side));
             }
-            PlanBlock::Card { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => hash.bytes(b"D"),
+            PlanBlock::Code { text, bar, .. } => {
+                hash.bytes(b"O");
+                text.hash(hash);
+                hash.number(length(*bar));
+            }
+            PlanBlock::Card { .. } | PlanBlock::Lead { .. } | PlanBlock::Clamp { .. } if depth >= MAX_PLAN_DEPTH => hash.bytes(b"D"),
+            PlanBlock::Lead { size, gap, blocks, .. } => {
+                hash.bytes(b"B");
+                [holding(size.x), length(size.y), length(*gap)].into_iter().for_each(|side| hash.number(side));
+                hash_blocks(blocks, depth + 1, hash);
+            }
             PlanBlock::Card { inset, max_width, blocks, .. } => {
                 hash.bytes(b"C");
                 [inset.start, inset.end, inset.top, inset.bottom].into_iter().for_each(|side| hash.number(length(side)));
                 hash_option(*max_width, hash);
                 hash_blocks(blocks, depth + 1, hash);
             }
-            PlanBlock::Clamp { max_extent, more, blocks } => {
-                hash.bytes(b"L");
+            PlanBlock::Clamp { max_extent, more, is_open, blocks } => {
+                hash.bytes(if *is_open { b"P" } else { b"L" });
                 hash.number(length(*max_extent));
                 hash.number(length(more.extent));
                 hash_blocks(blocks, depth + 1, hash);

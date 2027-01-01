@@ -211,7 +211,7 @@ impl UiTokens {
                 }
             }
         };
-        FontId::new(style.size, family)
+        FontId::new(style.size, facts.earlier.map_or_else(|| family.clone(), |look| look.family(&family)))
     }
 
     /// The optical size (`opsz`) a run of `role` is set at, in points: its text size, when the OS interface face draws in
