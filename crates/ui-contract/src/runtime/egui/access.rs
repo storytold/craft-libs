@@ -422,8 +422,14 @@ fn note_folded(ctx: &Context, widget: Id, owner: Id) {
 }
 
 /// Notes that the tooltip whose own node is `label` and whose text is `text` shows for the node `node`. The relation
-/// that `node` is described by it is written at the end of the pass, unless the node's final name reads as `text`.
+/// that `node` is described by it is written at the end of the pass, unless the node's final name reads as `text`. A
+/// replay of the run that showed the tooltip notes it again: the relation is written after the run's record has closed.
 pub(crate) fn note_tip(ctx: &Context, node: Id, label: Id, text: &str) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (node, label, std::sync::Arc::<str>::from(text)),
+        |ctx, (node, label, text)| note_tip(ctx, *node, *label, text),
+    );
     with_emitted(ctx, |emitted| emitted.tips.push((node, label, text.to_owned())));
 }
 
