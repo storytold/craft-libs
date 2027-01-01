@@ -182,6 +182,8 @@ const NO_GLOBAL_STATE: &[(&str, &str)] = &[
     ("crates/ui-contract/src/fonts/defaults.rs", "EMOJI_ICON_FONT"),
     ("crates/ui-contract/src/fonts/defaults.rs", "INTER_REGULAR"),
     ("crates/ui-contract/src/fonts/defaults.rs", "INTER_SEMIBOLD"),
+    ("crates/ui-contract/src/fonts/defaults.rs", "INTER_KEYS_REGULAR"),
+    ("crates/ui-contract/src/fonts/defaults.rs", "INTER_KEYS_SEMIBOLD"),
     // Environment fact (font environment): the system font index and the locale list derived from it, the font
     // providers, the system UI face and its repaint waiters.
     ("crates/ui-contract/src/fonts/system/fontique.rs", "INDEX"),
