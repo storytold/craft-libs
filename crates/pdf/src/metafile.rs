@@ -76,8 +76,11 @@ impl MetafilePdf {
     /// Write the drawing into `doc` and return its Form XObject.
     ///
     /// The form sets its own dash, miter limit, overprint and text state. Opacity, blend mode and
-    /// soft mask come from where it is painted; it is not a transparency group, so opacity set there
-    /// applies to each item, and overlapping items show through each other.
+    /// soft mask come from where it is painted, and it is not a transparency group: opacity set
+    /// there applies to each item that has none of its own, so overlapping items show through each
+    /// other. A translucent item keeps its own alpha instead, and a bitmap with alpha may use its
+    /// own mask in place of a soft mask set there. To fade the whole drawing as one, paint the form
+    /// inside a transparency group.
     pub fn add_to(&self, doc: &mut Document) -> ObjRef {
         // Local object `n` (1-based) is reserved first, so references may point forward.
         let map: Vec<ObjRef> = self.objects.iter().map(|_| doc.add(Object::Null)).collect();

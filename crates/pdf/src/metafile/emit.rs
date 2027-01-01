@@ -95,7 +95,7 @@ impl Emitter<'_> {
     }
 
     /// Settle the overprint, miter limit, dash and text state the items rely on but do not always
-    /// write. Opacity, blend mode and soft mask stay the caller's, to fade or blend the drawing.
+    /// write. Opacity, blend mode and soft mask stay the caller's ([`super::MetafilePdf::add_to`]).
     fn prologue(&mut self, text: bool) -> Result<(), MetafileError> {
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), name(b"ExtGState"));
