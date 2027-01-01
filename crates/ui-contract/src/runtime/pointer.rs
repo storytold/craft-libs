@@ -155,9 +155,9 @@ pub(crate) struct Memory {
     /// The latest primary press, kept also once it moves past slop: where it went down in the viewport, and when
     /// ([`press_viewport_origin`]).
     latest_press: Option<(Pos2, f64)>,
-    /// The latest press of the click run that went down on a target that acts on double clicks ([`double_pressed_on`]);
-    /// none once a press starts a new run.
-    target_press: Option<TargetPress>,
+    /// The latest press of the click run on each target that acts on double clicks ([`presses_on`]), none once a primary
+    /// press starts a new run. One press can count for several targets: a container's surface and that of one inside it.
+    target_presses: SmallVec<[TargetPress; 4]>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
     /// The modifiers of each button's latest release, kept for a press that reports its release in a later pass.
@@ -490,8 +490,15 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 PointerEvent::Pressed { button, pos, time, clicks, .. } => {
                     let press_mods = press_mods.unwrap_or(mods);
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
-                    if counted == 1 {
-                        memory.target_press = None;
+                    if *button != PointerButton::Primary {
+                        // A primary press that is still held keeps its count until its release.
+                        if counted == 1 {
+                            memory.target_presses.iter_mut().for_each(|before| before.ended = true);
+                        }
+                    } else if counted == 1 {
+                        memory.target_presses.clear();
+                    } else {
+                        memory.target_presses.retain(|before| !before.ended);
                     }
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
@@ -741,12 +748,37 @@ pub(crate) fn primary_press_in(ctx: &Context, layer: Layer, rect: egui::Rect) ->
         .filter(|press| press.button == PointerButton::Primary && areas::lies_in(ctx, layer, rect, press.origin))
 }
 
-/// A primary press that went down on a target that acts on double clicks, and whether it was the second press of one.
+/// A primary press that went down on a target that acts on double clicks, and how many presses in a row it makes there.
 #[derive(Clone, Copy)]
 struct TargetPress {
     target: Id,
     start: PressStart,
-    double: bool,
+    count: u32,
+    /// Another button started a new run since: the next primary press drops this one.
+    ended: bool,
+}
+
+/// How many presses in a row of the running click run went down on `target`, the primary press `start` included: 1 for a
+/// press whose run began on something else, 2 for the second press of a double click on `target`. 0 for another button.
+/// `target` is the id of what the click acts on. It asks with every `Down` it gets, also with the first of a run; asking
+/// again about the same press, up to its release, gives the same answer.
+pub(crate) fn presses_on(ctx: &Context, target: Id, start: PressStart) -> u32 {
+    if start.button != PointerButton::Primary {
+        return 0;
+    }
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| {
+        let count = match memory.target_presses.iter().find(|before| before.target == target) {
+            // A measuring run and the real run, or a later phase of the same press, get the same answer. Only the origin can
+            // differ, in a body with a transform.
+            Some(read) if read.start.time == start.time && read.start.clicks == start.clicks => return read.count,
+            Some(before) if start.clicks == before.start.clicks.saturating_add(1) => before.count.saturating_add(1),
+            _ => 1,
+        };
+        // Only the press right before this one in the run can still be followed by one on its target.
+        memory.target_presses.retain(|before| before.target != target && before.start.clicks.saturating_add(1) >= start.clicks);
+        memory.target_presses.push(TargetPress { target, start, count, ended: false });
+        count
+    })
 }
 
 /// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
@@ -767,6 +799,11 @@ pub(crate) fn press_viewport_origin(ctx: &Context, start: PressStart) -> Pos2 {
 #[doc(hidden)]
 pub fn double_pressed_on(ctx: &Context, target: Id, press: &craft_behavior::PressState) -> bool {
     let PressPhase::Down { start, .. } = press.phase else { return false };
+    second_press_on(ctx, target, start)
+}
+
+/// [`double_pressed_on`] for a press that goes down in this pass and that no press machine reports.
+pub(crate) fn second_press_on(ctx: &Context, target: Id, start: PressStart) -> bool {
     if start.button != PointerButton::Primary {
         return false;
     }
@@ -778,16 +815,7 @@ pub fn double_pressed_on(ctx: &Context, target: Id, press: &craft_behavior::Pres
     if top.is_some_and(|(winner, _)| idle_control(ctx, &winner)) {
         return false;
     }
-    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| {
-        let double = match memory.target_press.filter(|before| before.target == target) {
-            // A measuring run reads the press before the real run does: both get the same answer.
-            Some(read) if read.start == start => read.double,
-            Some(before) => start.clicks == before.start.clicks.saturating_add(1),
-            None => false,
-        };
-        memory.target_press = Some(TargetPress { target, start, double });
-        double
-    })
+    presses_on(ctx, target, start) >= 2
 }
 
 /// What the begin hook read of the running pass.
@@ -1779,6 +1807,13 @@ pub(crate) fn under_at(ctx: &Context, at: Pos2, targets: PressTargets) -> Under 
     let held = frame_raw(ctx).mods;
     let mods = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.primary_press_mods.unwrap_or(held));
     find_under(ctx, viewport, at, targets, Some((PointerButton::Primary, mods)))
+}
+
+/// The shape of `root` that hovers at `at`, a screen point that the pointer may have left later in this pass, by the rule of
+/// the pass's own hover ([`Under`]); `None` where something else lies on top or the root has no shape there.
+pub(crate) fn hover_at(ctx: &Context, root: Id, at: Pos2) -> Option<Winner<Id>> {
+    let under = under_at(ctx, at, pass_pointer(ctx).press_targets);
+    under.press.hover_of(root).or_else(|| under.hover_top_of(root))
 }
 
 /// The primary press's owner, or the predicted owner when queried without a primary press in this pass.

@@ -112,6 +112,8 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
+#[doc(hidden)]
+pub use members::count_item_press;
 pub use members::{item_node, item_node_in};
 mod output;
 mod press;
@@ -510,11 +512,15 @@ struct TailSpan {
     asked: crate::runtime::moment::Moment,
 }
 
-/// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
+/// The primary-ness, click counts, position in the layout's coordinates and scroll offset of a press on a row.
 #[derive(Clone, Copy)]
 struct RowPress {
     primary: bool,
+    /// The press's place in the run of clicks, whatever the earlier ones went down on.
     clicks: u32,
+    /// How many presses in a row went down on this row, this one included: 2 for the second press of a double click on
+    /// it, 1 after a click on something else.
+    on_row: u32,
     origin: Pos2,
     offset: ScrollPos,
     /// The press in the rows' layer space, where the items report their labels.

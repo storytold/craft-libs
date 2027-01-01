@@ -101,7 +101,8 @@ pub struct TabStripOutput<K> {
     /// The tabs whose close button was pressed, or that a middle click closed where the kind closes on it
     /// (`TabStrip::can_close`).
     pub closed: Vec<K>,
-    /// The tab context menu is asked for: a secondary click, the context-menu key or Shift+F10.
+    /// The tab context menu is asked for: a secondary click, also on the tab that peeks out (`peek`), the context-menu
+    /// key or Shift+F10.
     pub menu: Option<ContextMenuRequest<K>>,
     /// The tab the user picked in the overflow menu, or clicked where it peeks out (`peek`): the host shows it.
     pub picked: Option<K>,
@@ -987,6 +988,8 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The shown tab the keyboard moves to this pass, once listed or picked from the overflow menu.
     follow: Option<K>,
     torn: Option<TornOff<K>>,
+    /// The request made this pass for the menu of the tab that peeks out.
+    peek_menu: Option<ContextMenuRequest<K>>,
     /// The tab the wheel stepped to this pass.
     wheeled: Option<K>,
     empty_drag: bool,
@@ -1044,6 +1047,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             end_picked: None,
             follow: None,
             torn: None,
+            peek_menu: None,
             wheeled: None,
             empty_drag: false,
             empty_double: false,
@@ -1310,6 +1314,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     fn pick_peek(&mut self, cx: &mut Cx<'_, Self>) {
         let peeked = self.report().peek.and_then(|peek| self.texts.borrow().get(peek.index).map(|(key, _)| key.clone()));
         let phase = cx.part_if_declared(PEEK).map(|part| part.press.phase);
+        if let (Some(PressPhase::Down { start, .. }), Some(key)) = (phase, &peeked) {
+            // The click brings the tab into the row, where the second press of a double click finds it.
+            crate::contract::count_item_press(&cx.core.ctx, cx.core.id, key, start);
+        }
+        self.ask_peek_menu(cx);
         let source = cx.part_activated(PEEK);
         let held = &mut cx.keep::<PeekHeld<K>>().0;
         if let Some(source) = source {
@@ -1323,6 +1332,22 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         } else if !phase.is_some_and(|phase| phase.is_press()) {
             *held = None;
         }
+    }
+
+    /// Asks for the menu of the tab that peeks out: a secondary click released on its part in sight, or AccessKit's
+    /// `ShowContextMenu` on its node. As for a tab of the row, the request names the tab under the release, and it is a
+    /// click on that tab only where the press went down on the same one.
+    fn ask_peek_menu(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some((at, by_pointer)) = cx.part_context_menu(PEEK) else { return };
+        // A release past the part is on a tab of the row, which asks for its own menu, or on the overflow button.
+        let Some((key, rect)) = self.peek_rect(cx).filter(|(_, rect)| !by_pointer || rect.contains(at)) else { return };
+        let clicked = cx.part_if_declared(PEEK).is_some_and(|part| part.press.phase.is_click());
+        let same = cx.keep::<PeekHeld<K>>().0.as_ref() == Some(&key);
+        let to_screen = cx.response.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default();
+        let mut request = ContextMenuRequest::new(key, to_screen * rect.left_bottom());
+        request.pointer = by_pointer.then(|| to_screen * at);
+        request.click = by_pointer && clicked && same;
+        self.peek_menu = Some(request);
     }
 
     /// The leave motion of a ribbon strip with `roles`: every contextual tab the source lists drives its own keyed
@@ -1516,14 +1541,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             }
         }
         // The tab that peeks out is no tab of the row: its face is painted whole and cut to the part in sight, and a
-        // click on that part shows it. The keyboard reaches it through the overflow menu.
+        // click on that part shows it, and a secondary click asks for its menu. The keyboard reaches it through the
+        // overflow menu.
         if let Some(peek) = report.peek {
             let (name, enabled) = self.texts.borrow().get(peek.index).map(|(key, text)| (text.clone(), self.leads(key))).unwrap_or_default();
             let _ = cx.part(PEEK_FACE, flow.span(peek.start, peek.extent)).inactive(!enabled);
             let _ = cx
                 .part(PEEK, flow.span(peek.start, peek.width))
                 .inactive(!enabled)
-                .sense(if enabled { Sense::CLICK } else { Sense::HOVER })
+                .sense(if enabled { Sense::CLICK | Sense::CONTEXT_CLICK } else { Sense::HOVER })
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .over()
                 .exact_hit()
@@ -1698,9 +1724,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let tab_rects = self.tab_rects(&cx);
         let peek = self.peek_rect(&cx);
         let overflow = self.more.map(|rect| (rect, crate::runtime::access::sub_node_id(cx.core.id, OVERFLOW.into())));
-        let TabStrip { picked, end_picked, torn, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
+        let TabStrip { picked, end_picked, torn, peek_menu, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
         let mut response = cx.collection_response();
-        let (mut closed, mut menu) = (Vec::new(), None);
+        let (mut closed, mut menu) = (Vec::new(), peek_menu);
         let mut kept = Vec::with_capacity(response.events.len());
         for event in std::mem::take(&mut response.events) {
             match event {

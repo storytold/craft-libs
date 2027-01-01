@@ -229,7 +229,8 @@ pub enum DocumentTabsEvent<D> {
         /// The pointer when the drag was released, in screen points.
         at: Pos2,
     },
-    /// The tab's context menu is asked for.
+    /// The tab's context menu is asked for, also of the tab that peeks out before the overflow button
+    /// ([`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting)). The request names the tab under the release.
     ContextMenu(ContextMenuRequest<D>),
     /// Files dropped from the operating system on the strip, before the tab `before` (last when `None`).
     #[non_exhaustive]

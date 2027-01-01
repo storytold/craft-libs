@@ -86,6 +86,82 @@ fn rereading_a_down_in_one_pass_keeps_its_double_press_result() {
     assert_eq!(answers, [[false, false], [true, true]], "both reads report the result of the same press");
 }
 
+/// Two handles side by side. Of each press it records the handle, and whether the press is the second of a double click
+/// on that handle alone and on the two as one object.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct TwoHandles<'a> {
+    #[common]
+    common: craft_ui::contract::Common,
+    reads: &'a RefCell<Vec<(u64, bool, bool)>>,
+}
+
+const HANDLE: craft_behavior::PartKey = craft_behavior::PartKey::new("handle");
+
+impl craft_ui::contract::Component for TwoHandles<'_> {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: TwoHandlesStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let (first, second) = rect.split_left_right_at_fraction(0.5);
+        for (at, half) in [(0, first), (1, second)] {
+            cx.part(HANDLE.at(at), half).sense(Sense::DRAG).exact_hit().pointer_only("a test handle");
+        }
+    }
+
+    fn update(&mut self, cx: &mut craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
+        for at in [0, 1] {
+            let (alone, as_one) = (cx.part_double_pressed(HANDLE.at(at)), cx.part_double_pressed_as(HANDLE.at(at), HANDLE.at(0)));
+            if matches!(cx.part(HANDLE.at(at)).press.phase, PressPhase::Down { .. }) {
+                self.reads.borrow_mut().push((at, alone, as_one));
+            }
+        }
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// Presses on two handles that lie within the reach of one double click: a press on the second handle right after one on
+/// the first is no double click on the second, and is one on an object that both handles belong to. The next press on
+/// the second handle is a double click on it. A secondary press between two primary ones ends the run of both.
+#[trial]
+fn a_double_click_on_a_part_has_both_presses_on_that_part() {
+    use craft_ui::testing::pointer::click;
+    let mut frames = Frames::new();
+    let reads = RefCell::new(Vec::new());
+    let area = rect(20.0, 20.0, 80.0, 30.0);
+    let mut show = |ui: &mut Ui| {
+        TwoHandles { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, area);
+    };
+    frames.idle(2, &mut show);
+    let (first, second) = (area.center() - Vec2::X, area.center() + Vec2::X);
+    for at in [first, second, second] {
+        click(&mut frames, at, &mut show);
+    }
+    assert_eq!(reads.take(), [(0, false, false), (1, false, true), (1, true, true)], "first, second and second handle");
+
+    frames.advance(1.0);
+    click(&mut frames, first, &mut show);
+    frames.frame(vec![secondary(first, true)], &mut show);
+    frames.frame(vec![secondary(first, false)], &mut show);
+    click(&mut frames, first, &mut show);
+    // The handle gets the two primary presses, and the secondary one as a press of its own where it takes one.
+    let doubles: Vec<_> = reads.take().into_iter().filter(|(_, alone, _)| *alone).collect();
+    assert_eq!(doubles, [], "a secondary press between them leaves no double click");
+}
+
 /// In a zoomed and shifted body a grip reads its presses in the body's own coordinates. Whether a press is the grip's
 /// alone and whether a control covers the grip there go by the press's place in the window: a click on a disabled
 /// control over the grip and one on the grip beside it are no double click, and an enabled control over the grip takes

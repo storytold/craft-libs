@@ -839,7 +839,7 @@ impl Header {
     /// A drag on column `key`'s resize grip, shown at `rect`: a double press fits the column, a drag resizes it
     /// from its width at the grab and a release settles it.
     fn grip_drag(&mut self, cx: &mut CxCore<'_>, key: &ColumnKey, rect: Rect, hash: u64, rtl: bool) {
-        if cx.part(GRIP.at(hash)).press.double_pressed() {
+        if cx.presses_on(Some(GRIP.at(hash))) >= 2 {
             self.fit = Some((key.clone(), rect.width()));
         }
         match cx.part(GRIP.at(hash)).press.phase {

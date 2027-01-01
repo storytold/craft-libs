@@ -228,6 +228,63 @@ fn dragging_a_selected_range_reorders_every_row_of_it() {
     assert_eq!(selection.borrow().items, [1, 2], "the press on a selected row kept the range for the drag");
 }
 
+/// The second click of a double click on a row of a multiple selection leaves the selection as the first click left it. A
+/// click that follows one on another list, which stood in the same place, is a first click and narrows the selection to
+/// its row.
+#[trial]
+fn a_click_that_follows_one_on_another_list_narrows_the_selection() {
+    let (run, selection) = (Run::default(), RefCell::new(Selection::new(vec![1, 2], Some(2), Some(1))));
+    let other = Cell::new(true);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            if other.get() {
+                let _ = List::new(SelectMode::None).id_salt("other").show_items(ui, &Count(8), &mut |key, cx| {
+                    run.note(*key, cx.rect);
+                    Row::new()
+                });
+                return;
+            }
+            let mut held = selection.borrow().clone();
+            let _ = List::new(SelectMode::Multi).selection(Bind::bound(&mut held)).id_salt("list").show_items(ui, &Count(8), &mut |_, _| Row::new());
+            *selection.borrow_mut() = held;
+        });
+    };
+    frames.idle(3, &mut show);
+    let at = run.row(1).center();
+    pointer::click(&mut frames, at, &mut show);
+    other.set(false);
+    frames.idle(1, &mut show);
+    assert_eq!(selection.borrow().items, [1, 2], "premise: both rows are selected");
+    pointer::click(&mut frames, at, &mut show);
+    assert_eq!(selection.borrow().items, [1], "the first click on the list narrows the selection to its row");
+}
+
+/// A double click on a disabled row is no double click on the empty space, and a click on that row right before one on the
+/// empty space below it is not the first click of one there.
+#[trial]
+fn a_click_on_a_disabled_row_is_none_on_the_empty_space() {
+    let rows = Marked { len: 2, disabled: vec![1], headers: Vec::new() };
+    let run = Run::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            run.take(List::new(SelectMode::Multi).id_salt("list").show_items(ui, &rows, &mut |key, cx| {
+                run.note(*key, cx.rect);
+                Row::new()
+            }));
+        });
+    };
+    frames.idle(3, &mut show);
+    let edge = run.row(1).center_bottom();
+    let (row, empty) = (edge - Vec2::Y, edge + Vec2::Y);
+    for (at, expected) in [(row, 0), (row, 0), (empty, 0), (empty, 1)] {
+        pointer::click(&mut frames, at, &mut show);
+        let activated = run.events.borrow().iter().filter(|event| matches!(event, CollectionEvent::EmptyActivated { .. })).count();
+        assert_eq!(activated, expected, "after the click at {at:?}, with the row's end at {edge:?}");
+    }
+}
+
 /// A plain press on a row outside the selection picks it only when it ends as a click: a drag of the row carries it
 /// alone and leaves the selection as it was, as the old apps picked a row on the click's release.
 #[trial]
