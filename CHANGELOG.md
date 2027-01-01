@@ -13,12 +13,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A name tagged `zh-Hant` has the ID of `zh-TW`, and a name tagged `sr` that of `sr-Cyrl-RS`. Before, they had the IDs
   0x7c04 and 0x7c1a, which Windows takes for Hong Kong and for Serbian in Latin script. A program that asks for the name
   for Hong Kong no longer finds one tagged `zh-Hant`, so tag a name `zh-HK` for it.
-- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, `ku`, `quz` and `fil`.
-  `authored_names::published_language` gives that other language subtag.
+- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, for `ku` in Arabic script, for `quz` and for
+  `fil`. `authored_names::published_language` gives that other language subtag.
 - A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
-  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English.
+  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English. `ku` keeps its
+  tag, because it is in Latin script without a region and the one ID of Kurdish is for Arabic script.
 - `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
   `windows_language_id` still gives the ID of a tag itself. It is `None` for `ja`, whose ID 0x0011 names no region.
+- `authored_names::record_language` gives the published tag of the ID that a name with a given tag is stored under:
+  `es-ES` for `es`, and `zh-TW` for `zh-Hant`.
 - `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
 
 ### craft-font-catalog: localized family names include more Windows languages
@@ -33,7 +36,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The font picker takes `no` and `nb` as one language when it looks for the name of a family, and likewise `ckb` and
   `ku`, `qu` and `quz`, and `tl` and `fil`. An interface in `ckb` shows the name under the Windows ID of Central Kurdish.
 - Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
-  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
+  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`. An
+  interface without a region shows the name of the language's main region, such as `es-ES` before `es-MX` for `es`.
 
 ### craft-draw: artboard Size preset groups and the stored preset
 

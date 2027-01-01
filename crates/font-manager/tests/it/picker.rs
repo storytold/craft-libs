@@ -1185,12 +1185,8 @@ const MNI_MTEI_BD: u16 = 0x8005;
 /// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
 /// [`OWN_TAGS`].
 fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10], translations: &[(u16, &str)]) -> Vec<u8> {
-    use write_fonts::FontBuilder;
-    use write_fonts::tables::head::Head;
-    use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{LangTagRecord, Name, NameRecord};
-    use write_fonts::tables::os2::Os2;
-    use write_fonts::types::{NameId, Tag};
+    use write_fonts::types::NameId;
 
     let mut records = vec![
         NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
@@ -1204,8 +1200,19 @@ fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, pan
     if translations.iter().any(|&(language, _)| language >= 0x8000) {
         name.lang_tag_record = Some(OWN_TAGS.iter().map(|tag| LangTagRecord::new((*tag).to_owned().into())).collect());
     }
+    face_of(write_fonts::dump_table(&name).expect("name"), weight, panose)
+}
+
+/// A face without letters that has this naming table.
+fn face_of(names: Vec<u8>, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::Tag;
+
     let mut builder = FontBuilder::new();
-    builder.add_table(&name).expect("name");
+    builder.add_raw(Tag::new(b"name"), names);
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
     builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
@@ -1329,9 +1336,46 @@ fn an_interface_prefers_the_family_name_of_its_own_tag_and_then_of_its_region() 
         ("fr-u-ca-gregory", [FR_FR, FR_CA], "First"),
         // `craft_i18n::scripts` does not read Meitei Mayek.
         ("mni-Mtei-BD-u-nu-mtei", [MNI_MTEI, MNI_MTEI_BD], "Second"),
+        // Without a region: the main one of the language and script, which is Spain or Serbia here and not Mexico or
+        // Bosnia. A name for `es` is stored under `es-ES`, which comes before `es-ES_tradnl`.
+        ("es", [0x080A, 0x0C0A], "Second"),
+        ("es", [0x040A, 0x0C0A], "Second"),
+        ("es", [0x040A, 0x080A], "First"),
+        ("es.UTF-8", [0x080A, 0x0C0A], "Second"),
+        // The tags are `nb-NO` and `no`.
+        ("no.UTF-8", [0x0414, NO], "Second"),
+        ("sr", [0x1C1A, 0x281A], "Second"),
+        ("sr_Latn", [0x181A, 0x241A], "Second"),
+        ("sr.UTF-8@latin", [0x181A, 0x241A], "Second"),
     ] {
         let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(ids[0], "First"), (ids[1], "Second")]);
         assert_eq!(shown_in(&catalog_of(&[&face]), language), shown, "{language}");
+    }
+}
+
+/// The name table writer stores a name for a language without a region under the Windows ID of the main region. An
+/// interface in that language shows that name, also when the ID of another region comes first, and one of the other
+/// region shows the other name.
+#[trial]
+fn an_interface_shows_the_family_name_written_for_its_language_without_a_region() {
+    use craft_font_info::authored_names::{DefaultName, LocalizedName, NameField, write_name_table};
+
+    let defaults = [(1, "Test Family"), (2, "Regular"), (4, "Test Family Regular"), (6, "TestFamily")]
+        .map(|(name_id, text)| DefaultName { name_id, text: text.to_owned() });
+    let spanish = [("es", "Familia"), ("es-MX", "Familia de México")];
+    // Kurdish without a region is in Latin script. Its one Windows ID stands for Arabic script, so the writer keeps the
+    // tag.
+    let kurdish = [("ku", "Malbat")];
+    for (names, tags) in [(&spanish[..], &["es-MX", "es-ES"][..]), (&kurdish, &["ku"])] {
+        let localized = |&(tag, text): &(&str, &str)| LocalizedName { language: tag.to_owned(), field: NameField::Family, text: text.to_owned() };
+        let table = write_name_table(&defaults, &names.iter().map(localized).collect::<Vec<_>>()).expect("a name table");
+        let catalog = catalog_of(&[&face_of(table, 400, [0; 10])]);
+        let faces = catalog.faces();
+        let read = faces[0].localized_families.iter().filter_map(|name| name.language.as_deref()).filter(|tag| !tag.starts_with("en"));
+        assert_eq!(read.collect::<Vec<_>>(), tags, "the tags that the catalog reads");
+        for (language, text) in names {
+            assert_eq!(shown_in(&catalog, language), *text, "{language}");
+        }
     }
 }
 
@@ -1346,6 +1390,16 @@ fn a_simplified_chinese_interface_prefers_its_regions_family_name() {
     }
     for language in ["zh-Hans-CN", "zh-CN", "zh-Hans"] {
         assert_eq!(shown_in(&catalog, language), "测试宋体", "{language}");
+    }
+
+    // The names of two faces, in either order.
+    for [regular, bold] in [[(0x1004, "新加坡宋体"), (0x0804, "测试宋体")], [(0x0804, "测试宋体"), (0x1004, "新加坡宋体")]] {
+        let regular = translated_face("Test Song", "Regular", "TestSong", 400, [0; 10], &[regular]);
+        let bold = translated_face("Test Song", "Bold", "TestSong-Bold", 700, [0; 10], &[bold]);
+        let catalog = catalog_of(&[&regular, &bold]);
+        for (language, shown) in [("zh", "测试宋体"), ("zh-CN", "测试宋体"), ("zh-SG", "新加坡宋体")] {
+            assert_eq!(shown_in(&catalog, language), shown, "{language}");
+        }
     }
 }
 
