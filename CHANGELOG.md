@@ -4,15 +4,63 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-imaging: the Adjustments panel shows names under its icons, in groups
+### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
-- `AdjustmentsPanel::tiles` shows each kind as a tile, its name under its icon on up to two lines. A divider sets the
-  four groups of `AdjustmentKind::ALL` apart, and the arrow keys go on from one group to the next. Without it the panel
-  stays a grid of icons.
-- `AdjustmentKind` has the kinds `Light`, `ClarityDehaze` and `Grain`, with their titles in `AdjustWords`, and the
-  catalog has the glyph `adjustment_grain`.
-- `AdjustmentKind::ALL` lists the 19 kinds group by group, and the title of `Vibrance` is "Color and vibrance". A panel
-  that gives no `kinds` offers the three new ones too.
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
+  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
+  page returned an error.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
+
+- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
+  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
+  PDFs through craft-pdf has to do nothing for it.
+- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
+  one had the width of the first.
+
+### craft-draw: a new anchor is a corner when Alt is held with Space at the release
+
+- With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
+  that drag moves the anchor with its handles. Before, a button let go with both keys held left the anchor smooth. It is
+  now a corner, with its handles where Space moved them. Alt let go before the button leaves the anchor smooth.
+- A drag of Add Anchor Point (`BezierTool::AddAnchor`) does the same.
+
+### craft-ui-contract: pinches, rotations and pastes follow the rules of the wheel and of text
+
+- A window that a dialog in another window blocks takes no pinch, no rotation, no pasted image and no paste by a middle
+  click. Before, it dropped presses, keys, the wheel and pasted text alone.
+- A canvas that a dialog keeps open (`Sampler::keep_view_open`, `Sampler::pass_canvas_gesture`) is open in its own window
+  alone. Before, a press or a wheel turn in another window that the dialog blocks got through at the place the canvas has
+  in its own, and an eyedropper's pick there got no press.
+- Alt let go after a pinch or a rotation is no press of Alt alone any more, as it is none after a wheel turn.
+- A pinch right after a switch back to a window goes to what is under the pointer, as a wheel turn does. Before, it found
+  no pointer until the mouse moved. The same goes for a wheel turn and a pinch over a canvas that a dialog in another
+  window keeps open.
+- An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
+  it, as pasted text does.
+
+### craft-ui: an app can underline its links only under the pointer
+
+- `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
+  ring. A link in a sentence or on the inverse surface keeps its line, and so does every enabled link at high contrast.
+- `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
+  `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
+- A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
+### craft-behavior: new panels go behind the tab that a saved layout selects
+
+- `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
+  came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
+  selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
+### craft-text: signs such as ≥ have a mirror image in right-to-left text
+
+- `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of
+  21 pairs, such as `≥`, `∽` and `⊣`.
+- craft-libs' own `clippy.toml` disallows `unicode_bidi_mirroring::get_mirrored`, which does not find these 21
+  characters. An app can add the same entry.
 
 ### craft-ui: typing stays in the field that opened a list in its own window
 
@@ -26,11 +74,47 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
 - One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
 
+### craft-ui: a text field inside a dropdown's list keeps its keys
+
+- Home and End move the caret and Enter commits the text in a field in a row, in the field that renames a row, a tile or
+  the title of a group of tiles, in a field in the body below the rows, and in a field of a popover opened from inside
+  the dropdown. Before, Home and End moved the list to its first or last row, and Enter in a field that renames nothing
+  picked the row that the list led to.
+- Up, Down, Page Up and Page Down in a field in a row take the focus out of the field, which commits a typed name, and
+  move the list, as in a list outside a dropdown. Before, the list moved and the field stayed open.
+
+### craft-ui: an Enter that a text field takes presses no default button
+
+- In a dialog, Enter on a name that a list or grid refused pressed the dialog's default button too, and so did Shift+Enter
+  in a rename. `text::rename_field`, with which lists, tables, grids, the free-form bin and the pages of a canvas rename,
+  now takes every Enter.
+- The field that renames a card of the free-form bin selects the name when it opens, so typing replaces it.
+- Enter held down in a field of several lines, or in one that submits, pressed the default button when a slow frame got
+  two repeats of the key. The field now takes both.
+
+### craft-ui: an arrow key after typing in one frame loses no text
+
+- Up, Down, Page Up and Page Down take the focus out of a text field in a row of a list, table, grid or menu. Up and Down
+  also take it out of a text field that stands on its own in a menu. When one slow frame got typed text and then such a
+  key, the field lost the text. It now takes the text before the focus moves.
+- The keys that follow such a key in the same frame go to the list or the menu, and text that an input method composes
+  after it stays out of the field. Before, the field got both.
+
 ### craft-table: Escape in a sheet closes the dialog around it
 
 - `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes
   the key only while a cell is edited, an edge or a range is dragged, a copied range is marked or End mode is on.
 - `Cx::pass_on_cancel` lets a component with an editor part pass on an Escape that its editor has no use for.
+
+### craft-imaging: the Adjustments panel shows names under its icons, in groups
+
+- `AdjustmentsPanel::tiles` shows each kind as a tile, its name under its icon on up to two lines. A divider sets the
+  four groups of `AdjustmentKind::ALL` apart, and the arrow keys go on from one group to the next. Without it the panel
+  stays a grid of icons.
+- `AdjustmentKind` has the kinds `Light`, `ClarityDehaze` and `Grain`, with their titles in `AdjustWords`, and the
+  catalog has the glyph `adjustment_grain`.
+- `AdjustmentKind::ALL` lists the 19 kinds group by group, and the title of `Vibrance` is "Color and vibrance". A panel
+  that gives no `kinds` offers the three new ones too.
 
 ### craft-ui-contract: the rows of a narrow form are as high as what they show
 
@@ -4926,6 +5010,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-imaging: RAW Develop's filmstrip takes a raw that finished loading later
+
+- `RawDevelopWorkspace::push_item` adds a tile while the workspace is open, so an app can show the first of several raws
+  without waiting for the others. If there was no filmstrip, the shown raw becomes the first tile and is selected alone.
+  The raw shown and the undo steps stay, and the new count is announced.
 
 ### craft-draw: the Curvature Pen's Alt works on finished paths
 

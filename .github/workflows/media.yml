@@ -3,9 +3,9 @@ name: Shared media
 on:
   push:
     branches: [main]
-    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
+    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/captions/**", "crates/image-codecs/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
   pull_request:
-    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
+    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/captions/**", "crates/image-codecs/**", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
   workflow_dispatch:
 
 permissions:
@@ -81,7 +81,10 @@ jobs:
         with:
           packages: ffmpeg
       - run: ffmpeg -hide_banner -version | sed -n 1p
-      - run: cargo test -p craft-media --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      # The captions and the JPEG-LS images are compared with ffmpeg too, and no other job that runs their tests has it.
+      - run: |
+          cargo test -p craft-media -p craft-captions --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+          cargo test -p craft-image-codecs --no-default-features --features jpegls --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --test it -- jpegls_oracle::
         env:
           CRAFT_MEDIA_REQUIRE_ORACLES: "1"
           CRAFT_MEDIA_FIXTURES_DIR: ${{ runner.temp }}/media-fixtures

@@ -144,7 +144,10 @@ fn damaged_aepx_is_an_error_or_a_tree_never_a_panic() {
 #[test]
 #[ignore = "needs the local corpus (AEP_CORPUS)"]
 fn every_corpus_pair_gives_the_same_chunk_tree() {
-    let Ok(dir) = std::env::var("AEP_CORPUS") else { return };
+    let Ok(dir) = std::env::var("AEP_CORPUS") else {
+        eprintln!("SKIPPED: set AEP_CORPUS to the folder of the corpus");
+        return;
+    };
     let mut names: Vec<_> =
         std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "aepx")).collect();
     names.sort();

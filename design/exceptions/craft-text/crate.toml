@@ -1,1 +1,8 @@
 config_version = 1
+
+[[exception]]
+name = "text-mirrored-pairs"
+kind = "expect"
+rule = "clippy::disallowed_methods"
+path = "crates/text/src/bidi/mod.rs"
+reason = "bidi::mirror reads the first character of each pair from get_mirrored and holds the pair both ways."
