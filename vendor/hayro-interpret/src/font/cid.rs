@@ -1024,11 +1024,12 @@ impl CidToGIdMap {
             let mut forward = HashMap::new();
             let mut inverse = HashMap::new();
 
-            for (cid, gid) in decoded.chunks_exact(2).enumerate() {
+            // Craft patch (used CMaps): bytes after the entry of CID 65535 belong to no CID.
+            for (cid, gid) in (0..=u16::MAX).zip(decoded.chunks_exact(2)) {
                 let gid = GlyphId::new(u16::from_be_bytes([gid[0], gid[1]]) as u32);
 
-                forward.insert(cid as u16, gid);
-                inverse.insert(gid, cid as u16);
+                forward.insert(cid, gid);
+                inverse.insert(gid, cid);
             }
 
             Some(Self::Mapped { forward, inverse })

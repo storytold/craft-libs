@@ -61,6 +61,21 @@ fn the_used_cmap_has_the_codes_that_its_user_leaves_out() {
     }
 }
 
+/// A `/CIDToGIDMap` stream has two bytes for each CID (ISO 32000-2 §9.7.4). CID 65535 is the last one,
+/// so the bytes after its entry give no CID a glyph.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_glyph_map_ends_at_the_last_cid() {
+    let font = "/Subtype /Type0 /BaseFont /Mixed /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2
+  /BaseFont /Mixed /CIDSystemInfo << /Registry (Test) /Ordering (Mixed) /Supplement 0 >> /CIDToGIDMap 10 0 R >>]";
+    // CID 1 has the glyph 2, CID 65535 the glyph 3, and the CIDs between them have none.
+    let map = format!("\0\0\0\x02{}\0\x03", "\0\0".repeat(65_533));
+    for after in ["", "\0\x05\0\x06"] {
+        let streams = [(String::new(), format!("{map}{after}"))];
+        assert_eq!(glyphs(&page(font, &streams, "00000001FFFF"), TINY_GLYF), [0, 2, 3], "{} bytes after the last entry", after.len());
+    }
+}
+
 /// The CMap that the data of a stream names counts when the dictionary CMap is missing, cannot be
 /// read, or has no entries.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
