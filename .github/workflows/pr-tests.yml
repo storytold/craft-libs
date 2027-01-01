@@ -268,7 +268,7 @@ jobs:
         uses: storytold/craft-common-actions/actions/gate-setup@main
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-          linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1"
+          linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
           dev-strip: "true"
           packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf libwayland-dev
           tools: cargo-nextest@0.9.150

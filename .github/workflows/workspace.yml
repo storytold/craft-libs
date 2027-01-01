@@ -148,10 +148,11 @@ jobs:
       timeout-minutes: &timeout 120
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
-      # The tests of craft-pdf check the files they write with qpdf. The variable makes them fail without it.
+      # The tests of craft-pdf check the files they write with qpdf, and those of craft-gpu-wgpu run filters on the
+      # Vulkan driver. With the variables in `linux-env` they fail when that is missing.
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1"
+      linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
       # names its file and line.
       dev-strip: true
