@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::style::Fill;
+use crate::style::{Fill, PictureFill};
 use crate::table::Table;
 use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
 use craft_drawingml::Xfrm;
@@ -290,6 +290,20 @@ pub fn shapes(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, list: &[Sh
     }
 }
 
+/// The `p:blipFill` of a picture, or both when PowerPoint for Mac has a copy of its own of it.
+fn picture_fill(w: &mut Writer, x: &mut Exp, o: &mut Out, fill: &PictureFill) {
+    let copy = fill.pdf.filter(|c| c.of == fill.media && x.media(c.pdf).is_some());
+    let Some(copy) = copy else { return dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", fill) };
+    w.tag("mc:AlternateContent").attr("xmlns:mc", NS_MC).open();
+    w.tag("mc:Choice").attr("xmlns:ma", "http://schemas.microsoft.com/office/mac/drawingml/2008/main").attr("Requires", "ma").open();
+    dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", &PictureFill { media: copy.pdf, svg: None, artistic: None, ..fill.clone() });
+    w.close();
+    w.open("mc:Fallback", &[]);
+    dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", fill);
+    w.close();
+    w.close();
+}
+
 pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, depth: usize) {
     match &s.kind {
         ShapeKind::Shape => {
@@ -319,7 +333,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.close();
             nv_pr(w, x, o, s);
             w.close();
-            dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", fill);
+            picture_fill(w, x, o, fill);
             let mut s2 = s.clone();
             if matches!(s2.fill, Some(Fill::Picture(_) | Fill::Background | Fill::Group)) {
                 s2.fill = None;
@@ -518,7 +532,7 @@ fn write_model(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape
         id: ShapeId(0),
         name: s.name.clone(),
         xfrm: s.xfrm,
-        kind: ShapeKind::Picture { fill: crate::style::PictureFill { media: poster, ..Default::default() } },
+        kind: ShapeKind::Picture { fill: PictureFill { media: poster, ..Default::default() } },
         ..Default::default()
     };
     let pid = cx.ids.fresh();
@@ -876,7 +890,7 @@ fn media(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &crate
     }
     w.close();
     w.close();
-    let poster = crate::style::PictureFill { media: m.poster.unwrap_or_default(), crop: m.crop, ..Default::default() };
+    let poster = PictureFill { media: m.poster.unwrap_or_default(), crop: m.crop, ..Default::default() };
     dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", &poster);
     let mut s3 = s.clone();
     s3.fill = None;
@@ -930,7 +944,7 @@ fn opaque(
     }
     match preview {
         Some(m) if x.media(m).is_some() => {
-            p.kind = ShapeKind::Picture { fill: crate::style::PictureFill { media: m, ..Default::default() } };
+            p.kind = ShapeKind::Picture { fill: PictureFill { media: m, ..Default::default() } };
             p.ph = None;
             shape_with_id(w, x, o, cx, &p, id);
         }

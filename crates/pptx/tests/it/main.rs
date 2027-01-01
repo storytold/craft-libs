@@ -5,6 +5,7 @@ mod common;
 
 mod aspect_locks;
 mod comments;
+mod mac_pictures;
 mod notes;
 mod read;
 mod timing;

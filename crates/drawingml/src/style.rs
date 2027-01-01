@@ -201,6 +201,19 @@ pub struct PictureFill {
     /// picture; the original is kept to change or remove the effect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artistic: Option<Artistic>,
+    /// The copy in PDF that PowerPoint for Mac keeps of a picture, for itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<PdfCopy>,
+}
+
+/// A picture PowerPoint for Mac has twice: in PDF, which it shows, and as the `media` the other
+/// programs read. We don't show the PDF: it is kept for a save.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCopy {
+    pub pdf: MediaId,
+    /// The picture it is a copy of. With another one in its place, this is no longer true.
+    pub of: MediaId,
 }
 
 /// An applied artistic effect: its `a14` name (e.g. `artisticBlur`) and the original picture.

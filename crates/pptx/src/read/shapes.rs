@@ -364,7 +364,13 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     // A picture in a picture placeholder is cut into the layout's shape (a circle, say).
     mark_inherited_geometry(&mut s, e.child(Local("spPr")));
     s.style = e.child(Local("style")).map(style);
-    let pf = e.child(Local("blipFill")).and_then(|b| dml::blip_fill(&mut Src(imp, part), b));
+    let mut pf = e.child(Local("blipFill")).and_then(|b| dml::blip_fill(&mut Src(imp, part), b));
+    if let Some(pf) = &mut pf
+        && let Some(copy) = e.path(&[Local("blipFill"), Local(super::PDF_COPY)])
+        && let Some(pdf) = dml::media_ref(&mut Src(imp, part), copy)
+    {
+        pf.pdf = Some(craft_drawingml::style::PdfCopy { pdf, of: pf.media });
+    }
     let nvpr = e.path(&[Local("nvPicPr"), Local("nvPr")]);
     let vf = nvpr.and_then(|n| n.child(Local("videoFile")));
     let af = nvpr.and_then(|n| n.child(Local("audioFile")));
