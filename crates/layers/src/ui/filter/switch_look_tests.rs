@@ -4,8 +4,8 @@
 use craft_behavior::Mixed;
 use craft_layers::ui::filter::{FilterBy, FilterKind, FilterState, LayerFilter, LayerFilterBar};
 use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, relative_luminance};
-use craft_ui::contract::{Bind, Role, Validity};
-use craft_ui::runtime::env::Env;
+use craft_ui::contract::{Bind, Entry, Role, Validity};
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape};
@@ -81,6 +81,40 @@ fn switch_is_a_tall_pill_with_a_round_knob_right_of_the_kind_buttons() {
     assert!(!*on.borrow(), "a click on the pill turns filtering off");
 }
 
+/// storytold/photocraft#28120.
+#[trial]
+fn switch_keeps_its_place_for_every_filter_type() {
+    // A dock column at its usual width, and a wide panel.
+    for width in [262.0, 480.0] {
+        let filter = Rc::new(RefCell::new(LayerFilter::default()));
+        let shown = Rc::clone(&filter);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(width);
+            let modes = [Entry::new(String::from("normal"), Label::from("Normal"))];
+            let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).blend_modes(&modes).switch(Bind::given(true)).show(ui);
+        });
+        fixture.settle();
+        let place = fixture.by_label(SWITCH).expect("the switch").rect;
+        let kinds = fixture.by_label(PIXEL).expect("the first kind button").rect.left();
+        for by in FilterBy::ALL.into_iter().filter(|by| *by != FilterBy::Objects) {
+            filter.borrow_mut().by = by;
+            fixture.settle();
+            let now = fixture.by_label(SWITCH).expect("the switch").rect;
+            assert!((now.left() - place.left()).abs() < 0.5, "{by:?} at {width}: the switch at {now:?}, for Kind at {place:?}");
+            let second = match by {
+                FilterBy::Name => "Search layers",
+                FilterBy::Effect => "Filter effect",
+                FilterBy::Mode => "Filter blend mode",
+                FilterBy::Attribute => "Filter attribute",
+                FilterBy::Color => "Filter color",
+                _ => continue,
+            };
+            let second = fixture.by_label(second).unwrap_or_else(|| panic!("{by:?}: its control")).rect;
+            assert!(second.left() >= kinds - 0.5 && second.right() <= now.left(), "{by:?} at {width}: {second:?} stands before the switch");
+        }
+    }
+}
+
 #[trial]
 fn knob_is_up_and_red_only_while_filtering_by_a_criterion_and_down_while_off() {
     for mode in [Mode::Dark, Mode::Light] {
@@ -126,6 +160,34 @@ fn neutral_knob_is_darker_than_the_track_in_light_themes_only() {
         let (track, knob) = (relative_luminance(Rgba::from(track)), relative_luminance(Rgba::from(knob)));
         assert_eq!(knob < track, darker, "{mode:?}: the neutral knob against the track");
     }
+}
+
+/// A disabled switch at high contrast has a broken outline around its pill and a ring for its knob, so its shape differs
+/// from an enabled one's.
+#[trial]
+fn a_disabled_switch_stands_apart_at_high_contrast() {
+    let look = |enabled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::given(true)).enabled(enabled).show(ui);
+        });
+        fixture.theme(Mode::Dark, Contrast::High).settle();
+        let colors = Env::of_root(fixture.ctx()).tokens.color;
+        let ((_, track), (at, knob)) = pill(&mut fixture);
+        let rect = fixture.by_label(SWITCH).expect("the switch").rect;
+        let shapes = fixture.frame_shapes();
+        let ring = shapes.iter().any(|shape| match shape {
+            Shape::Rect(line) => line.stroke.width > 0.0 && Rgba::from(line.stroke.color) == colors.text.disabled && at.contains_rect(line.rect),
+            _ => false,
+        });
+        let dash = |shape: &&Shape| matches!(shape, Shape::Path(path) if !path.closed && rect.contains_rect(Rect::from_points(&path.points)));
+        (colors, Rgba::from(track), Rgba::from(knob), ring, shapes.iter().filter(dash).count())
+    };
+    let (colors, track, knob, ring, dashes) = look(false);
+    assert_eq!((track, knob), (colors.state.disabled_fill, colors.state.disabled_fill), "a disabled knob is hollow");
+    assert!(ring && dashes > 4, "a ring in a broken outline: {ring} {dashes}");
+    assert!(contrast_ratio(colors.text.disabled, track) >= non_text_contrast_min(Contrast::High), "its place still shows");
+    let (colors, _, knob, ring, dashes) = look(true);
+    assert_eq!((knob, ring, dashes), (colors.text.normal, false, 0), "an enabled one has a solid knob and a whole edge");
 }
 
 #[trial]

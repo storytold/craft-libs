@@ -235,15 +235,15 @@ pub(crate) fn dttm_iso(d: u32) -> String {
     if d == 0 {
         return String::new();
     }
-    let minute = d & 0x3F;
-    let hour = (d >> 6) & 0x1F;
-    let day = (d >> 11) & 0x1F;
-    let month = (d >> 16) & 0xF;
-    let year = 1900 + ((d >> 20) & 0x1FF) as i32;
-    match chrono::NaiveDate::from_ymd_opt(year, month, day).and_then(|date| date.and_hms_opt(hour, minute, 0)) {
-        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        None => String::new(),
+    let minute = (d & 0x3F) as i8;
+    let hour = ((d >> 6) & 0x1F) as i8;
+    let day = ((d >> 11) & 0x1F) as i8;
+    let month = ((d >> 16) & 0xF) as i8;
+    let year = 1900 + ((d >> 20) & 0x1FF) as i16;
+    if jiff::civil::DateTime::new(year, month, day, hour, minute, 0, 0).is_err() {
+        return String::new();
     }
+    format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z")
 }
 
 #[cfg(test)]
@@ -270,6 +270,45 @@ mod tests {
     const NOT_INS: [u8; 3] = [0x01, 0x08, 0];
     /// sprmCFRMarkDel on, by the author at index 1.
     const DEL_BY_GRACE: [u8; 7] = [0x00, 0x08, 1, 0x63, 0x48, 1, 0];
+
+    /// A `DTTM` without its day of the week.
+    fn dttm(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> u32 {
+        minute | (hour << 6) | (day << 11) | (month << 16) | ((year - 1900) << 20)
+    }
+
+    #[test]
+    fn a_dttm_reads_as_utc_text() {
+        for (d, iso) in [
+            (dttm(1900, 1, 1, 0, 0), "1900-01-01T00:00:00Z"),
+            (dttm(2000, 2, 29, 9, 5), "2000-02-29T09:05:00Z"),
+            (dttm(2024, 12, 31, 23, 59), "2024-12-31T23:59:00Z"),
+            // The last year the nine bits hold.
+            (dttm(2411, 12, 31, 23, 59), "2411-12-31T23:59:00Z"),
+            // The day of the week does not count: 5 March 2024 is a Tuesday, not a Saturday.
+            (dttm(2024, 3, 5, 12, 33) | (6 << 29), "2024-03-05T12:33:00Z"),
+        ] {
+            assert_eq!(dttm_iso(d), iso, "{d:#x}");
+        }
+    }
+
+    #[test]
+    fn an_impossible_dttm_reads_as_no_date() {
+        for d in [
+            0,
+            1,
+            u32::MAX,
+            dttm(1900, 2, 29, 0, 0),
+            dttm(2023, 2, 29, 0, 0),
+            dttm(2024, 4, 31, 0, 0),
+            dttm(2024, 0, 5, 0, 0),
+            dttm(2024, 13, 5, 0, 0),
+            dttm(2024, 3, 0, 0, 0),
+            dttm(2024, 3, 5, 24, 0),
+            dttm(2024, 3, 5, 0, 60),
+        ] {
+            assert_eq!(dttm_iso(d), "", "{d:#x}");
+        }
+    }
 
     #[test]
     fn a_piece_prm_marks_a_run() {

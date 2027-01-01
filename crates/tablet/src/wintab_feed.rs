@@ -27,6 +27,13 @@ pub(crate) fn is_airbrush(csr_type: u32) -> bool {
     csr_type & 0x0F06 == 0x0902
 }
 
+/// Whether a cursor of this `CSR_TYPE` is a tablet mouse or a puck (`0x0004`, `0x0006` and the five-button mouse's
+/// `0x0806`), under the mask of [`is_airbrush`]. Any other type, with the 0 of a driver that reports none, is taken
+/// for a pen.
+pub(crate) fn is_puck(csr_type: u32) -> bool {
+    matches!(csr_type & 0x0F06, 0x0004 | 0x0006 | 0x0806)
+}
+
 /// The finger wheel, 0..=1, for the absolute tangential pressure `raw` on a device whose `DVC_TPRESSURE` range is
 /// `min..=max`. `pktdef.h` types the value unsigned; with a range below 0 it is read as signed. A value outside the
 /// range, or an empty range, reads as no wheel.
@@ -78,7 +85,7 @@ pub(crate) struct Notices {
     pub closed: bool,
     pub info_changed: bool,
     /// The pen left the tablet at least once.
-    left: bool,
+    pub left: bool,
     /// The last proximity notice was the pen coming into range.
     entered_last: bool,
 }
@@ -110,6 +117,8 @@ impl Notices {
 pub(crate) struct Feed {
     /// A sample was reported and no `None` since.
     pen: bool,
+    /// The last sample reported had a pressure above 0.
+    pressing: bool,
     last_packet: Option<Instant>,
     /// The driver's last hardware proximity message said the pen left the tablet.
     away: bool,
@@ -122,14 +131,23 @@ impl Feed {
     pub fn packet(&mut self, sample: Option<Sample>, now: Instant) -> Option<Option<Sample>> {
         let Some(sample) = sample else { return self.leave() };
         self.pen = true;
+        self.pressing = sample.pressure > 0.0;
         self.last_packet = Some(now);
         Some(Some(sample))
+    }
+
+    /// A packet of a tablet mouse or puck: it takes over from the pen, unless the pen is pressing the tablet, when a
+    /// puck beside it does not interrupt its stroke.
+    pub fn puck(&mut self) -> Option<Option<Sample>> {
+        if self.pressing { None } else { self.leave() }
     }
 
     /// A hardware proximity message (`WT_PROXIMITY` with the high word set).
     pub fn proximity(&mut self, entering: bool) {
         self.away = !entering;
         self.reports_leave |= !entering;
+        // The next packet of a pen still on the tablet says again that it presses.
+        self.pressing &= entering;
     }
 
     /// The proximity notices since the last poll, in their order: a leave and a return both count.
@@ -159,6 +177,7 @@ impl Feed {
 
     /// The pen has gone, or the context closed: `None` once, if a sample was reported.
     pub fn leave(&mut self) -> Option<Option<Sample>> {
+        self.pressing = false;
         std::mem::take(&mut self.pen).then_some(None)
     }
 
@@ -176,12 +195,25 @@ mod tests {
     const AIRBRUSH_ERASER: u32 = 0x090A;
     const PEN: u32 = 0x0802;
     const ERASER: u32 = 0x080A;
+    const ART_PEN: u32 = 0x0804;
+    const TABLET_MOUSE: u32 = 0x0004;
     const PUCK: u32 = 0x0006;
+    const FIVE_BUTTON_MOUSE: u32 = 0x0806;
+    /// A driver that reports no `CSR_TYPE`.
+    const NO_TYPE: u32 = 0;
 
     #[test]
     fn only_an_airbrush_reads_a_wheel() {
         assert!(is_airbrush(AIRBRUSH) && is_airbrush(AIRBRUSH_ERASER));
         assert!(!is_airbrush(PEN) && !is_airbrush(ERASER) && !is_airbrush(PUCK));
+    }
+
+    #[test]
+    fn a_tablet_mouse_is_no_pen_and_an_unknown_cursor_is_one() {
+        assert!(is_puck(PUCK) && is_puck(TABLET_MOUSE) && is_puck(FIVE_BUTTON_MOUSE));
+        for pen in [PEN, ERASER, AIRBRUSH, AIRBRUSH_ERASER, ART_PEN, NO_TYPE] {
+            assert!(!is_puck(pen), "{pen:#x}");
+        }
     }
 
     #[test]
@@ -260,6 +292,26 @@ mod tests {
         feed.notices(notices);
         assert_eq!(feed.settle(now + SILENT_LEAVE * 2), None, "back in range, and the driver reports leaving");
         assert!(feed.has_pen());
+    }
+
+    #[test]
+    fn a_puck_takes_over_from_a_hovering_pen_and_not_from_one_that_presses() {
+        let now = Instant::now();
+        let mut feed = Feed::default();
+        assert_eq!(feed.puck(), None, "nothing to clear before a pen");
+        feed.packet(sample(), now);
+        assert_eq!(feed.puck(), None);
+        assert!(feed.has_pen(), "a puck moving beside a stroke");
+        feed.packet(Some(Sample { pressure: 0.0, ..Default::default() }), now);
+        assert_eq!(feed.puck(), Some(None), "the pen has lifted");
+        assert_eq!(feed.puck(), None, "the leave is reported once");
+        assert!(!feed.has_pen());
+        assert_eq!(feed.packet(sample(), now), Some(sample()), "the pen is back");
+        let mut notices = Notices::default();
+        notices.add(Notice::Proximity { entering: false });
+        notices.add(Notice::Proximity { entering: true });
+        feed.notices(notices);
+        assert_eq!(feed.puck(), Some(None), "the pressing pen left and the puck came between two polls");
     }
 
     #[test]

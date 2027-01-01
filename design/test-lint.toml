@@ -3,32 +3,1599 @@
 # When a fix removes a site, lower the count, and delete the file's table when it is empty.
 # Do not raise a count: fix the new test, or exempt it with `// <rule>: allow(<reason>)`.
 
+["crates/aaf/src/aaf/hostile_tests.rs"]
+"test/lost-error" = 1
+
+["crates/aaf/src/aaf/scan_tests.rs"]
+"test/lost-error" = 2
+
+["crates/aaf/src/aaf/tests.rs"]
+"test/lost-error" = 4
+
+["crates/aaf/src/growth_tests.rs"]
+"test/lost-error" = 1
+
+["crates/aaf/src/omf/bento.rs"]
+"test/lost-error" = 2
+
+["crates/aep/src/aepx.rs"]
+"test/lost-error" = 4
+
+["crates/aep/tests/it/container/odd_cases.rs"]
+"test/lost-error" = 1
+
+["crates/aep/tests/it/container/roundtrip.rs"]
+"test/lost-error" = 1
+
+["crates/affinity/src/model/read.rs"]
+"test/lost-error" = 1
+
+["crates/affinity/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/affinity/tests/it/real_files.rs"]
+"test/lost-error" = 2
+
+["crates/agent/src/mcp_http.rs"]
+"test/lost-error" = 2
+
+["crates/agent/src/panel.rs"]
+"test/lost-error" = 1
+
+["crates/agent/src/session.rs"]
+"test/lost-error" = 2
+
+["crates/ai-core/tests/spec_rules.rs"]
+"test/lost-error" = 1
+
+["crates/ai/src/fetch.rs"]
+"test/lost-error" = 1
+
+["crates/appkit/src/drag_out.rs"]
+"test/lost-error" = 1
+
+["crates/appkit/src/fonts.rs"]
+"test/lost-error" = 1
+
+["crates/artcraft-account/src/generate/tests.rs"]
+"test/lost-error" = 5
+
+["crates/artcraft-account/src/suite/tests.rs"]
+"test/lost-error" = 2
+
+["crates/artcraft-account/tests/it/account.rs"]
+"test/lost-error" = 1
+
+["crates/artcraft-account/tests/it/craft_id.rs"]
+"test/lost-error" = 1
+
+["crates/asr/src/audio.rs"]
+"test/lost-error" = 23
+
+["crates/asr/src/candle_backend/mod.rs"]
+"test/lost-error" = 4
+
+["crates/asr/src/download.rs"]
+"test/lost-error" = 1
+
+["crates/asr/src/manifest.rs"]
+"test/lost-error" = 1
+
+["crates/asr/src/transcribe/diarize.rs"]
+"test/lost-error" = 1
+
+["crates/asr/src/transcribe/whisper.rs"]
+"test/lost-error" = 1
+
+["crates/asr/src/transcribe/whisper/model.rs"]
+"test/lost-error" = 1
+
+["crates/assuan/src/sexp_tests.rs"]
+"test/lost-error" = 2
+
+["crates/atomic/src/acl.rs"]
+"test/lost-error" = 2
+
+["crates/atomic/src/anchored.rs"]
+"test/lost-error" = 4
+
+["crates/atomic/src/tests.rs"]
+"test/lost-error" = 29
+
+["crates/atomic/tests/atomic_tests.rs"]
+"test/lost-error" = 1
+
+["crates/audio/src/dsd/mod.rs"]
+"test/lost-error" = 2
+
+["crates/audio/src/mp3/tests.rs"]
+"test/lost-error" = 1
+
+["crates/audio/src/opus/encoder/mod.rs"]
+"test/lost-error" = 1
+
+["crates/audio/src/packet/tests.rs"]
+"test/lost-error" = 1
+
+["crates/audio/src/pcm_export.rs"]
+"test/lost-error" = 2
+
+["crates/audio/src/read/mp4.rs"]
+"test/lost-error" = 3
+
+["crates/audio/src/wav_range.rs"]
+"test/lost-error" = 2
+
+["crates/audio/src/write/flac/oracle_tests.rs"]
+"test/lost-error" = 1
+
+["crates/audio/src/write/vorbis.rs"]
+"test/lost-error" = 1
+
+["crates/audio/tests/audio/roundtrip.rs"]
+"test/lost-error" = 1
+
+["crates/audio/tests/codecs/file_formats.rs"]
+"test/lost-error" = 2
+
+["crates/audio/tests/peak_file.rs"]
+"test/lost-error" = 4
+
+["crates/audio/tests/s302m_oracle.rs"]
+"test/lost-error" = 1
+
+["crates/audio/tests/vorbis_decode_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/audio/tests/vorbis_decode_synthetic.rs"]
+"test/lost-error" = 2
+
+["crates/automation/tests/it/access.rs"]
+"test/lost-error" = 1
+
+["crates/automation/tests/it/screenshot.rs"]
+"test/lost-error" = 4
+
+["crates/automation/tests/it/synthetic.rs"]
+"test/lost-error" = 2
+
+["crates/avid-media-composer/src/bin/animatte.rs"]
+"test/lost-error" = 1
+
+["crates/avid-media-composer/src/bin/semantic_tests.rs"]
+"test/lost-error" = 1
+
+["crates/behavior/src/quantity.rs"]
+"test/lost-error" = 1
+
+["crates/captions/src/mcc.rs"]
+"test/lost-error" = 1
+
+["crates/captions/tests/it/limits.rs"]
+"test/lost-error" = 1
+
+["crates/captions/tests/it/ttml_control_chars.rs"]
+"test/lost-error" = 1
+
+["crates/cdr/src/build.rs"]
+"test/lost-error" = 3
+
+["crates/cdr/src/zip.rs"]
+"test/lost-error" = 3
+
+["crates/cdr/tests/it/cmx_write.rs"]
+"test/lost-error" = 2
+
+["crates/cdr/tests/it/ranges.rs"]
+"test/lost-error" = 2
+
+["crates/cdr/tests/it/read.rs"]
+"test/lost-error" = 5
+
+["crates/cdr/tests/it/write.rs"]
+"test/lost-error" = 2
+
+["crates/cfb/tests/writer_scale.rs"]
+"test/lost-error" = 3
+
+["crates/cloud-local/src/lib.rs"]
+"test/lost-error" = 5
+
 ["crates/cloud-local/tests/it/save_path_regressions.rs"]
 "test/sleep" = 1
+
+["crates/cloud-ui/src/cloud/conflict_tests.rs"]
+"test/lost-error" = 1
+
+["crates/cms/src/builtin.rs"]
+"test/lost-error" = 1
+
+["crates/cms/src/lutfile.rs"]
+"test/lost-error" = 3
+
+["crates/cms/src/normalize.rs"]
+"test/lost-error" = 1
+
+["crates/cms/src/profile/parse.rs"]
+"test/lost-error" = 12
+
+["crates/cms/src/transform/link_tests.rs"]
+"test/lost-error" = 2
+
+["crates/cms/tests/constructors.rs"]
+"test/lost-error" = 4
+
+["crates/cms/tests/profile_id.rs"]
+"test/lost-error" = 1
+
+["crates/control-protocol/src/connections.rs"]
+"test/lost-error" = 1
+
+["crates/control-protocol/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/control/src/server.rs"]
+"test/lost-error" = 1
+
+["crates/dav/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/dds/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/dds/tests/it/boundary.rs"]
+"test/lost-error" = 1
+
+["crates/deckcraft-format/src/tests.rs"]
+"test/lost-error" = 2
+
+["crates/develop/src/camera_raw/mod.rs"]
+"test/lost-error" = 2
+
+["crates/develop/src/lut.rs"]
+"test/lost-error" = 1
+
+["crates/dialogs/src/blocked.rs"]
+"test/lost-error" = 1
+
+["crates/doc-binary/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/doc/tests/bundle.rs"]
+"test/lost-error" = 3
+
+["crates/docpath/tests/docpath.rs"]
+"test/lost-error" = 4
+
+["crates/docx/src/flat.rs"]
+"test/lost-error" = 2
+
+["crates/docx/src/package.rs"]
+"test/lost-error" = 2
+
+["crates/docx/src/xml.rs"]
+"test/lost-error" = 2
+
+["crates/docx/tests/it/malformed.rs"]
+"test/lost-error" = 1
+
+["crates/docx/tests/it/passthrough.rs"]
+"test/lost-error" = 1
+
+["crates/docx/tests/it/roundtrip.rs"]
+"test/lost-error" = 3
+
+["crates/docx/tests/it/settings_merge.rs"]
+"test/lost-error" = 1
+
+["crates/docx/tests/it/word_xml.rs"]
+"test/lost-error" = 1
+
+["crates/docx/tests/it/wordml2003_write.rs"]
+"test/lost-error" = 3
+
+["crates/docx/tests/mail_merge.rs"]
+"test/lost-error" = 2
+
+["crates/dpx/src/tests.rs"]
+"test/lost-error" = 4
 
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
 
-["crates/ipc/tests/it/connection_limits.rs"]
-"test/sleep" = 7
+["crates/drawingml/src/diagram/parts.rs"]
+"test/lost-error" = 1
 
-["crates/ipc/tests/it/fetch.rs"]
-"test/sleep" = 2
+["crates/drawingml/src/xmlx.rs"]
+"test/lost-error" = 1
 
-["crates/ipc/tests/it/protocol.rs"]
-"test/sleep" = 1
+["crates/dwg/src/lib.rs"]
+"test/lost-error" = 12
 
-["crates/ipc/tests/it/security.rs"]
-"test/sleep" = 1
+["crates/dwg/src/native/streamed.rs"]
+"test/lost-error" = 1
+
+["crates/dwg/src/worker.rs"]
+"test/lost-error" = 1
+
+["crates/dxf/tests/it/parts.rs"]
+"test/lost-error" = 1
+
+["crates/ease/src/tests/easing_tests.rs"]
+"test/lost-error" = 2
+
+["crates/ease/src/tests/spring_tests.rs"]
+"test/lost-error" = 1
+
+["crates/embroidery/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/epub/tests/it/read.rs"]
+"test/lost-error" = 2
+
+["crates/exr/src/decode_tests.rs"]
+"test/lost-error" = 3
+
+["crates/exr/src/seek_tests.rs"]
+"test/lost-error" = 5
+
+["crates/fig/src/rest/tests.rs"]
+"test/lost-error" = 2
+
+["crates/fig/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/figma-rest/src/tests.rs"]
+"test/lost-error" = 2
+
+["crates/font-catalog/src/tests.rs"]
+"test/lost-error" = 3
+
+["crates/font-catalog/src/watch/tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-cff2/src/tests.rs"]
+"test/lost-error" = 2
+
+["crates/font-instructions/src/interpreter_tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-manager/src/panel/specimen/tests.rs"]
+"test/lost-error" = 3
+
+["crates/font-manager/src/picker/search_arrow_pick_tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-manager/src/picker/similar_view_tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-manager/src/picker/style_search_tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-manager/tests/it/properties.rs"]
+"test/lost-error" = 1
+
+["crates/font-source/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/font-store/src/preflight.rs"]
+"test/lost-error" = 13
+
+["crates/font-store/src/tests.rs"]
+"test/lost-error" = 10
+
+["crates/font-store/src/webfont/woff2.rs"]
+"test/lost-error" = 1
+
+["crates/font-store/tests/it/signed.rs"]
+"test/lost-error" = 5
+
+["crates/fonts-build/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/format/src/build_tests.rs"]
+"test/lost-error" = 1
+
+["crates/format/src/container_tests.rs"]
+"test/lost-error" = 7
+
+["crates/gainmap/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/geom/src/curvature.rs"]
+"test/lost-error" = 6
+
+["crates/gif/src/frames.rs"]
+"test/lost-error" = 1
+
+["crates/gpu-device/src/health.rs"]
+"test/lost-error" = 2
+
+["crates/gpu-device/src/open.rs"]
+"test/lost-error" = 2
+
+["crates/gpu-wgpu/src/filters/mod.rs"]
+"test/lost-error" = 1
+
+["crates/gpu-wgpu/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/gpu-yuv/src/job_tests.rs"]
+"test/lost-error" = 4
+
+["crates/gpu-yuv/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/har/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/hdr/src/tests.rs"]
+"test/lost-error" = 6
+
+["crates/heif/src/census.rs"]
+"test/lost-error" = 1
+
+["crates/heif/src/tests_synthetic.rs"]
+"test/lost-error" = 8
+
+["crates/heif/src/vui.rs"]
+"test/lost-error" = 2
+
+["crates/http-url/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/idml/tests/it/package.rs"]
+"test/lost-error" = 5
+
+["crates/image-codecs/src/bmp_probe.rs"]
+"test/lost-error" = 3
+
+["crates/image-codecs/src/codecs/avif_decode.rs"]
+"test/lost-error" = 3
+
+["crates/image-codecs/src/codecs/deep_exr.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/src/codecs/jpeg.rs"]
+"test/lost-error" = 5
+
+["crates/image-codecs/src/codecs/png.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/src/codecs/png/seek.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/src/codecs/sunraster.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/src/webp_probe.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/tests/it/dds.rs"]
+"test/lost-error" = 8
+
+["crates/image-codecs/tests/it/deep_exr.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/tests/it/dpx.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/tests/it/jp2_memory.rs"]
+"test/lost-error" = 5
+
+["crates/image-codecs/tests/it/limits.rs"]
+"test/lost-error" = 6
+
+["crates/image-codecs/tests/it/roundtrip.rs"]
+"test/lost-error" = 1
+
+["crates/image-codecs/tests/it/tiff_feature.rs"]
+"test/lost-error" = 1
+
+["crates/imaging/tests/it/layer_style_gradient_picker.rs"]
+"test/lost-error" = 1
+
+["crates/imaging/tests/it/raw_develop_sync.rs"]
+"test/lost-error" = 1
+
+["crates/insv/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/src/bulk.rs"]
+"test/lost-error" = 3
+
+["crates/ipc/src/cache.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/src/client.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/src/launch.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/src/payload.rs"]
+"test/lost-error" = 5
+
+["crates/ipc/src/picture.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/src/server/pictures.rs"]
+"test/lost-error" = 3
+
+["crates/ipc/src/trust.rs"]
+"test/lost-error" = 6
+
+["crates/ipc/tests/it/bulk.rs"]
+"test/lost-error" = 1
+
+["crates/ipc/tests/it/picture.rs"]
+"test/lost-error" = 2
+
+["crates/jmap/src/address/tests.rs"]
+"test/lost-error" = 1
+
+["crates/jmap/src/classify/tests.rs"]
+"test/lost-error" = 2
+
+["crates/jmap/src/credentials/tests.rs"]
+"test/lost-error" = 1
+
+["crates/jmap/src/request/tests.rs"]
+"test/lost-error" = 1
+
+["crates/jmap/src/response/tests.rs"]
+"test/lost-error" = 1
+
+["crates/jmap/src/template/tests.rs"]
+"test/lost-error" = 3
+
+["crates/jpeg/src/bands/tests.rs"]
+"test/lost-error" = 2
+
+["crates/jpeg/tests/mutation.rs"]
+"test/lost-error" = 1
+
+["crates/jsonc/src/lib.rs"]
+"test/lost-error" = 4
+
+["crates/jxl/tests/profile_limit.rs"]
+"test/lost-error" = 1
+
+["crates/keymap/src/global.rs"]
+"test/lost-error" = 18
+
+["crates/keymap/tests/editor.rs"]
+"test/lost-error" = 2
+
+["crates/keymap/tests/keymap.rs"]
+"test/lost-error" = 1
+
+["crates/kiwi/src/tests.rs"]
+"test/lost-error" = 6
+
+["crates/kra/src/tests.rs"]
+"test/lost-error" = 5
+
+["crates/lottie/src/model_tests.rs"]
+"test/lost-error" = 1
+
+["crates/lottie/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/machine/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/machine/src/transport/ble_reply.rs"]
+"test/lost-error" = 1
+
+["crates/material-graph/tests/it/nodes.rs"]
+"test/lost-error" = 5
+
+["crates/material-nodes/src/function/resolve_instances.rs"]
+"test/lost-error" = 1
+
+["crates/math/src/math_latex.rs"]
+"test/lost-error" = 4
+
+["crates/math/src/omml/write/tests.rs"]
+"test/lost-error" = 1
+
+["crates/mcp-server/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/mcp/src/lib.rs"]
+"test/lost-error" = 5
+
+["crates/mcp/src/roots.rs"]
+"test/lost-error" = 14
+
+["crates/media/src/avi/tests.rs"]
+"test/lost-error" = 2
+
+["crates/media/src/interleave.rs"]
+"test/lost-error" = 1
+
+["crates/media/src/isobmff/codec.rs"]
+"test/lost-error" = 1
+
+["crates/media/src/isobmff/parameter_sets.rs"]
+"test/lost-error" = 2
+
+["crates/media/src/mpegts/mux/av1.rs"]
+"test/lost-error" = 1
+
+["crates/media/src/mpegts/mux/pes.rs"]
+"test/lost-error" = 4
+
+["crates/media/src/mpegts/tests.rs"]
+"test/lost-error" = 1
+
+["crates/media/src/mxf/hostile_tests.rs"]
+"test/lost-error" = 2
+
+["crates/media/src/mxf/tests.rs"]
+"test/lost-error" = 1
+
+["crates/media/src/mxf/write/tests.rs"]
+"test/lost-error" = 2
+
+["crates/menu/tests/it/shortcuts/sets.rs"]
+"test/lost-error" = 1
+
+["crates/mesh-ops/src/mesh.rs"]
+"test/lost-error" = 1
+
+["crates/mesh-ops/src/outline.rs"]
+"test/lost-error" = 10
+
+["crates/mesh-ops/src/primitives.rs"]
+"test/lost-error" = 9
+
+["crates/mesh-ops/src/triangulate.rs"]
+"test/lost-error" = 2
+
+["crates/mesh-ops/src/unwrap.rs"]
+"test/lost-error" = 4
+
+["crates/mesh/src/tests/fbx.rs"]
+"test/lost-error" = 10
+
+["crates/mesh/src/tests/gltf.rs"]
+"test/lost-error" = 21
+
+["crates/mesh/src/tests/gltf_write.rs"]
+"test/lost-error" = 5
+
+["crates/mesh/src/tests/obj.rs"]
+"test/lost-error" = 8
+
+["crates/mesh/src/tests/ply.rs"]
+"test/lost-error" = 7
+
+["crates/mesh/src/tests/stl.rs"]
+"test/lost-error" = 3
+
+["crates/mesh/src/tests/threemf.rs"]
+"test/lost-error" = 1
+
+["crates/metadata/src/camera_fields.rs"]
+"test/lost-error" = 1
+
+["crates/metadata/src/mpf.rs"]
+"test/lost-error" = 1
+
+["crates/metadata/src/xmp_templates.rs"]
+"test/lost-error" = 3
+
+["crates/metafile/src/write/tests.rs"]
+"test/lost-error" = 2
+
+["crates/midi/src/smf.rs"]
+"test/lost-error" = 1
+
+["crates/midi/tests/it/smf.rs"]
+"test/lost-error" = 1
+
+["crates/midi/tests/it/sysex.rs"]
+"test/lost-error" = 1
+
+["crates/mime/src/base64_tests.rs"]
+"test/lost-error" = 1
+
+["crates/model-store/src/download.rs"]
+"test/lost-error" = 2
+
+["crates/model-store/src/store.rs"]
+"test/lost-error" = 2
+
+["crates/nightly/src/validate.rs"]
+"test/lost-error" = 9
+
+["crates/objects/tests/it/main.rs"]
+"test/lost-error" = 3
+
+["crates/odf/src/crypt.rs"]
+"test/lost-error" = 1
+
+["crates/odf/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/odf/src/text/tests_more/kept.rs"]
+"test/lost-error" = 2
+
+["crates/odf/src/text/tests_more/lossless.rs"]
+"test/lost-error" = 11
+
+["crates/odf/src/text/tests_more/page_setup.rs"]
+"test/lost-error" = 2
+
+["crates/ods/tests/read.rs"]
+"test/lost-error" = 1
+
+["crates/offcrypto/src/package/tests.rs"]
+"test/lost-error" = 1
+
+["crates/offcrypto/src/rc4.rs"]
+"test/lost-error" = 1
+
+["crates/opc/tests/package.rs"]
+"test/lost-error" = 1
+
+["crates/openpgp/src/keys_tests.rs"]
+"test/lost-error" = 1
+
+["crates/openpgp/src/limits_tests.rs"]
+"test/lost-error" = 2
+
+["crates/openpgp/src/secret_tests.rs"]
+"test/lost-error" = 2
+
+["crates/ora/src/tests.rs"]
+"test/lost-error" = 3
+
+["crates/ovf/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/owner-only/src/lib.rs"]
+"test/lost-error" = 4
+
+["crates/pathops/src/addons/pathtools/bridge.rs"]
+"test/lost-error" = 2
+
+["crates/pathops/src/addons/pathtools/inscribed/tests.rs"]
+"test/lost-error" = 4
+
+["crates/pathops/src/addons/pathtools/tangents.rs"]
+"test/lost-error" = 1
+
+["crates/pathops/src/addons/stencil/tests.rs"]
+"test/lost-error" = 1
+
+["crates/pathops/src/boolean.rs"]
+"test/lost-error" = 2
+
+["crates/pathops/src/halves.rs"]
+"test/lost-error" = 1
+
+["crates/pathops/src/pathfinder/faces.rs"]
+"test/lost-error" = 1
+
+["crates/pathops/src/planar/tests.rs"]
+"test/lost-error" = 2
+
+["crates/pbr/tests/it/bounds.rs"]
+"test/lost-error" = 5
+
+["crates/pbr/tests/it/convert.rs"]
+"test/lost-error" = 1
+
+["crates/pbr/tests/it/wgsl.rs"]
+"test/lost-error" = 2
+
+["crates/pcraft-format/tests/limits.rs"]
+"test/lost-error" = 3
+
+["crates/pcraft-format/tests/tip.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/src/cos/budget.rs"]
+"test/lost-error" = 3
+
+["crates/pdf/src/cos/document/tests.rs"]
+"test/lost-error" = 5
+
+["crates/pdf/src/cos/parser.rs"]
+"test/lost-error" = 3
+
+["crates/pdf/src/cos/writer.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/src/crypt/tests.rs"]
+"test/lost-error" = 5
+
+["crates/pdf/src/filters.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/src/write/svg.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/tests/cos/encryption.rs"]
+"test/lost-error" = 5
+
+["crates/pdf/tests/cos/linearized.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/tests/cos/passwords.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/tests/settings.rs"]
+"test/lost-error" = 5
+
+["crates/pdf/tests/svg_writing.rs"]
+"test/lost-error" = 1
+
+["crates/pdf/tests/writing.rs"]
+"test/lost-error" = 1
+
+["crates/pdn/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/penpot/src/model_tests.rs"]
+"test/lost-error" = 1
+
+["crates/penpot/src/tests.rs"]
+"test/lost-error" = 7
+
+["crates/pkcs7/src/pkcs12.rs"]
+"test/lost-error" = 1
+
+["crates/pkcs7/tests/it/crypto.rs"]
+"test/lost-error" = 1
+
+["crates/plate-test/src/structure.rs"]
+"test/lost-error" = 1
+
+["crates/platform/src/appearance/portal.rs"]
+"test/lost-error" = 20
+
+["crates/platform/src/clipboard/offer/drag_tests.rs"]
+"test/lost-error" = 2
 
 ["crates/platform/src/clipboard/offer/tests.rs"]
 "test/sleep" = 1
 
+["crates/platform/src/temp_tests.rs"]
+"test/lost-error" = 1
+
 ["crates/platform/src/watch_tests.rs"]
+"test/lost-error" = 1
 "test/sleep" = 1
+
+["crates/plist/src/xml.rs"]
+"test/lost-error" = 2
+
+["crates/plotter/src/hpgl/read.rs"]
+"test/lost-error" = 1
+
+["crates/plotter/tests/golden.rs"]
+"test/lost-error" = 7
+
+["crates/plotter/tests/it/hpgl_read.rs"]
+"test/lost-error" = 1
+
+["crates/ppt-binary/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/prc/src/schema.rs"]
+"test/lost-error" = 2
+
+["crates/prc/src/tess/compressed/independent.rs"]
+"test/lost-error" = 1
+
+["crates/prc/src/tess/compressed/tests.rs"]
+"test/lost-error" = 1
+
+["crates/prc/src/tess/tests.rs"]
+"test/lost-error" = 2
+
+["crates/prc/src/write/tests.rs"]
+"test/lost-error" = 2
+
+["crates/prc/tests/it/container.rs"]
+"test/lost-error" = 2
+
+["crates/print/src/cups/tests.rs"]
+"test/lost-error" = 1
+
+["crates/print/src/drawn/tests.rs"]
+"test/lost-error" = 4
+
+["crates/print/src/ticket/tests.rs"]
+"test/lost-error" = 17
+
+["crates/print/src/xml.rs"]
+"test/lost-error" = 7
+
+["crates/print/tests/it/print.rs"]
+"test/lost-error" = 1
+
+["crates/proof/build_packs.rs"]
+"test/lost-error" = 4
+
+["crates/proto/src/imap/parse.rs"]
+"test/lost-error" = 1
+
+["crates/proto/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/prproj/src/read/fidelity_tests.rs"]
+"test/lost-error" = 5
+
+["crates/prproj/src/read/limits_tests.rs"]
+"test/lost-error" = 1
+
+["crates/prproj/src/read/picture_tests.rs"]
+"test/lost-error" = 3
+
+["crates/prproj/src/read/unit_tests.rs"]
+"test/lost-error" = 4
+
+["crates/ps/src/read/tests.rs"]
+"test/lost-error" = 1
+
+["crates/ps/src/read/type42.rs"]
+"test/lost-error" = 3
+
+["crates/psd/src/aco.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/act.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/codepage.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/compression/tests.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/engine_data.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/filter_effects.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/fixtures.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/float.rs"]
+"test/lost-error" = 3
+
+["crates/psd/src/head.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/io.rs"]
+"test/lost-error" = 3
+
+["crates/psd/src/merged.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/merged/rows.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/patterns/tests.rs"]
+"test/lost-error" = 1
+
+["crates/psd/src/tiff/tests.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/animation.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/atn_contract.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/atn_v12.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/builder.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/caller_limits.rs"]
+"test/lost-error" = 6
+
+["crates/psd/tests/it/malformed.rs"]
+"test/lost-error" = 1
+
+["crates/psd/tests/it/resource_limits.rs"]
+"test/lost-error" = 5
+
+["crates/psd/tests/it/roundtrip.rs"]
+"test/lost-error" = 4
+
+["crates/psd/tests/it/swatch_malformed.rs"]
+"test/lost-error" = 10
+
+["crates/pst/src/tests/accounting.rs"]
+"test/lost-error" = 1
+
+["crates/publish/src/youtube_tests.rs"]
+"test/lost-error" = 6
+
+["crates/publish/tests/it/sign_in.rs"]
+"test/lost-error" = 1
+
+["crates/qcow2/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/raster-codecs/src/lib.rs"]
+"test/lost-error" = 3
+
+["crates/raster-codecs/tests/it/dds.rs"]
+"test/lost-error" = 3
+
+["crates/raster3d/src/camera.rs"]
+"test/lost-error" = 1
+
+["crates/raster3d/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/raster3d/src/raster.rs"]
+"test/lost-error" = 2
+
+["crates/raster3d/src/ray.rs"]
+"test/lost-error" = 1
+
+["crates/raster3d/src/scene.rs"]
+"test/lost-error" = 3
+
+["crates/raster3d/tests/it/aux_outputs.rs"]
+"test/lost-error" = 6
+
+["crates/raster3d/tests/it/bounds.rs"]
+"test/lost-error" = 17
+
+["crates/raster3d/tests/it/camera.rs"]
+"test/lost-error" = 3
+
+["crates/raster3d/tests/it/ray_trace.rs"]
+"test/lost-error" = 1
+
+["crates/raster3d/tests/it/work.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/arw.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/arw6.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/crw.rs"]
+"test/lost-error" = 4
+
+["crates/raw/src/ljpeg/tests.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/llvc.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/mef.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/nef.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/nefc.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/orf.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/pef.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/rw2.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/sparse.rs"]
+"test/lost-error" = 1
+
+["crates/raw/src/srw.rs"]
+"test/lost-error" = 2
+
+["crates/raw/src/tiffraw.rs"]
+"test/lost-error" = 5
+
+["crates/raw/src/tiffraw/compat_review_tests.rs"]
+"test/lost-error" = 3
+
+["crates/raw/tests/it/decode_report.rs"]
+"test/lost-error" = 1
+
+["crates/raw/tests/it/dng.rs"]
+"test/lost-error" = 2
+
+["crates/raw/tests/it/robust.rs"]
+"test/lost-error" = 1
+
+["crates/raw/tests/it/vendor_robust.rs"]
+"test/lost-error" = 1
+
+["crates/review/src/signature.rs"]
+"test/lost-error" = 1
+
+["crates/rfb/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/rtf/src/doc/tests.rs"]
+"test/lost-error" = 2
+
+["crates/rtf/tests/read_write.rs"]
+"test/lost-error" = 1
+
+["crates/runner/src/testing.rs"]
+"test/lost-error" = 1
+
+["crates/runner/tests/it/client.rs"]
+"test/lost-error" = 1
+
+["crates/sbs/src/sbsar/tests.rs"]
+"test/lost-error" = 1
+
+["crates/sbs/src/sevenz/tests.rs"]
+"test/lost-error" = 1
+
+["crates/sbs/src/stream.rs"]
+"test/lost-error" = 1
+
+["crates/scanner/src/client.rs"]
+"test/lost-error" = 9
+
+["crates/scanner/src/discovery/tests.rs"]
+"test/lost-error" = 2
+
+["crates/scanner/src/discovery/transport/interfaces.rs"]
+"test/lost-error" = 1
+
+["crates/scanner/src/guard.rs"]
+"test/lost-error" = 1
+
+["crates/scanner/src/linux_scan.rs"]
+"test/lost-error" = 3
+
+["crates/scanner/src/linux_scan/process.rs"]
+"test/lost-error" = 3
+
+["crates/scanner/src/tests.rs"]
+"test/lost-error" = 6
+
+["crates/scanner/src/windows_scan.rs"]
+"test/lost-error" = 8
+
+["crates/scraft-format/src/bundle.rs"]
+"test/lost-error" = 2
+
+["crates/scraft-format/src/paged_audio.rs"]
+"test/lost-error" = 1
+
+["crates/sf2/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/shared-vec/tests/it/bytes.rs"]
+"test/lost-error" = 6
+
+["crates/shx/src/program.rs"]
+"test/lost-error" = 1
+
+["crates/silhouette-studio/src/write.rs"]
+"test/lost-error" = 1
+
+["crates/sketch/src/rest/tests.rs"]
+"test/lost-error" = 1
+
+["crates/sketch/src/tests.rs"]
+"test/lost-error" = 2
+
+["crates/smime/src/pkcs12_tests.rs"]
+"test/lost-error" = 3
+
+["crates/smime/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/sourcemap/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/sourcemap/tests/it/entry_budgets.rs"]
+"test/lost-error" = 1
+
+["crates/stencilcraft-document/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/stencilcraft-document/tests/it/hostile.rs"]
+"test/lost-error" = 1
+
+["crates/stencilcraft-document/tests/it/strategy.rs"]
+"test/lost-error" = 7
+
+["crates/stencilcraft-format/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/suite-account/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/svg-paths/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/guard.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/preflight.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/svgz.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/tree/document_tests.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/tree/draw.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/tree/tests.rs"]
+"test/lost-error" = 10
+
+["crates/svg/src/tree/validated/tests.rs"]
+"test/lost-error" = 1
+
+["crates/svg/src/tree/validated/xml_tests.rs"]
+"test/lost-error" = 4
+
+["crates/svg/tests/roundtrip.rs"]
+"test/lost-error" = 1
+
+["crates/testkit/src/corpus.rs"]
+"test/lost-error" = 1
+
+["crates/testkit/src/fixtures.rs"]
+"test/lost-error" = 2
+
+["crates/testkit/src/image/tests.rs"]
+"test/lost-error" = 14
+
+["crates/testkit/src/oracle.rs"]
+"test/lost-error" = 1
+
+["crates/testkit/src/process.rs"]
+"test/lost-error" = 2
+
+["crates/testkit/src/rng.rs"]
+"test/lost-error" = 4
+
+["crates/testkit/src/temp.rs"]
+"test/lost-error" = 1
+
+["crates/testkit/tests/it/fonts.rs"]
+"test/lost-error" = 1
+
+["crates/texture/src/dds.rs"]
+"test/lost-error" = 1
+
+["crates/texture/src/mip.rs"]
+"test/lost-error" = 1
+
+["crates/texture/tests/decode.rs"]
+"test/lost-error" = 2
+
+["crates/tga/src/metadata_tests.rs"]
+"test/lost-error" = 1
+
+["crates/tga/src/tests.rs"]
+"test/lost-error" = 2
+
+["crates/theme-automation/tests/mcp.rs"]
+"test/lost-error" = 1
+
+["crates/theme/src/builtins.rs"]
+"test/lost-error" = 1
+
+["crates/theme/src/edit_tests.rs"]
+"test/lost-error" = 1
+
+["crates/theme/src/id.rs"]
+"test/lost-error" = 2
+
+["crates/theme/src/palettes_tests.rs"]
+"test/lost-error" = 1
+
+["crates/theme/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/tiff/tests/it/ycbcr.rs"]
+"test/lost-error" = 3
+
+["crates/time/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/time/src/soundcraft/format.rs"]
+"test/lost-error" = 1
+
+["crates/time/src/soundcraft/mod.rs"]
+"test/lost-error" = 1
+
+["crates/timeline/src/xml.rs"]
+"test/lost-error" = 2
+
+["crates/timeline/tests/it/fcp7.rs"]
+"test/lost-error" = 2
+
+["crates/timeline/tests/it/fcpxml.rs"]
+"test/lost-error" = 2
+
+["crates/timeline/tests/it/otio.rs"]
+"test/lost-error" = 2
+
+["crates/trace/src/logo/pipeline.rs"]
+"test/lost-error" = 2
+
+["crates/trace/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/ui-contract/src/primitives/svg_set.rs"]
+"test/lost-error" = 1
+
+["crates/ui-contract/src/runtime/egui/text_fields.rs"]
+"test/lost-error" = 2
+
+["crates/ui-contract/src/runtime/pass_state.rs"]
+"test/lost-error" = 2
+
+["crates/ui-contract/src/testing/app_icon_trials.rs"]
+"test/lost-error" = 1
+
+["crates/ui-contract/src/testing/frames.rs"]
+"test/lost-error" = 2
+
+["crates/ui-contract/tests/it/text/editor.rs"]
+"test/lost-error" = 1
+
+["crates/ui-contract/tests/it/textures.rs"]
+"test/lost-error" = 1
+
+["crates/ui-gallery/tests/it/viewer.rs"]
+"test/lost-error" = 2
+
+["crates/ui-macros/src/registry.rs"]
+"test/lost-error" = 3
+
+["crates/ui-panels/src/dialog/trials.rs"]
+"test/lost-error" = 2
+
+["crates/ui-patterns/tests/it/docking/floating_area.rs"]
+"test/lost-error" = 1
 
 ["crates/ui-patterns/tests/it/form_dialogs/save_for_web.rs"]
 "test/control-click" = 1
 
-["crates/video/src/mpeg2/vlc.rs"]
-"test/no-assertion" = 1
+["crates/ui-patterns/tests/it/presets/manager_menu.rs"]
+"test/lost-error" = 1
+
+["crates/ui-test-kit/src/windows.rs"]
+"test/lost-error" = 1
+
+["crates/ui-widgets/tests/it/label/hold.rs"]
+"test/lost-error" = 1
+
+["crates/update/src/http/tests.rs"]
+"test/lost-error" = 3
+
+["crates/update/src/install/tests.rs"]
+"test/lost-error" = 5
+
+["crates/update/src/updater/tests.rs"]
+"test/lost-error" = 29
+
+["crates/update/tests/release_build.rs"]
+"test/lost-error" = 1
+
+["crates/usd/src/compress.rs"]
+"test/lost-error" = 1
+
+["crates/usd/src/integers.rs"]
+"test/lost-error" = 1
+
+["crates/vdi/src/lib.rs"]
+"test/lost-error" = 1
+
+["crates/vectorcraft-format/tests/envelope.rs"]
+"test/lost-error" = 5
+
+["crates/video/src/av1/decode/decoder.rs"]
+"test/lost-error" = 1
+
+["crates/video/src/bink/tests.rs"]
+"test/lost-error" = 4
+
+["crates/video/src/ffv1/mod.rs"]
+"test/lost-error" = 3
+
+["crates/video/src/frame/tests.rs"]
+"test/lost-error" = 4
+
+["crates/video/src/h264/decode/dpb.rs"]
+"test/lost-error" = 2
+
+["crates/video/src/h264/decode/params.rs"]
+"test/lost-error" = 2
+
+["crates/video/src/h264/decode/synth_tests.rs"]
+"test/lost-error" = 1
+
+["crates/video/src/h264/encode/mod.rs"]
+"test/lost-error" = 4
+
+["crates/video/src/hevc/decode/decoder.rs"]
+"test/lost-error" = 3
+
+["crates/video/src/hevc/decode/synth_tests.rs"]
+"test/lost-error" = 2
+
+["crates/video/src/mjpeg/mod.rs"]
+"test/lost-error" = 1
+
+["crates/video/src/mpeg2/encode/tests.rs"]
+"test/lost-error" = 1
+
+["crates/video/src/prores/decode.rs"]
+"test/lost-error" = 5
+
+["crates/video/src/track/tests.rs"]
+"test/lost-error" = 1
+
+["crates/video/src/vp8/decoder.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/apv/budget.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/apv/fuzz.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/apv/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/cinepak.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/dnx/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/dnx/roundtrip.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/h264_decode/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/hap.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/hevc_decode/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/mjpeg.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/mpeg2/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/mpeg4_encode/main.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/prores/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/rawvideo.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/theora.rs"]
+"test/lost-error" = 2
+
+["crates/video/tests/it/vp8/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/video/tests/it/vp9_decode/fuzz_hostile.rs"]
+"test/lost-error" = 1
+
+["crates/wayland/src/lock_keys_tests.rs"]
+"test/lost-error" = 2
+
+["crates/wayland/src/tablet.rs"]
+"test/lost-error" = 1
+
+["crates/web-host/src/lib.rs"]
+"test/lost-error" = 2
+
+["crates/webp/src/anim.rs"]
+"test/lost-error" = 2
+
+["crates/webp/src/frames.rs"]
+"test/lost-error" = 1
+
+["crates/webp/src/tests.rs"]
+"test/lost-error" = 1
+
+["crates/window/src/system.rs"]
+"test/lost-error" = 2
+
+["crates/xcf/src/effects/config.rs"]
+"test/lost-error" = 2
+
+["crates/xcf/src/samples/effect_masks/tests.rs"]
+"test/lost-error" = 1
+
+["crates/xcf/src/samples/tests.rs"]
+"test/lost-error" = 1
+
+["crates/xcf/src/tests.rs"]
+"test/lost-error" = 7
+
+["crates/xfa/src/xml.rs"]
+"test/lost-error" = 3
+
+["crates/xfdf/src/grammar.rs"]
+"test/lost-error" = 1
+
+["crates/xfl/src/tests.rs"]
+"test/lost-error" = 4
+
+["crates/xls/src/formula.rs"]
+"test/lost-error" = 1
+
+["crates/xls/tests/it/read.rs"]
+"test/lost-error" = 3
+
+["crates/xlsx/tests/it/xlsb.rs"]
+"test/lost-error" = 4
+
+["crates/xlsx/tests/it/xlsx.rs"]
+"test/lost-error" = 1
+
+["crates/xml/src/dtd.rs"]
+"test/lost-error" = 4
+
+["crates/xml/tests/it/hostile.rs"]
+"test/lost-error" = 15
+
+["crates/xtask/src/assets/tests.rs"]
+"test/lost-error" = 3
+
+["crates/xtask/src/fetch.rs"]
+"test/lost-error" = 1
+
+["crates/xtask/src/icon.rs"]
+"test/lost-error" = 4
+
+["crates/xtask/src/icon/icns.rs"]
+"test/lost-error" = 1
+
+["crates/xtask/src/pins.rs"]
+"test/lost-error" = 30
+
+["crates/xtask/src/runner.rs"]
+"test/lost-error" = 1
+
+["crates/xtask/src/version.rs"]
+"test/lost-error" = 2
+
+["crates/y4m/src/tests.rs"]
+"test/lost-error" = 5
+
+["crates/zip/src/guard.rs"]
+"test/lost-error" = 7
+
+["crates/zip/src/lenient/file.rs"]
+"test/lost-error" = 1
+
+["crates/zip/src/seekable.rs"]
+"test/lost-error" = 2
+
+["crates/zip/tests/it/archive.rs"]
+"test/lost-error" = 1

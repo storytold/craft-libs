@@ -6,9 +6,10 @@ protocol.
 
 ## 1. Transport and framing
 
-- **Endpoint**: from the instance record (`schemas/instance-record.schema.json`). Unix domain socket file
-  (mode 0600, directory 0700) on Linux and macOS; named pipe with an owner-only SDDL descriptor on
-  Windows; loopback TCP only when the user opts in (`--control <port>`, legacy).
+- **Endpoint**: from the instance record (`schemas/instance-record.schema.json`). Unix domain
+  socket file (mode 0600, directory 0700) on Linux and macOS; named pipe on Windows with an access
+  list that admits only its owner and SYSTEM; loopback TCP only when the user opts in
+  (`--control <port>`, legacy). A record file is at most 4 MiB; a larger one is not listed.
 - **Control framing**: one UTF-8 JSON object per line, max 4 MiB per line. A request has `method`
   (string), optional `id` (number or string), optional `params` (object). A reply has the request's
   `id`, `ok` (bool), and `result` or `error`. Malformed input gets one error line and the connection is
@@ -18,11 +19,16 @@ protocol.
   `events.subscribe`. Per-subscriber queue of 256; on overflow the server sends
   `{"event":"events.overflow","seq":n,"data":{"since":<seq>}}` and drops events until the client
   catches up.
-- **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6).
-- **Connection limit**: 16 concurrent connections per app (existing). Bulk connections count. At most
-  4 of the 16 may be unauthenticated at one time; the other 12 slots go only to peers that sent the
-  right token. A peer past either limit gets one line `{"ok":false,"error":"too many control
-  connections"}` or `"too many unauthenticated connections"` and a close.
+- **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6)
+  and pictures (section 6.1).
+- **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. The
+  server checks this limit first: while it is reached, a new connection gets one line
+  `{"ok":false,"error":"too many control connections"}` and a close. By default up to 4 connections
+  may wait to authenticate. When another connects, the one that has waited longest gets one line
+  `{"ok":false,"error":"too many unauthenticated connections"}` and closes. The server notices that
+  at the end of its current read, at most 250 ms later, and then has 2 s to write the line. While 4
+  connections wait and 4 others are still closing, a new connection gets that line and a close
+  instead. `Server::start_with_limits` can change the 4.
 - **Time limits** (server defaults): a connection must send a valid `auth` line within 2 s of the
   accept; a request line that has started must end within 10 s; an authenticated control
   connection with no input for 1 h, no event subscription and no bulk role is closed with
@@ -38,22 +44,26 @@ protocol.
 
 ## 2. Authentication (required on every transport: sockets, pipes, loopback TCP)
 
-The first line on every connection must be:
+On every connection, the first line that is not blank must be:
 
 ```json
 {"id": 0, "method": "auth", "params": {"token": "<64 hex from the instance record>"}}
 ```
 
 Reply `{"id":0,"ok":true,"result":{"authenticated":true}}`, or
-`{"id":0,"ok":false,"error":"authentication required"}` followed by close. The server also checks
-the peer's user id (Linux/macOS euid; Windows token user) and refuses other users. Any other first
-line gets the same refusal. (Shape copied from PhotoCraft's existing handshake.)
+`{"id":0,"ok":false,"error":"authentication required"}` followed by close. Any other line that is
+not blank gets the same refusal. The server skips blank lines. On a Unix domain socket the server
+also checks the peer's effective user id and refuses other users. On Windows the server does not
+check the peer's user: the access list of the named pipe admits only its owner and SYSTEM. (Shape
+copied from PhotoCraft's existing handshake.)
 
 Loopback TCP (`--control <port>`, legacy) runs the same handshake, the same unauthenticated cap and
 the same 2 s auth deadline. It binds 127.0.0.1 only. There is no uid check on TCP, so the token is
-the only proof. The instance record (0600) publishes the port as `tcp_port` next to the `token`;
-a TCP client reads both from the record (`Client::connect_tcp`). Never print the token or put it
-in a config file or on a command line. A TCP client without a token gets the auth refusal.
+the only proof. The instance record is written with mode `0600` on Unix, also without an access
+control list on macOS, and with an access list of the user and SYSTEM only on Windows. A record written by an earlier version on Windows has
+its folder's access list and is still listed. A TCP client reads both `tcp_port` and `token` from
+the record (`Client::connect_tcp`). Never print the token or put it in a config file or on a
+command line. A TCP client without a token gets the auth refusal.
 
 ## 3. Session methods (answered on the connection thread, no UI frame needed)
 
@@ -73,6 +83,8 @@ this array. Defined names:
 |---|---|
 | `hub` | The peer is a browser or launcher hub. It owns no document, it only reads and opens assets (section 9). |
 | `assets` | The peer answers `link.resolve` and `asset.describe` itself, on the connection thread (section 4). |
+| `pictures` | The peer takes pictures from a client (section 6.1). |
+| `runner` | The peer does jobs for the apps. The methods are in `crates/runner/PROTOCOL.md`. |
 
 A client that does not know a cap ignores it.
 
@@ -227,6 +239,37 @@ contracts. `engine.commands` now also lists plugin commands and carries a `schem
    that breaks it is refused by the server and by the client.
 5. Errors: header `{"req","error":"..."}` with `payload_len` 0.
 All integers little endian. Tickets expire when the control connection closes.
+
+### 6.1 Pictures from the client
+
+A server that was started with `Server::start_with_pictures` takes pictures from a client, and gives
+back pictures that it made from them. It lists `pictures` in `caps`. A server without this forwards
+`picture.open` and `picture.close` to the app like any other method.
+
+1. Control connection: `picture.open {"w","h","stride","format":"rgba8_premul"|"gray8","len"}` ->
+   `{"ticket":"<32 hex>"}`. `w` and `h` are at least 1, `stride` is at least one row (`w` times 4 bytes for
+   `rgba8_premul`, `w` bytes for `gray8`), and `len` is `stride * h` and at most 256 MiB. The server
+   compares them before it answers. A connection has at most 8 open pictures; the next one gets `busy`.
+2. New connection: `auth`, then `bulk.attach` with the ticket, as in section 6. Several connections
+   can attach to one ticket.
+3. Client picture record: `'CFPT' | u32 header_len | u64 payload_len | header JSON | payload`, header
+   `{"req","w","h","stride","format"}`. Both `CFPT` and `CFRQ` require an unsigned integer `req`.
+   The server compares the header and `payload_len` with the announcement before it reserves memory.
+   The answer is a `CFRM` record with the header `{"req"}` and
+   `payload_len` 0, sent when the app has the whole picture. A ticket takes one picture. After a
+   transfer that ended early, or that the app refused, the client can send it again.
+4. Client request for a result: `CFRQ` with the header `{"req","id"}`. `id` names a result that the app
+   made from the picture. The answer is a `CFRM` record with the header `{"req","w","h","stride","format"}`
+   and the pixels. The client compares the header and `payload_len` with the size and format it expects
+   before it reserves memory.
+5. Errors: `CFRM` with the header `{"req","error":"..."}` and `payload_len` 0. After an error about the
+   header of a picture record the server closes the connection, because it has not read the payload.
+6. Control connection: `picture.close {"ticket"}` -> `{}`. Only the control connection that opened a
+   ticket can close it. The ticket also closes when that connection ends. The server then closes the
+   connections that are attached to the ticket. A result already being written may finish.
+
+By default, the server allows 10 s plus 1 s for each 8 MiB to receive a picture or send a result.
+Rows are from the top.
 
 ## 7. Error codes (in `error` objects for new methods)
 

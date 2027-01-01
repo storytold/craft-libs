@@ -84,7 +84,7 @@ fn view() -> Rect {
 }
 
 /// A sideways mouse wheel by `dx` points: a negative one asks for content further to the right.
-fn sideways(dx: f32) -> Event {
+pub(super) fn sideways(dx: f32) -> Event {
     Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: vec2(dx, 0.0),
@@ -382,7 +382,7 @@ fn the_header_of_a_kept_axis_places_its_controls_and_its_end_part_on_one_side() 
 }
 
 /// Where the label "Balance" is painted.
-fn painted_label(fixture: &Fixture) -> Rect {
+pub(super) fn painted_label(fixture: &Fixture) -> Rect {
     fixture.texts().iter().find(|text| text.text == "Balance").expect("the label is painted").rect
 }
 
@@ -504,7 +504,7 @@ fn a_labeled_kept_axis_has_its_vertical_bar_away_from_its_label() {
 }
 
 /// Finds the painted thumb at rest within the thumb's registered rect.
-fn assert_painted(fixture: &mut Fixture, thumb: Rect, axis: Axis) -> Rect {
+pub(super) fn assert_painted(fixture: &mut Fixture, thumb: Rect, axis: Axis) -> Rect {
     let length = |rect: Rect| if axis == Axis::X { rect.width() } else { rect.height() };
     fixture
         .frame_shapes()

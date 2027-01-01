@@ -21,7 +21,7 @@
 //! last slot) and the trailing image is the filter mask, in document coordinates. RLE row counts
 //! are four bytes wide (PSB style) in every file version.
 
-use crate::compression::{Compression, PlaneLayout, decode_planes, encode_planes};
+use crate::compression::{Compression, MAX_DECODED_BYTES, PlaneLayout, decode_planes_within, encode_planes};
 use crate::error::{PsdError, Result};
 use crate::header::Version;
 use crate::io::{Reader, WriteExt, read_pascal, write_pascal};
@@ -50,6 +50,12 @@ impl EffectsPlane {
     /// possibly hold (PackBits expands at most 64×, zlib about 1032×) is refused before any
     /// allocation, so a tiny corrupt block can't ask for gigabytes.
     pub fn decode(&self, w: usize, h: usize, depth: u16) -> Result<Vec<u8>> {
+        self.decode_within(w, h, depth, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode`] with the caller's limit on the decoded bytes in place of
+    /// [`MAX_DECODED_BYTES`].
+    pub fn decode_within(&self, w: usize, h: usize, depth: u16, max_bytes: u64) -> Result<Vec<u8>> {
         let layout = PlaneLayout { planes: 1, width: w, height: h, depth, version: Version::Psb };
         let n = self.data.len() as u64;
         let most = match self.compression {
@@ -60,7 +66,7 @@ impl EffectsPlane {
         if layout.total_bytes()? > most {
             return Err(PsdError::invalid("filter effects: plane larger than its data can hold"));
         }
-        decode_planes(self.compression, &self.data, &layout)
+        decode_planes_within(self.compression, &self.data, &layout, max_bytes)
     }
 }
 
@@ -84,12 +90,23 @@ pub struct FilterEffectsItem {
 }
 
 impl FilterEffectsItem {
-    /// The decoded filter mask (8/16/32-bit big-endian samples) with its bounds.
+    /// Decodes the filter mask within [`MAX_DECODED_BYTES`] and returns it with its bounds.
+    /// Returns `None` if the mask is absent or decoding fails.
     pub fn decoded_mask(&self) -> Option<(Rect, Vec<u8>)> {
+        self.decoded_mask_within(MAX_DECODED_BYTES)?.ok()
+    }
+
+    /// Decodes the filter mask within `max_bytes` and returns it with its bounds.
+    /// Returns `None` if absent and `Some(Err(_))` if decoding fails or exceeds the limit.
+    pub fn decoded_mask_within(&self, max_bytes: u64) -> Option<Result<(Rect, Vec<u8>)>> {
         let (r, p) = self.mask.as_ref()?;
-        let (w, h) = r.size().ok()?;
-        let depth = u16::try_from(self.depth).ok()?;
-        Some((*r, p.decode(w, h, depth).ok()?))
+        Some((|| {
+            let (w, h) = r.size()?;
+            if !matches!(self.depth, 1 | 8 | 16 | 32) {
+                return Err(PsdError::Unsupported(format!("filter mask depth {}", self.depth)));
+            }
+            Ok((*r, p.decode_within(w, h, self.depth as u16, max_bytes)?))
+        })())
     }
 }
 

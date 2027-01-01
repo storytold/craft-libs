@@ -2,7 +2,7 @@
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
 use craft_theme::Srgba;
-use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, HandleShape, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
@@ -93,7 +93,7 @@ impl Paint for MeshShapes<'_, '_> {
 }
 
 /// Strokes `shape` in the path's colour, else `fallback`.
-pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: StrokeWidth, color: Option<Srgba>, fallback: StyleColor) {
+pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: Option<Srgba>, fallback: StyleColor) {
     match color {
         Some(color) => draw.stroke(shape, width.into(), DataColor::new(color.into()).into()),
         None => draw.stroke(shape, width.into(), fallback.into()),
@@ -118,13 +118,25 @@ impl Halo {
     }
 }
 
+/// The side of the halo under a mark in `look` with a rim `rim` wide centred on its outline: `width` past that rim.
+pub(crate) fn halo_side(look: &HandleLook, rim: f32, width: f32) -> f32 {
+    let share = corner_share(look);
+    look.side + share * rim + share * 2.0 * width
+}
+
+/// How far a mark in `look` reaches further for each point its edges move out. A diamond's side is the distance between
+/// its corners, which move out further than its edges.
+pub(super) fn corner_share(look: &HandleLook) -> f32 {
+    if look.shape == Some(HandleShape::Diamond) { std::f32::consts::SQRT_2 } else { 1.0 }
+}
+
 /// A hollow anchor (or a handle end, `circle`) centred on `at` over its `halo`, filled with `fill`, outlined in the
 /// path's colour or the look's stroke. The halo keeps a white fill readable on a light canvas and the rim on a dark one.
 pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
-    let outer = look.side + look.stroke_width + 2.0 * halo.width;
-    let ring = if circle { PaintShape::Circle(at, outer / 2.0) } else { square(at, outer) };
+    let own = if circle { HandleShape::Circle } else { HandleShape::Square };
+    let ring = look.outline(own, at, halo_side(look, look.stroke_width, halo.width));
     draw.fill(&ring, halo.color);
-    let shape = if circle { PaintShape::Circle(at, look.side / 2.0) } else { square(at, look.side) };
+    let shape = look.outline(own, at, look.side);
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
         Fill::Path(fallback) => match color {
@@ -141,8 +153,8 @@ pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, 
 
 /// A solid handle end centred on `at`: a dot of the look's side over its `halo`, filled with `fill`, with no outline.
 pub(super) fn paint_dot(mut draw: impl Paint, look: &HandleLook, halo: Halo, at: Pos2, fill: Fill, color: Option<Srgba>) {
-    draw.fill(&PaintShape::Circle(at, (look.side + 2.0 * halo.width) / 2.0), halo.color);
-    let shape = PaintShape::Circle(at, look.side / 2.0);
+    draw.fill(&look.outline(HandleShape::Circle, at, halo_side(look, 0.0, halo.width)), halo.color);
+    let shape = look.outline(HandleShape::Circle, at, look.side);
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
         Fill::Path(fallback) => match color {
@@ -260,8 +272,8 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, 
         BezierHit::Segment { segment, t, .. } => {
             let Some(curve) = path.subpaths.get(segment.subpath).and_then(|sub| sub.segment(segment.knot)) else { return };
             for shape in run_shapes(view, &segment_path(curve)) {
-                draw.stroke(&shape, StrokeWidth::Thick, style.halo);
-                stroke(draw, &shape, StrokeWidth::Medium, color, style.line);
+                draw.stroke(&shape, DataWidth::points(style.segment_width), style.halo);
+                stroke(draw, &shape, DataWidth::points(style.line_width), color, style.line);
             }
             let at = view.to_screen(curve.eval(t.clamp(0.0, 1.0)));
             paint_handle(draw, &style.anchor, Halo::of(style), false, at, Fill::Style(style.anchor.fill.off.rest), color);

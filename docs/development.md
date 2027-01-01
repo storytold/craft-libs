@@ -16,6 +16,8 @@ How to build, test and look at this workspace without waiting for it. Porting an
 | anything else | `cl cargo <args>` | what you asked for, through the job pool, nothing added |
 | the features `cl` adds for a crate | `cl features <crate>` | nothing |
 
+`cl check craft-ui-contract` and `cl test craft-ui-contract` also select the package `craft-ui-contract-tests`, which builds the tests in `crates/ui-contract/tests/it`. With cargo alone, run them with `cargo test -p craft-ui-contract-tests`. To run them with color glyphs or installed fonts, turn on the feature of the test package, `craft-ui-contract-tests/color_fonts` or `craft-ui-contract-tests/system_fonts`: it turns on the library's feature too, and the tests read it.
+
 For a crate whose tests you build next, skip `cl check`: a check is a separate cargo build (metadata only) of the same crates, so after a framework edit the check and the test build each compile the edited crates' front end, and the test build reports the same errors at about the same point.
 
 `<crate>` is the package name with or without `craft-` (`color`, `craft-ui-widgets`). `cl` uses `<worktree>-target` as the target directory when that directory exists beside the worktree, else `CARGO_TARGET_DIR`, else `target/`.
@@ -33,6 +35,14 @@ cargo compiles a crate once per distinct feature set, and every crate above it o
 Five manifest facts keep this true, and `cl doctor` checks them: the gallery links each domain crate's stories as an optional dependency behind a feature of its own (so a render links one domain crate); `feature-root` lists every optional domain crate of the gallery with the gallery's features, and depends on the gallery without its default features (so the gallery lib's own features stay each command's: `apps` for the gallery, one crate for a render); the story renderer asks its shared dependencies for no feature beyond what the gallery's lines turn on (one those features imply, as `suite` implies `testing`, adds nothing); dev-dependency lines ask the egui crates (egui, epaint, epaint_default_fonts, emath, ecolor) for no feature that `feature-root`'s or the normal lines lack (a feature there differs between a crate's tests and everything else); the proc-macro crate pins syn's and proc-macro2's features to everything other derive crates may add, so the one syn every proc macro shares is the same with or without design-lint in the graph. `cl` names any new build of a framework crate in the target directory after each command; after a manifest change one is expected, otherwise run `cl doctor`.
 
 The `testing` feature (or `screen-testing` on domain crates) supplies fixtures and helpers for app tests. The `suite` feature implies that kit and adds framework stories, registrations, trials, snapshots, and the suite runner. Framework and gallery tests enable `suite`; apps should use the kit without it.
+
+### The features of the whole workspace
+
+`crates/ci-root` does the same for CI, whose jobs build with `--all-features`. It has an optional dependency on every member with a library and on every dev-dependency from outside the workspace. The names of these dependencies start with `x-`, as in `x-craft`, because `--workspace --features craft/psd` turns on the dependency `craft` of every package. A command that selects some crates and `-p ci-root --example ci-root --all-features` builds the shared crates with the features they have in a `--workspace --all-features` build. `scripts/library-stage.py` has three commands: `libraries` builds the libraries through ci-root alone, `build` builds a group of tests on them, and `test` runs that group.
+
+`scripts/gen-ci-root.py` writes the manifest of ci-root. Run the script after you add or remove a crate, a feature, a dev-dependency or a feature of a dev-dependency, and commit the manifest and `Cargo.lock`. The lint job fails when the manifest is out of date. A `--workspace --all-features` command that builds no tests needs `--exclude ci-root`, because ci-root also turns on the features that only tests use.
+
+`library-stage.yml` checks this on Linux, macOS and Windows. It is started by hand (`gh workflow run library-stage.yml -f group=1`), builds the libraries in one job, builds and runs one test group in another, and fails when the second job compiles a library again. The log then has Cargo's reason in a line that starts with `Dirty`. A library without such a line was not in the first job's build in that form: its features, its profile or the environment differ. When its features differ, `HAND` in `scripts/gen-ci-root.py` needs a row for them.
 
 ## App workspaces
 
@@ -71,6 +81,30 @@ A shard is chosen by top-level module from the binary's `--list` (a module over 
 
 Refused in an app workspace, with the reason: a selection other than the whole of `selection` (one `-p <crate>`, or none, through `cl cargo`), `--features`/`-F`/`--no-default-features`, `--all-features`, `--workspace`, and a `cargo test` without `--lib`, `--tests` or `--example`. After every command, a new build of a `tracked` or framework crate is named with its feature set. `CL_DRY_RUN=1` prints the composed cargo command and the environment and runs nothing.
 
+## Property tests
+
+A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull requests and for `main` sets `PROPTEST_RNG_SEED=1592629887` (`craft_testkit::prop::SEED`), so a property test gets the same cases on every run and cannot fail a change that has nothing to do with it. `nightly.yml` chooses a new seed for each run, so the tests keep searching. `vector-kernel.yml` leaves the variable unset, and the shared SonarCloud workflow does not set it yet. A local run without the variable takes a new seed, unless the test's config names one, as `craft_testkit::prop::config` does.
+
+- **Repeat a failure**: run the test with the seed of the failed run, `PROPTEST_RNG_SEED=<seed> cargo test -p <crate> --all-features <test>`. The nightly run prints its seed and this command in its summary; set `CRAFT_HOSTILE_DIVISOR=1` as it does. For a failure in pull request CI, also set the `PROPTEST_CASES` and `CRAFT_HOSTILE_DIVISOR` that the failed job's workflow sets, if it does (64 and 8 in `workspace.yml`). `gh workflow run nightly.yml -f seed=<seed>` repeats a whole nightly run.
+- **Search with other seeds**: set `PROPTEST_RNG_SEED` to another number, and `PROPTEST_CASES` to more cases, for example `PROPTEST_CASES=5000 PROPTEST_RNG_SEED=7 cargo test -p <crate> <test>`. In `proptest!` both variables replace what the test's config says; a `TestRunner` made directly from `ProptestConfig::with_cases(..)` keeps its own count.
+- Keep a failure as a named test with its input.
+
+`scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
+
+## Git downloads in CI
+
+A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again, and `git` drops one that stays under 10,000 bytes a second for 60 seconds. `actions/checkout` then tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
+
+## Time limits and cache entries in CI
+
+Every job sets `timeout-minutes`, and a job that calls a shared workflow passes it as an input. The shared `house-rules.yml` has a fixed limit and no such input. Without a limit GitHub stops a job only after 6 hours.
+
+A gate call that saves a dependency cache entry on `main` has a `cache-name` and `cache-version` pair that no other saving call uses on the same system. `nightly.yml` restores the entry of the Workspace Linux leg, so it passes the same names, and `cache-mode: read` keeps it from saving one. A job that caches files itself restores them with `actions/cache/restore` and saves them with `actions/cache/save`, not for a pull request: other pull requests cannot restore that entry. `scripts/test-workflow-limits.py` checks these rules.
+
+## Ubuntu packages in CI
+
+A job with its own steps installs Ubuntu packages with the `install-apt-packages` action of craft-common-actions, not with `apt-get`. It keeps the downloaded packages in the Actions cache, and it stops and repeats a download from a slow mirror. The package lists and the packages each get three attempts of 5 minutes, so an install can take about 32 minutes when nothing is cached. The job's `timeout-minutes` leaves room for that on top of its tests. Jobs that need the same packages on the same runner image share one cache entry.
+
 ## What not to run locally
 
 - `--all-features`: enables `snapshot`, `system_fonts`, `color_fonts`, text's `all-languages` and more, a set no loop uses; it rebuilt 206 dependency crates and every framework crate once. CI runs it.
@@ -82,12 +116,31 @@ What CI covers (.github/workflows). Pushes to `main` and `next` and every pull r
 - `workspace.yml` runs `cargo fmt --check`, clippy and tests for the whole workspace, with and without `--all-features`, on every push and pull request (Linux only on `next`; Linux, Windows and macOS elsewhere). This is the full gate.
 - `ui.yml` is the framework's fast gate: clippy and tests of the seven ui crates (`craft-ui` and the six it re-exports) with and without `--all-features`, their docs, and a wasm check of the facade. It runs on changes under those crates, `craft-ui-macros` and `craft-i18n`.
 - `theme.yml` covers craft-theme and craft-theme-store, and checks that craft-ui's library still builds.
-- `docs.yml` builds the documentation of the workspace.
+- `docs.yml` builds the documentation of the workspace in three jobs. Each documents about a third of the crates, which `scripts/ci-docs-part.sh` picks by name. `scripts/test-split-jobs.py` checks that these jobs and the ones of `pdf.yml` leave nothing out.
 - `formats.yml` covers the shared format crates; `video.yml` covers craft-video.
 - Leaf crates with their own path-filtered workflow: ai-core, atomic, audio, cms, crw, dialogs, doc, docpath, ecproj-format, font-store, i18n, jpeg, keymap, media, menu, pcraft-format, pdf, print, proof, update, vectorcraft-format, web-api, web-host, window.
 - `house-rules.yml` runs the organisation's shared house-rules check.
 
 A crate without its own workflow (craft-behavior, craft-host, the domain crates that use the framework, the gallery, the story renderer and the benchmark) is tested only by `workspace.yml` in CI. Locally, check it with its own `cl test`.
+
+### Checks for one pull request
+
+A push whose last commit message has `[skip ci]` starts nothing on GitHub. A person who can start workflows then runs the lint and the tests of the changed crates by hand:
+
+```sh
+gh workflow run pr-tests.yml -f pr=<number>
+```
+
+`pr-tests.yml` checks out the pull request's head merged with the newest base, or the head alone when the two conflict, and sets two commit statuses on the head:
+
+- `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace. It also runs the tests that compare every crate with a table, whichever crate changed: the feature list of `crates/craft/Cargo.toml`, the crates that may panic (`crates/craft/tests/lints.rs`), and the design rules of the crates with a layer map (`crates/design-lint/tests/workspace.rs`). A changed crate that `OTHER_SYSTEMS` in `scripts/pr-tests.py` lists is also checked for `wasm32-unknown-unknown`, `x86_64-unknown-freebsd` or `x86_64-pc-windows-gnu`, unless more than 8 crates changed. The WASM and FreeBSD lists follow the commands of the other workflows, and `scripts/test-pr-tests.py` fails when a crate is added to only one side.
+- `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
+
+A package that builds the tests of another crate, as `craft-ui-contract-tests` does, counts as an owner of that crate's files in both checks.
+
+A change that is in no crate, such as one to the documentation or the workflows, runs no tests and passes. So does a change to the root manifest, the toolchain, `.cargo/` or `.config/`, one in more than 8 crates, and one to `Cargo.lock`, `craft-i18n.rev` or `vendor/` alone; the text then says that the full CI tests it. `scripts/pr-tests.py` has the limit and the reason for it.
+
+These checks do not replace `workspace.yml`. They leave out the crates that depend on the changed ones, the crates that read the whole repository, doctests, the tests with features off, the replay audit, macOS, the tests on Windows and the lint of the crates that need a C compiler for Windows.
 
 ## Profiles
 

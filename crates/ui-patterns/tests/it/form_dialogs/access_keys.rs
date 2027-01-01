@@ -3,11 +3,16 @@
 //! while Alt is held (storytold/photocraft#18168).
 
 use craft_host::target::Os;
-use craft_ui::contract::Bind;
+use craft_i18n::Direction;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::dialog::DialogHost;
-use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft_ui::form::Field;
+use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamTab, SharedRows};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use craft_ui::value_drag::SliderScale;
+use egui::emath::TSTransform;
+use egui::{Key, Modifiers, Rangef, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,6 +41,10 @@ fn open(fields: DialogFields) -> (Rc<RefCell<DialogHost>>, Fixture) {
 }
 
 fn open_rows(fields: DialogFields, params: Vec<Param>, os: Os, read_only: bool) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    open_laid(fields, params, os, read_only, ParamLayout::default())
+}
+
+fn open_laid(fields: DialogFields, params: Vec<Param>, os: Os, read_only: bool, layout: ParamLayout) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -48,7 +57,7 @@ fn open_rows(fields: DialogFields, params: Vec<Param>, os: Os, read_only: bool) 
     fixture.os(os);
     fixture.room(Vec2::new(900.0, 700.0));
     host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", fields, move |fields| {
-        ParamDialog::new("keyed", "Keyed", params.clone()).values(Bind::bound(fields))
+        ParamDialog::new("keyed", "Keyed", params.clone()).layout(layout).values(Bind::bound(fields))
     }));
     fixture.settle();
     (host, fixture)
@@ -140,6 +149,67 @@ fn labels_underline_their_letters_only_while_alt_is_held() {
     assert!(underlined(&fixture.frame_shapes()).is_empty(), "releasing Alt drops the underlines");
 }
 
+/// In a dialog with stacked sliders, a range row's caption underlines its letter while Alt is held, on the character
+/// the row names.
+#[trial]
+fn a_stacked_range_rows_caption_underlines_its_letter() {
+    let range = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear));
+    let params = vec![range("radius", "Radius").access_key('R'), range("level", "Glow Level").access_key_at('L', 5)];
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("stacked", "Stacked", params.clone()).layout(ParamLayout::Stacked).show(ui);
+    });
+    fixture.os(Os::Windows);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    assert!(underlined(&fixture.frame_shapes()).is_empty(), "no underline without Alt");
+    fixture.hold(Modifiers::ALT);
+    let shown = underlined(&fixture.frame_shapes());
+    assert!(shown.contains(&("R".to_owned(), "Radius".to_owned())), "the Radius caption underlines its R: {shown:?}");
+    assert!(shown.contains(&("L".to_owned(), "Glow Level".to_owned())), "the level's caption underlines the L, not the l of Glow: {shown:?}");
+}
+
+/// The underline a caption paints in place of its text's own lies under the letter it is for, also on a zoomed layer
+/// and in a right-to-left window.
+#[trial]
+fn a_captions_underline_lies_under_its_letter_at_a_zoom() {
+    const LABEL: &str = "Fill all little tiles till illuminated till full X";
+    let last = LABEL.chars().count() - 1;
+    for (direction, zoom) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| [1.0, 1.3, 1.7].map(|zoom| (direction, zoom))) {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(zoom));
+            let field = Field::new(LABEL).side(SideLabel::new().access_key('X', Some(last)));
+            field.show(ui, |ui, _| _ = Button::new("Pick").show(ui));
+        });
+        fixture.os(Os::Windows);
+        fixture.direction(direction);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        let caption = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == LABEL => Some(text),
+            _ => None,
+        });
+        let caption = caption.expect("the caption shows");
+        let row = &caption.galley.rows[0];
+        // Four corners for each letter; a space paints none.
+        let corners = &row.row.visuals.mesh.vertices[row.row.visuals.glyph_vertex_range.clone()];
+        let letters = LABEL.chars().filter(|letter| *letter != ' ').count();
+        assert_eq!(corners.len(), 4 * letters, "{direction:?} at {zoom}: every letter has its corners");
+        let letter = corners[4 * (letters - 1)..].iter().fold(Rect::NOTHING, |rect, corner| rect.union(Rect::from_pos(corner.pos)));
+        let letter = letter.translate(caption.pos.to_vec2() + row.pos.to_vec2());
+        let lines: Vec<Rangef> = shapes
+            .iter()
+            .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|rect| rect.is_finite() && rect.height() <= 2.0 * zoom && (rect.center().y - letter.bottom()).abs() < 8.0 * zoom)
+            .map(|rect| rect.x_range())
+            .filter(|line| line.span() > 2.0 && line.span() < 2.0 * letter.width() && line.intersects(letter.x_range()))
+            .collect();
+        let [line] = lines[..] else { panic!("{direction:?} at {zoom}: one line under {letter:?}: {lines:?}") };
+        // A letter's corners lie on whole pixels around its ink.
+        assert!((line.center() - letter.center().x).abs() < 1.5, "{direction:?} at {zoom}: {line:?} is under {letter:?}");
+    }
+}
+
 #[trial]
 fn access_keys_do_not_edit_inherited_read_only_or_macos_forms() {
     for (os, read_only) in [(Os::Windows, true), (Os::Mac, false)] {
@@ -187,4 +257,331 @@ fn a_nested_checkbox_sharing_an_access_key_wraps_to_its_radio_row() {
     alt(&mut fixture, Key::C, "c");
     assert!(focused(&fixture, "First choice"), "a nested child wraps to the outer row");
     assert_eq!(field(&host, "child"), Some(json!(true)), "wrapping does not toggle the child a second time");
+}
+
+#[trial]
+fn alt_with_a_radio_rows_letter_focuses_the_selected_option() {
+    let radio = ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    let params = vec![Param::new("name", "Name", ParamKind::text("Layer")), Param::new("choice", "Choice", radio).access_key('C')];
+    let (host, mut fixture) = open_rows(DialogFields::from_pairs([("choice", "second")]), params, Os::Windows, false);
+    alt(&mut fixture, Key::C, "c");
+    assert!(focused(&fixture, "Second choice"), "the key lands on the selected option, as Tab does");
+    assert_eq!(field(&host, "choice"), Some(json!("second")), "the key only focuses the group");
+}
+
+#[trial]
+fn a_keyed_row_with_no_focus_stop_does_not_swallow_its_letter() {
+    let params = vec![
+        Param::new("name", "Name", ParamKind::text("Layer")).access_key('N'),
+        Param::read_only_text("note", "Note", "Fixed").access_key('N'),
+        Param::new("other", "Number", ParamKind::text("1")).access_key('N'),
+    ];
+    let (_host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    assert!(focused(&fixture, "Name"), "the form opens with Name focused");
+    alt(&mut fixture, Key::N, "n");
+    assert!(focused(&fixture, "Number"), "the read-only note takes no press: Alt+N goes on to the next row");
+    alt(&mut fixture, Key::N, "n");
+    assert!(focused(&fixture, "Name"), "and wraps back to the first");
+}
+
+#[trial]
+fn alt_with_a_mixed_check_rows_letter_checks_it_whatever_its_default() {
+    let params = vec![Param::new("m", "Mixed", ParamKind::bool(true)).access_key('M')];
+    let mut fields = DialogFields::new();
+    fields.set_mixed("m");
+    let (host, mut fixture) = open_rows(fields, params, Os::Windows, false);
+    alt(&mut fixture, Key::M, "m");
+    assert_eq!(field(&host, "m"), Some(json!(true)), "a mixed box becomes checked, as a click makes it");
+}
+
+#[trial]
+fn a_row_locked_by_an_earlier_press_of_the_frame_takes_no_press() {
+    use craft_ui::testing::input::key_press;
+    let params =
+        vec![Param::section_check("head", "Head", true).access_key('H'), Param::new("child", "Child", ParamKind::bool(false)).access_key('C')];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::H, Modifiers::ALT), key_press(Key::C, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "head"), Some(json!(false)), "Alt+H unticks the head");
+    assert_ne!(field(&host, "child"), Some(json!(true)), "the row the head locked is not ticked by the next press");
+}
+
+#[trial]
+fn letters_whose_keys_do_nothing_are_not_underlined() {
+    // A read-only form and a disabled row have no live key; neither has a letter no key types.
+    let (_host, mut fixture) = open_rows(DialogFields::new(), rows(), Os::Windows, true);
+    fixture.hold(Modifiers::ALT);
+    assert!(underlined(&fixture.frame_shapes()).is_empty(), "a read-only form underlines nothing");
+
+    let (_host, mut fixture) = open(DialogFields::new());
+    fixture.hold(Modifiers::ALT);
+    let shown = underlined(&fixture.frame_shapes());
+    assert!(!shown.iter().any(|(_, text)| text.as_str() == NEUTRAL), "the disabled neutral row underlines nothing: {shown:?}");
+
+    let params = vec![Param::new("etude", "Étude", ParamKind::text("")).access_key('é')];
+    let (_host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.hold(Modifiers::ALT);
+    assert!(underlined(&fixture.frame_shapes()).is_empty(), "a letter no key types is not underlined");
+}
+
+#[trial]
+fn rows_report_their_access_key_only_where_it_works() {
+    for (os, expected) in [(Os::Windows, Some('N')), (Os::Mac, None)] {
+        let (_host, fixture) = open_rows(DialogFields::new(), rows(), os, false);
+        for label in ["Name", CLIP] {
+            let target = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control"));
+            let letter = fixture.tree().access_key_of(target.node);
+            let want = if label == "Name" { expected } else { expected.map(|_| 'P') };
+            assert_eq!(letter, want, "{os:?}: the {label} control's access key");
+        }
+    }
+}
+
+#[trial]
+fn a_radio_rows_heading_caption_underlines_its_letter_while_alt_is_held() {
+    let options = || ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    for under_caption in [false, true] {
+        let radio = Param::new("choice", "Choice", options()).access_key('C');
+        let radio = if under_caption { radio.options_under_caption() } else { radio };
+        let params = vec![Param::new("name", "Name", ParamKind::text("Layer")), radio];
+        let (_host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+        assert!(underlined(&fixture.frame_shapes()).is_empty(), "no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shown = underlined(&fixture.frame_shapes());
+        let caption = shown.iter().find(|(_, text)| text.trim_end_matches(':') == "Choice");
+        assert!(
+            caption.is_some_and(|(letter, _)| letter == "C"),
+            "the radio row's caption underlines its C (under caption {under_caption}): {shown:?}"
+        );
+    }
+}
+
+#[trial]
+fn a_custom_rows_radio_under_an_option_takes_its_own_letter() {
+    use craft_ui::choice::Radio;
+    use craft_ui::contract::{Outcome as _, Props as _, Show as _};
+    let radio = ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    // The custom row's radio joins the group of the option it stands under.
+    let inner = Param::custom("inner", "Inner", |ui, _, _| Radio::new("inner".to_owned()).label("Inner option").show(ui).response().clone())
+        .under_option("first")
+        .access_key('I');
+    let params = vec![Param::new("name", "Name", ParamKind::text("Layer")), Param::new("choice", "Choice", radio), inner];
+    let (_host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    alt(&mut fixture, Key::I, "i");
+    assert!(focused(&fixture, "Inner option"), "Alt+I reaches the custom row's own control, not an option of the row around it");
+}
+
+#[trial]
+fn a_row_enabled_by_an_earlier_press_of_the_frame_takes_its_letter() {
+    use craft_ui::testing::input::key_press;
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(true)).access_key('A'),
+        Param::new("b", "B", ParamKind::bool(false)).enabled_when("a", false).access_key('B'),
+        Param::new("c", "C", ParamKind::bool(false)).access_key('B'),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::B, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)), "Alt+A unticks A, which enables B");
+    assert_eq!(field(&host, "b"), Some(json!(true)), "Alt+B reaches B, enabled by the earlier press");
+    assert_ne!(field(&host, "c"), Some(json!(true)), "the later row with the letter is left alone");
+    assert!(focused(&fixture, "B"), "B takes the focus once its box can");
+}
+
+#[trial]
+fn a_row_hidden_by_an_earlier_press_of_the_frame_takes_no_press() {
+    use craft_ui::testing::input::key_press;
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(true)).access_key('A'),
+        Param::section_check("head", "Head", true).visible_when("a", true),
+        Param::new("child", "Child", ParamKind::bool(false)).access_key('C'),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::C, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)), "Alt+A hides the section");
+    assert_ne!(field(&host, "child"), Some(json!(true)), "the hidden section's row is not ticked by the next press");
+}
+
+#[trial]
+fn a_press_on_a_row_that_shows_with_no_focus_stop_goes_on_to_the_next_row() {
+    use craft_ui::testing::input::key_press;
+    // B, enabled once A is unticked, is a line of text: it has no control the focus can reach.
+    let note = Param::custom("b", "B", |ui, _, _| ui.label("Plain text")).enabled_when("a", false).access_key('B');
+    let params =
+        vec![Param::new("a", "A", ParamKind::bool(true)).access_key('A'), note, Param::new("c", "C", ParamKind::bool(false)).access_key('B')];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::B, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)), "Alt+A unticks A, which enables B");
+    assert_eq!(field(&host, "c"), Some(json!(true)), "B has no stop, so Alt+B goes on to C and ticks it");
+    assert!(focused(&fixture, "C"), "and C takes the focus");
+}
+
+#[trial]
+fn a_deferred_focus_lapses_in_a_pass_that_takes_no_keys() {
+    use craft_ui::testing::input::key_press;
+    use std::cell::Cell;
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(true)).access_key('A'),
+        Param::new("b", "B", ParamKind::bool(false)).enabled_when("a", false).access_key('B'),
+        Param::new("name", "Name", ParamKind::text("Layer")),
+    ];
+    // While `lock` is set, every pass after the current one is read-only.
+    let (read_only, lock) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (shown, locked, locks) = (Rc::clone(&host), Rc::clone(&read_only), Rc::clone(&lock));
+    let mut fixture = Fixture::new(move |ui| {
+        let now = locked.get();
+        craft_ui::runtime::env::with_env(ui, |scope| scope.read_only = Some(now), |ui| shown.borrow_mut().run(ui));
+        if locks.get() {
+            locked.set(true);
+        }
+    });
+    fixture.os(Os::Windows);
+    fixture.room(Vec2::new(900.0, 700.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", DialogFields::new(), move |fields| {
+        ParamDialog::new("keyed", "Keyed", params.clone()).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    // The presses defer B's focus to the next pass, which is read-only.
+    lock.set(true);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::B, Modifiers::ALT)]);
+    lock.set(false);
+    fixture.settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)), "Alt+A unticked A, which enables B");
+    read_only.set(false);
+    fixture.settle();
+    assert!(!focused(&fixture, "B"), "the request lapsed in the read-only pass: B takes no focus once the form is editable again");
+}
+
+#[trial]
+fn a_disabled_rows_digit_leaves_alt_codes_to_the_focused_field() {
+    use craft_ui::runtime::env::{AltCodePages, RootEnv};
+    use egui::Event;
+    // X is disabled and no press enables it: Alt with its digit is the start of a character code, as in a form without
+    // it.
+    let params = vec![
+        Param::new("name", "Name", ParamKind::text("")),
+        Param::new("flag", "Flag", ParamKind::bool(false)),
+        Param::new("x", "X", ParamKind::bool(false)).enabled_when("flag", true).access_key('6'),
+    ];
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.os(Os::Windows);
+    fixture.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
+    fixture.room(Vec2::new(900.0, 700.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", DialogFields::new(), move |fields| {
+        ParamDialog::new("keyed", "Keyed", params.clone()).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    assert!(focused(&fixture, "Name"), "the form opens with Name focused");
+    let digit = |key: Key, typed: &str| {
+        let event = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::ALT };
+        vec![event(true), Event::Text(typed.to_owned()), event(false)]
+    };
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+    fixture.frame(digit(Key::Num6, "6"));
+    fixture.frame(digit(Key::Num5, "5"));
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    assert_eq!(field(&host, "name"), Some(json!("A")), "Alt with 6 and 5 types A into Name");
+    assert_eq!(field(&host, "x"), Some(json!(false)), "the disabled row is left alone");
+}
+
+#[trial]
+fn a_press_on_a_radio_row_whose_selection_an_earlier_press_moved_lands_on_the_new_one() {
+    use craft_ui::testing::input::key_press;
+    let radio = ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(false)).access_key('A').on_change(|fields| fields.set("choice", "first")),
+        Param::new("choice", "Choice", radio).access_key('C'),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::from_pairs([("choice", "second")]), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::C, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "choice"), Some(json!("first")), "Alt+A selects the first option");
+    assert!(focused(&fixture, "First choice"), "Alt+C lands on the option selected now, as Tab would");
+}
+
+#[trial]
+fn a_press_passed_on_from_a_row_with_no_stop_survives_a_later_press() {
+    use craft_ui::testing::input::key_press;
+    // B, enabled once A is unticked, is a line of text: its press goes on to C. D's later press keeps the focus.
+    let note = Param::custom("b", "B", |ui, _, _| ui.label("Plain text")).enabled_when("a", false).access_key('B');
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(true)).access_key('A'),
+        note,
+        Param::new("c", "C", ParamKind::bool(false)).access_key('B'),
+        Param::new("d", "D", ParamKind::bool(false)).access_key('D'),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::B, Modifiers::ALT), key_press(Key::D, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "c"), Some(json!(true)), "Alt+B went on to C and ticked it");
+    assert_eq!(field(&host, "d"), Some(json!(true)), "Alt+D ticked D");
+    assert!(focused(&fixture, "D"), "the last press keeps the focus");
+}
+
+/// A tabbed dialog: `shared` is its own rows, `tab` the rows of its one tab.
+fn open_tabbed(shared: Vec<Param>, tab: ParamTab, place: SharedRows) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.os(Os::Windows);
+    fixture.room(Vec2::new(900.0, 700.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", DialogFields::new(), move |fields| {
+        ParamDialog::new("keyed", "Keyed", shared.clone()).tabs(vec![tab.clone()]).shared_rows(place).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    (host, fixture)
+}
+
+#[trial]
+fn rows_of_the_shared_group_and_the_shown_tab_take_a_letter_in_turn() {
+    for place in [SharedRows::Above, SharedRows::Below] {
+        let shared = vec![Param::new("name", "Name", ParamKind::text("Layer")).access_key('N')];
+        let tab = ParamTab::new("General", vec![Param::new("neutral", NEUTRAL, ParamKind::bool(false)).access_key('N')]);
+        let (_host, mut fixture) = open_tabbed(shared, tab, place);
+        alt(&mut fixture, Key::N, "n");
+        assert!(focused(&fixture, "Name") || focused(&fixture, NEUTRAL), "{place:?}: Alt+N reaches a row");
+        let from = if focused(&fixture, "Name") { "Name" } else { NEUTRAL };
+        alt(&mut fixture, Key::N, "n");
+        let to = if from == "Name" { NEUTRAL } else { "Name" };
+        assert!(focused(&fixture, to), "{place:?}: Alt+N goes on from {from} to {to}, a row of the other group");
+        alt(&mut fixture, Key::N, "n");
+        assert!(focused(&fixture, from), "{place:?}: and back to {from}");
+    }
+}
+
+#[trial]
+fn a_disabled_row_of_one_group_does_not_hold_the_letter_from_the_other() {
+    let shared = vec![Param::new("neutral", NEUTRAL, ParamKind::bool(false)).enabled_when("mode", "multiply").access_key('N')];
+    let modes = ParamKind::choice(vec![("normal".into(), "Normal".into()), ("multiply".into(), "Multiply".into())], None);
+    let tab = ParamTab::new(
+        "General",
+        vec![Param::new("mode", "Mode", modes).access_key('M'), Param::new("name", "Name", ParamKind::text("Layer")).access_key('N')],
+    );
+    let (host, mut fixture) = open_tabbed(shared, tab, SharedRows::Above);
+    alt(&mut fixture, Key::M, "m");
+    assert!(focused(&fixture, "Mode"), "Alt+M moves the focus off Name");
+    alt(&mut fixture, Key::N, "n");
+    assert!(focused(&fixture, "Name"), "Alt+N reaches the tab's Name while the shared box is disabled");
+    assert_eq!(field(&host, "neutral"), Some(json!(false)), "the disabled box stays unticked");
+}
+
+#[trial]
+fn a_check_box_of_the_shared_group_toggles_from_a_press_the_tab_takes() {
+    let shared = vec![Param::new("flag", "Flag", ParamKind::bool(false)).access_key('F')];
+    let tab = ParamTab::new("General", vec![Param::new("name", "Name", ParamKind::text("Layer")).access_key('N')]);
+    let (host, mut fixture) = open_tabbed(shared, tab, SharedRows::Above);
+    alt(&mut fixture, Key::F, "f");
+    assert_eq!(field(&host, "flag"), Some(json!(true)), "Alt+F ticks the shared box");
+    assert!(focused(&fixture, "Flag"), "and focuses it");
+    alt(&mut fixture, Key::N, "n");
+    assert!(focused(&fixture, "Name"), "Alt+N reaches the tab's row");
+    assert_eq!(field(&host, "flag"), Some(json!(true)), "and leaves the box as it was");
+}
+
+#[trial]
+fn a_read_only_tab_leaves_the_letter_to_the_shared_rows() {
+    let shared = vec![Param::new("name", "Name", ParamKind::text("Layer")).access_key('N')];
+    let tab = ParamTab::new("General", vec![Param::new("note", "Note", ParamKind::text("Fixed")).access_key('N')]).read_only(None);
+    let (_host, mut fixture) = open_tabbed(shared, tab, SharedRows::Above);
+    alt(&mut fixture, Key::N, "n");
+    assert!(focused(&fixture, "Name"), "Alt+N reaches the shared Name row, and no row of the read-only tab");
 }

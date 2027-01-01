@@ -4,7 +4,7 @@ use super::draft::{SettingsDraft, insert, lookup};
 use super::rules::RuleKind;
 use super::texts::OPEN_RANGE;
 use super::{CustomSettings, SettingsDocument, table_of};
-use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel};
+use crate::patterns::preferences::model::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, SettingSpec};
 use craft_theme::Rgba;
 use egui::Ui;
 use serde::Serialize;
@@ -46,12 +46,15 @@ pub(super) fn changed_keys(from: &toml::Table, to: &toml::Table) -> Vec<(String,
 
 impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSettings<T>> PreferencesModel for SettingsDocument<T, C> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        self.texts()
+        let texts = self.texts();
+        texts
             .pages
             .iter()
             .map(|page| {
                 if page.custom {
-                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords);
+                    let settings = texts.settings.iter().filter(|setting| setting.page == page.id);
+                    let settings = settings.map(|setting| SettingSpec::new(&setting.key, &setting.label, setting.description.as_deref())).collect();
+                    return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords).settings(settings);
                 }
                 let mut groups: Vec<GroupSpec<'_>> = std::iter::once(None)
                     .chain(page.groups.iter().map(|(title, untitled)| (!untitled).then_some(title.as_str())))

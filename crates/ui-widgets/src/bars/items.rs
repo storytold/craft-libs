@@ -2,18 +2,21 @@
 
 use super::words::BarWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
+use crate::contract::overlay::{Dismiss, Outside};
 use crate::contract::{
-    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role,
-    Show as _, ShowContainer as _, WordSetCx as _,
+    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _,
+    Remember as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _,
 };
-use crate::display::Divider;
+use crate::display::{Divider, Shade, Text};
+use crate::layout_components::Stack;
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
-use crate::runtime::commands::{CommandRef, ResolvedCommand};
+use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Axis, CancelRule, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
 use craft_theme::{Flags, Variant};
 use egui::{Rect, Response, Vec2, pos2};
 
@@ -144,23 +147,48 @@ impl BarItem {
     }
 }
 
+/// A headed group of icons in the panel "More" opens ([`BarItems::panel`]).
+#[derive(Clone, Debug, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PanelGroup {
+    /// The heading, which also names the group's icons as one group.
+    pub heading: Label,
+    /// The group's items, in order.
+    pub items: Vec<BarItem>,
+}
+
+impl PanelGroup {
+    /// A group of `items` under `heading`.
+    pub fn new(heading: impl Into<Label>, items: Vec<BarItem>) -> Self {
+        PanelGroup { heading: heading.into(), items }
+    }
+}
+
+/// The layer of a "More" panel. The user works in it rather than picks from it: a command run from it and Escape leave
+/// it open, and its opener, a press outside or the keyboard focus leaving it closes it. A pointer that opens it leaves
+/// the focus where it is; opened from the keyboard, it takes the focus.
+fn panel_layer() -> Overlay {
+    let focus = FocusPolicy::POPUP.trap(false).initial(Initial::FirstUnlessPointed).cancel(CancelRule::Ignore);
+    Overlay::popover().focus(focus).dismiss(Dismiss::new().outside(Outside::Absorb).focus_left(true))
+}
+
 /// The style of a bar item strip: the gap between items, the space around the rule of a section change and the
 /// space between the groups of a vertical strip.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
+    /// The gap between items, the padding around the strip, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// Between an item and the rule of a section change.
-    joint: f32,
-    /// The clear space of a section change, on both sides of its rule together.
-    section_gap: f32,
+    pub focus: FocusLook,
+    /// Between an item and the rule of a section change, on each side of the rule.
+    pub joint: f32,
     /// Between the groups of a vertical strip, which draws no rule: an item gap and `space.gap.stack`.
-    stack_gap: f32,
+    pub stack_gap: f32,
     /// The strip's glyph role, which its item faces show their icons in.
-    glyphs: GlyphRole,
+    pub glyphs: GlyphRole,
 }
 
 /// An item whose command resolved this pass.
@@ -328,13 +356,27 @@ pub struct BarItems {
     /// What the "More" menu lists.
     #[prop]
     more: MoreMenu,
+    /// Makes "More" open a compact panel of these groups, each a heading over a row of icons, in place of the menu.
+    /// "More" then always shows. An item the strip has no room for that is in no group follows them in a row of its
+    /// own. Every item of a row shows in it, whatever its `keep`; a row wider than the panel scrolls sideways. A
+    /// group's item is disabled where a strip item of its command is. An item the strip has no room for that can run
+    /// where its group's item can't also shows in that last row. A group's item takes the automation key of a hidden
+    /// strip item of its command that is enabled as it is. The panel stays open while its commands run and on Escape;
+    /// "More", a press outside or the focus leaving closes it. Its commands fire as the menu's rows did (from the
+    /// menu, whether clicked or keyed), not as a press of a strip button, so a focused component that claims a
+    /// command's chord is offered it first, and a paste asks for the clipboard first.
+    #[prop]
+    panel: Vec<PanelGroup>,
+    /// The source every command of this strip fires with, in place of where the activation came from: the menu for
+    /// a panel's row, which stands where the menu's rows stood.
+    fire_as: Option<FireSource>,
     laid: Option<Laid>,
 }
 
 impl BarItems {
     /// A strip of `items`, in the order given, running along the horizontal axis.
     pub fn new(items: Vec<BarItem>) -> Self {
-        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, laid: None }
+        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), fire_as: None, laid: None }
     }
 
     /// The items whose command the registry knows.
@@ -354,7 +396,7 @@ impl BarItems {
     /// The space between two groups on the strip: around the rule of a horizontal strip, or the stack gap of a
     /// vertical one.
     fn group_gap(&self, style: &BarItemsStyle, sizes: &Sizes) -> f32 {
-        if self.axis == Axis::Y { style.stack_gap } else { style.section_gap + sizes.rule }
+        if self.axis == Axis::Y { style.stack_gap } else { style.joint * 2.0 + sizes.rule }
     }
 
     /// The groups of the items the strip can show, in order. `Menu` items are in no group.
@@ -380,7 +422,7 @@ impl BarItems {
 
     /// Whether "More" shows whatever the room.
     fn more_always(&self, present: &[Present]) -> bool {
-        self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
+        !self.panel.is_empty() || self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
     }
 
     /// The groups the strip shows, by index, fitted into `available`.
@@ -405,7 +447,6 @@ impl Component for BarItems {
             metrics: Metrics::new().gap(gap),
             focus: cx.focus_look(),
             joint: gap,
-            section_gap: gap * 2.0,
             stack_gap: gap + cx.tokens.space.gap.stack,
             glyphs: cx.glyph_role(),
         }
@@ -417,7 +458,7 @@ impl Component for BarItems {
     /// the whole strip. The strip with one group and no "More" is as long as its items.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let present = self.present(cx);
-        if present.is_empty() {
+        if present.is_empty() && self.panel.is_empty() {
             return Vec2::ZERO;
         }
         let sizes = self.sizes(cx, &present);
@@ -448,7 +489,8 @@ impl Component for BarItems {
 
     /// Fits the items into the rect, places the shown items, the rules between sections and the "More" part, and
     /// declares the items and "More" as one roving group in reading order.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let axis = self.axis;
         let present = self.present(cx);
         let sizes = self.sizes(cx, &present);
@@ -480,7 +522,7 @@ impl Component for BarItems {
             MoreMenu::Every => (0..present.len()).collect(),
             MoreMenu::Overflow => (0..present.len()).filter(|index| !on_strip.contains(index)).collect(),
         };
-        let more = (!overflow.is_empty()).then(|| {
+        let more = (!overflow.is_empty() || !self.panel.is_empty()).then(|| {
             let from = if shown.is_empty() { at } else { at + gap };
             slot(rect, axis, rtl, from, more_length)
         });
@@ -498,9 +540,9 @@ impl Component for BarItems {
             let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 let label = cx.env.resolve(&item_label(&present[index]));
-                Some(match &resolved.chord {
-                    Some(chord) => Label::from(crate::contract::tooltip::with_chord(label.as_str(), chord, os)),
-                    None => label,
+                Some(match &*resolved.chords {
+                    [] => label,
+                    chords => Label::from(crate::contract::tooltip::with_chords(label.as_str(), chords, os)),
                 })
             } else {
                 None
@@ -518,7 +560,10 @@ impl Component for BarItems {
             }
         }
         if let Some(more) = more {
-            cx.part(MORE, more).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu");
+            // A panel does not give the focus back as a menu does: the press that opens it leaves the focus where it
+            // is, so an edit command in the panel reaches the focused component.
+            let keep = if self.panel.is_empty() { Sense::CLICK } else { Sense::CLICK | Sense::KEEP_FOCUS };
+            cx.part(MORE, more).sense(keep | Sense::FOCUS).focusable().toggles("menu");
         }
         cx.roving(Roving::new(NavShape::Flat));
         self.laid = Some(Laid { present, shown, rules, overflow, more });
@@ -532,16 +577,77 @@ impl Component for BarItems {
             if laid.present[index].item.enabled
                 && let Some(source) = cx.part_activated(ITEM.at(index as u64))
             {
-                cx.fire(laid.present[index].item.command.clone(), source);
+                cx.fire(laid.present[index].item.command.clone(), self.fire_as.unwrap_or(source));
             }
         }
     }
 
-    /// The "More" menu: one command row per item it lists, a rule between sections.
+    /// The "More" menu: one command row per item it lists, a rule between sections. With panel groups, the panel.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let Some(laid) = self.laid.as_ref().filter(|laid| laid.more.is_some()) else { return };
         let popup = cx.popup("menu");
         let (present, overflow) = (&laid.present, &laid.overflow);
+        if !self.panel.is_empty() {
+            let on_strip = |index: usize| laid.shown.iter().any(|&(shown, _)| shown == index);
+            // A group's item can't run where a strip item of its command can't.
+            let mut groups = self.panel.clone();
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                item.enabled &= present.iter().filter(|present| present.item.command == item.command).all(|present| present.item.enabled);
+            }
+            // A group's item stands for the strip's items of its command that are enabled as it is. Any other item the
+            // menu would list, one that can run where the group's can't among them, keeps a button of its own.
+            let stands_for = |grouped: &BarItem, item: &BarItem| grouped.command == item.command && grouped.enabled == item.enabled;
+            let ungrouped = |item: &&BarItem| !groups.iter().flat_map(|group| &group.items).any(|grouped| stands_for(grouped, item));
+            let mut rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(ungrouped).cloned().collect();
+            // A key names one button: the strip's while it shows the item, else the panel's button for that item.
+            let mut keys: Vec<_> = laid.shown.iter().filter_map(|&(index, _)| present[index].item.automation_key.clone()).collect();
+            let mut claim = |key: Option<std::sync::Arc<str>>| {
+                let key = key.filter(|key| !keys.contains(key))?;
+                keys.push(key.clone());
+                Some(key)
+            };
+            for item in &mut rest {
+                item.automation_key = claim(item.automation_key.take());
+            }
+            // A group's item takes the key of a hidden item it stands for.
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                let hidden = present
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, present)| !on_strip(index) && stands_for(item, &present.item))
+                    .find_map(|(_, present)| claim(present.item.automation_key.clone()));
+                item.automation_key = hidden.or_else(|| claim(item.automation_key.take()));
+            }
+            // Every item shows in its row, none behind a "More" of the row's own; a row wider than the panel scrolls
+            // sideways.
+            let row = |ui: &mut egui::Ui, items: &[BarItem], name: Option<&Label>| {
+                Stack::new().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+                    let mut strip = BarItems::new(items.iter().map(|item| item.clone().keep(FitKeep::Free)).collect()).glyphs(cx.style.glyphs);
+                    strip.fire_as = Some(FireSource::Menu);
+                    match name {
+                        Some(name) => strip.label(name.clone()).show(ui),
+                        None => strip.show(ui),
+                    };
+                });
+            };
+            ui.show(popup, panel_layer(), |ui, _| {
+                // A popup's body does not scroll: the rows scroll themselves in a window too short for them.
+                Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                    for (at, group) in groups.iter().enumerate() {
+                        if at > 0 {
+                            Divider::horizontal().show(ui);
+                        }
+                        Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
+                        row(ui, &group.items, Some(&group.heading));
+                    }
+                    if !rest.is_empty() {
+                        Divider::horizontal().show(ui);
+                        row(ui, &rest, None);
+                    }
+                });
+            });
+            return;
+        }
         let name = cx.label();
         ui.show(popup, crate::menu::layer(false), |ui, _| {
             Menu::inline(name.clone()).show(ui, |ui, _| {

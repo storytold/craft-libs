@@ -89,11 +89,15 @@ fn sixteen_bit_mip_views_preserve_samples_and_stored_offsets() {
             let budget = (expected.len() * 2) as u64;
             assert!(matches!(level.decode16_with_limit(budget - 1), Err(craft_dds::DdsError::LimitExceeded { .. })));
             assert_eq!(level.decode16_with_limit(budget).unwrap(), expected);
+            assert!(matches!(level.decode16_ne_bytes_with_limit(budget - 1), Err(craft_dds::DdsError::LimitExceeded { .. })));
+            let native: Vec<u8> = expected.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            assert_eq!(level.decode16_ne_bytes_with_limit(budget).unwrap(), native);
             let rounded: Vec<u8> = expected.iter().map(|&v| ((u32::from(v) + 128) / 257) as u8).collect();
             assert_eq!(level.decode().unwrap(), rounded);
         }
         assert_eq!(texture.mip_level(1).unwrap().mip_level(1).unwrap().decode16().unwrap(), texture.mip_level(2).unwrap().decode16().unwrap());
         let truncated = Texture::parse(&bytes[..bytes.len() - 1]).unwrap();
         assert!(truncated.mip_level(2).unwrap().decode16().is_err());
+        assert!(matches!(truncated.mip_level(2).unwrap().decode16_ne_bytes_with_limit(64), Err(craft_dds::DdsError::Malformed(_))));
     }
 }

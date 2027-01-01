@@ -10,7 +10,8 @@ use craft_behavior::{EditEvent, GesturePhase, Metrics, PartKey, PartRef, Roving,
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::style::{ComponentStyle, StyleCx};
-use craft_ui::testing::access::NodeKey;
+use craft_ui::testing::access::{Declared, NodeKey};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, pos2, vec2};
 
@@ -482,6 +483,43 @@ fn a_long_lane_in_a_narrow_view_describes_the_steps_in_view_and_the_focused_one(
     assert_eq!(first, Some(0), "Home goes back to the first step");
 }
 
+/// Assistive technology clicks a step, not the lane: a toggle step's node offers the click that switches it alone, a
+/// value step and the lane's own node offer none.
+#[trial]
+fn an_accessibility_click_switches_the_step_it_names() {
+    let mut lane = Lane::new(vec![false; 8], StepFace::Toggles);
+    let group = lane.fixture.node_of(lane.id.get()).expect("the lane's node").node;
+    assert!(!lane.fixture.tree().declares_key(group, Declared::Click), "a click on the lane would name no step");
+    let step = lane.fixture.part(lane.id.get(), STEP.at(3)).expect("the fourth step");
+    assert!(lane.fixture.tree().declares_key(step.node, Declared::Click), "a toggle step offers the click");
+    for on in [true, false] {
+        lane.fixture.access(AccessActionKind::Click, &step).settle();
+        let expected: Vec<bool> = (0..8).map(|n| on && n == 3).collect();
+        assert_eq!(*lane.steps.borrow(), expected, "the click switches the fourth step alone");
+    }
+
+    let bars = Lane::new(vec![Some(0.5); 4], StepFace::Bars);
+    for part in 0..4 {
+        let step = bars.fixture.part(bars.id.get(), STEP.at(part)).expect("a bar");
+        assert!(!bars.fixture.tree().declares_key(step.node, Declared::Click), "a value step takes a value, not a click");
+    }
+    let group = bars.fixture.node_of(bars.id.get()).expect("the lane's node").node;
+    assert!(!bars.fixture.tree().declares_key(group, Declared::Click), "nor does the lane of bars take one");
+}
+
+#[trial]
+fn bars_without_bar_controls_report_a_value_and_offer_no_numeric_actions() {
+    let lane = Lane::new(vec![Some(0.5), None], StepFace::Bars);
+    let tree = lane.fixture.tree();
+    for (n, shown) in [Some(0.5), None].into_iter().enumerate() {
+        let bar = lane.fixture.part(lane.id.get(), STEP.at(n as u64)).expect("a step");
+        assert_eq!(tree.numeric_of(bar.node).expect("the step has a numeric node").value, shown);
+        for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+            assert!(!tree.declares_key(bar.node, action), "step {n}: {action:?}");
+        }
+    }
+}
+
 /// Production LoopCraft's rack row (#108, e2d7051): inside a group that names the channel, an unlabelled lane's steps
 /// are "Step n" alone, so no step repeats the channel's name.
 #[trial]
@@ -500,4 +538,22 @@ fn an_unlabelled_lane_in_a_labelled_row_names_its_steps_alone() {
         .and_then(|at| tree.name_of(at).map(str::to_owned));
     assert_eq!(group.as_deref(), Some("Kick, channel 1"), "the step sits in the row's group");
     assert!(fixture.by_label("Step 4").is_some(), "every step is named so");
+}
+
+/// A slow drag smaller than slop sets a bar where it ends, as the press sets it where it begins. On a toggle a slow
+/// click switches its step once.
+#[trial]
+fn a_slow_press_follows_a_bar_and_clicks_a_toggle() {
+    let mut bars = Lane::new(vec![Some(0.5), Some(0.5)], StepFace::default());
+    let at = bars.center(0);
+    bars.fixture.click_at(at).settle();
+    let pressed = bars.steps.borrow()[0];
+    bars.fixture.drag_slowly_at(at, vec2(0.0, -2.0)).settle();
+    assert!(bars.steps.borrow()[0] > pressed, "the bar followed the pointer up: {:?} from {pressed:?}", bars.steps.borrow()[0]);
+    assert_eq!(bars.steps.borrow()[1], Some(0.5), "the bar beside it stays");
+
+    let mut toggles = Lane::new(vec![false, false], StepFace::default());
+    let at = toggles.center(0);
+    toggles.fixture.drag_slowly_at(at, vec2(1.0, 1.0)).settle();
+    assert_eq!(*toggles.steps.borrow(), [true, false]);
 }

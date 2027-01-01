@@ -72,7 +72,7 @@ impl Release {
 
 const MAX_NOTES: usize = 64 * 1024;
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

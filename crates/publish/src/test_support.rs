@@ -56,7 +56,7 @@ impl Transport for Script {
         let half = request.body.len() as u64 / 2;
         if self.halfway && half > 0 && !watch(half) {
             self.record(request);
-            return Err(TransportError("stopped".into()));
+            return Err(TransportError::new("stopped"));
         }
         self.send(request)
     }

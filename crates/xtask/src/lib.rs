@@ -80,6 +80,52 @@ pub(crate) fn note(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
+/// The result of an atomic write, where a file that is in place counts as written: when only its folder could not be
+/// flushed, this prints a warning, so the steps after the write still run.
+#[cfg(any(feature = "fetch", feature = "report", feature = "version"))]
+pub(crate) fn accept_unflushed(written: std::io::Result<()>) -> std::io::Result<()> {
+    match written {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            note(format_args!("warning: {e}"));
+            Ok(())
+        }
+        written => written,
+    }
+}
+
+/// The real file system with every folder flush failing, so every write is in place but reported as not flushed.
+#[cfg(all(test, any(feature = "fetch", feature = "report", feature = "version")))]
+pub(crate) struct NoDirSync;
+
+#[cfg(all(test, any(feature = "fetch", feature = "report", feature = "version")))]
+impl craft_atomic::AtomicFs for NoDirSync {
+    fn create_new(&self, path: &std::path::Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+        craft_atomic::RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+        craft_atomic::RealFs.sync(file)
+    }
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        craft_atomic::RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        craft_atomic::RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &std::path::Path) -> std::io::Result<()> {
+        craft_atomic::RealFs.remove(path)
+    }
+    fn sync_dir(&self, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("folder flush failed"))
+    }
+    fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+        craft_atomic::RealFs.set_permissions(file, perms)
+    }
+    #[cfg(unix)]
+    fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+        craft_atomic::RealFs.set_group(file, gid)
+    }
+}
+
 /// Keeps the tests that start child processes apart from the tests that check whether a slot is free.
 /// A child holds copies of the parent's open files, and so its file locks, until it starts its program.
 #[cfg(test)]

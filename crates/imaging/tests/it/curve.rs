@@ -379,6 +379,47 @@ fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
     assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
 }
 
+/// The same point must read identically on a dense curve and on a three-point reference,
+/// including on the first frame after a move, a corner change or a change of display units.
+#[trial]
+fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
+    let state = Rc::new(Cell::new((128.0, false, false)));
+    let shown = state.clone();
+    let formats = Rc::new(Cell::new(0));
+    let calls = formats.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (output, corner, percent) = shown.get();
+        for (label, count) in [("Reference", 3), ("Small", 65), ("Dense", 129)] {
+            let mut points: Vec<_> = (0..count).map(|i| [256.0 * i as f32 / (count - 1) as f32; 2]).collect();
+            points[count / 2][1] = output;
+            let mut corners = vec![false; count];
+            corners[count / 2] = corner;
+            let mut value = Curve::from_parts(points, corners);
+            let graph = CurveGraph::new(label, Bind::bound(&mut value)).levels(256).max_points(count).corners();
+            let mut graph = if percent { graph.percent() } else { graph };
+            if count == 129 {
+                graph.point_formats = Some(&calls);
+            }
+            graph.show(ui);
+        }
+    });
+    fixture.room(room()).settle();
+    let cold = formats.replace(0);
+    assert!(cold > 0, "the first pass formats the dense graph's points");
+    fixture.idle(1);
+    assert_eq!(formats.get(), 0, "an unchanged graph reuses every point name and description");
+    for change in [(160.0, false, false), (160.0, true, false), (160.0, true, true), (128.0, false, false)] {
+        state.set(change);
+        fixture.idle(1);
+        let description = |label: &str| {
+            let point = fixture.by_label(label).expect("middle point");
+            fixture.tree().description_of(point.node).expect("point value").to_owned()
+        };
+        assert_eq!(description("Point 65 of 129"), description("Point 2 of 3"), "{change:?}");
+        assert_eq!(description("Point 33 of 65"), description("Point 2 of 3"), "{change:?}");
+    }
+}
+
 /// A graph that fills its width takes a wide room past the default graph's greatest side, and stops growing in height
 /// at `size.plot.grown`, so a wide panel's curve is neither a small square nor taller than the panel needs.
 #[trial]

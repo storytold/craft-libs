@@ -60,6 +60,7 @@ craft-color = { workspace = true }
 craft-color-transform = { workspace = true }
 craft-dds = { workspace = true }
 crc32fast = "1.5"
+miniz_oxide = { workspace = true }
 thiserror = { workspace = true }
 bytemuck = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "qoi", "hdr"] }
@@ -75,8 +76,9 @@ zune-core = "0.5"
 jpeg-encoder = "0.7.1"
 craft-jpeg = { workspace = true }
 craft-metadata = { workspace = true }
+craft-png = { workspace = true }
 craft-tiff = { workspace = true, features = ["plain-rgba16"] }
-zune-jpegxl = { version = "=0.5.2", default-features = false, features = ["std"], optional = true }
+zune-jpegxl = { version = "=0.5.3", default-features = false, features = ["std"], optional = true }
 craft-cms = { workspace = true, optional = true }
 craft-heif = { workspace = true, optional = true }
 craft-jxl = { workspace = true, optional = true, features = ["decode"] }
@@ -93,6 +95,7 @@ craft-video = { workspace = true, optional = true }
 exr = { version = "1.73", default-features = false, features = ["rayon"], optional = true }
 
 [dev-dependencies]
+craft-png = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 craft-media-testkit = { workspace = true }
@@ -100,3 +103,7 @@ craft-media-testkit = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 craft-video = { workspace = true, features = ["av1-decode"] }
 jxl-oxide = { version = "=0.12.6", default-features = false, features = ["rayon"] }
+
+# `peak_memory` measures decodes on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

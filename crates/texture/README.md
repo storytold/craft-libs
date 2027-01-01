@@ -97,6 +97,16 @@ network I/O and has no `unsafe` code.
   - Values are linear data with no transfer curve. A NaN or infinite strength, sample or block
     scale, a block of 0, an occlusion product that overflows `f32`, mismatched sizes and a
     failed row read return a `TextureOpError`.
+- **Artwork on a photographed surface.** `relief::SurfaceOffsets` holds how far each point of
+  artwork laid on a photo moves to follow the surface. `from_height` reads a depth picture, white
+  nearest, and `from_shading` estimates folds from the light and dark of the photo. Both read
+  pixels through a function and stop reading with `ReliefError::Stopped` if it returns `None`.
+  They reduce the picture to a grid of at most 192 samples on the longer side and give offsets
+  from -8/15 to 8/15, which the caller scales. `sample` gives the offset at a point of the photo,
+  and `place` gives a matching point where the flat artwork lands, possibly outside the photo.
+  `place` returns `None` if it finds no match or an input is not finite.
+  `reduced` and `new` make a smaller grid to save and check one that was saved. An empty or fully
+  transparent picture returns a `ReliefError`.
 - **Texture sets from file names.** `texture_set::recognize` groups a list of image file names
   into texture sets by their shared folder and stem, and gives each name the map role its suffix
   or prefix names, with the normal convention and UDIM tile the name states. It reads names only:
@@ -204,6 +214,8 @@ inverted.
 | The Sobel normal, its strength scale, UV-tile clamp and uncovered-neighbor rule, the ORM channels and defaults, and the tests `gltf_png_matches_the_composite`, `directx_flips_green`, `height_becomes_normal_detail`, `ao_mixes_baked_and_channel`, `converted_maps_invert_and_derive_normals` and `uv_tiles_export_one_file_per_tile_without_padding_across`, with assertions on the new functions | TextureCraft `crates/formats/src/export/mod.rs`, `presets.rs` and `tests.rs` and `crates/core/src/channel.rs` at [b89badc](https://github.com/storytold/texturecraft/commit/b89badcd6f883751f79960f93c554fb77f063885) |
 | `ScalarSource`, row-at-a-time reading, the limit and non-finite checks, and the tiled-input tests | written here |
 | `mip`: mip chains, LOD and level selection, and their tests | written here |
+| `relief`: the reduction of the picture, the height projection and the fold estimate, with their constants | PhotoCraft `crates/engine-core/src/cmd/smart_cmds/mockup.rs` at [54570a4](https://github.com/storytold/photocraft/commit/54570a48cd), by superplay2021 ([storytold/photocraft#24977](https://github.com/storytold/photocraft/pull/24977), [#25509](https://github.com/storytold/photocraft/pull/25509)) |
+| `relief`: `sample`, `place`, `reduced`, `new`, the errors and the tests | written here |
 | `texture_set` and its tests | written here; its words compared with TextureCraft `crates/formats/src/pbr_map/mod.rs` at [7a840ea](https://github.com/storytold/texturecraft/commit/7a840ea672bc3fc713911092f42c5c24c224f3e5) |
 
 ## Migration
@@ -212,6 +224,7 @@ inverted.
 |---|---|
 | MaterialCraft | `materialcraft-image` is the source. The app switches to this crate in its own pull request. |
 | EffectCraft | Its texture sampling moves into this crate later, with mirrored repeat. |
+| PhotoCraft | Its mockup surface mapping is the source of `relief`. The app keeps its own copy until it switches in its own pull request. |
 | TextureCraft | Its export's height normal and ORM packing are the source of `normal` and `packing`. The app switches to them in its own pull request. |
 
 For MaterialCraft:

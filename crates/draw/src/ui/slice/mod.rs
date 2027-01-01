@@ -29,7 +29,7 @@
 //! # }
 //! ```
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, snap_both};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{Axis, CancelReason, EditEvent, GestureId, Mixed};
 use craft_keymap::Mods;
@@ -47,7 +47,7 @@ pub use bar::{SliceBar, SliceBarOutput};
 pub use dialogs::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceKind, SliceOptions, SliceOptionsDialog,
 };
-pub use overlay::{SliceOverlay, SliceOverlayOutput};
+pub use overlay::{SliceOverlay, SliceOverlayOutput, SliceOverlayStyle};
 pub use tool::SliceTool;
 pub use words::{SliceToolWords, SliceWords};
 
@@ -114,13 +114,16 @@ pub struct SliceRules {
     pub modifiers: bool,
     /// Shift-click in Select adds or removes a slice from the selection.
     pub multi_select: bool,
+    /// Shift held during a move of a user slice keeps it horizontal or vertical (the axis the pointer travelled
+    /// further along), and Alt held at the press makes the move a copy ([`SliceEvent::Move`]'s `copy`).
+    pub move_modifiers: bool,
 }
 
 impl SliceRules {
-    /// Photoshop's: no modifiers, one selected slice.
-    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false };
+    /// Photoshop's: no drawing modifiers, one selected slice, Shift and Alt on a move.
+    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false, move_modifiers: true };
     /// Illustrator's: Shift square, Alt from the centre, Shift-click multi-select.
-    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true };
+    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true, move_modifiers: false };
 }
 
 impl Default for SliceRules {
@@ -130,7 +133,8 @@ impl Default for SliceRules {
 }
 
 /// A command the Slice tools, [`SliceBar`] and the keyboard ask the app for. The app owns the slices and the dialogs,
-/// gates the commands with [`SliceCommand::enabled`] as command state, and runs them when they fire.
+/// gates the commands with [`SliceCommand::enabled`] (the [`stacking`](SliceCommand::stacking) ones also with
+/// [`SliceCommand::enabled_in_stack`]) as command state, and runs them when they fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
 #[command(prefix = "sliceCommand")]
 #[non_exhaustive]
@@ -150,11 +154,25 @@ pub enum SliceCommand {
     /// Make slices from the guides.
     #[command(label = "Slices From Guides")]
     FromGuides,
+    /// Put the selected user slices on top of the stacking order (the slice on top wins where slices overlap).
+    #[command(label = "Bring to front", icon = "align_edge_top")]
+    BringToFront,
+    /// Put the selected user slices one step up the stacking order.
+    #[command(label = "Bring forward", icon = "arrow_up")]
+    BringForward,
+    /// Put the selected user slices one step down the stacking order.
+    #[command(label = "Send backward", icon = "arrow_down")]
+    SendBackward,
+    /// Put the selected user slices at the bottom of the stacking order.
+    #[command(label = "Send to back", icon = "align_edge_bottom")]
+    SendToBack,
 }
 
 impl SliceCommand {
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
-    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one).
+    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one). For the
+    /// [`stacking`](Self::stacking) commands this is only the coarse check that a user slice is selected: the app also
+    /// gates them with [`enabled_in_stack`](Self::enabled_in_stack), which knows where the selection sits.
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
         if locked {
             return false;
@@ -164,8 +182,45 @@ impl SliceCommand {
             SliceCommand::Divide | SliceCommand::Options => selected.is_some(),
             SliceCommand::Delete => selected.is_some_and(SliceOrigin::stored),
             SliceCommand::FromGuides => has_document,
+            // Only where the selection sits in the stack tells more: `enabled_in_stack`.
+            SliceCommand::BringToFront | SliceCommand::BringForward | SliceCommand::SendBackward | SliceCommand::SendToBack => {
+                matches!(selected, Some(SliceOrigin::User))
+            }
         }
     }
+
+    /// Whether the command is one of the four that change the stacking order of the user slices.
+    pub fn stacking(self) -> bool {
+        matches!(self, SliceCommand::BringToFront | SliceCommand::BringForward | SliceCommand::SendBackward | SliceCommand::SendToBack)
+    }
+
+    /// Whether a [`stacking`](Self::stacking) command is available, with `stack` the user slices from the bottom of
+    /// the stacking order to the top, each `true` when it is selected, and `locked` for View › Lock Slices. Bring to
+    /// front and Bring forward need a selected slice with an unselected one above it, Send backward and Send to back
+    /// one with an unselected one below it; with no user slice selected (an auto or layer slice, or nothing) all four
+    /// are off. `false` for every other command, which [`enabled`](Self::enabled) gates.
+    pub fn enabled_in_stack(self, stack: &[bool], locked: bool) -> bool {
+        if locked {
+            return false;
+        }
+        match self {
+            SliceCommand::BringToFront | SliceCommand::BringForward => selected_then_unselected(stack.iter().copied()),
+            SliceCommand::SendBackward | SliceCommand::SendToBack => selected_then_unselected(stack.iter().rev().copied()),
+            _ => false,
+        }
+    }
+}
+
+/// Whether a selected slice has an unselected one somewhere after it in `order` (each `true` when selected).
+fn selected_then_unselected(order: impl Iterator<Item = bool>) -> bool {
+    let mut selected_seen = false;
+    for selected in order {
+        if selected_seen && !selected {
+            return true;
+        }
+        selected_seen |= selected;
+    }
+    false
 }
 
 /// Why a press did nothing.
@@ -190,6 +245,9 @@ pub enum SliceEvent {
         number: usize,
         /// The gesture and the new rectangle, in document pixels.
         event: EditEvent<Rect>,
+        /// Alt was held at the press of a drag under [`SliceRules::move_modifiers`]: the app makes a copy of the
+        /// slice at the new rectangle and leaves the slice where it was. A click that only snaps the slice is no copy.
+        copy: bool,
     },
     /// The user slice `number` resized by a handle.
     #[non_exhaustive]
@@ -218,7 +276,12 @@ pub enum SliceEvent {
 impl SliceEvent {
     /// [`Move`](Self::Move) of slice `number`.
     pub fn moved(number: usize, event: EditEvent<Rect>) -> Self {
-        Self::Move { number, event }
+        Self::Move { number, event, copy: false }
+    }
+
+    /// [`Move`](Self::Move) of a copy of slice `number`: the slice stays and its copy goes to the new rectangle.
+    pub fn moved_copy(number: usize, event: EditEvent<Rect>) -> Self {
+        Self::Move { number, event, copy: true }
     }
 
     /// [`Resize`](Self::Resize) of slice `number`.
@@ -334,14 +397,90 @@ pub(crate) fn handle_point(rect: Rect, handle: [i8; 2]) -> Point {
     Point::new(at(rect.x0, rect.x1, handle[0]), at(rect.y0, rect.y1, handle[1]))
 }
 
-/// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
-/// (the position along the axis the guide would run along, as `Snap::apply` takes it), and the nearer snap of the two
-/// edges wins.
-pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &dyn Fn(Axis, f64) -> f64) -> Vec2 {
-    let nearest = |along: Axis, lo: f64, hi: f64, by: f64| {
-        let (a, b) = (lo + by, hi + by);
-        let (da, db) = (snap(along, a) - a, snap(along, b) - b);
-        by + if da.abs() <= db.abs() { da } else { db }
-    };
-    Vec2::new(nearest(Axis::Y, rect.x0, rect.x1, by.x), nearest(Axis::X, rect.y0, rect.y1, by.y))
+type SnapAt<'a> = Box<dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a>;
+type HoldsOver<'a> = Box<dyn Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a>;
+
+/// The canvas's snapping as the slice and artboard drags take it, its modifiers and kinds given.
+pub(crate) struct EdgeSnap<'a> {
+    /// `Snap::apply_at`: the axis a guide would run along, the position across it and the extent of what moves along it.
+    pub(crate) at: SnapAt<'a>,
+    /// `Snap::holds_over`: whether the target `at` takes over the first extent also pulls over the second.
+    pub(crate) holds: HoldsOver<'a>,
 }
+
+impl<'a> EdgeSnap<'a> {
+    pub(crate) fn new(at: impl Fn(Axis, f64, (f64, f64)) -> f64 + 'a, holds: impl Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a) -> Self {
+        Self { at: Box::new(at), holds: Box::new(holds) }
+    }
+}
+
+/// `point`, where the pointer drags `handle` of `rect`, with each coordinate snapped through `snap`. A corner snaps from
+/// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
+/// pointer is. A corner settles on both axes as in `Snap::apply_point` ([`snap_both`]).
+pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
+    // The resize moves the handle by whole pixels, so that is where a guide's extent is judged.
+    let from = handle_point(rect, handle);
+    let land_x = |x: f64| from.x + (x - from.x).round();
+    let land_y = |y: f64| from.y + (y - from.y).round();
+    let rect = rect.abs();
+    let ys = |y: f64| if handle[1] == 0 { (rect.y0, rect.y1) } else { (land_y(y), land_y(y)) };
+    let xs = |x: f64| if handle[0] == 0 { (rect.x0, rect.x1) } else { (land_x(x), land_x(x)) };
+    // A corner keeps the crossing the pointer itself finds, where both guides still reach where the resize lands: looked
+    // up from the landed y, a guide whose extent ends a fraction of a pixel short of it is missed.
+    if handle[0] != 0 && handle[1] != 0 {
+        let x = (snap.at)(Axis::Y, point.x, (point.y, point.y));
+        let y = (snap.at)(Axis::X, point.y, (x, x));
+        if land_x(x) != land_x(point.x)
+            && land_y(y) != land_y(point.y)
+            && (snap.holds)(Axis::Y, point.x, (point.y, point.y), ys(y))
+            && (snap.holds)(Axis::X, point.y, (x, x), xs(x))
+        {
+            return Point::new(x, y);
+        }
+    }
+    snap_both(
+        point.y,
+        |y| (snap.at)(Axis::Y, point.x, ys(y)),
+        |x| (snap.at)(Axis::X, point.y, xs(x)),
+        |y| (snap.holds)(Axis::Y, point.x, ys(point.y), ys(y)),
+    )
+}
+
+/// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
+/// (the position along the axis the guide would run along and the rectangle's extent across it, as `Snap::apply_at`
+/// takes them), and the nearer snap of the two edges wins. Both axes settle as in `Snap::apply_point` ([`snap_both`]).
+pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
+    let rect = rect.abs();
+    // The edge of `a..b` whose snap is nearer, and by how much it snaps.
+    let nearer = |along: Axis, (a, b): (f64, f64), across: (f64, f64)| {
+        let (da, db) = ((snap.at)(along, a, across) - a, (snap.at)(along, b, across) - b);
+        if da.abs() <= db.abs() { (a, da) } else { (b, db) }
+    };
+    // The move lands on whole pixels, so that is where a guide's extent is judged.
+    let xs = |dx: f64| (rect.x0 + dx.round(), rect.x1 + dx.round());
+    let ys = |dy: f64| (rect.y0 + dy.round(), rect.y1 + dy.round());
+    let (left, right) = (rect.x0 + by.x, rect.x1 + by.x);
+    let (top, bottom) = (rect.y0 + by.y, rect.y1 + by.y);
+    // As for a corner: the crossing the unrounded move finds holds where both guides still reach where it lands.
+    let (x_edge, dx) = nearer(Axis::Y, (left, right), (top, bottom));
+    let columns = (left + dx, right + dx);
+    let (y_edge, dy) = nearer(Axis::X, (top, bottom), columns);
+    let crossing = Vec2::new(by.x + dx, by.y + dy);
+    if crossing.x.round() != by.x.round()
+        && crossing.y.round() != by.y.round()
+        && (snap.holds)(Axis::Y, x_edge, (top, bottom), ys(crossing.y))
+        && (snap.holds)(Axis::X, y_edge, columns, xs(crossing.x))
+    {
+        return crossing;
+    }
+    let x_at = |dy: f64| by.x + nearer(Axis::Y, (left, right), ys(dy)).1;
+    let y_at = |dx: f64| by.y + nearer(Axis::X, (top, bottom), xs(dx)).1;
+    let x_holds = |dy: f64| {
+        let (edge, _) = nearer(Axis::Y, (left, right), ys(by.y));
+        (snap.holds)(Axis::Y, edge, ys(by.y), ys(dy))
+    };
+    snap_both(by.y, x_at, y_at, x_holds).to_vec2()
+}
+
+#[cfg(test)]
+pub(crate) mod snapped_handle_tests;

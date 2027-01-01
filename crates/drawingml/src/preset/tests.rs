@@ -1,4 +1,5 @@
 use super::*;
+use craft_geom::signed_area;
 use kurbo::Shape;
 
 #[test]
@@ -184,10 +185,10 @@ fn presets_with_adjust_values_expose_handles() {
 #[test]
 fn rect_area_and_ellipse_area() {
     let g = build("rect", 100.0, 50.0, &[]).unwrap();
-    assert!((g.paths[0].path.area().abs() - 5000.0).abs() < 1e-6);
+    assert!((signed_area(&g.paths[0].path).abs() - 5000.0).abs() < 1e-6);
     let e = build("ellipse", 100.0, 50.0, &[]).unwrap();
     let expect = std::f64::consts::PI * 50.0 * 25.0;
-    assert!((e.paths[0].path.area().abs() - expect).abs() / expect < 0.01);
+    assert!((signed_area(&e.paths[0].path).abs() - expect).abs() / expect < 0.01);
 }
 
 #[test]
@@ -371,7 +372,7 @@ fn brackets_and_braces_fill_out_to_their_straight_side() {
         let filled: Vec<_> = g.paths.iter().filter(|p| p.fill != FillMode::None).collect();
         assert_eq!(filled.len(), 1, "{name}");
         assert!(!filled[0].stroke, "{name}: the filled area is not outlined");
-        let area = filled[0].path.area().abs();
+        let area = signed_area(&filled[0].path).abs();
         assert!(area > 40.0 * 100.0 * 0.4 && area < 40.0 * 100.0, "{name}: {area}");
         assert!(g.paths.iter().any(|p| p.stroke && p.fill == FillMode::None), "{name}: the curve is outlined");
     }

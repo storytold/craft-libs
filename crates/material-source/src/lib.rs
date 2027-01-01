@@ -3,6 +3,7 @@
 //! <https://docs.ambientcg.com/api/v3/assets/> describes the catalog, and
 //! <https://docs.ambientcg.com/license/> licenses its materials and preview images under CC0.
 //! Apps decide when to contact the service, how to display its credit and where to install assets.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

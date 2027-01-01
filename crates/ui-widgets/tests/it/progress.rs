@@ -2,7 +2,7 @@
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Contrast, Mode, Rgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min};
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::display::Progress;
+use craft_ui::display::{Progress, Text};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
@@ -16,6 +16,21 @@ fn parts(shapes: &[Shape], room: Rect, out: &mut Vec<(Rect, bool)>) {
             Shape::Mesh(mesh) if room.contains_rect(mesh.calc_bounds()) => out.push((mesh.calc_bounds(), false)),
             _ => {}
         }
+    }
+}
+
+/// A bar and a text with a number report it, and offer assistive technology no value to set.
+#[trial]
+fn a_display_reports_its_number_and_offers_no_edit() {
+    let mut fixture = Fixture::new(|ui| {
+        Progress::new(0.5).label("Export").show(ui);
+        Text::new("12 of 40").numeric(12.).show(ui);
+    });
+    fixture.settle();
+    for name in ["Export", "12 of 40"] {
+        let node = fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+        let number = fixture.tree().numeric_of(node).unwrap_or_else(|| panic!("{name} has a number"));
+        assert!(number.value.is_some() && !number.settable, "{name}: {number:?}");
     }
 }
 

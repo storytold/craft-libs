@@ -206,7 +206,7 @@ pub(crate) mod remote_url_tests {
 }
 
 /// A missing ref permits bundle fallback; an unknown or different version must not replace it.
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn oci_ref_available(reference: &str, expected: &version::Version, listing: &str) -> Result<bool, String> {
     for line in listing.lines() {
         let mut fields = line.split('\t');
@@ -223,7 +223,7 @@ pub(crate) fn oci_ref_available(reference: &str, expected: &version::Version, li
 }
 
 #[cfg(test)]
-#[cfg(all(target_os = "linux", feature = "oci_migration"))]
+#[cfg(target_os = "linux")]
 pub(crate) mod migration_tests {
     use super::{oci_ref_available, version};
     use craft_ui::testing::trial;

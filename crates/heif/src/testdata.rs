@@ -52,11 +52,17 @@ pub struct Spec<'a> {
     /// right eye) and a `grpl` box with a `ster` entity group naming the primary image (left) and it.
     pub stereo: bool,
     /// When nonzero, the alpha image is instead a grid of `n` × `n` references to one alpha tile
-    /// (a hostile file: the same stored picture rebuilt for every reference).
+    /// (a hostile file when `n` is large: a few bytes ask for thousands of cells).
     pub alpha_tile_repeats: u8,
     /// When nonzero, a thumbnail that is a grid of `n` × `n` references to one tile, written
     /// after any `thumbnail` item (a hostile file, as with `alpha_tile_repeats`).
     pub thumbnail_tile_repeats: u8,
+    /// When nonzero, a VPS of this many bytes (at least two) in every `hvcC`, before the real one that
+    /// replaces it.
+    pub hvcc_padding: u16,
+    /// Items (by ID) that list the file's last property of this type so many times more, before
+    /// their own properties.
+    pub relisted: Vec<(u16, &'static [u8; 4], usize)>,
 }
 
 impl<'a> Spec<'a> {
@@ -74,6 +80,8 @@ impl<'a> Spec<'a> {
             stereo: false,
             alpha_tile_repeats: 0,
             thumbnail_tile_repeats: 0,
+            hvcc_padding: 0,
+            relisted: Vec::new(),
         }
     }
 }
@@ -403,6 +411,8 @@ struct File {
     refs: Vec<(&'static [u8; 4], u16, Vec<u16>)>,
     /// Entity groups for `grpl`: type, group id, entity ids.
     groups: Vec<(&'static [u8; 4], u32, Vec<u32>)>,
+    /// [`Spec::hvcc_padding`].
+    hvcc_padding: u16,
 }
 
 impl File {
@@ -430,7 +440,14 @@ impl File {
         let mut tiles = Vec::new();
         for r in 0..rows {
             for c in 0..cols {
-                let coded = picture(bit_depth, mono, &|x, y| sample((c * TILE + x).min(w - 1), (r * TILE + y).min(h - 1)));
+                let mut coded = picture(bit_depth, mono, &|x, y| sample((c * TILE + x).min(w - 1), (r * TILE + y).min(h - 1)));
+                if self.hvcc_padding > 0 {
+                    // One more array, after the count at byte 22: a VPS (type 32) of at least its header.
+                    let len = self.hvcc_padding.max(2);
+                    let padding = [&[0xa0, 0, 1][..], &len.to_be_bytes(), &[0x40, 1], &vec![0; usize::from(len) - 2]].concat();
+                    coded.hvcc[22] += 1;
+                    coded.hvcc.splice(23..23, padding);
+                }
                 let hv = *hvcc_prop.get_or_insert_with(|| self.prop(bx(b"hvcC", &coded.hvcc)));
                 tiles.push(self.add(b"hvc1", coded.data, vec![(hv, true), (tile_ispe, false)]));
             }
@@ -518,7 +535,7 @@ impl File {
 
 /// Writes the HEIF file `spec` describes.
 pub fn build(spec: &Spec<'_>) -> Vec<u8> {
-    let mut f = File::default();
+    let mut f = File { hvcc_padding: spec.hvcc_padding, ..File::default() };
     let primary = f.image(spec.width, spec.height, spec.bit_depth, false, spec.sample);
     let mut assoc = Vec::new();
     for p in &spec.props {
@@ -604,6 +621,13 @@ pub fn build(spec: &Spec<'_>) -> Vec<u8> {
         let id = f.add(b"grid", g, Vec::new());
         f.refs.push((b"dimg", id, vec![tile; usize::from(n) * usize::from(n)]));
         f.refs.push((b"thmb", id, vec![primary]));
+    }
+    for &(id, kind, times) in &spec.relisted {
+        // A box's type follows its size.
+        let last = f.props.iter().rposition(|b| b.get(4..8) == Some(kind.as_slice()));
+        if let (Some(at), Some(it)) = (last, f.items.iter_mut().find(|i| i.id == id)) {
+            it.props.splice(0..0, std::iter::repeat_n((at as u8 + 1, false), times));
+        }
     }
     f.write(primary)
 }

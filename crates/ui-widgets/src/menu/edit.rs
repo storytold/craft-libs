@@ -5,6 +5,7 @@ use crate::contract::{Component, Cx, OverlayUi, Overlays as _, Show as _, ShowCo
 use crate::display::Divider;
 use crate::primitives::TextOptions;
 use crate::runtime::commands::EditCommands;
+use crate::runtime::frame;
 use egui::Ui;
 
 /// What an [`EditMenu`] reports.
@@ -58,6 +59,9 @@ pub(crate) fn text_menu<C: Component>(ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, C>
     let at_text = cx.context_part().is_none_or(|part| part.key == text);
     if !options.own_menu && cx.context_requested() && at_text && !popup.is_open(cx) {
         popup.open(cx);
+        // The pass decided its open popups before this hook, so the menu shows from the next one, which a memoized view
+        // around the control must run for.
+        frame::request_repaint(&cx.core.ctx);
     }
     let name = cx.words::<MenuWords>().edit.clone();
     let layer = super::layer(false).opened_by(&cx.core.response, Trigger::Context);
