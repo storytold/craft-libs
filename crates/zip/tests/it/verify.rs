@@ -270,6 +270,22 @@ fn an_empty_entry_announced_as_zip64_needs_the_long_descriptor() {
     }
 }
 
+/// Without that field, the long descriptor of an entry that unpacks to nothing starts with a complete short one.
+/// `verify` documents that it accepts this: a short descriptor with other bytes after it is valid and looks the same.
+#[test]
+fn an_empty_entry_not_announced_as_zip64_may_have_other_bytes_after_a_short_descriptor() {
+    for form in FORMS.into_iter().filter(|form| !form.announced) {
+        let short = if form.signed { 16 } else { 12 };
+        for at in 0..short + 8 {
+            let bytes = streamed(form, b"", |n, descriptor| {
+                descriptor.resize(short + 8, 0);
+                descriptor[at] ^= u8::from(n == 1);
+            });
+            assert_eq!(verify(&bytes).is_ok(), at >= short, "{form:?}, byte {at}");
+        }
+    }
+}
+
 #[test]
 fn the_total_is_limited_before_anything_is_unpacked() {
     let bytes = pack(Compression::Deflated);

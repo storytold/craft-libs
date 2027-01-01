@@ -41,7 +41,8 @@ impl Streamed {
 
         // A local header with a ZIP64 field promises eight-byte lengths (APPNOTE 4.3.9.2). Without that
         // rule, a damaged high half in an empty entry's descriptor would read as the short form. A header
-        // without the field promises nothing: writers that find out late use eight bytes all the same.
+        // without the field promises nothing: writers that find out late use eight bytes all the same. So an
+        // unannounced long descriptor of an empty entry passes as a short one, which `verify` documents.
         let long = self.form(&self.compressed.to_le_bytes(), &self.uncompressed.to_le_bytes());
         let short = match (u32::try_from(self.compressed), u32::try_from(self.uncompressed)) {
             (Ok(compressed), Ok(uncompressed)) if !self.local_header_is_zip64(reader)? => {

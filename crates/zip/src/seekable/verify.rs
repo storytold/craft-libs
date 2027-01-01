@@ -30,6 +30,12 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// - an entry cannot be checked, because it is encrypted or uses a compression method this crate
     ///   does not decode.
     ///
+    /// One form of descriptor is ambiguous, and it is accepted. A streamed entry that unpacks to nothing
+    /// may have lengths of eight bytes without the ZIP64 field in its local header that announces them. Its
+    /// descriptor then starts with a complete short one, so damage in its last eight bytes passes. They
+    /// hold no content, and a valid short descriptor with other bytes after it, such as a signature block,
+    /// looks the same.
+    ///
     /// `progress` gets the bytes unpacked so far and the total declared, before the first entry and at
     /// least every 64 KiB. [`ControlFlow::Break`] from it stops the check, which then returns
     /// `Ok(ControlFlow::Break(()))`: the archive is not verified.
