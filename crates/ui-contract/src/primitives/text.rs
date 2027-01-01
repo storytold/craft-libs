@@ -12,7 +12,7 @@ use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::{Direction, Folder};
 use craft_theme::variant::Tone;
 use egui::epaint::text::{FontCacheRevision, LineBreakKind, LineBreaker as _, PlacedRow, SimpleLineBreaker};
-use egui::text::{LayoutJob, TextWrapping};
+use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -311,6 +311,7 @@ impl Span<'_> {
             strong: self.strong,
             link: self.link,
             flag: self.flag,
+            apart: self.apart,
         }
     }
 }
@@ -688,7 +689,7 @@ fn with_memo<R>(ctx: &Context, f: impl FnOnce(&mut TextMemo) -> R) -> R {
 /// What a memo entry keeps alive: its key's text, and its galley's text, glyphs and mesh.
 fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
     use egui::epaint::Vertex;
-    use egui::epaint::text::{Glyph, LayoutSection};
+    use egui::epaint::text::Glyph;
     use std::mem::size_of;
     let text: usize = key.run.spans.iter().map(|span| size_of::<Span<'_>>() + span.text.len()).sum();
     let galley = layout.map_or(0, |layout| {
@@ -757,6 +758,7 @@ impl LayoutQuery<'_> {
                 strong: span.strong,
                 link: span.link,
                 flag: span.flag,
+                apart: span.apart,
             })
             .collect();
         LayoutKey {
@@ -1057,6 +1059,7 @@ impl TextRun<'_> {
         let mut flags = Vec::new();
         let mut char_at = 0;
         let track_flags = self.spans.iter().any(|span| span.flag.is_some());
+        let mut after_apart = false;
         for (span, text_part, flag_text) in parts {
             let color = if span.muted {
                 to_color(text.muted)
@@ -1093,7 +1096,16 @@ impl TextRun<'_> {
             {
                 flags.push((char_at..char_end, tone));
             }
-            job.append(text_part, 0.0, format);
+            if (span.apart || after_apart) && !text_part.is_empty() {
+                // `append` would join it to a section of the same format, and egui kerns the letters of a section.
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(text_part);
+                let byte_range = start..ByteIndex(job.text.len());
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range, format });
+            } else {
+                job.append(text_part, 0.0, format);
+            }
+            after_apart = span.apart || (after_apart && text_part.is_empty());
             char_at = char_end;
         }
         (job, flags)

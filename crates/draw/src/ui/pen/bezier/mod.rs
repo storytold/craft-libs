@@ -103,7 +103,8 @@ pub enum BezierTool {
     /// Add Anchor Point: a click on a segment, within 5 screen points of it, inserts an anchor at the hit's `t`
     /// ([`PathEdit::InsertAnchor`]); a drag inserts it and pulls out its handles as the Pen does
     /// ([`PathEdit::PullAnchor`]: ⇧ turns them to the nearest 45°, ⌥ during the drag breaks the pair); the new anchor is
-    /// selected. Holding Space during that drag moves the anchor and both handles; releasing it resumes pulling.
+    /// selected. Holding Space during that drag moves the anchor and both handles; releasing it resumes pulling. ⌥ held
+    /// with Space breaks the pair once Space or the button is let go.
     /// A press on an anchor or a shown handle selects and drags it as [`BezierTool::Direct`] does (⇧ adds to
     /// the selection, ⌥ on a handle moves it alone), and a click on empty canvas deselects the anchors and keeps the
     /// path. With ⌥ held at the press a click on a segment selects its whole subpath and a drag moves a copy of it
@@ -302,6 +303,19 @@ enum Target {
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
+}
+
+impl Target {
+    /// ⌥ breaks the pair of handles that Add Anchor's drag pulls out: the in handle stays where it is, and the anchor is
+    /// a corner. A pair already broken and every other target stay as they are.
+    fn break_pair(&mut self) {
+        if let Target::Pull { from, in_ctrl, carried, .. } = self
+            && in_ctrl.is_none()
+        {
+            let anchor = *from + carried.by;
+            *in_ctrl = Some(anchor - (carried.out - anchor));
+        }
+    }
 }
 
 /// The anchor of a drag that pulls its handles out, which Space moves together with them.
@@ -1326,8 +1340,12 @@ impl<'a> BezierOverlay<'a> {
     /// again.
     fn edit_pulled(tool: BezierTool, target: &mut Target, at: Pointing<'_>) -> Option<PathEdit> {
         let Pointing { view, snap, start, pos, mods, space } = at;
+        // Space keeps translation priority; on release, Alt can break the pair without moving its geometry.
+        if mods.alt && !space {
+            target.break_pair();
+        }
         let stands = match target {
-            Target::Pull { from, in_ctrl, carried, .. } => {
+            Target::Pull { in_ctrl, carried, .. } => {
                 if space {
                     let delta = carried.carry(view, pos, mods);
                     if let Some(incoming) = in_ctrl {
@@ -1335,11 +1353,6 @@ impl<'a> BezierOverlay<'a> {
                     }
                     true
                 } else {
-                    // Space keeps translation priority; on release, Alt can break the pair without moving its geometry.
-                    if mods.alt && in_ctrl.is_none() {
-                        let anchor = *from + carried.by;
-                        *in_ctrl = Some(anchor - (carried.out - anchor));
-                    }
                     carried.rests(pos, mods)
                 }
             }
@@ -1678,6 +1691,10 @@ impl<'a> BezierOverlay<'a> {
         }
         if held.began {
             let mut target = held.target.clone();
+            // The button's release ends the drag, so ⌥ breaks the pair here as it does when Space is let go.
+            if at.space && mods.alt {
+                target.break_pair();
+            }
             if let Some(edit) = Self::edit_pulled(self.tool, &mut target, at) {
                 self.propose(cx, &held.start, edit);
             }

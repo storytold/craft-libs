@@ -8,9 +8,9 @@ use super::{
 };
 use crate::geometry::slice::fixed_ratio_pixels;
 use craft_behavior::geometry::{Constraint, marquee_pixels, square_pixels};
-use craft_behavior::kurbo::{Point, Rect};
+use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, GestureId};
-use craft_keymap::Mods;
+use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, RulerText, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -22,9 +22,16 @@ use craft_ui::style::DataColor;
 ///
 /// Slice mode:
 /// - Normal: press and drag; a drag no wider and no taller than two document pixels is a click that selects the slice
-///   under the point (a `Select` event, and `Command(Options)` on a double click). Shift makes the slice square and
-///   Alt draws it from the centre under [`SliceRules::modifiers`]. Fixed Ratio keeps the ratio
-///   ([`fixed_ratio_pixels`]). Fixed Size is exactly its pixels, made by a click and previewed from the press.
+///   under the point (a `Select` event, and `Command(Options)` on a double click). Under [`SliceRules::modifiers`]
+///   Shift makes the slice square (of the drag's longer side, or its shorter one with
+///   [`SliceRules::square_shorter`]) and Alt draws it from the centre. Under [`SliceRules::space_moves`] Space held
+///   moves the slice being drawn: every move while Space is down moves the press point by the pointer's motion, and
+///   letting Space go resumes sizing.
+/// - Fixed Ratio keeps the ratio ([`fixed_ratio_pixels`]). Neither it nor Fixed Size takes these keys.
+/// - Fixed Size is its Width and Height in whole pixels, a fraction dropped (2.5 is 2, at least 1): a click makes it
+///   with its top left on the press's pixel, a drag right or down moves it with the pointer (its top left on the
+///   pointer's pixel), and the preview during the drag is the slice the release makes. Dragged left or up of the press
+///   it stays where it was pressed, ending at the far edge of the press's pixel.
 /// - The pointer snaps by the canvas's snapping, the press included.
 /// - While the drag draws a slice, the readout beside the pointer shows the W and H the release would commit, in the
 ///   canvas's ruler units.
@@ -68,9 +75,25 @@ impl SliceTool {
 #[derive(Clone, Debug)]
 struct Drag {
     run: Run<Rect>,
+    /// The press, moved by Space.
     start: Point,
+    /// The drag's far point: the pointer, or from a Space move until the pointer next moves with Space up, the point it
+    /// had, moved with the press.
     at: Point,
+    /// The pointer as last followed.
+    pointer: Point,
+    /// The part of the pointer's motion under a whole document pixel that a Space move has not applied yet.
+    carry: Vec2,
     mods: Mods,
+}
+
+/// A Fixed Size side in the whole pixels a slice has: the fraction dropped, at least one pixel. A side a unit conversion
+/// left a hair off a whole number (0.29 in at 100 ppi is 28.999999999999996 px) is that number. Only floating-point
+/// error counts as a hair: a fraction a user can type, such as 299999.9999, is dropped.
+pub(super) fn fixed_size_pixels(side: f64) -> f64 {
+    let nearest = side.round();
+    let whole = if (side - nearest).abs() <= 1e-12 * nearest.abs().max(1.0) { nearest } else { side.trunc() };
+    whole.max(1.0)
 }
 
 impl SliceTool {
@@ -129,37 +152,78 @@ impl SliceTool {
     /// The new slice from `start` to `at` under the settings and `mods`.
     fn new_rect(&self, start: Point, at: Point, mods: Mods) -> Rect {
         match self.settings.style {
-            // The slice sits on the pixel the press is in and grows the way the drag points, so it holds that pixel; a
-            // slice drawn left or up ends at the pixel's far edge.
+            // Whole pixels, a fraction dropped. Each axis on its own: at or past the press (right, down, a click) the box
+            // starts on the pointer's pixel, so it moves with the pointer; before the press (left, up) it ends at the far
+            // edge of the press's pixel and stays there.
             Constraint::Size(w, h) => {
-                let (w, h) = (w.round().max(1.0), h.round().max(1.0));
-                let sign = |d: f64| if d < 0.0 { -1.0 } else { 1.0 };
-                let (dx, dy) = (sign(at.x - start.x), sign(at.y - start.y));
-                let corner =
-                    Point::new(if dx < 0.0 { start.x.ceil() } else { start.x.floor() }, if dy < 0.0 { start.y.ceil() } else { start.y.floor() });
-                marquee_pixels(corner, Point::new(corner.x + dx * w, corner.y + dy * h))
+                let side = |start: f64, at: f64, size: f64| {
+                    let size = fixed_size_pixels(size);
+                    if at < start { (start.ceil() - size, start.ceil()) } else { (at.floor(), at.floor() + size) }
+                };
+                let ((x0, x1), (y0, y1)) = (side(start.x, at.x, w), side(start.y, at.y, h));
+                Rect::new(x0, y0, x1, y1)
             }
             Constraint::Ratio(w, h) => fixed_ratio_pixels(start, at, (w, h)),
             _ => {
                 let (square, centre) = if self.rules.modifiers { (mods.shift, mods.alt) } else { (false, false) };
-                let (a, b) = Constraint::Free.corners(start, at, square, centre);
+                let (a, b) = if self.rules.square_shorter {
+                    Constraint::Free.marquee_corners(start, at, square, centre)
+                } else {
+                    Constraint::Free.corners(start, at, square, centre)
+                };
                 let rect = marquee_pixels(a, b);
-                if square && !centre { square_pixels(rect, start, at) } else { rect }
+                // Each axis rounds on its own, so between pixels one side can come out a pixel longer, from the
+                // centre too.
+                if square { square_pixels(rect, start, at) } else { rect }
             }
         }
     }
 
-    /// Whether `rect` is a slice: it has an area and, past a click, a drag the slop does not swallow.
-    fn drawn(&self, rect: Rect, began: bool) -> bool {
-        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || rect.width() > CLICK_SLOP || rect.height() > CLICK_SLOP)
+    /// The slice `drag` draws now: what the preview, the accessibility bounds and the release all use.
+    fn drag_rect(&self, drag: &Drag) -> Rect {
+        self.new_rect(drag.start, drag.at, drag.mods)
+    }
+
+    /// Takes the pointer at `at` with `mods` into the drag. With Space held ([`SliceRules::space_moves`], Normal style)
+    /// the press and the far point move by the pointer's motion in whole document pixels, so the slice moves and keeps
+    /// its pixel size wherever the points sit between pixels. The part under a pixel is carried to the next step and
+    /// rounds towards zero, so a pointer that stands still moves nothing. With Space up the far point returns to the
+    /// pointer once the pointer moves: letting Space go resizes nothing by itself.
+    fn follow(&mut self, at: Point, mods: Mods, cx: &ToolContext<'_>) {
+        let moves = self.rules.space_moves && !matches!(self.settings.style, Constraint::Size(..) | Constraint::Ratio(..)) && cx.held(Key::Space);
+        if let Some(drag) = self.drag.as_mut() {
+            if moves {
+                let step = (at - drag.pointer) + drag.carry;
+                let whole = step.trunc();
+                drag.carry = step - whole;
+                drag.start += whole;
+                drag.at += whole;
+            } else if at != drag.pointer {
+                drag.carry = Vec2::ZERO;
+                drag.at = at;
+            }
+            drag.pointer = at;
+            drag.mods = mods;
+        }
+    }
+
+    /// Whether the drag from `start` to `at` draws `rect` as a slice: it has an area and, past a click, a drag the
+    /// slop does not swallow. The slop is measured on the rectangle, but for Fixed Ratio on the drag itself: its
+    /// rectangle follows the drag's shorter reach, so a long drag can make one no larger than the slop.
+    fn drawn(&self, rect: Rect, start: Point, at: Point, began: bool) -> bool {
+        let reach = match self.settings.style {
+            Constraint::Ratio(..) => ((at.x - start.x).abs(), (at.y - start.y).abs()),
+            _ => (rect.width(), rect.height()),
+        };
+        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || reach.0 > CLICK_SLOP || reach.1 > CLICK_SLOP)
     }
 
     /// Reports the new slice's `Begin` (past the click slop, or at the press for Fixed Size) and an `Update` when its
     /// rectangle changed.
     fn update_new(&mut self) {
         let Some(mut drag) = self.drag.take() else { return };
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if self.drawn(rect, drag.run.began()) {
+        let rect = self.drag_rect(&drag);
+        if self.drawn(rect, drag.start, drag.at, drag.run.began()) {
             self.events.extend(drag.run.follow(rect).into_iter().map(SliceEvent::Draw));
         }
         self.drag = Some(drag);
@@ -169,8 +233,8 @@ impl SliceTool {
     /// canvas's ruler units (pixels on a canvas that states none).
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let Some(drag) = &self.drag else { return };
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if !self.drawn(rect, drag.run.began()) {
+        let rect = self.drag_rect(drag);
+        if !self.drawn(rect, drag.start, drag.at, drag.run.began()) {
             return;
         }
         let (words, units) = (cx.words::<SliceToolWords>(), cx.units());
@@ -230,7 +294,14 @@ impl CanvasTool for SliceTool {
         let Some(at) = Self::point(pointer, cx) else { return ToolAction::Ignored };
         let label = cx.words::<SliceToolWords>().new_slice.as_str().into();
         let id = self.fresh();
-        self.drag = Some(Drag { run: Run::new(id, label, Rect::from_origin_size(at, (0.0, 0.0))), start: at, at, mods: pointer.mods });
+        self.drag = Some(Drag {
+            run: Run::new(id, label, Rect::from_origin_size(at, (0.0, 0.0))),
+            start: at,
+            at,
+            pointer: at,
+            carry: Vec2::ZERO,
+            mods: pointer.mods,
+        });
         // Fixed Size is drawn from the press.
         self.update_new();
         self.show_readout(cx);
@@ -239,20 +310,18 @@ impl CanvasTool for SliceTool {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(at) = Self::point(pointer, cx) else { return };
-        if let Some(drag) = self.drag.as_mut() {
-            drag.at = at;
-            drag.mods = pointer.mods;
-        }
+        self.follow(at, pointer.mods, cx);
         self.update_new();
         self.show_readout(cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let Some(to) = Self::point(pointer, cx).or(self.drag.as_ref().map(|drag| drag.pointer)) else { return };
+        self.follow(to, pointer.mods, cx);
         let Some(drag) = self.drag.take() else { return };
-        let to = Self::point(pointer, cx).unwrap_or(drag.at);
-        let rect = self.new_rect(drag.start, to, pointer.mods);
+        let rect = self.drag_rect(&drag);
         let began = drag.run.began();
-        if self.drawn(rect, began) {
+        if self.drawn(rect, drag.start, drag.at, began) {
             self.events.extend(drag.run.commit(rect).into_iter().map(SliceEvent::Draw));
         } else if began {
             self.events.extend(drag.run.cancel(CancelReason::Dismissed).map(SliceEvent::Draw));
@@ -269,7 +338,7 @@ impl CanvasTool for SliceTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(drag), Some(space), Some(style)) = (&self.drag, cx.space(), cx.style()) else { return };
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        let rect = self.drag_rect(drag);
         let quad = space.view.quad(rect).to_vec();
         let look = style.adjusted_style(SliceOverlayStyle::of(style));
         draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(style.tokens.color.overlay.handle_fill));
@@ -305,7 +374,7 @@ impl CanvasTool for SliceTool {
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
         let drag = self.drag.as_ref()?;
-        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        let rect = self.drag_rect(drag);
         let units = cx.units();
         let name = cx.words::<SliceToolWords>().tool.as_str().to_owned();
         Some(ToolAccess::new(name).value(format!("{} x {}", units.pixels(rect.width()), units.pixels(rect.height()))).bounds(rect))

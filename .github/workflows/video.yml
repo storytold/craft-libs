@@ -63,8 +63,9 @@ jobs:
     # About 11 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
     # "Ubuntu packages in CI").
     timeout-minutes: 50
-    # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it.
-    runs-on: ubuntu-latest
+    # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it. The APV
+    # tests need ffmpeg 8.0, which the apt of this image ships.
+    runs-on: ubuntu-26.04
     name: Video tests with ffmpeg
     steps:
       - name: Harden runner
@@ -82,3 +83,5 @@ jobs:
         with:
           packages: ffmpeg
       - run: cargo test -p craft-video --all-features --locked
+        env:
+          CRAFT_MEDIA_REQUIRE_ORACLES: "1"
