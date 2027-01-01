@@ -611,8 +611,8 @@ fn targeted(field: NumberField<'_>, target: Option<egui::IdSalt>) -> NumberField
     }
 }
 
-/// A number row; the event of an edit, in the field's own units. A mixed field shows the mixed state. `target` is the
-/// editor's edit target.
+/// A number row; the event of an edit, in the field's own units. A field left empty keeps its value. A mixed field shows
+/// the mixed state. `target` is the editor's edit target.
 #[expect(clippy::too_many_arguments, reason = "one call per field")]
 fn number(
     ui: &mut Ui,
@@ -630,7 +630,7 @@ fn number(
         let bind = if mixed { Bind::<Option<f64>>::given(Mixed::Mixed) } else { Bind::<Option<f64>>::given(Some(value)) };
         let field = NumberField::new(label.clone(), bind).id_salt("field").range(range.clone()).unit_kind(kind);
         let out = targeted(field, target).show(ui);
-        event = out.edit.events.map(|v| v.unwrap_or(value));
+        event = out.edit.events.filter_map(|number| number);
     });
     event
 }

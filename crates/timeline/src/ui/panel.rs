@@ -2047,7 +2047,7 @@ fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, header: &H
         })
         .inner
     });
-    // An emptied field has no volume to report, so its events are dropped.
+    // A field left empty keeps the volume.
     shown.inner.flatten().map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
 }
 

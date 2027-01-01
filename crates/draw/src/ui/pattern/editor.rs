@@ -228,7 +228,8 @@ impl<'a> PatternFillEditor<'a> {
                                     .range(ANGLE_RANGE)
                                     .id_salt("field")
                                     .show(ui);
-                                (dial, typed.edit.events, typed.out_of_range)
+                                // A field left empty keeps its value.
+                                (dial, typed.edit.events.filter_map(|number| number), typed.out_of_range)
                             })
                             .inner
                     })
@@ -243,7 +244,7 @@ impl<'a> PatternFillEditor<'a> {
                         if let Some(alert) = held {
                             out_of_range = Some(worded(alert, false, ANGLE_DECIMALS));
                         }
-                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v.unwrap_or(current.angle)))));
+                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v))));
                     } else {
                         take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
                     }
@@ -260,14 +261,14 @@ impl<'a> PatternFillEditor<'a> {
                             .scrub_by_label()
                             .tooltip(words.scale_tip.clone())
                             .show(ui);
-                        (shown.edit.events, shown.out_of_range)
+                        (shown.edit.events.filter_map(|number| number), shown.out_of_range)
                     })
                     .inner
                     .unwrap_or_default();
                 if let Some(alert) = held {
                     out_of_range = Some(worded(alert, true, 0));
                 }
-                take(scale.map(|v| edited(&current, |o| o.scale = v.unwrap_or(current.scale))));
+                take(scale.map(|v| edited(&current, |o| o.scale = v)));
                 let link = Field::new(words.link.clone())
                     .id_salt("link")
                     .layout(FieldLayout::After)

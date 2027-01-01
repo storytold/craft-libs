@@ -5,7 +5,7 @@ use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, Poi
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
 use crate::ui::histogram::HistogramData;
-use craft_behavior::{EditEvent, EditEvents, Mixed};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, WordSetCx as _};
 use craft_ui::display::{Shade, Text};
@@ -486,7 +486,8 @@ impl FieldsRow<'_> {
 }
 
 /// A field's event as the curve's: the same gesture, with the value `make` builds of the point `i` from the curve the
-/// gesture began with. `None` when the event has no curve to carry (an empty field).
+/// gesture began with. Text left empty, or a number that leaves the point where it began, ends the gesture as a cancel.
+/// `None` when the event has no curve to report.
 fn lift(
     event: &EditEvent<Option<f64>>,
     now: &Curve,
@@ -502,12 +503,15 @@ fn lift(
         EditEvent::Update { id, .. } => {
             let (base, i) = memory.field.as_ref()?;
             let value = (*event.value()?)?;
-            Some(EditEvent::update(*id, make(base, *i, value)?))
+            // The point's own value puts it back where the gesture began, as the field does when its text is deleted.
+            Some(EditEvent::update(*id, make(base, *i, value).unwrap_or_else(|| base.clone())))
         }
         EditEvent::Commit { id, .. } => {
             let (base, i) = memory.field.take()?;
-            let after = event.value().and_then(|value| make(&base, i, (*value)?)).unwrap_or_else(|| base.clone());
-            Some(EditEvent::commit(*id, Mixed::Same(base), after))
+            Some(match event.value().and_then(|value| make(&base, i, (*value)?)) {
+                Some(after) => EditEvent::commit(*id, Mixed::Same(base), after),
+                None => EditEvent::cancel(*id, CancelReason::Unchanged, Some(Mixed::Same(base))),
+            })
         }
         EditEvent::Cancel { id, reason, .. } => {
             let began = memory.field.take().map(|(base, _)| Mixed::Same(base));

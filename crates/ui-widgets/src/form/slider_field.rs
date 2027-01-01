@@ -1116,11 +1116,9 @@ impl Component for SliderField<'_> {
         self.emptied = typed.emptied.clone();
         self.invalid_entry = typed.invalid_entry.clone();
         let start = *self.range.start();
-        cx.adopt(&typed, &start, |value, mine| {
-            if let Some(value) = value {
-                *mine = *value;
-            }
-        });
+        // A field left empty keeps the value.
+        let numbers = typed.edit.events.clone().filter_map(|number| number);
+        cx.adopt(&EditResponse::lifted(typed.edit.response.clone(), numbers, None), &start, |value, mine| *mine = *value);
         cx.adopt(&dragged, &start, |value, mine| *mine = *value);
         if cx.resolved.enabled
             && !cx.resolved.read_only

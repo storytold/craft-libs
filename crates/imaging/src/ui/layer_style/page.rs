@@ -463,10 +463,12 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                     edits.map(|(dial, number, reset)| {
                         let out_of_range = number.out_of_range;
                         let response_id = number.edit.response.id;
-                        let mut number = number.edit.map(|v| v.unwrap_or(value));
+                        // A field left empty keeps its value.
+                        let mut events = number.edit.events.filter_map(|number| number);
                         if wide {
-                            number.events = cx.memory::<AngleHistory>().normalize(number.events);
+                            events = cx.memory::<AngleHistory>().normalize(events);
                         }
+                        let number = EditResponse::lifted(number.edit.response, events, None);
                         (dial, number, out_of_range.map(|alert| (alert, response_id)), reset)
                     })
                 })

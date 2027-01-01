@@ -398,13 +398,9 @@ impl TextColumnsDialog {
         words.number_range.fill(&[("min", &bound(1)), ("max", &bound(max))])
     }
 
-    /// The Number field's event.
+    /// The Number field's events. A field left empty keeps the columns.
     pub fn edit_count(&mut self, events: EditEvents<Option<f64>>) {
-        self.edit(events, |me, v| {
-            if let Some(v) = v {
-                me.set_count(v.max(0.0) as u32);
-            }
-        });
+        self.edit(events.filter_map(|count| count), |me, count| me.set_count(count.max(0.0) as u32));
     }
 
     /// The columns as edited so far.
@@ -462,15 +458,11 @@ impl TextColumnsDialog {
                     .show(ui, |ui, _| {
                         let bind = Bind::given(points).check_with((range.clone(), message.as_str()), spacing_check);
                         let field = NumberField::length(words.spacing.clone(), bind, lengths).range(range.clone());
-                        field.show(ui).edit.events.map(|v| v.map(|p| p as f32))
+                        in_points(field.show(ui))
                     })
                     .inner
                     .unwrap_or_default();
-                self.edit(edit, |me, v: Option<f32>| {
-                    if let Some(v) = v {
-                        me.edited.spacing = Some(v);
-                    }
-                });
+                self.edit(edit, |me, spacing| me.edited.spacing = Some(spacing));
             }
         });
         if self.word.is_some() {
@@ -597,8 +589,8 @@ impl TextColumnsDialog {
     fn grid(&mut self, ui: &mut Ui, words: &TextColumnsWords, units: &Units) {
         let rows = self.rows();
         let equal = self.equal();
-        let mut width_edits: Vec<(usize, EditEvent<Option<f32>>)> = Vec::new();
-        let mut spacing_edits: Vec<(usize, EditEvent<Option<f32>>)> = Vec::new();
+        let mut width_edits: Vec<(usize, EditEvent<f32>)> = Vec::new();
+        let mut spacing_edits: Vec<(usize, EditEvent<f32>)> = Vec::new();
         let (width_name, spacing_name) = (bare(words.width.as_str()), bare(words.spacing.as_str()));
         for (i, (width, spacing)) in rows.iter().enumerate() {
             let number = units.number(i as f64 + 1.0, 0..=0);
@@ -627,25 +619,17 @@ impl TextColumnsDialog {
             });
         }
         for (i, event) in width_edits {
-            self.edit([event], |me, v: Option<f32>| {
-                if let Some(v) = v {
-                    me.set_width(i, v);
-                }
-            });
+            self.edit([event], |me, width| me.set_width(i, width));
         }
         for (i, event) in spacing_edits {
-            self.edit([event], |me, v: Option<f32>| {
-                if let Some(v) = v {
-                    me.set_spacing_after(i, v);
-                }
-            });
+            self.edit([event], |me, spacing| me.set_spacing_after(i, spacing));
         }
     }
 }
 
-/// A length field's events in points.
-fn in_points(out: NumberOutput) -> EditEvents<Option<f32>> {
-    out.edit.events.map(|v| v.map(|p| p as f32))
+/// A length field's events in points. A field left empty keeps its length.
+fn in_points(out: NumberOutput) -> EditEvents<f32> {
+    out.edit.events.filter_map(|length| length.map(|points| points as f32))
 }
 
 /// A caption without its trailing colon: the name of a field whose row label carries the colon.

@@ -286,7 +286,7 @@ fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &Mode
     });
 }
 
-/// A number row; the event of an edit.
+/// A number row; the event of an edit. A field left empty keeps its value.
 fn number(ui: &mut Ui, label: &Label, key: &'static str, value: f64, kind: UnitKind, range: RangeInclusive<f64>, decimals: usize) -> EditEvents<f64> {
     let mut event = EditEvents::new();
     Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
@@ -295,7 +295,7 @@ fn number(ui: &mut Ui, label: &Label, key: &'static str, value: f64, kind: UnitK
             .unit_kind(kind)
             .range(range.clone())
             .commit_decimals(decimals);
-        event = field.show(ui).edit.events.map(|v| v.unwrap_or(value));
+        event = field.show(ui).edit.events.filter_map(|number| number);
     });
     event
 }

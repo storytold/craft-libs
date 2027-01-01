@@ -5,11 +5,11 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Codec, NotAValue, NumberCodec};
+use craft_behavior::{Codec, EditEvent, EditEvents, GestureId, NotAValue, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{
-    Bind, EditResponse, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _, SideLabel,
+    Bind, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel,
     Trigger, Validity,
 };
 use craft_ui::display::Text;
@@ -234,6 +234,11 @@ pub struct PageRangeOptions {
     current: usize,
 }
 
+/// The latest edit of From and the To it began with. A page in From raises a To below it; each page of the edit raises
+/// that To, so a page that is deleted or cancelled puts both back.
+#[derive(Clone, Copy, Debug, Default)]
+struct FromEdit(Option<(GestureId, Option<usize>)>);
+
 /// A named arrangement of the page-range rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -359,14 +364,15 @@ impl PageRangeOptions {
         let mut next = range;
         let after = SideLabel::new().layout(FieldLayout::After);
         // A page number past the document takes the nearest page, as Photoshop and Acrobat do; `whole` is the one place
-        // that holds it, so the field has no range of its own.
-        let whole = |value: &EditResponse<Option<f64>>, shown: usize| {
-            value.value().copied().flatten().map(|v| (v.round() as usize).clamp(1, last)).filter(|v| *v != shown)
+        // that holds it, so the field has no range of its own. A field left empty and a cancelled edit put its page back.
+        let whole = |events: &EditEvents<Option<f64>>, shown: usize| {
+            events.clone().filter_map(|page| page).landed().map(|v| (v.round() as usize).clamp(1, last)).filter(|v| *v != shown)
         };
         let page = env.format().integer(current.saturating_add(1) as u64);
         let current_page = Label::from(words.current_page.fill(&[("page", page.as_str())]));
         let mut from = None;
         let mut to = None;
+        let mut to_start = range.to;
         // A document dialog (`LabelScheme::Inline`) shows the options as production does: one wrapping line, the subset
         // at its end. Elsewhere the radio buttons stack and the subset is a row of its own.
         let inline = env.view().get::<LabelScheme>() == LabelScheme::Inline;
@@ -404,10 +410,19 @@ impl PageRangeOptions {
                             .codec(numbers.clone())
                             .enabled(range.scope == PageScope::Range)
                     };
-                    from = whole(&field(&words.pages_from, shown_from).show(ui).edit, shown_from);
+                    let typed = field(&words.pages_from, shown_from).show(ui).edit.events;
+                    from = whole(&typed, shown_from);
+                    let id = typed.last().and_then(EditEvent::id);
+                    let edit = cx.memory::<FromEdit>();
+                    if let Some(id) = id.filter(|_| typed.began()) {
+                        edit.0 = Some((id, range.to));
+                    }
+                    if let Some((_, start)) = edit.0.filter(|(running, _)| Some(*running) == id) {
+                        to_start = start;
+                    }
                     Row::new().show(ui, |ui, _| {
                         Text::new(words.to.clone()).show(ui);
-                        to = whole(&field(&words.to, shown_to).show(ui).edit, shown_to);
+                        to = whole(&field(&words.to, shown_to).show(ui).edit.events, shown_to);
                         if inline && !line {
                             let count = env.format().integer(last as u64);
                             Text::new(words.of_count.fill(&[("count", count.as_str())])).show(ui);
@@ -433,7 +448,7 @@ impl PageRangeOptions {
         }
         if let Some(value) = from {
             next.from = value;
-            next.to = next.to.map(|to| to.max(value));
+            next.to = to_start.map(|to| to.max(value));
         }
         if let Some(value) = to {
             next.to = Some(value);

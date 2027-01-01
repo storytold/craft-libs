@@ -303,7 +303,8 @@ impl Row<'_, '_> {
         }
     }
 
-    /// The number field `field` of stop `i` of `row`, and its edit mapped onto the stops.
+    /// The number field `field` of stop `i` of `row`, and its edit mapped onto the stops. A field left empty keeps the
+    /// stops: its edit ends as a cancel.
     fn number(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
         let At { field, row, i } = at;
         let name = match field {
@@ -318,19 +319,20 @@ impl Row<'_, '_> {
         let id = (field != Number::Location && !(row == StopRow::Color && field == Number::Opacity)).then(|| cx.key(FIRST_FIELD));
         let shown = number(ui, id, name, field_value(field, now, row, i), range, decimals, self.enabled);
         let rules = self.rules.clone();
-        for event in shown.events {
+        for event in shown.events.filter_map(|number| number) {
             if field != Number::Location {
-                report.events.push(event.map(|v| v.and_then(|v| set_field(field, now, row, i, v, &rules)).map_or_else(|| now.clone(), |(s, _)| s)));
+                report.events.push(event.map(|v| set_field(field, now, row, i, v, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
                 continue;
             }
-            // Each value of a run moves the stop from where the run began; the selection follows it past a neighbour.
+            // Each value of a run moves the stop from where the run began; the selection follows it past a neighbour, and
+            // back when a cancel restores the location.
             let run = cx.memory::<LocationRun>();
             let id = event.id();
             if run.run.map(|(id, ..)| id) != Some(id) {
                 *run = LocationRun { run: Some((id, row, i)), base: now.clone() };
             }
             let (base, from) = (run.base.clone(), run.run.map_or(i, |(_, _, from)| from));
-            if let Some(v) = event.value().copied().flatten()
+            if let Some(v) = event.landed().copied()
                 && let Some((_, j)) = stops::move_to(&base, row, from, (v / 100.0) as f32, &rules)
             {
                 report.select = Some(Some(StopRef::stop(row, j)));
@@ -338,9 +340,7 @@ impl Row<'_, '_> {
             if event.phase().is_none_or(|phase| matches!(phase, craft_behavior::GesturePhase::Commit | craft_behavior::GesturePhase::Cancel)) {
                 *cx.memory::<LocationRun>() = LocationRun::default();
             }
-            report.events.push(
-                event.map(|v| v.and_then(|v| stops::move_to(&base, row, from, (v / 100.0) as f32, &rules)).map_or_else(|| now.clone(), |(s, _)| s)),
-            );
+            report.events.push(event.map(|v| stops::move_to(&base, row, from, (v / 100.0) as f32, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
         }
     }
 

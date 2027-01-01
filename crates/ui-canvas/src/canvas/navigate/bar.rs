@@ -163,15 +163,16 @@ impl<'a> NavigateBar<'a> {
                             .scrub_step(f64::from(ui.ctx().pixels_per_point()))
                             .show(ui)
                     });
-                    let at = |angle: Option<f64>| {
+                    let at = |angle: f64| {
                         let mut turned = current;
                         // The field and the dial already bound their values. Normalizing would fold the clamped -180
                         // endpoint to +180.
-                        turned.rotation = angle.unwrap_or(current.rotation);
+                        turned.rotation = angle;
                         turned
                     };
                     if let Some(field) = angle.inner {
-                        events = write(&mut view, cx, field.edit.events.clone().map(at));
+                        // A field left empty keeps the angle.
+                        events = write(&mut view, cx, field.edit.events.filter_map(|angle| angle).map(at));
                     }
                     // The needle points to the image's top: up at 0 degrees, clockwise for positive angles. A press
                     // sets the angle to the pointer's direction and a drag follows it in whole degrees, also outside
@@ -188,7 +189,7 @@ impl<'a> NavigateBar<'a> {
                             .label(words.navigate_rotation_dial.clone())
                             .show(ui)
                     });
-                    events.extend(write(&mut view, cx, dial.events.map(|angle| at(Some(angle)))));
+                    events.extend(write(&mut view, cx, dial.events.map(at)));
                 }
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
                 if let Some(options) = options.as_deref_mut() {

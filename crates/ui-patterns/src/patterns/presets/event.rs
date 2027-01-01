@@ -123,7 +123,8 @@ fn map_all<K, U>(keys: Vec<K>, f: &impl Fn(K) -> Option<U>) -> Option<Vec<U>> {
 }
 
 impl<K> PresetEvent<K> {
-    /// The event with its keys mapped through `f`; an event any of whose keys `f` does not map is dropped.
+    /// The event with its keys mapped through `f`; an event any of whose keys `f` does not map is dropped. A reorder maps
+    /// as [`EditEvent::filter_map`] does, so a gesture that begins also ends.
     pub fn map_keys<U>(self, f: impl Fn(K) -> Option<U>) -> Option<PresetEvent<U>> {
         let f = &f;
         Some(match self {

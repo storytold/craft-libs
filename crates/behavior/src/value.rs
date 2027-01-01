@@ -112,7 +112,8 @@ pub enum CancelReason {
     HostChanged,
     /// An undo or redo command ran while the gesture was open.
     UndoDuringGesture,
-    /// The gesture ended with the value it began with: a click that moved within slop and came back.
+    /// The gesture ended with the value it began with: a click that moved within slop and came back, or deleted text in a
+    /// field that always has a value.
     Unchanged,
 }
 
@@ -300,20 +301,24 @@ impl<T> EditEvent<T> {
         }
     }
 
-    /// Maps the carried values and keeps the gesture; `None` when `f` has no value for one of them.
+    /// Maps the carried values and keeps the gesture. `f` gives no value for what the new type cannot hold, such as the
+    /// `None` of a number field whose text was deleted. An `Update` or a `Set` without a value is `None`. A `Commit`
+    /// without one ends its gesture as a cancel with [`CancelReason::Unchanged`], which restores the value from before the
+    /// gesture. A `before` without one is mixed.
     pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> Option<EditEvent<U>> {
         let mixed = |m: Mixed<T>| match m {
-            Mixed::Same(value) => f(value).map(Mixed::Same),
-            Mixed::Mixed => Some(Mixed::Mixed),
+            Mixed::Same(value) => f(value).map_or(Mixed::Mixed, Mixed::Same),
+            Mixed::Mixed => Mixed::Mixed,
         };
         Some(match self {
-            EditEvent::Begin { id, before, label, doc_key } => EditEvent::Begin { id, before: mixed(before)?, label, doc_key },
+            EditEvent::Begin { id, before, label, doc_key } => EditEvent::Begin { id, before: mixed(before), label, doc_key },
             EditEvent::Update { id, value } => EditEvent::Update { id, value: f(value)? },
-            EditEvent::Commit { id, before, after } => EditEvent::Commit { id, before: mixed(before)?, after: f(after)? },
-            EditEvent::Cancel { id, reason, before } => {
-                EditEvent::Cancel { id, reason, before: before.map(mixed).map_or(Some(None), |b| b.map(Some))? }
-            }
-            EditEvent::Set { before, after, label, doc_key } => EditEvent::Set { before: mixed(before)?, after: f(after)?, label, doc_key },
+            EditEvent::Commit { id, before, after } => match f(after) {
+                Some(after) => EditEvent::Commit { id, before: mixed(before), after },
+                None => EditEvent::Cancel { id, reason: CancelReason::Unchanged, before: Some(mixed(before)) },
+            },
+            EditEvent::Cancel { id, reason, before } => EditEvent::Cancel { id, reason, before: before.map(mixed) },
+            EditEvent::Set { before, after, label, doc_key } => EditEvent::Set { before: mixed(before), after: f(after)?, label, doc_key },
         })
     }
 
@@ -489,7 +494,9 @@ impl<T> EditEvents<T> {
         EditEvents(self.0.into_iter().map(|event| event.map(&f)).collect())
     }
 
-    /// Maps the carried values of every event, dropping the events `f` has no value for.
+    /// Maps the carried values of every event with [`EditEvent::filter_map`]: an `Update` or a `Set` that `f` gives no
+    /// value for is dropped, and a `Commit` ends its gesture as a cancel. `filter_map(|number| number)` makes the edit of a
+    /// number field whose text may be empty the edit of a number: a field left empty keeps its value.
     pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U> {
         self.0.into_iter().filter_map(|event| event.filter_map(&f)).collect()
     }
@@ -714,5 +721,47 @@ mod tests {
         assert_eq!(fold(vec![update(3), commit.clone(), next.clone()]), vec![commit, next], "a new gesture follows the ended one");
         let other = EditEvent::Update { id: GestureId(2), value: 7 };
         assert_eq!(fold(vec![update(3), other.clone()]), vec![update(3), other], "updates of two gestures stay apart");
+    }
+
+    /// One pass of a field whose text may be empty, as the edit of a number.
+    fn numbers(events: Vec<EditEvent<Option<i32>>>) -> Vec<EditEvent<i32>> {
+        events.into_iter().collect::<EditEvents<_>>().filter_map(|number| number).into_iter().collect()
+    }
+
+    #[test]
+    fn filter_map_ends_the_gesture_of_an_emptied_field_as_a_cancel() {
+        let held = Mixed::Same(Some(4));
+        let typed = EditEvent::update(ID, Some(7));
+        let emptied = EditEvent::commit(ID, held, None);
+        let cancelled = EditEvent::cancel(ID, CancelReason::Unchanged, Some(Mixed::Same(4)));
+        assert_eq!(numbers(vec![typed.clone()]), vec![EditEvent::update(ID, 7)], "a typed number is an update");
+        assert_eq!(numbers(vec![EditEvent::commit(ID, held, Some(7))]), vec![EditEvent::commit(ID, Mixed::Same(4), 7)], "and a commit");
+        assert_eq!(numbers(vec![typed, emptied.clone()]), vec![cancelled.clone()], "the commit of empty text is a cancel");
+
+        let mut shown = 7;
+        for event in numbers(vec![emptied.clone()]) {
+            event.apply(&mut shown);
+        }
+        assert_eq!(shown, 4, "the cancel restores the number from before the typing");
+
+        let begin = |id, before| EditEvent::begin(id, before, "Gain".into(), None);
+        assert_eq!(numbers(vec![begin(ID, held), emptied.clone()]), vec![], "an edit of one pass that leaves the field empty is nothing");
+        let next = GestureId(2);
+        assert_eq!(
+            numbers(vec![emptied, begin(next, held), EditEvent::update(next, Some(9))]),
+            vec![cancelled, EditEvent::begin(next, Mixed::Same(4), "Gain".into(), None), EditEvent::update(next, 9)],
+            "the gesture after it is a new one"
+        );
+    }
+
+    #[test]
+    fn filter_map_gives_a_number_typed_into_an_empty_field_a_mixed_start() {
+        let empty = Mixed::Same(None);
+        let begun = numbers(vec![EditEvent::begin(ID, empty, "Gain".into(), None), EditEvent::update(ID, Some(7))]);
+        assert_eq!(begun, vec![EditEvent::begin(ID, Mixed::Mixed, "Gain".into(), None), EditEvent::update(ID, 7)], "the gesture begins");
+        assert_eq!(numbers(vec![EditEvent::update(ID, None)]), vec![], "an update to empty text has no number");
+        assert_eq!(numbers(vec![EditEvent::commit(ID, empty, Some(7))]), vec![EditEvent::commit(ID, Mixed::Mixed, 7)], "the number commits");
+        let escaped = EditEvent::cancel(ID, CancelReason::Escape, Some(empty));
+        assert_eq!(numbers(vec![escaped]), vec![EditEvent::cancel(ID, CancelReason::Escape, Some(Mixed::Mixed))], "and a cancel ends it");
     }
 }

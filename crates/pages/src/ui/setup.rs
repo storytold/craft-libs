@@ -220,9 +220,9 @@ struct Length {
 }
 
 /// Runs the events of a number field of the dialog in order: `write` puts their values into the setup. A `Begin`
-/// remembers the setup; a `Cancel` puts the remembered setup back.
+/// remembers the setup; a `Cancel`, which also ends the edit of a field left empty, puts the remembered setup back.
 fn apply(form: &mut FormCx<'_, '_>, setup: &mut PageSetup, edit: &EditResponse<Option<f64>>, write: impl Fn(&mut PageSetup, f64)) {
-    for event in &edit.events {
+    for event in edit.events.clone().filter_map(|number| number) {
         match event {
             EditEvent::Begin { .. } => {
                 form.memory::<Before>().0 = Some(setup.clone());
@@ -233,8 +233,8 @@ fn apply(form: &mut FormCx<'_, '_>, setup: &mut PageSetup, edit: &EditResponse<O
                 }
             }
             event => {
-                if let Some(value) = event.value().copied().flatten() {
-                    write(setup, value);
+                if let Some(value) = event.value() {
+                    write(setup, *value);
                 }
                 if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
                     form.memory::<Before>().0 = None;

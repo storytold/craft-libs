@@ -59,10 +59,10 @@ impl BackgroundKind {
     }
 }
 
-/// Applies the edits of a width, height or resolution field to the linked fields, in order. A gesture that is cancelled
-/// puts back the fields from before it.
+/// Applies the edits of a width, height or resolution field to the linked fields, in order. A gesture that is cancelled,
+/// or that leaves its field empty, puts back the fields from before it.
 fn apply_number(memory: &mut RasterMemory, events: &EditEvents<Option<f64>>, set: impl Fn(&mut LinkedSize, f64)) {
-    for event in events {
+    for event in events.clone().filter_map(|number| number) {
         match event {
             EditEvent::Begin { .. } => memory.gesture = Some(memory.size.clone()),
             EditEvent::Cancel { .. } => {
@@ -74,7 +74,7 @@ fn apply_number(memory: &mut RasterMemory, events: &EditEvents<Option<f64>>, set
                 if memory.gesture.is_none() && matches!(event, EditEvent::Update { .. }) {
                     memory.gesture = Some(memory.size.clone());
                 }
-                if let Some(Some(value)) = event.value() {
+                if let Some(value) = event.value() {
                     set(&mut memory.size, *value);
                 }
                 if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
