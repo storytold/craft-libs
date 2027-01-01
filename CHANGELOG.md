@@ -41,6 +41,65 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
 - Git keeps the line endings of the files in `vendor` as committed on every system.
 
+### craft-ui: one Escape closes the layer over a list that selects several rows
+
+- Escape in a list, a table or a tile grid that selects several items closes the popover, flyout, menu or modal dialog
+  around it, and the selection stays. A modeless dialog that holds its edits until OK (`Dialog::holds_edits`, as a
+  hosted form does) closes the same way. Before, that Escape only emptied the selection and left the layer open. In other
+  modeless dialogs, in a layer with `CancelRule::ClearThenClose`, and where no layer is open, Escape still empties the
+  selection.
+
+### craft-ui: Escape in a rename field gives the list the focus back
+
+- Where Escape leaves a text field (`RootEnv::escape_leaves_fields`), Escape in the rename field of a list, a table or a
+  tile grid now gives the focus back to the collection. Before, nothing had the focus after it, so F2 and the arrow keys
+  did not reach the collection until the next click.
+
+### craft-ui: a middle click on a tab's close button closes the tab
+
+- A middle click on the close button of a tab reports `CollectionEvent::MiddleClick`, as one on the rest of the tab does.
+  Before, it did nothing.
+
+### craft-ui: a task bar goes back to its side once that side has room
+
+- A `TaskBar` takes its side by the anchor of each pass. A bar that hung above an anchor with no room below it, such as an
+  artboard that reaches the bottom of the canvas, hangs under the next selection when there is room. Before, it stayed
+  above every later selection that had room above it, until the bar closed. `Place::following_anchor` sets the same for
+  other layers.
+
+### craft-ui: Enter and Escape reach a dialog while nothing has the focus
+
+- While a modal dialog covers a canvas and nothing in the window has the focus, Enter and Escape go to the dialog: Enter
+  presses its default button where `Dialog::close_on_enter` is set, and Escape closes it. The canvas's tool, its session
+  control and the inline containers that close on Escape (`CancelRule::Close`) get neither key. Before, they took the
+  key first: an eyedropper on a canvas took the Escape, and the dialog over it stayed open. A canvas inside the dialog
+  still gets both keys.
+
+### craft-color-ui: a Color Picker that opens again at once starts anew
+
+- A Color Picker whose dialog or popover opens again right after it closed has the focus in its hex field, and its
+  compare swatch holds the color of this opening. The same happens when a Color Picker dialog replaces one of the same
+  key. Before, the picker kept the state of the last opening, which could leave the hex field without focus and make
+  "Restore current color" give back the earlier color.
+
+### craft-ui: a dialog that replaces an open one opens anew
+
+- A dialog that replaces an open one of its type in a `DialogHost` counts as opened anew, also in a window of its own. Its
+  lists start on the row they open on, its body starts at the top, and it takes its first focus. Before, it kept the state
+  of the dialog that was replaced.
+- When the new dialog closes, the focus goes back to the control that opened the first one. Before, nothing had the focus.
+
+### craft-ui: a dialog in a window of its own opens anew each time
+
+- A dialog in a window of its own that closed itself, as one does when its OK is pressed, shows again when a `DialogHost`
+  opens it again. Before, the host listed it as open and no window showed.
+- Its body starts at the top each time it opens. Before, it opened where it was scrolled to when it closed.
+
+### craft-ui: a layer that fades out keeps its scroll position
+
+- The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
+  during the fade.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
