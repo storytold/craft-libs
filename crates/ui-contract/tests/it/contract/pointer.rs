@@ -352,13 +352,15 @@ fn a_dragged_part_no_longer_declared_still_reads_its_release() {
     assert!(!matches!(seen.last(), Some(PressPhase::Drag { .. })), "the press ended: {seen:?}");
 }
 
-/// A leaf whose one part takes the clicks of every button, and which records what a click did to the part: where its
-/// activation came from and whether it was asked for its menu.
+/// What a click did to a part: where the part's activation came from, and whether the part was asked for its menu.
+type ClickResult = (Option<FireSource>, bool);
+
+/// A leaf whose one part takes the clicks of every button, and which records what each click did to the part.
 #[derive(craft_ui::contract::Component)]
 struct ClickedPart<'a> {
     #[common]
     common: craft_ui::contract::Common,
-    seen: &'a RefCell<Vec<(Option<FireSource>, bool)>>,
+    seen: &'a RefCell<Vec<ClickResult>>,
 }
 
 const CLICKED_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("clicked");
@@ -403,7 +405,7 @@ fn a_secondary_click_on_a_part_asks_for_its_menu_and_activates_nothing() {
         ClickedPart { common: craft_ui::contract::Common::new(), seen: &seen }.id_salt("clicked").show_at(ui, rect(10.0, 10.0, 40.0, 20.0));
     };
     let at = Pos2::new(20.0, 20.0);
-    let buttons: [(&str, Button, (Option<FireSource>, bool)); 3] = [
+    let buttons: [(&str, Button, ClickResult); 3] = [
         ("primary", |at, down| if down { press(at) } else { release(at) }, (Some(FireSource::Pointer), false)),
         ("secondary", secondary, (None, true)),
         ("middle", middle, (Some(FireSource::Pointer), false)),
