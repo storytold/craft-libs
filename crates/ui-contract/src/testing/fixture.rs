@@ -965,6 +965,7 @@ impl Fixture {
 #[cfg(any(test, feature = "suite"))]
 pub(crate) mod index_tests {
     use super::{Fixture, Role};
+    use crate::runtime::egui::fixture::host_named_button;
     use crate::testing::trial;
     use std::cell::OnceCell;
 
@@ -972,8 +973,8 @@ pub(crate) mod index_tests {
     #[trial]
     fn the_lookups_of_one_frame_share_one_index() {
         let mut fixture = Fixture::new(|ui| {
-            drop(ui.button("Open"));
-            drop(ui.button("Close"));
+            host_named_button(ui, "Open");
+            host_named_button(ui, "Close");
         });
         fixture.settle();
         assert!(fixture.index.order.get().is_none() && fixture.index.labels.get().is_none(), "a frame without a lookup builds nothing");
