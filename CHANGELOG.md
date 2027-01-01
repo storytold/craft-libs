@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-android-res: a mobile network code of zero
+
+- A configuration for the mobile network code 0 has the qualifier `mnc0` again, not `mnc65535`. Android stores that code as
+  0xffff, as 0 means that none is set.
+
 ### craft-ui-contract: a menu of the app that the mouse opened takes the keys
 
 - With nothing focused, the arrows and Tab go into an open egui menu or popup of the app again. Before, they did nothing
