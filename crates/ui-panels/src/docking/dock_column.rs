@@ -41,8 +41,10 @@ pub(super) use bar::{
     BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron,
     points_right, show_bar,
 };
+pub(super) use sizing::least_body;
 pub use sizing::{
-    GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
+    GroupSize, column_cells, column_height_limits, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height,
+    stacked_saved_height, width_bounds,
 };
 use sizing::{group_sizes, scrolled_heights};
 

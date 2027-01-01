@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: floating dock windows and flyouts keep the least height of their panels
+
+- The least height of a floating window in a `DockArea` holds the tab strip and the least height (`PanelSpec::limits`) of
+  each open group, and the strip of each minimized one. It used to be the first panel's least height alone, so a window
+  made as low as it goes cut off the foot of its panel or scrolled its groups. A window saved lower than that opens at
+  its least height, moved up where its foot would be off the screen. The least height is never more than the float
+  area, or the work area of an OS window's monitor, unless that is lower than the title row.
+- The most height of such a window counts the strips and every open group too. It used to be the first panel's alone, so
+  a panel with a most height did not show all of it.
+- A flyout of a collapsed column is never shorter than its tab strip over the least height of the panel it shows, as far
+  as the room it opens in allows. It could be made as low as the dock's least group height.
+- A floating window whose title row names its one panel (`DockConfig::titled_headers`) counts no tab strip in its
+  height, as it shows none. One that fits low content has no empty band at its foot, and one whose group is minimized is
+  its title row alone.
+- Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
+  column. It set a toolbar with more steps to one.
+- `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
+  window lands on.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They

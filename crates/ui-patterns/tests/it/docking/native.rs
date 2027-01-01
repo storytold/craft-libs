@@ -12,7 +12,9 @@ use craft_ui::choice::Segmented;
 use craft_ui::contract::Role;
 use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DividerKind, DockConfig, DockGrid, DockPanels, GroupAt, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind, native};
+use craft_ui::docking::{
+    DividerKind, DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind, native,
+};
 use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::pickers::Select;
@@ -46,8 +48,8 @@ const PALETTE_AT: Rect = Rect { min: Pos2::new(200.0, 150.0), max: Pos2::new(600
 const PALETTE_TITLE: &str = "Tools";
 
 /// The palettes are named `PALETTE_TITLE` and have `rights`. `least` sets their minimum size to `PALETTE_LEAST`.
-/// `most` sets their maximum size to `PALETTE_MOST`. `stepped` lays panel 1's content in a grid, as a toolbar's that
-/// never collapses, beside a canvas. `sized` floats them at `PALETTE_FLOAT`.
+/// `most` sets their maximum size to `PALETTE_MOST`, except panel 2's. `stepped` lays panel 1's content in a grid, as a
+/// toolbar's that never collapses, beside a canvas. `sized` floats them at `PALETTE_FLOAT`.
 #[derive(Clone, Copy, PlainData)]
 struct Specs {
     rights: Permissions,
@@ -70,7 +72,7 @@ impl PanelSpecs<u32> for Specs {
             (true, 1) => PanelSpec::new(PALETTE_TITLE).grid(tools_grid()),
             (true, _) => PanelSpec::new("Canvas"),
             _ if self.least => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_least(PALETTE_LEAST)),
-            _ if self.most => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_most(PALETTE_MOST)),
+            _ if self.most && *panel != 2 => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_most(PALETTE_MOST)),
             _ if self.sized => PanelSpec::new(PALETTE_TITLE).float_size(PALETTE_FLOAT),
             _ => PanelSpec::new(PALETTE_TITLE),
         }
@@ -4023,6 +4025,256 @@ fn a_native_palette_is_never_sized_below_its_limits() {
         sent.iter().filter_map(|command| if let ViewportCommand::InnerSize(size) = command { Some(*size) } else { None }).collect();
     assert!(!sizes.is_empty(), "the window is sized to the model's place");
     assert!(sizes.iter().all(|size| size.x >= PALETTE_LEAST.x && size.y >= PALETTE_LEAST.y), "within the limits: {sizes:?}");
+}
+
+/// The least height of a native palette's window holds its title row, its tab strip and its panel's least body, and is no
+/// more than the work area of the monitor the window is on, in the window's points at the interface zoom. The window's own
+/// scale counts where the monitor is listed with no scale.
+#[trial]
+fn a_native_palettes_least_height_counts_its_strip_inside_the_work_area() {
+    for (work, scale, viewport_scale, zoom) in
+        [(None, 1.0, 1.0, 1.0), (Some(200), 1.0, 1.0, 1.0), (Some(300), 1.0, 1.0, 2.0), (Some(200), 0.0, 1.0, 1.0), (Some(300), 0.0, 2.0, 1.0)]
+    {
+        let system = Arc::new(FakeSystem::new());
+        if let Some(height) = work {
+            let key = MonitorKey::new("Display", [4000, 2000]);
+            system.set_monitors(vec![Monitor::new(key, [0, 0], [4000, 2000], scale).with_work_px([0, 0], [4000, height])]);
+        }
+        let palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
+        let mut dock = NativeDock::unopened(Os::Linux, system, palette, false, 0);
+        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false });
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        dock.windows.child_info(scaled(true, FLOAT_AT, viewport_scale));
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        let sizes = DockSizes::of(&dock.windows.ctx);
+        let whole = sizes.window_chrome(false) + sizes.open_strip() + PALETTE_LEAST.y;
+        let expected = work.map_or(whole, |height| height as f32 / (viewport_scale * zoom));
+        assert!(expected <= whole, "the work area {work:?} is lower than the whole palette, {whole}");
+        let least = dock.builder.as_ref().and_then(|builder| builder.min_inner_size).expect("the window has a least size");
+        assert!(
+            (least.y - expected).abs() <= 0.5,
+            "work area {work:?} at monitor scale {scale}, viewport scale {viewport_scale} and zoom {zoom}: the least height is {expected}: {least:?}"
+        );
+    }
+}
+
+/// The dock with the palette of panel 1, which has a least height, before its first frame, with the connected `monitors`:
+/// at `size`, saved on the monitor and at the place `saved` gives, or never shown on the desktop, at the foot of the
+/// main window.
+fn saved_palette(monitors: Vec<Monitor>, saved: Option<(MonitorKey, [i32; 2])>, size: Vec2) -> NativeDock {
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(monitors);
+    let mut palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 600.0), size));
+    palette.native = saved.map(|(key, at)| {
+        let mut saved = Placement::new(size.into(), 1.0);
+        saved.position_px = Some(at);
+        saved.monitor = Some(key);
+        saved
+    });
+    let mut dock = NativeDock::unopened(Os::Linux, system, palette, false, 0);
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false });
+    dock
+}
+
+/// The height of the palette of [`saved_palette`] with its whole least body.
+fn whole_palette(dock: &NativeDock) -> f32 {
+    let sizes = DockSizes::of(&dock.windows.ctx);
+    sizes.window_chrome(false) + sizes.open_strip() + PALETTE_LEAST.y
+}
+
+/// A native palette that has not reported its place yet takes the work area of the monitor it opens on, not that of the
+/// main window's monitor: the one its saved placement names, or the one under its saved place when that monitor is
+/// listed at another size. When its live rect is on another monitor, it uses that monitor's work area even when its
+/// corner is off-screen and the dock model still names the saved monitor.
+#[trial]
+fn a_native_palettes_least_height_fits_the_work_area_of_the_monitor_it_is_on() {
+    let (main, low) = (MonitorKey::new("Main", [1000, 1000]), MonitorKey::new("Low", [1000, 1000]));
+    for saved_on in [low.clone(), MonitorKey::new("Low", [1920, 1080])] {
+        let monitors = vec![
+            Monitor::new(main.clone(), [0, 0], [1000, 1000], 1.0).with_work_px([0, 0], [1000, 1000]),
+            Monitor::new(low.clone(), [1000, 0], [1000, 1000], 1.0).with_work_px([1000, 0], [1000, 180]),
+        ];
+        let mut dock = saved_palette(monitors, Some((saved_on.clone(), [1100, 0])), Vec2::new(300.0, 170.0));
+        let least_of = |dock: &NativeDock| dock.builder.as_ref().and_then(|builder| builder.min_inner_size).expect("a least size").y;
+        dock.frame(vec![]);
+        let least = least_of(&dock);
+        assert!((least - 180.0).abs() <= 0.5, "saved on {saved_on:?}: the least height is the low work area's: {least}");
+
+        let model = Arc::clone(&dock.workspace);
+        for left in [100.0, -20.0] {
+            dock.windows.child_info(info(true, Rect::from_min_size(Pos2::new(left, 100.0), Vec2::new(300.0, 180.0))));
+            for _ in 0..3 {
+                dock.workspace = Arc::clone(&model);
+                dock.frame(vec![]);
+            }
+            let (least, whole) = (least_of(&dock), whole_palette(&dock));
+            assert!((least - whole).abs() <= 0.5, "saved on {saved_on:?}: on the main monitor at x={left} the least height is {whole}: {least}");
+        }
+    }
+}
+
+/// A native palette saved lower than its least height opens at that height, moved up no more than it takes to show whole
+/// on the monitor it was saved on, and the dock model records the place: at an interface zoom, over another monitor, and
+/// on either of two monitors listed under one key. It also stays on a saved monitor that is listed with no scale and
+/// overlaps another one. A palette that was never on the desktop opens whole too, and where the platform lists no
+/// monitor, a saved one opens whole in its saved place.
+#[trial]
+fn a_low_native_palette_opens_whole_on_its_monitor() {
+    let key = |name: &str| MonitorKey::new(name, [1600, 900]);
+    let display = |name: &str, at: [i32; 2], work: u32| Monitor::new(key(name), at, [1600, 900], 1.0).with_work_px(at, [1600, work]);
+    // Each case has the monitors, the interface zoom, the saved place and height, and the end of the work area.
+    let cases = [
+        ("at the foot of the work area", vec![display("A", [0, 0], 860)], 1.0, Some([200, 740]), 100.0, Some(860.0)),
+        ("at an interface zoom", vec![display("A", [0, 0], 860)], 2.0, Some([200, 600]), 100.0, Some(860.0)),
+        ("over another monitor", vec![display("A", [0, 0], 900), display("B", [0, 900], 860)], 1.0, Some([200, 780]), 100.0, Some(900.0)),
+        (
+            "on the second monitor of its key",
+            vec![display("A", [0, 0], 500), display("A", [1600, 0], 860)],
+            1.0,
+            Some([1800, 740]),
+            100.0,
+            Some(860.0),
+        ),
+        ("above a monitor of the same key", vec![display("A", [0, 0], 900), display("A", [0, 900], 120)], 1.0, Some([200, 822]), 100.0, Some(900.0)),
+        (
+            "with its title above most of its body on a monitor of the same key",
+            vec![display("A", [0, 0], 900), display("A", [0, 900], 120)],
+            1.0,
+            Some([200, 835]),
+            150.0,
+            Some(900.0),
+        ),
+        (
+            "on a saved monitor with an unknown scale",
+            vec![
+                Monitor::new(key("B"), [0, 0], [1600, 900], 2.0).with_work_px([0, 0], [1600, 500]),
+                Monitor::new(key("A"), [100, 0], [1600, 900], f32::NAN).with_work_px([100, 0], [1600, 860]),
+            ],
+            1.0,
+            Some([200, 740]),
+            100.0,
+            Some(860.0),
+        ),
+        ("never on the desktop", vec![display("A", [0, 0], 860)], 1.0, None, 100.0, Some(860.0)),
+        ("without listed monitors", vec![], 1.0, Some([200, 740]), 100.0, None),
+    ];
+    for (name, monitors, zoom, saved, height, end) in cases {
+        let mut dock = saved_palette(monitors, saved.map(|at| (key("A"), at)), Vec2::new(300.0, height));
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let (opened, whole) = (opened_palette(&mut dock), whole_palette(&dock));
+        assert!((opened.height() - whole).abs() <= 0.5, "{name}: the window opens at its least height {whole}: {opened:?}");
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px).expect("a recorded place");
+        let left = saved.map_or(MAIN_AT.min.x + 40.0, |at| at[0] as f32);
+        let top = end.map_or_else(|| saved.expect("a saved place without a monitor")[1] as f32, |end| end - whole * zoom);
+        if end.is_none() {
+            assert!((opened.min - Pos2::new(left, top)).length() <= 0.5, "{name}: the window keeps its saved position: {opened:?}");
+        }
+        let off = Vec2::new(recorded[0] as f32 - left, recorded[1] as f32 - top);
+        assert!(off.length() <= 1.5, "{name}: the window records its place at ({left}, {top}): {recorded:?}");
+    }
+}
+
+/// A palette saved below its minimum height fits the work area at the width it opens at and records that position.
+#[trial]
+fn a_low_native_palette_fits_the_work_area_at_its_opening_width() {
+    let key = MonitorKey::new("Display", [1600, 900]);
+    let monitor = Monitor::new(key.clone(), [0, 0], [1600, 900], 1.0).with_work_px([0, 0], [1600, 860]);
+    let mut dock = saved_palette(vec![monitor], Some((key, [1400, 740])), Vec2::new(150.0, 100.0));
+    let opened = opened_palette(&mut dock);
+    let size = Vec2::new(PALETTE_LEAST.x, whole_palette(&dock));
+    let corner = Pos2::new(1600.0, 860.0);
+    assert!((opened.size() - size).length() <= 0.5, "the palette opens at its minimum size {size:?}: {opened:?}");
+    assert!((opened.max - corner).length() <= 0.5, "the palette fits the work area: {opened:?}");
+    let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px).expect("a recorded place");
+    let recorded = Pos2::new(recorded[0] as f32, recorded[1] as f32);
+    assert!((recorded - (corner - size)).length() <= 1.5, "the model records the fitted position: {recorded:?}");
+}
+
+/// An unsaved palette whose corner is in a gap opens on the display showing most of it, even if that display has
+/// a short work area and shares its key with another display.
+#[trial]
+fn a_low_unsaved_native_palette_keeps_the_display_it_overlaps() {
+    let key = MonitorKey::new("Display", [1600, 900]);
+    let monitors = vec![
+        Monitor::new(key.clone(), [1800, 700], [1600, 900], 1.0).with_work_px([1800, 700], [1600, 80]),
+        Monitor::new(key, [200, 700], [1600, 900], 1.0).with_work_px([200, 700], [1600, 120]),
+    ];
+    let mut dock = saved_palette(monitors, None, Vec2::new(300.0, 100.0));
+    dock.frame(vec![]);
+    let builder = dock.builder.as_ref().expect("the palette's window opened");
+    let at = builder.position.expect("an opening position");
+    let height = builder.inner_size.expect("an opening size").y;
+    assert!((at - Pos2::new(200.0, 700.0)).length() <= 0.5, "the palette opens on the second display: {at:?}");
+    assert!((height - 120.0).abs() <= 0.5, "the palette fills the second display's work area: {height}");
+}
+
+/// A low native palette grows to the work area's height when the area cannot hold its whole least body. It keeps any
+/// taller saved height. Its title row opens at the top of the work area in both cases.
+#[trial]
+fn a_low_native_palette_opens_at_the_top_of_a_short_work_area() {
+    let key = MonitorKey::new("Display", [1600, 900]);
+    for (zoom, work, saved, height) in [(1.0, 120, 100.0, 120.0), (2.0, 300, 155.0, 155.0)] {
+        let monitor = Monitor::new(key.clone(), [0, 0], [1600, 900], 1.0).with_work_px([0, 0], [1600, work]);
+        let mut dock = saved_palette(vec![monitor], Some((key.clone(), [200, 40])), Vec2::new(300.0, saved));
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        dock.frame(vec![]);
+        let builder = dock.builder.as_ref().expect("the palette's window opened");
+        let initial = Rect::from_min_size(builder.position.expect("an opening position"), builder.inner_size.expect("an opening size"));
+        let opened = opened_palette(&mut dock);
+        assert!(whole_palette(&dock) > height);
+        for rect in [initial, opened] {
+            assert!((rect.height() - height).abs() <= 0.5, "zoom {zoom}: the window opens {height} tall: {rect:?}");
+            assert!(rect.top().abs() <= 0.5, "zoom {zoom}: the window opens at the top of the work area: {rect:?}");
+        }
+    }
+}
+
+/// The OS window's height cap includes the title row and the strips and bodies of its capped groups. An uncapped open
+/// group lifts the height cap while the width cap still applies.
+#[trial]
+fn a_native_palette_caps_its_height_only_while_all_open_groups_are_capped() {
+    let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![3], 0)]);
+    let palette = Floating::new(101, column, FLOAT_AT);
+    let mut dock = NativeDock::unopened(Os::Linux, Arc::new(FakeSystem::new()), palette, false, 0);
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false });
+    opened_palette(&mut dock);
+    let sizes = DockSizes::of(&dock.windows.ctx);
+    let expected = Vec2::new(PALETTE_MOST.x, sizes.window_chrome(false) + 2.0 * (sizes.open_strip() + PALETTE_MOST.y));
+    let cap = |dock: &NativeDock| dock.builder.as_ref().and_then(|builder| builder.max_inner_size).expect("the window has a greatest size");
+    let capped = cap(&dock);
+    assert!((capped - expected).length() <= 0.5, "the capped groups give the OS window a greatest size of {expected:?}: {capped:?}");
+
+    Arc::make_mut(&mut dock.workspace)
+        .apply(Action::move_panel(2, Target::at(3, DockPlacement::group(true, None))), false, |_| Permissions::ALL)
+        .expect("the uncapped group opens in the palette");
+    let mut commanded = None;
+    for _ in 0..3 {
+        for command in dock.frame(vec![]).1 {
+            if let ViewportCommand::MaxInnerSize(size) = command {
+                commanded = Some(size);
+            }
+        }
+    }
+    let most = commanded.unwrap_or_else(|| cap(&dock));
+    assert!(most.y >= SizeLimits::BOUND, "the OS window's height cap is lifted: {most:?}");
+    assert!((most.x - PALETTE_MOST.x).abs() <= 0.5, "the OS window's width cap stays: {most:?}");
+}
+
+/// A collapsed native palette, as tall as its icons, and one whose group is minimized, as tall as its tab strip, keep the
+/// place they were saved at, though the expanded height saved with it is lower than the palette's least.
+#[trial]
+fn a_low_native_palette_that_shows_no_body_keeps_its_place() {
+    let key = MonitorKey::new("Display", [1600, 900]);
+    for action in [Action::set_iconic(1, true), Action::set_minimized(1, true)] {
+        let monitors = vec![Monitor::new(key.clone(), [0, 0], [1600, 900], 1.0).with_work_px([0, 0], [1600, 860])];
+        let mut dock = saved_palette(monitors, Some((key.clone(), [200, 740])), Vec2::new(300.0, 100.0));
+        Arc::make_mut(&mut dock.workspace).apply(action.clone(), false, |_| Permissions::ALL).expect("the palette takes the state");
+        opened_palette(&mut dock);
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px);
+        assert_eq!(recorded, Some([200, 740]), "{action:?}: the window keeps its place");
+    }
 }
 
 /// While the main window is full screen, an OS window opened over it would cover it, so a float shows in the app
