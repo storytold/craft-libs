@@ -70,14 +70,26 @@ pub fn gray_jpeg_strip(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
     build(true, false, &[dir], &[0]).bytes
 }
 
-/// zune-jpeg 0.5.15 panics on the strip of the second file. Another release can read it.
+/// A TIFF of 16 x 8 pixels in two tiles that each hold the JPEG of [`craft_testkit::jpeg::gray`].
+fn gray_jpeg_tiles(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+    let tile = craft_testkit::jpeg::gray(factors, scans);
+    let dir = Dir { entries: base(16, 8, 8, 3, 6), chunks: vec![tile; 2], tiled: true };
+    let dir = compressed(dir, 7).tag(SUBSAMPLING, SHORT, &[2, 2]).tag(322, SHORT, &[8]).tag(323, SHORT, &[8]);
+    build(true, false, &[dir], &[0]).bytes
+}
+
+/// zune-jpeg 0.5.15 panics on the strip or the tiles of the second file. Another release can read it.
 #[test]
-fn a_jpeg_strip_that_makes_the_decoder_panic_is_refused() {
-    let gray = vec![128; 8 * 8 * 3];
-    assert_eq!(rgb(&decode(&gray_jpeg_strip([0x22, 0x11, 0x11], &[&[1, 2, 3]])).unwrap()), gray);
-    match decode(&gray_jpeg_strip([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])) {
-        Ok(img) => assert_eq!(rgb(&img), gray),
-        Err(e) => assert!(matches!(e, CodecError::Malformed { format: Format::Tiff, .. }), "{e:?}"),
+fn a_jpeg_strip_or_tile_that_makes_the_decoder_panic_is_refused() {
+    type TiffFixtureBuilder = fn([u8; 3], &[&[u8]]) -> Vec<u8>;
+    let file: [TiffFixtureBuilder; 2] = [gray_jpeg_strip, gray_jpeg_tiles];
+    for (file, width) in file.into_iter().zip([8, 16]) {
+        let gray = vec![128; width * 8 * 3];
+        assert_eq!(rgb(&decode(&file([0x22, 0x11, 0x11], &[&[1, 2, 3]])).unwrap()), gray);
+        match decode(&file([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])) {
+            Ok(img) => assert_eq!(rgb(&img), gray),
+            Err(e) => assert!(matches!(e, CodecError::Malformed { format: Format::Tiff, .. }), "{e:?}"),
+        }
     }
 }
 
