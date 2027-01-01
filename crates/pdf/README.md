@@ -19,6 +19,11 @@ No feature is enabled by default.
 | `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
 | `fonts` | `fonts`: standard-14 metrics, single-byte encodings, and `indic_clusters`, which finds a font's own glyph for an Indic consonant cluster from its ToUnicode mappings |
+| `metafile` | `cos` and `fonts` plus `metafile`: a Windows metafile picture (EMF, WMF) read by `craft-metafile` as a vector Form XObject, with a count of what it left out; adds the `craft-metafile` dependency |
+
+## Metafile to PDF
+
+Feature `metafile` adds `metafile::convert`, which reads an EMF or WMF with `craft-metafile` and writes it as a vector Form XObject (`MetafilePdf::add_to`). Placing it on a page stays with the caller. `MetafileNotes` counts what was left out or drawn approximately.
 
 ## Export settings
 

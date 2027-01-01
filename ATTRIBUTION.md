@@ -6,6 +6,10 @@ The scanner originates in [PdfCraft's network-scan crate](https://github.com/sto
 written by LevyBytes. The code is taken under MIT OR Apache-2.0, the same licence as this repository. Both licence texts are in [LICENSE-MIT](LICENSE-MIT) and
 [LICENSE-APACHE](LICENSE-APACHE), which apply to the moved code, and the notice is retained in [NOTICE](NOTICE).
 
+## Metafile to PDF
+
+`crates/pdf/src/metafile` (craft-pdf feature `metafile`) is adapted from pdfcer ([KenM76/pdfcer](https://github.com/KenM76/pdfcer), MIT) at commit `1b86395589a7162d6e6338912fdea6370fe1f165`. The permission notice is in [LICENSE-MIT](LICENSE-MIT); the source paths are in [NOTICE](NOTICE).
+
 ## In-app agent window
 
 `crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft

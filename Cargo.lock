@@ -4843,6 +4843,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
+ "craft-metafile",
  "craft-png",
  "craft-stream-codecs",
  "craft-svg",

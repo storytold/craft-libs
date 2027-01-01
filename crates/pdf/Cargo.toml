@@ -41,6 +41,9 @@ crypt = ["dep:aes", "dep:md-5", "dep:sha2", "dep:stringprep", "dep:zeroize", "de
 test-support = ["cos"]
 # Standard-14 font metrics and ISO 32000-2 Annex D single-byte encodings.
 fonts = []
+# A Windows metafile picture (`craft-metafile`) as vector PDF content on the object layer (`metafile`).
+# craft-metafile and its bitmap decoders are built only with this feature; craft-metafile does not depend on this crate.
+metafile = ["cos", "fonts", "dep:craft-metafile", "dep:kurbo", "dep:thiserror"]
 
 [dependencies]
 hayro-syntax = { workspace = true, optional = true }
@@ -67,6 +70,7 @@ zeroize = { version = "1", optional = true }
 # PDF date strings in the object layer (`cos`).
 jiff = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
+craft-metafile = { workspace = true, optional = true }
 
 # On the web, a rewrite's fresh file identifier (`cos`) takes its entropy from the browser
 # (`crypto.getRandomValues`); native builds compile neither.

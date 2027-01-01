@@ -201,6 +201,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a
   `PopupRegion` of the main window cut a long submenu to a few rows.
 
+### craft-pdf: a Windows metafile picture becomes vector PDF content (feature `metafile`)
+
+- `metafile::convert` reads an EMF or WMF through `craft-metafile` and `MetafilePdf::add_to` writes it into a `cos::Document`
+  as a Form XObject whose `/BBox` is the picture's frame in points. It carries filled and stroked paths (width, caps, joins,
+  dashes, fill rules, alpha), clips, bitmaps with alpha, hatch and pattern brushes as tiling patterns, gradient and
+  texture brushes as one smoothed image clipped to the shape, and text in the nearest standard-14 face with the file's
+  advances and font width. Where the picture goes on a page stays with the caller, and so do opacity, blend mode and
+  soft mask; the form sets its own dash, miter limit, overprint and text state.
+- `MetafileNotes` counts what is left out or drawn approximately: unknown records, undecodable bitmaps, ignored clips,
+  raster operations, substituted fonts, characters replaced by `?`, text that is not drawn, and a file that is cut short.
+  The input, the output, the object count and one bitmap are capped, and no input panics.
+- The feature is off by default. `craft-metafile` does not depend on `craft-pdf`.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
