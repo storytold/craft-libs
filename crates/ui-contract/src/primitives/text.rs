@@ -938,7 +938,9 @@ impl TextRun<'_> {
             return (*layout).clone();
         }
         let (layout, whole) = self.layout_uncached(ctx, env, max_width);
-        if whole {
+        // Even at infinite width egui can cut a second paragraph from a one-line label.
+        // That result only hits an exact-width lookup, so keep it under the original key.
+        if whole && !layout.elided {
             key.width = f32::INFINITY.to_bits();
         }
         with_memo(ctx, |memo| {
@@ -2112,20 +2114,21 @@ pub(crate) mod memo_tests {
     fn cached_layout_does_not_call_egui_layout_for_a_sentinel() {
         let tokens = tokens();
         let env = env(&tokens);
-        let ctx = Context::default();
-        let run = TextRun::new("cached layout");
-        let mut first = None;
-        pass(&ctx, |ctx| first = Some(run.layout(ctx, &env, 100.0).galley));
-        // Let egui evict its own galleys while our external memo retains the layout.
-        for _ in 0..2 {
-            pass(&ctx, |_| {});
+        for run in [TextRun::new("cached layout"), TextRun::new("title\nbody").elide()] {
+            let ctx = Context::default();
+            let mut first = None;
+            pass(&ctx, |ctx| first = Some(run.layout(ctx, &env, 100.0).galley));
+            // Let egui evict its own galleys while our external memo retains the layout.
+            for _ in 0..2 {
+                pass(&ctx, |_| {});
+            }
+            pass(&ctx, |ctx| {
+                assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0);
+                let cached = run.layout(ctx, &env, 100.0);
+                assert!(first.as_ref().is_some_and(|first| Arc::ptr_eq(first, &cached.galley)));
+                assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0, "a memo hit must not call egui layout_job");
+            });
         }
-        pass(&ctx, |ctx| {
-            assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0);
-            let cached = run.layout(ctx, &env, 100.0);
-            assert!(first.as_ref().is_some_and(|first| Arc::ptr_eq(first, &cached.galley)));
-            assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0, "a memo hit must not call egui layout_job");
-        });
     }
 
     #[trial]
