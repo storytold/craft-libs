@@ -11,16 +11,16 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::Dismiss;
-use craft_ui::contract::{Bind, CollectionEvent, Entry, Overlay, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
-use craft_ui::popover::PopupList;
+use craft_ui::popover::{Popover, PopupList};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::{key_press, text};
+use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
@@ -44,8 +44,12 @@ enum Control {
     Select,
     /// A select with a search field over its list.
     Searchable,
-    /// A button whose popup holds a search field, a toggle and a list, and a second button.
+    /// A button whose popup holds a search field, a toggle and a list, and a second button ([`show_search`]).
     Search,
+    /// A button whose popup holds a select.
+    Nested,
+    /// A button whose popover holds what `Search` shows. The list there closes on no focus move.
+    Popover,
 }
 
 /// What the palette's control holds.
@@ -55,10 +59,43 @@ struct Held {
     search: String,
     toggle: bool,
     open: bool,
+    /// The popup or popover around the control is open.
+    more: bool,
     /// The clicks on the button after the popup's.
     next: usize,
     /// The last row's button takes the focus in the next frame.
     star_asked: bool,
+}
+
+/// A click on a control inside the popup leaves it open.
+const STAYS_ON_A_CLICK: Dismiss = Dismiss::new().focus_left(true);
+
+/// A button whose popup holds a search field, a toggle and a list, and a second button. `dismiss` closes the popup.
+fn show_search(ui: &mut Ui, held: &mut Held, dismiss: Dismiss) {
+    let opener = Button::new("Open").show(ui);
+    held.open |= opener.clicked();
+    let list = opener.id.with("list");
+    let Held { font, search, toggle, open, next, star_asked, .. } = held;
+    let popup = PopupList::new("Fonts", Bind::bound(open)).opened_by(&opener).list(list).overlay(|overlay| overlay.dismiss(dismiss));
+    popup.show(ui, |ui, _| {
+        TextField::new("Search", Bind::bound(search)).placeholder("Search").show(ui);
+        Checkbox::new(Bind::bound(toggle)).label("Favorites").show(ui);
+        let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key);
+        let star = Cell::new(None);
+        let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| {
+            let star = &star;
+            ListRow::new(FAMILIES[*key]).trailing_field(Button::new("Star"), move |shown| star.set(Some(shown.id))).option()
+        });
+        if let Some(star) = star.get().filter(|_| std::mem::take(star_asked)) {
+            focus::request(ui.ctx(), FocusTarget::Id(star));
+        }
+        for event in shown.events {
+            if let CollectionEvent::Activate(key) = event {
+                *font = FAMILIES[key].to_owned();
+            }
+        }
+    });
+    *next += usize::from(Button::new("Next").show(ui).clicked());
 }
 
 /// The palette with one control, the main window's shortcuts on the plain letters A, I and L, and the window that has the
@@ -125,32 +162,19 @@ impl Palette {
             Control::Combo => drop(ComboBox::new("Font", Bind::bound(&mut held.font), &entries).show(ui)),
             Control::Select => drop(Select::new("Font", Bind::bound(&mut held.font), &entries).show(ui)),
             Control::Searchable => drop(Select::new("Font", Bind::bound(&mut held.font), &entries).searchable().show(ui)),
-            Control::Search => {
-                let opener = Button::new("Open").show(ui);
-                held.open |= opener.clicked();
-                let list = opener.id.with("list");
-                let Held { font, search, toggle, open, next, star_asked } = held;
-                let stays_on_a_click = |overlay: Overlay| overlay.dismiss(Dismiss::new().focus_left(true));
-                let popup = PopupList::new("Fonts", Bind::bound(open)).opened_by(&opener).list(list).overlay(stays_on_a_click);
-                popup.show(ui, |ui, _| {
-                    TextField::new("Search", Bind::bound(search)).placeholder("Search").show(ui);
-                    Checkbox::new(Bind::bound(toggle)).label("Favorites").show(ui);
-                    let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key);
-                    let star = Cell::new(None);
-                    let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| {
-                        let star = &star;
-                        ListRow::new(FAMILIES[*key]).trailing_field(Button::new("Star"), move |shown| star.set(Some(shown.id))).option()
-                    });
-                    if let Some(star) = star.get().filter(|_| std::mem::take(star_asked)) {
-                        focus::request(ui.ctx(), FocusTarget::Id(star));
-                    }
-                    for event in shown.events {
-                        if let CollectionEvent::Activate(key) = event {
-                            *font = FAMILIES[key].to_owned();
-                        }
-                    }
-                });
-                *next += usize::from(Button::new("Next").show(ui).clicked());
+            Control::Search => show_search(ui, held, STAYS_ON_A_CLICK),
+            Control::Nested => {
+                let opener = Button::new("More").show(ui);
+                held.more |= opener.clicked();
+                let Held { font, more, .. } = held;
+                let popup = PopupList::new("More", Bind::bound(more)).opened_by(&opener).overlay(|overlay| overlay.dismiss(STAYS_ON_A_CLICK));
+                popup.show(ui, |ui, _| drop(Select::new("Font", Bind::bound(font), &entries).show(ui)));
+            }
+            Control::Popover => {
+                let opener = Button::new("More").show(ui);
+                let mut more = held.more || opener.clicked();
+                Popover::new("More", Bind::bound(&mut more)).opened_by(&opener).show(ui, |ui, _| show_search(ui, held, Dismiss::new()));
+                held.more = more;
             }
         }
     }
@@ -199,10 +223,15 @@ impl Palette {
         self.frame()
     }
 
-    /// The window of the open list.
+    /// The open popup windows, in the order they opened.
+    fn popups(&self) -> Vec<ViewportId> {
+        self.frame();
+        self.seen.borrow().iter().copied().filter(|id| ![ViewportId::ROOT, self.palette.get()].contains(id)).collect()
+    }
+
+    /// The window of the open list, or of the popup around it.
     fn popup(&self) -> Option<ViewportId> {
-        let out = self.frame();
-        out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, self.palette.get()].contains(id))
+        self.popups().first().copied()
     }
 
     /// Presses `key` in the window that has the focus, with the text it types.
@@ -403,6 +432,68 @@ fn a_control_inside_a_row_keeps_the_keys() {
         bed.focus(popup);
         bed.frames(PAST_THE_WAIT);
         assert_eq!(bed.focused.get(), popup, "{os:?}: the button's window keeps the focus");
+    }
+}
+
+/// A key held down in the palette leads the list, and a key pressed in the list's window in the same frame counts as a
+/// press of its own: Space turns the toggle there, which a held key does not.
+#[trial]
+fn a_key_held_in_the_palette_leaves_a_press_in_the_lists_window_alone() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Search);
+        bed.type_keys(&[Key::Tab, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("Enter on the button opens its popup");
+        bed.click(popup, "Search");
+        bed.key(Key::Tab, Modifiers::NONE);
+        bed.windows.send(bed.palette.get(), vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]);
+        bed.send(popup, vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)]);
+        assert!(bed.held.borrow().toggle, "{os:?}: Space turns the toggle on");
+    }
+}
+
+/// A select inside a palette's popup opens its own list in a third window. The select's window keeps the focus a press
+/// gave it, its keys lead that list, and Escape closes the popup and gives the palette the focus back.
+#[trial]
+fn a_select_inside_a_palettes_popup_leads_its_own_list() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Nested);
+        bed.type_keys(&[Key::Tab, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("Enter on the button opens its popup");
+        bed.click(popup, "Georgia");
+        assert_eq!((bed.popups().len(), bed.focused.get()), (2, popup), "{os:?}: the select's window keeps the focus over its list");
+        bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!((bed.font().as_str(), bed.popups()), ("Arial", vec![popup]), "{os:?}: the keys pick from the select's list");
+        assert_eq!(bed.focused.get(), popup, "{os:?}: the select's window still has the focus");
+        bed.key(Key::Escape, Modifiers::NONE);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!((bed.popups(), bed.focused.get()), (vec![], bed.palette.get()), "{os:?}: the palette has the focus again");
+        assert_eq!(bed.ran.get(), 0, "{os:?}: no key ran a command");
+    }
+}
+
+/// A list opened from a palette's popover leaves the keys in the popover's window, and they lead the list. A letter in the
+/// list's window runs no command, and one on another control of the popover runs its command while the list is open.
+#[trial]
+fn a_list_in_a_palettes_popover_leaves_the_keys_in_the_popover() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Popover);
+        bed.type_keys(&[Key::Tab, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        let popover = bed.popup().expect("Enter on the button opens its popover");
+        assert_eq!(bed.focused.get(), popover, "{os:?}: the popover's window takes the focus");
+        bed.key(Key::Enter, Modifiers::NONE);
+        bed.frames(PAST_THE_WAIT);
+        let list = bed.popups().into_iter().nth(1).expect("Enter in the popover opens its list");
+        assert_eq!(bed.focused.get(), popover, "{os:?}: the focus stays in the popover");
+        bed.type_keys(&[Key::End, Key::ArrowUp, Key::Enter]);
+        assert_eq!(bed.font(), "Bodoni", "{os:?}: the popover's keys lead the list");
+        bed.send(list, vec![key_press(Key::L, Modifiers::NONE), text("l")]);
+        assert_eq!(bed.ran.get(), 0, "{os:?}: the letter in the list's window runs no command");
+        bed.type_keys(&[Key::Tab, Key::L]);
+        assert_eq!(bed.ran.get(), 1, "{os:?}: the letter on the popover's second button runs its command");
     }
 }
 
