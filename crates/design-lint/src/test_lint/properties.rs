@@ -24,6 +24,8 @@ pub(super) struct Property {
     pub(super) block: Option<Block>,
     /// The patterns of its parameters. Empty when the parameters do not parse.
     pub(super) parameters: Vec<Pat>,
+    /// Whether it has `#[should_panic]`.
+    pub(super) must_panic: bool,
 }
 
 /// Whether a macro is a `proptest!`. Its functions are tests, as one with `#[test]` is anywhere.
@@ -39,7 +41,7 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
     let mut parts = Vec::new();
     // The first token of the function after its doc comments, the first one after its attributes, and its `fn`.
     let (mut start, mut signature, mut keyword) = (None, None, None);
-    let mut patterns = None;
+    let (mut patterns, mut must_panic) = (None, false);
     // The first token that no part has, and the current one.
     let (mut unread, mut at) = (0, 0);
     while let Some(token) = tokens.get(at) {
@@ -50,8 +52,9 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
             if inner {
                 parts.push(part(unread..end, None));
                 unread = end;
-            } else if !tokens[at + 1..end].iter().any(is_doc) {
+            } else if !tokens[at + 1..end].iter().any(|attribute| is_named(attribute, "doc")) {
                 start.get_or_insert(span);
+                must_panic |= tokens[at + 1..end].iter().any(|attribute| is_named(attribute, "should_panic"));
             }
             at = end;
             continue;
@@ -70,7 +73,8 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
                     let lines = FunctionLines::between(start.unwrap_or(first), first, keyword_span, group.span_close());
                     let block = syn::parse2(token.clone().into()).ok();
                     let parameters = patterns.take().unwrap_or_default();
-                    parts.push(part(unread..at, Some(Property { lines, block, parameters })));
+                    let must_panic = std::mem::take(&mut must_panic);
+                    parts.push(part(unread..at, Some(Property { lines, block, parameters, must_panic })));
                     unread = at;
                     (start, signature, keyword) = (None, None, None);
                 }
@@ -115,8 +119,8 @@ fn parameters(input: ParseStream<'_>) -> syn::Result<Vec<Pat>> {
     Ok(patterns)
 }
 
-/// Whether the brackets of an attribute hold a doc comment.
-fn is_doc(attribute: &TokenTree) -> bool {
+/// Whether the brackets of an attribute hold the one of this name. A doc comment is a `doc`.
+fn is_named(attribute: &TokenTree, name: &str) -> bool {
     let TokenTree::Group(group) = attribute else { return false };
-    matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(name)) if name == "doc")
+    matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(first)) if first == name)
 }

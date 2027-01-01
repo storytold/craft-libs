@@ -279,11 +279,46 @@ fn a_silent_skip_goes_by_the_last_value_of_a_local() {
         (format!("let mut tool = made(); {{ let mut tool = made(); tool = {asked}; }}"), false),
         (format!("let mut tool = made(); {{ tool = {asked}; }}"), true),
         (format!("let mut tool = {asked}; if slow() {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; {{ tool = made(); }}"), false),
+        (format!("let tool = {asked}; {{ let tool; tool = made(); note(tool); }}"), true),
         (format!("let tool = {{ let tool = {asked}; tool }};"), true),
         ("let tool = { let tool = made(); tool };".to_owned(), false),
+        // Each of these can leave the second value out.
+        (format!("let mut tool = {asked}; #[cfg(windows)] tool = made();"), true),
+        (format!("let mut tool = {asked}; #[cfg(windows)] {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; 'set: {{ if slow() {{ break 'set; }} tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; for _ in turns() {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; let mut set = || tool = made(); set();"), true),
+        (format!("let mut tool = {asked}; let Some(_) = name() else {{ tool = made(); panic!(\"no name\") }};"), true),
     ] {
         let src = format!("#[test]\nfn t() {{\n    {code}\n    let Some(tool) = tool else {{ return }};\n    assert_eq!(version(tool), 3);\n}}\n");
         assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// The code for a condition tells about a skip when it prints the line each time, or where the machine lacks something.
+#[test]
+fn a_silent_skip_can_have_a_line_that_its_condition_does_not_always_print() {
+    for (value, silent) in [
+        ("LINE ASKED", false),
+        ("if verbose() { LINE } ASKED", true),
+        ("if verbose() { LINE } else { LINE } ASKED", false),
+        ("match ASKED { Some(tool) => Some(tool), None => { LINE None } }", false),
+        ("let Some(found) = ASKED else { LINE return; }; Some(found)", false),
+        ("let found = ASKED; if found.is_none() { LINE } found", false),
+        ("let found = ASKED; if found.is_none() && verbose() { LINE } found", true),
+        ("let found = ASKED; if verbose() { if found.is_none() { LINE } } found", true),
+        ("ASKED.or_else(|| { LINE None })", false),
+        ("ASKED.or_else(|| { if verbose() { LINE } None })", true),
+        ("if installed() { ASKED } else { LINE None }", false),
+        ("if verbose() { tell(); } ASKED", true),
+    ] {
+        let value = value.replace("LINE", "eprintln!(\"SKIPPED: no tool\");").replace("ASKED", "std::env::var_os(\"TOOL\")");
+        let test = format!(
+            "#[test]\nfn t() {{\n    let tool = {{ {value} }};\n    let Some(tool) = tool else {{ return }};\n    assert!(works(tool));\n}}\n"
+        );
+        let helpers = "fn installed() -> bool {\n    Path::new(\"tool\").exists()\n}\n\nfn tell() {\n    eprintln!(\"SKIPPED: no tool\");\n}\n";
+        assert_eq!(hits(&(test + helpers), &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{value}");
     }
 }
 
@@ -366,7 +401,13 @@ fn a_silent_skip_can_have_a_check_or_a_line_that_does_not_always_run() {
         ("match made() { Some(a) => same(a), None => {} }", true),
         ("match made() { Some(a) => same(a), None => eprintln!(\"SKIPPED: no tool\") }", false),
         ("loop { match made() { Some(_) => break, None => continue } }", true),
-        ("for a in made() { if a > 3 { same(a); } }", false),
+        ("for a in made() { if a > 3 { same(a); } }", true),
+        ("for a in made() { if a > 3 { same(a); } else { same(4); } }", false),
+        ("for a in made() { if a > 3 { return Err(a); } else { same(a); } }", false),
+        ("for a in made() { if a > 3 { continue; } else { same(a); } }", true),
+        ("made().iter().for_each(|a| same(a));", false),
+        ("made().iter().for_each(|a| if a > 3 { same(a); });", true),
+        ("made().iter().for_each(|a| { if a > 3 { return; } else { same(a); } });", true),
         ("let Some(a) = made() else { eprintln!(\"SKIPPED: none\"); return; };", true),
         ("let a = if slow() { eprintln!(\"SKIPPED: slow\"); 1 } else { 2 };", true),
         ("if slow() { note(); } eprintln!(\"SKIPPED: no tool\");", false),
@@ -789,6 +830,9 @@ fn a_return_that_a_test_needs_to_pass_is_no_silent_skip() {
         ("WAIT Ok(())", true),
         ("loop { if Path::new(\"ready\").exists() { return Ok(()); } pause(); }", false),
         ("loop { if Path::new(\"ready\").exists() { return Ok(()); } if slow() { break Ok(()); } }", true),
+        ("loop { for _ in 0..3 { if slow() { break; } } if Path::new(\"ready\").exists() { return Ok(()); } }", false),
+        ("'all: loop { for _ in 0..3 { if slow() { break 'all Ok(()); } } if Path::new(\"ready\").exists() { return Ok(()); } }", true),
+        ("loop { select!(_ = made() => break Ok(())); if Path::new(\"ready\").exists() { return Ok(()); } }", true),
         // Without the tool, the test passes before it waits.
         ("let Some(tool) = std::env::var_os(\"TOOL\") else { return Ok(()) }; WAIT panic!(\"not ready\")", true),
         // Without the tool, the test goes on after the check.
@@ -805,9 +849,37 @@ fn a_return_that_a_test_needs_to_pass_is_no_silent_skip() {
     }
 
     // A test that has to panic fails when it returns early.
-    let src = "#[test]\nATTRIBUTE\nfn t() {\n    if std::env::var_os(\"TOOL\").is_none() {\n        return;\n    }\n    refuse();\n}\n";
-    assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[should_panic(expected = \"refused\")]")), []);
-    assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[cfg(unix)]")), [(SILENT_SKIP, 5)]);
+    let check = "if std::env::var_os(\"TOOL\").is_none() {\n            return Ok(());\n        }\n        refuse(3);";
+    for (test, line) in [
+        ("#[test]\nATTRIBUTE\nfn t() -> Result<(), String> {\n        CHECK\n}\n", 5),
+        ("proptest! {\n    #[test]\n    ATTRIBUTE\n    fn t(v in 0..9) {\n        CHECK\n    }\n}\n", 6),
+        ("#[test]\nATTRIBUTE\nfn t() {\n    proptest!(|(v in 0..9)| {\n        CHECK\n    });\n}\n", 6),
+    ] {
+        let src = test.replace("CHECK", check);
+        assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[should_panic(expected = \"refused\")]")), [], "{src}");
+        assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[cfg(unix)]")), [(SILENT_SKIP, line)], "{src}");
+    }
+    let two = "proptest! {\n    #[test]\n    #[should_panic]\n    fn a(v in 0..9) {\n        refuse(v);\n    }\n\n    #[test]\n    fn b(v in 0..9) {\n        CHECK\n    }\n}\n";
+    assert_eq!(silent_skips(&two.replace("CHECK", check)), [(SILENT_SKIP, 11)], "the attribute of one property says nothing about the next");
+}
+
+/// A function in a property is one of test code, as a function in a test is.
+#[test]
+fn a_silent_skip_is_found_through_a_function_in_a_property() {
+    let property = "proptest! {\n    #[test]\n    fn t(v in 0..9) {\n        AVAILABLE\n        if !available() { return Ok(()); }\n        prop_assert!(works(v));\n    }\n}\n";
+    let closure = "#[test]\nfn t() {\n    proptest!(|(v in 0..9)| {\n        AVAILABLE\n        if !available() { return Ok(()); }\n        prop_assert!(works(v));\n    });\n}\n";
+    for (available, silent) in [
+        ("fn available() -> bool { std::env::var_os(\"TOOL\").is_some() }", true),
+        ("fn available() -> bool { let found = std::env::var_os(\"TOOL\").is_some(); eprintln!(\"SKIPPED: no tool\"); found }", false),
+        ("fn available() -> bool { made() }", false),
+    ] {
+        for src in [property, closure] {
+            let src = src.replace("AVAILABLE", available);
+            assert_eq!(silent_skips(&src), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{src}");
+        }
+        let src = property.replace("AVAILABLE", available);
+        assert_eq!(hits_at("crates/x/src/lib.rs", &src), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{src}");
+    }
 }
 
 /// A helper's own type can have a method `fail` that makes the test fail. One of another type belongs to the code under test.

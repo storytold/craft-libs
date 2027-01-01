@@ -5,17 +5,19 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
-use quote::ToTokens as _;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, Expr, ExprAssign, ExprAsync, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf, ExprLet, ExprLoop, ExprMatch,
-    ExprMethodCall, ExprReturn, ExprTry, ExprWhile, FieldValue, Item, Label, Lifetime, Lit, LitStr, Local, Macro, Member, Pat, Stmt, UnOp,
+    Arm, Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf, ExprLet,
+    ExprLoop, ExprMatch, ExprMethodCall, ExprReturn, ExprTry, ExprWhile, FieldValue, Ident, Item, Label, Lifetime, Lit, LitStr, Local, Macro, Member,
+    Pat, Stmt, UnOp,
 };
 
+use super::outcomes::operands;
 use super::shipped::bound_names;
 use super::{Asserting, Body, FileScan, SILENT_SKIP, Words, crate_of, evaluated_macro_args, finding, is_kit, peel};
 use crate::report::Finding;
+use crate::time_bounds::expr_attrs;
 
 /// A function of test code, as the rule reads it.
 pub(super) struct Function<'a> {
@@ -110,6 +112,7 @@ impl Function<'_> {
         locals.visit_block(self.block);
         let code = Code {
             locals: locals.found,
+            conditions: locals.conditions,
             variables: &variables,
             given: self.given,
             imported: self.imported,
@@ -160,13 +163,51 @@ impl Function<'_> {
 }
 
 /// Whether a test passes only when it comes to a `return`, as one that waits for a file and panics at its end does. Such a
-/// test ends in a failure or in a `loop` with no `break`.
+/// test ends in a failure or in a `loop` that no `break` leaves.
 fn passes_only_by_return(block: &Block) -> bool {
     match block.stmts.last() {
-        Some(Stmt::Expr(Expr::Loop(e), _)) => !Words::of(e.body.to_token_stream()).has("break"),
+        Some(Stmt::Expr(Expr::Loop(e), _)) => !has_a_break(e),
         Some(Stmt::Expr(Expr::Call(e), None)) => matches!(&*e.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Err")),
         _ => ends_in_a_panic(block),
     }
+}
+
+/// Whether a `break` leaves this `loop`. One in a loop inside it does so only with the label of this one.
+fn has_a_break(e: &ExprLoop) -> bool {
+    struct Breaks<'ast> {
+        label: Option<&'ast Lifetime>,
+        /// How many loops inside this one are around the current node.
+        inner: usize,
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for Breaks<'ast> {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
+        fn visit_expr_async(&mut self, _: &'ast ExprAsync) {}
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            let inner = usize::from(is_a_loop(expr));
+            self.inner += inner;
+            visit::visit_expr(self, expr);
+            self.inner -= inner;
+        }
+
+        fn visit_expr_break(&mut self, e: &'ast ExprBreak) {
+            self.found |= if e.label.is_some() { e.label.as_ref() == self.label } else { self.inner == 0 };
+            visit::visit_expr_break(self, e);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast Macro) {
+            self.found |= self.inner == 0 && Words::of(mac.tokens.clone()).has("break");
+        }
+    }
+    let mut breaks = Breaks { label: e.label.as_ref().map(|label| &label.name), inner: 0, found: false };
+    breaks.visit_block(&e.body);
+    breaks.found
+}
+
+fn is_a_loop(expr: &Expr) -> bool {
+    matches!(expr, Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_))
 }
 
 /// The functions among the names in [`Body::calls`], which also holds methods and variables. A method's name says little
@@ -332,40 +373,55 @@ struct Spoken {
     checks: bool,
     /// The functions that it names.
     named: Body,
-    /// The branches of each `if`, `match` and `let` with an `else`.
-    choices: Vec<Vec<Spoken>>,
+    choices: Vec<Choice>,
     /// Whether it leaves the code around it with a `return`, a `break` or a `continue`.
     leaves: bool,
-    /// Whether the code being read is in a loop or a closure.
-    repeats: bool,
+    /// Whether the code being read is in a loop, where a `break` or a `continue` does not leave the code around the loop.
+    in_loop: bool,
+    /// Whether the code being read is in a closure, which a `return` ends and nothing else.
+    in_closure: bool,
+}
+
+/// The branches of an `if`, a `match` or a `let` with an `else`. One of them runs.
+struct Choice {
+    /// Where the condition starts.
+    at: LineColumn,
+    /// What decides each side of an `&&` in the condition. [`Code::decide`] fills it in.
+    decided: Vec<Outcome>,
+    branches: Vec<Spoken>,
 }
 
 impl Spoken {
     /// Whether some part of the code has what `has` looks for.
     fn ever(&self, has: &dyn Fn(&Self) -> bool) -> bool {
-        has(self) || self.choices.iter().flatten().any(|branch| branch.ever(has))
+        has(self) || self.choices.iter().flat_map(|choice| &choice.branches).any(|branch| branch.ever(has))
     }
 
     /// Whether the code after this one never runs without what `has` looks for: this one has it itself, or an `if` or a
     /// `match` has it in each branch that does not leave.
     fn always(&self, has: &dyn Fn(&Self) -> bool) -> bool {
-        has(self) || self.choices.iter().any(|branches| branches.iter().all(|branch| branch.leaves || branch.always(has)))
+        self.chosen(has, &|_| false)
+    }
+
+    /// [`Spoken::always`], but one branch is enough where the machine `asks` for the choice: a line in it is about what the
+    /// machine has or lacks.
+    fn chosen(&self, has: &dyn Fn(&Self) -> bool, asks: &dyn Fn(&Choice) -> bool) -> bool {
+        has(self)
+            || self.choices.iter().any(|choice| {
+                let all = choice.branches.iter().all(|branch| branch.leaves || branch.chosen(has, asks));
+                all || asks(choice) && choice.branches.iter().any(|branch| branch.chosen(has, asks))
+            })
     }
 
     /// Reads one branch on its own.
     fn branch(&self, read: impl FnOnce(&mut Self)) -> Self {
-        let mut branch = Self { repeats: self.repeats, ..Self::default() };
+        let mut branch = Self { in_loop: self.in_loop, in_closure: self.in_closure, ..Self::default() };
         read(&mut branch);
         branch
     }
 
-    /// Adds the branches of an `if`, a `match` or a `let`. In a loop or a closure, each counts as code that runs.
-    fn choose(&mut self, branches: Vec<Self>) {
-        if self.repeats {
-            self.choices.extend(branches.into_iter().map(|branch| vec![branch]));
-        } else {
-            self.choices.push(branches);
-        }
+    fn choose(&mut self, condition: &Expr, branches: Vec<Self>) {
+        self.choices.push(Choice { at: condition.span().start(), decided: Vec::new(), branches });
     }
 }
 
@@ -387,11 +443,17 @@ impl<'ast> Visit<'ast> for Spoken {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        let repeats = self.repeats;
-        self.repeats |= matches!(expr, Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) | Expr::Closure(_) | Expr::Async(_));
-        self.leaves |= !self.repeats && matches!(expr, Expr::Return(_) | Expr::Break(_) | Expr::Continue(_));
+        let around = (self.in_loop, self.in_closure);
+        self.in_loop |= is_a_loop(expr);
+        self.in_closure |= matches!(expr, Expr::Closure(_) | Expr::Async(_));
+        self.leaves |= !self.in_closure
+            && match expr {
+                Expr::Return(_) => true,
+                Expr::Break(_) | Expr::Continue(_) => !self.in_loop,
+                _ => false,
+            };
         visit::visit_expr(self, expr);
-        self.repeats = repeats;
+        (self.in_loop, self.in_closure) = around;
     }
 
     fn visit_expr_if(&mut self, e: &'ast ExprIf) {
@@ -402,13 +464,13 @@ impl<'ast> Visit<'ast> for Spoken {
                 branch.visit_expr(other);
             }
         });
-        self.choose(vec![then, other]);
+        self.choose(&e.cond, vec![then, other]);
     }
 
     fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
         self.visit_expr(&e.expr);
         let arms = e.arms.iter().map(|arm| self.branch(|branch| branch.visit_arm(arm))).collect();
-        self.choose(arms);
+        self.choose(&e.expr, arms);
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
@@ -420,7 +482,7 @@ impl<'ast> Visit<'ast> for Spoken {
         self.visit_expr(&init.expr);
         if let Some((_, other)) = &init.diverge {
             let other = self.branch(|branch| branch.visit_expr(other));
-            self.choose(vec![other, Self::default()]);
+            self.choose(&init.expr, vec![other, Self::default()]);
         }
     }
 
@@ -718,6 +780,8 @@ fn gives_up(pat: &Pat) -> bool {
 struct Code<'c, 'ast> {
     /// The values that its locals get, in the order of the code.
     locals: Vec<Bound<'ast>>,
+    /// The conditions of its [`Choice`]s, by where they start.
+    conditions: HashMap<LineColumn, &'ast Expr>,
     /// The names of its variables, as [`variables`] finds them.
     variables: &'c HashSet<String>,
     given: &'c HashSet<String>,
@@ -741,12 +805,18 @@ struct Bound<'ast> {
     conditional: bool,
 }
 
-/// The values that the locals of a function get. An inner value ends before the one around it, so the ends are in order.
+/// The values that the locals of a function get, and its conditions. An inner value ends before the one around it, so the
+/// ends are in order.
 #[derive(Default)]
 struct Locals<'ast> {
     found: Vec<Bound<'ast>>,
+    conditions: HashMap<LineColumn, &'ast Expr>,
+    /// The locals that have been declared: the name, the end of the block, and `branches` there.
+    declared: Vec<(&'ast Ident, LineColumn, usize)>,
     /// The ends of the blocks around the current node.
     blocks: Vec<LineColumn>,
+    /// How many expressions around the current node can leave it out, such as an `if` or a loop.
+    branches: usize,
 }
 
 impl<'ast> Visit<'ast> for Locals<'ast> {
@@ -758,13 +828,36 @@ impl<'ast> Visit<'ast> for Locals<'ast> {
         self.blocks.pop();
     }
 
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let condition = match expr {
+            Expr::If(e) => Some(&*e.cond),
+            Expr::Match(e) => Some(&*e.expr),
+            _ => None,
+        };
+        self.conditions.extend(condition.map(|condition| (condition.span().start(), condition)));
+        let branches = usize::from(can_leave_out(expr));
+        self.branches += branches;
+        visit::visit_expr(self, expr);
+        self.branches -= branches;
+    }
+
     fn visit_local(&mut self, local: &'ast Local) {
-        visit::visit_local(self, local);
-        let (Some(init), Some(&scope)) = (&local.init, self.blocks.last()) else { return };
-        let (start, end) = (init.eq_token.span.start(), local.semi_token.span.end());
-        let conditional = local.attrs.iter().any(|a| a.path().is_ident("cfg"));
-        for name in bound_names(&local.pat) {
-            self.found.push(Bound { name: name.to_string(), value: &init.expr, start, end, scope, conditional });
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            if let Some((_, other)) = &init.diverge {
+                self.conditions.insert(init.expr.span().start(), &init.expr);
+                self.branches += 1;
+                self.visit_expr(other);
+                self.branches -= 1;
+            }
+        }
+        let Some(&scope) = self.blocks.last() else { return };
+        let names = bound_names(&local.pat);
+        self.declared.extend(names.iter().map(|&name| (name, scope, self.branches)));
+        if let Some(init) = &local.init {
+            let (start, end, conditional) = (init.eq_token.span.start(), local.semi_token.span.end(), has_cfg(&local.attrs));
+            let bound = |name: &Ident| Bound { name: name.to_string(), value: &init.expr, start, end, scope, conditional };
+            self.found.extend(names.into_iter().map(bound));
         }
     }
 
@@ -772,14 +865,31 @@ impl<'ast> Visit<'ast> for Locals<'ast> {
         visit::visit_expr_assign(self, e);
         if let Expr::Path(place) = &*e.left
             && let Some(name) = place.path.get_ident()
-            && let (Some(&own), Some(&outer)) = (self.blocks.last(), self.blocks.first())
+            && let Some(&outer) = self.blocks.first()
         {
             let (start, end) = (e.eq_token.span.start(), e.right.span().end());
-            // A local of an outer block keeps the value after this block.
-            let scope = self.found.iter().rev().find(|bound| *name == bound.name && start <= bound.scope).map_or(outer, |bound| bound.scope);
-            self.found.push(Bound { name: name.to_string(), value: &e.right, start, end, scope, conditional: scope != own });
+            // A local of an outer block keeps the value after this block. A parameter has no declaration here.
+            let declared = self.declared.iter().rev().find(|(declared, scope, _)| *declared == name && start <= *scope);
+            let (scope, branches) = declared.map_or((outer, 0), |&(_, scope, branches)| (scope, branches));
+            // The attribute of an assignment stands at its left side.
+            let conditional = self.branches > branches || has_cfg(&place.attrs);
+            self.found.push(Bound { name: name.to_string(), value: &e.right, start, end, scope, conditional });
         }
     }
+}
+
+/// Whether some of an expression's code can be left out.
+fn can_leave_out(expr: &Expr) -> bool {
+    match expr {
+        Expr::If(_) | Expr::Match(_) | Expr::Closure(_) | Expr::Async(_) => true,
+        // A `break` leaves a block with a label.
+        Expr::Block(e) if e.label.is_some() => true,
+        _ => is_a_loop(expr) || has_cfg(expr_attrs(expr)),
+    }
+}
+
+fn has_cfg(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
 
 /// Where a block ends. All of its locals are visible there.
@@ -818,7 +928,7 @@ impl Code<'_, '_> {
         let Deciding { found, spoken: mut condition, .. } = deciding;
         // A `continue` and an `if` with no `else` also choose the data of a test, by a file or a variable.
         let (asks, asked_by) = if kind == Kind::Return { (found.asks, found.calls) } else { (found.ability, HashSet::new()) };
-        if (!asks && asked_by.is_empty()) || condition.ever(&|part| part.says) {
+        if !asks && asked_by.is_empty() {
             return None;
         }
         let since = self.spoken(&reason.since);
@@ -826,6 +936,7 @@ impl Code<'_, '_> {
             return None;
         }
         self.resolve(&mut condition);
+        self.decide(&mut condition);
         let kept = (kind != Kind::Part).then(|| self.spoken(&reason.kept));
         Some(Cause { asks, asked_by, condition, since, left: self.spoken(&reason.left), kept })
     }
@@ -843,8 +954,22 @@ impl Code<'_, '_> {
     /// Keeps only the names of functions in each part of the code.
     fn resolve(&self, spoken: &mut Spoken) {
         spoken.named.calls = self.functions(std::mem::take(&mut spoken.named));
-        for branch in spoken.choices.iter_mut().flatten() {
+        for branch in spoken.choices.iter_mut().flat_map(|choice| &mut choice.branches) {
             self.resolve(branch);
+        }
+    }
+
+    /// Reads what decides each choice in the code for a condition.
+    fn decide(&self, spoken: &mut Spoken) {
+        for choice in &mut spoken.choices {
+            let sides = self.conditions.get(&choice.at).into_iter().flat_map(|condition| operands(condition, |op| matches!(op, BinOp::And(_))));
+            let decided = sides.map(|side| {
+                let mut deciding = self.deciding(choice.at);
+                deciding.value(side, false);
+                deciding.found
+            });
+            choice.decided = decided.collect();
+            choice.branches.iter_mut().for_each(|branch| self.decide(branch));
         }
     }
 
@@ -1169,10 +1294,12 @@ impl End {
         let any = |of: &Asserting, part: &Spoken| part.named.calls.iter().any(|call| of.covers(path, call));
         let says = |part: &Spoken| part.says || any(&known.saying, part);
         let checks = |part: &Spoken| part.checks || any(&known.checking, part);
+        let asks = |calls: &HashSet<String>| calls.iter().any(|call| known.asking.covers(path, call));
+        let chosen = |choice: &Choice| !choice.decided.is_empty() && choice.decided.iter().all(|side| side.asks || asks(&side.calls));
         self.causes.iter().any(|cause| {
-            (cause.asks || cause.asked_by.iter().any(|call| known.asking.covers(path, call)))
+            (cause.asks || asks(&cause.asked_by))
                 && (cause.left.ever(&checks) || cause.kept.as_ref().is_some_and(|kept| !kept.always(&checks)))
-                && !cause.condition.ever(&says)
+                && !cause.condition.chosen(&says, &chosen)
                 && !cause.since.always(&|part| says(part) || checks(part))
         })
     }

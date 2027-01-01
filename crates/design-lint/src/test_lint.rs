@@ -272,17 +272,20 @@
 //!   and only when the test asks for them itself, since a file, a variable or a lookup also picks the data of a test. A
 //!   `return` in a helper that holds assertions and gives no value counts when it is for something missing. A line passes
 //!   when it has the word `skipped` or `skipping`, as the ones of `eprintln!("SKIPPED: no display")` and
-//!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A number
-//!   beside the word, as in `{count} skipped`, is a count of cases and makes no such line. A test passes when it checks
-//!   something between the condition and the `return`, when it has done all of its checks before, under `#[should_panic]`,
-//!   which fails a test that returns early, and for a variable that its file gives a child process with `.env(..)` or in a
-//!   field `env`. A test that ends in a failure or in a `loop` with no `break` passes only through a `return`. In such a
-//!   test, a `return` counts only when it is for something missing, and a `continue` or an `if` only when the code that it
-//!   leaves out does not end in a `return`. A line or a check in an `if` or a `match` before the `return` counts only when
-//!   each branch has one, apart from a branch that returns itself. A variable that a child process gets through an argument
-//!   of a helper counts as missing. What a method, a macro or a function outside test code asks is not seen, and neither are
-//!   a name that a `for` binds, a `match` arm that does nothing, and a `break`. A text with the word counts as printed
-//!   wherever that code has it;
+//!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A value
+//!   right before the word, as in `{count} skipped`, is taken for a count of cases, which makes no such line, unless it is
+//!   printed with `{:?}`. One after the word is taken for a name. A test passes when it checks something between the
+//!   condition and the `return`, when it has done all of its checks before, under `#[should_panic]`, which fails a test that
+//!   returns early, and for a variable that its file gives a child process with `.env(..)` or in a field `env`. A test that
+//!   ends in a failure or in a `loop` that no `break` leaves passes only through a `return`. In such a test, a `return`
+//!   counts only when it is for something missing, and a `continue` or an `if` only when the code that it leaves out does
+//!   not end in a `return`. A line or a check in an `if` or a `match` before the `return` counts only when each branch has
+//!   one, apart from a branch that returns itself, also in a loop or a closure. A line in the code for the condition counts
+//!   in the same way, but there one branch is enough when the machine decides which one runs. A variable that a child process
+//!   gets through an argument of a helper counts as missing. What a method, a macro or a function outside test code asks is
+//!   not seen, and neither are a name that a `for` binds, a `match` arm that does nothing, a `break`, a `continue` before a
+//!   check in a loop, the locals around a closure in `proptest!`, and a module of a test kit under another name. Any text
+//!   with the word counts as a printed line, also one that a function prints in some cases only;
 //! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
 //!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
 //!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
@@ -311,7 +314,8 @@
 //! finding on another one of the same name.
 //!
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code. `test/random-seed`,
-//! `test/lost-error`, `test/either-outcome` and `test/silent-skip` also read the functions and the closures in `proptest!`.
+//! `test/lost-error`, `test/either-outcome` and `test/silent-skip` also read the functions in `proptest!`, and the last three
+//! read a closure in it. `test/random-seed` does so only in test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
@@ -902,6 +906,7 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
+            must_panic: false,
             shipped: SHIPPED.map(|rule| ShippedFunctions {
                 lines: outside_tests.iter().filter(|f| f.rule == rule).map(|f| f.line).collect(),
                 functions: Vec::new(),
@@ -1604,6 +1609,8 @@ struct Walk<'a> {
     system: usize,
     /// The type whose `impl` block the current node is directly in.
     owner: Option<String>,
+    /// Whether the function around the current node has `#[should_panic]`.
+    must_panic: bool,
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     limited: Vec<(Finding, HashSet<String>)>,
@@ -1646,18 +1653,22 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
+        let outer = std::mem::replace(&mut self.must_panic, must_panic(&f.attrs));
         self.test += test;
         visit::visit_item_fn(self, f);
         self.test -= test;
+        self.must_panic = outer;
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
+        let outer = std::mem::replace(&mut self.must_panic, must_panic(&f.attrs));
         self.test += test;
         visit::visit_impl_item_fn(self, f);
         self.test -= test;
+        self.must_panic = outer;
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
@@ -1694,7 +1705,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if properties::is_proptest(mac)
             && let Some((parameters, block)) = properties::closure(mac.tokens.clone())
         {
-            self.property(&parameters, &block);
+            self.property(&parameters, &block, self.must_panic);
         }
     }
 }
@@ -1723,6 +1734,11 @@ fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
+/// Whether a test with these attributes passes only when it panics.
+fn must_panic(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("should_panic"))
+}
+
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.
 fn is_test_code(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_attr)
@@ -1743,13 +1759,14 @@ impl Walk<'_> {
         for property in properties::parts(body).into_iter().filter_map(|part| part.property) {
             self.functions.push(property.lines);
             if let Some(block) = &property.block {
-                self.property(&property.parameters, block);
+                self.property(&property.parameters, block, property.must_panic);
             }
         }
     }
 
-    /// Reads the body of one property. A property is a test.
-    fn property(&mut self, parameters: &[Pat], block: &Block) {
+    /// Reads the body of one property, which is a test, and the functions in it. One that `must_panic` fails when it returns
+    /// early.
+    fn property(&mut self, parameters: &[Pat], block: &Block, must_panic: bool) {
         self.findings.extend(outcomes::check(block));
         let mut body = Body::default();
         body.visit_block(block);
@@ -1763,7 +1780,12 @@ impl Walk<'_> {
             imported: &self.facts.imported,
         }
         .read();
-        self.ends.extend(ends);
+        if !must_panic {
+            self.ends.extend(ends);
+        }
+        self.test += 1;
+        self.visit_block(block);
+        self.test -= 1;
     }
 
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
@@ -1827,7 +1849,7 @@ impl Walk<'_> {
         .read();
         body.skips = skips;
         // A test that has to panic fails when it returns early.
-        if !attrs.iter().any(|a| a.path().is_ident("should_panic")) {
+        if !must_panic(attrs) {
             self.ends.extend(ends);
         }
         if let Some(declared) = &self.facts.limits {
@@ -1840,7 +1862,7 @@ impl Walk<'_> {
             uses.push(window_os::WindowUse::of(sig, self.owner.as_deref(), is_test, system, block, &body));
         }
         // A test that panics on purpose, or that `#[ignore]` keeps from running.
-        let skipped = attrs.iter().any(|a| a.path().is_ident("should_panic") || a.path().is_ident("ignore"));
+        let skipped = must_panic(attrs) || attrs.iter().any(|a| a.path().is_ident("ignore"));
         if is_test && !skipped && !body.asserts && !returns_result(sig, block) {
             self.no_assertion(sig, block, &body);
         }
