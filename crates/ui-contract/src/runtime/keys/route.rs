@@ -423,6 +423,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.command_enter = command_enter;
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
         stage.events = batch.events;
+        stage.next_place = batch.place + 1;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.repeats = batch.repeats;
         stage.claimed = claimed;
@@ -928,7 +929,7 @@ fn take_from_opener(ctx: &Context) {
     });
     current(ctx, |stage| {
         // Each window counts the places of its own events, so the taken ones follow the last one here.
-        let after = stage.events.iter().map(|(place, _)| place + 1).max().unwrap_or(0);
+        let after = stage.next_place;
         for (list, mut routed) in taken {
             for source in routed.items.iter_mut().filter_map(|item| item.source.as_mut()) {
                 let repeat = repeats.contains(&source.place);

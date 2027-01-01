@@ -19,7 +19,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::focus::key_release;
+use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
 use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
@@ -66,6 +66,7 @@ struct Held {
     font: String,
     search: String,
     toggle: bool,
+    toggle_id: Option<Id>,
     open: bool,
     /// The popup or popover around the control is open.
     more: bool,
@@ -106,7 +107,7 @@ fn show_search(ui: &mut Ui, held: &mut Held, dismiss: Dismiss) {
     let popup = PopupList::new("Fonts", Bind::bound(&mut open)).opened_by(&opener).list(list).overlay(|overlay| overlay.dismiss(dismiss));
     popup.show(ui, |ui, _| {
         TextField::new("Search", Bind::bound(&mut held.search)).placeholder("Search").show(ui);
-        Checkbox::new(Bind::bound(&mut held.toggle)).label("Favorites").show(ui);
+        held.toggle_id = Some(Checkbox::new(Bind::bound(&mut held.toggle)).label("Favorites").show(ui).response.id);
         let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key);
         let star = Cell::new(None);
         let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| {
@@ -518,8 +519,8 @@ fn a_field_inside_a_palettes_list_keeps_its_keys() {
     }
 }
 
-/// A key held down in the palette leads the list, and a key pressed in the list's window in the same frame counts as a
-/// press of its own: Space turns the toggle there, which a held key does not.
+/// A key held down in the palette leads the list, and what reaches the list's window in the same frame counts as a press of
+/// its own: Space, and the click of an assistive tool, turn the toggle there, which a held key does not.
 #[trial]
 fn a_key_held_in_the_palette_leaves_a_press_in_the_lists_window_alone() {
     for os in EVERY_OS {
@@ -529,9 +530,16 @@ fn a_key_held_in_the_palette_leaves_a_press_in_the_lists_window_alone() {
         let popup = bed.popup().expect("Enter on the button opens its popup");
         bed.click(popup, "Search");
         bed.key(Key::Tab, Modifiers::NONE);
-        bed.windows.send(bed.palette.get(), vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]);
-        bed.send(popup, vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)]);
-        assert!(bed.held.borrow().toggle, "{os:?}: Space turns the toggle on");
+        let toggle = bed.held.borrow().toggle_id.expect("the popup shows its toggle");
+        let space = vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)];
+        let click = vec![access_request(AccessActionKind::Click, toggle)];
+        for (events, on) in [(space, true), (click, false)] {
+            let lead = bed.held.borrow_mut().lead.take();
+            bed.windows.send(bed.palette.get(), vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]);
+            bed.send(popup, events);
+            assert_ne!(bed.held.borrow().lead, lead, "{os:?}: the held key leads the list");
+            assert_eq!(bed.held.borrow().toggle, on, "{os:?}: the press in the list's window turns the toggle");
+        }
     }
 }
 

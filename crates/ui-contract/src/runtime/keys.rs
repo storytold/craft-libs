@@ -515,6 +515,8 @@ struct AltTrack {
 pub(crate) struct Stage {
     batch: Batch,
     events: Vec<(usize, Event)>,
+    /// The first place after the frame's events ([`Batch::place`]), which count more kinds of events than `events` holds.
+    next_place: usize,
     /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
     key_plain: Vec<(usize, bool)>,
     /// The places of this pass's auto-repeats ([`Batch::repeats`]).
