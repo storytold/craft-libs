@@ -20,10 +20,15 @@ use super::{
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
-/// usage applications readers read (the document is then unchanged); a property already as asked
-/// leaves the file as it was, but for a `/D` that is no dictionary, which may become an empty one.
-/// Also refused, even then, when the edit has to open a stream where a dictionary belongs (see the
-/// [module](super) docs).
+/// usage applications readers read (the document is then unchanged). Also refused, even when the
+/// property is already as asked, when the edit has to open a stream where a dictionary belongs (see
+/// the [module](super) docs).
+///
+/// A visibility, lock or name already as asked writes nothing. A print or export state does: it
+/// is written again, the layer is taken out of any usage application that recommends another
+/// category as well and listed in one of its own, and a state of [`OutputState::WhenVisible`]
+/// takes it out of every application for that event. A `/D` that is no dictionary may become an
+/// empty one.
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     set_properties_all(doc, &[layer], edit)
 }
@@ -145,7 +150,8 @@ fn applied(reader: &mut Reader, event: &str, category: &[u8], caps: &auto::Caps)
 /// Whether every layer but those `edited` keeps the recommendations readers read for it: listing or
 /// unlisting a layer can push another's usage application past the budget, or free budget for one
 /// that was out of reach. Print reads the Print, View and Export categories of a Print application.
-/// The edited layers are held to the same except for the states `edit` asks to change. `old` reads the document before the edit and `new` the one after it.
+/// The edited layers are held to the same except for the states `edit` asks to change. `old` reads
+/// the document before the edit and `new` the one after it.
 fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, edit: &LayerEdit) -> Result<(), LayerError> {
     if !with_default_config(&mut old, |_, c| c.is_some()) || !with_default_config(&mut new, |_, c| c.is_some()) {
         return Ok(());

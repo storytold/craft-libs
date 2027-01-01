@@ -175,6 +175,120 @@ fn a_visibility_already_as_asked_leaves_the_file_as_it_was() {
 }
 
 #[test]
+fn hiding_a_layer_writes_the_list_its_base_state_needs_and_only_that() {
+    for base in ["ON", "OFF"] {
+        let mut config = Dict::new();
+        config.set("BaseState", Object::name(base));
+        let (mut doc, l) = layered(&["Walls", "Doors"], config, true);
+        // Both layers show: by the base state, or because `/ON` names them.
+        set_config(&mut doc, "ON", if base == "ON" { refs(&[]) } else { refs(&l) });
+        set_config(&mut doc, "OFF", refs(&[]));
+        assert!(properties(&doc, l[0]).unwrap().visible, "{base}");
+        set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+        assert!(!properties(&doc, l[0]).unwrap().visible, "{base}: hidden");
+        assert!(properties(&doc, l[1]).unwrap().visible, "{base}: the other layer keeps its default");
+        assert_eq!(count(&config_entry(&doc, b"OFF"), l[0]), usize::from(base == "ON"), "{base}: /OFF names it only where the base state shows it");
+        assert_eq!(count(&config_entry(&doc, b"ON"), l[0]), 0, "{base}: /ON no longer names it");
+        let hidden = write_full(&doc, &SaveOptions::default()).unwrap();
+        set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+        assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), hidden, "{base}: hiding it again changes nothing");
+    }
+}
+
+#[test]
+fn hiding_a_layer_turns_the_view_state_it_has_off() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    for layer in &l {
+        let mut view = Dict::new();
+        view.set("ViewState", Object::name("ON"));
+        let mut usage = Dict::new();
+        usage.set("View", Object::Dict(view));
+        set_usage(&mut doc, *layer, Object::Dict(usage));
+    }
+    let mut app = usage_application("View", "View", l[0]);
+    if let Object::Dict(d) = &mut app {
+        d.set("OCGs", refs(&l));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![app]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+    assert_eq!(view_state(&doc, l[0]).as_deref(), Some(&b"OFF"[..]));
+    assert!(properties(&doc, l[1]).unwrap().visible, "the other layer still shows");
+    assert_eq!(view_state(&doc, l[1]).as_deref(), Some(&b"ON"[..]));
+}
+
+/// A usage dictionary with a view and a print state, held by both layers of `doc` as one object.
+fn shared_usage(doc: &mut Document, l: &[ObjRef]) -> ObjRef {
+    let (mut view, mut print) = (Dict::new(), Dict::new());
+    view.set("ViewState", Object::name("ON"));
+    print.set("PrintState", Object::name("ON"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    usage.set("Print", Object::Dict(print));
+    let shared = doc.add(Object::Dict(usage));
+    for layer in l {
+        set_usage(doc, *layer, Object::Ref(shared));
+    }
+    shared
+}
+
+#[test]
+fn two_layers_sharing_a_usage_dictionary_each_get_their_own_copy_of_a_view_state_change() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let shared = shared_usage(&mut doc, &l);
+    let mut app = usage_application("View", "View", l[0]);
+    if let Object::Dict(d) = &mut app {
+        d.set("OCGs", refs(&l));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![app]));
+    let before = doc.get(shared);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(doc.get(shared), before, "the shared object is as it was");
+    assert_eq!(view_state(&doc, l[0]).as_deref(), Some(&b"OFF"[..]));
+    assert_eq!(view_state(&doc, l[1]).as_deref(), Some(&b"ON"[..]), "the other layer keeps its view state");
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+    assert!(properties(&doc, l[1]).unwrap().visible);
+}
+
+#[test]
+fn a_print_state_for_two_layers_that_share_a_usage_dictionary_is_written_to_neither_through_it() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let shared = shared_usage(&mut doc, &l);
+    let before = doc.get(shared);
+    set_properties_all(&mut doc, &l, &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_eq!(doc.get(shared), before, "the shared object is as it was");
+    for layer in &l {
+        assert_eq!(properties(&doc, *layer).unwrap().print, OutputState::Never);
+    }
+    let usage = |layer: ObjRef| doc.get(layer).as_dict().and_then(|g| g.get(b"Usage").cloned());
+    assert_ne!(usage(l[0]), Some(Object::Ref(shared)), "the first layer has a usage of its own");
+    assert_ne!(usage(l[1]), Some(Object::Ref(shared)), "so has the second");
+}
+
+#[test]
+fn a_print_state_already_as_asked_is_still_applied_by_an_application_of_its_own() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut mixed = usage_application("Print", "Print", l[0]);
+    if let Object::Dict(d) = &mut mixed {
+        d.set("Category", Object::Array(vec![Object::name("Print"), Object::name("View")]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![mixed]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_ne!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "the layer moves to an application of its own");
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+    let apps = print_applications(&doc);
+    assert!(apps.iter().any(|(c, g)| c.iter().all(|n| n == b"Print") && g.contains(&l[0])), "{apps:?}");
+    assert!(apps.iter().all(|(c, g)| c.iter().all(|n| n == b"Print") || !g.contains(&l[0])), "{apps:?}");
+}
+
+#[test]
 fn print_and_export_states_are_applied_through_the_auto_state() {
     let (mut doc, l) = layered(&["Notes", "Plan"], Dict::new(), true);
     set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), export: Some(OutputState::Always), ..edit() }).unwrap();

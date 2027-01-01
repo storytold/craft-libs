@@ -27,6 +27,11 @@
 //!   makes a listed group follow its `/Usage /View /ViewState`, over the lists; at most 256
 //!   applications, 16 categories per application and 4,096 groups are read.
 //!
+//! An edit leaves the file as it was for a name, lock or visibility that is already as asked. A
+//! print or export state is applied again instead: the layer leaves any usage application that
+//! also recommends another category and joins one of its own, and a state of
+//! [`OutputState::WhenVisible`] takes it out of every application for that event.
+//!
 //! Where they differ, by design (each has a test):
 //! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
 //!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
