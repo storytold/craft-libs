@@ -18,8 +18,8 @@ pub(crate) use place::{control_after, control_ahead, label_gap, with_tolerance};
 pub(crate) use props::inside;
 pub use props::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLayout, FormControls, FormLabelColumn, GlyphColon, GlyphLabel,
-    HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub,
-    SideLabel, UncaptionedRows, child_inset,
+    HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelLook,
+    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub(crate) use step::{
     LabelIn, LeafLabel, Trailing, drops_inert, flow_leaf, in_column, leaf, leaf_under, report_after_reach, run, show_leaf_in_flow,
