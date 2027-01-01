@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::{Part, Report, caught, detailed, short};
 use crate::temp::{TempDir, one_name};
 
-/// A write that is refused, fails or is canceled leaves every file as it was.
+/// A write that is refused leaves every file as it was. One that fails or is canceled leaves each file as it was or whole.
 pub const REFUSED: &str = "a write that is refused changes no file";
 /// A write that the app reports as done leaves the whole file.
 pub const COMPLETE: &str = "a write that is done is complete";

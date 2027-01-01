@@ -135,7 +135,8 @@ pub struct Known {
 pub struct Failure {
     /// The rule.
     pub rule: &'static str,
-    /// The command, writer or scene, followed by ` / ` and the parameter or the destination when the rule is about one.
+    /// The command, writer or scene, followed by ` / ` and the parameter, the destination or the step when the rule is about
+    /// one.
     pub row: String,
     /// What the row was given.
     pub input: String,
