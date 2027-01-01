@@ -556,6 +556,23 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
     }
 }
 
+/// The same for a dialog in a window of its own: the host forgets the open state that the dialog wrote there.
+#[trial]
+fn a_dialog_that_closed_itself_in_its_own_window_shows_when_opened_again() {
+    use craft_ui::testing::input::key_press;
+
+    let windows = dialog_windows();
+    let mut host = DialogHost::new();
+    for round in 0..2 {
+        host.open(SelfClosing);
+        let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window each time it opens");
+        windows.focus(window);
+        windows.frame(vec![], vec![key_press(egui::Key::Enter, Modifiers::NONE)], |ui| host.run(ui));
+        assert_eq!(dialog_window(&windows, &mut host), None, "open {round}: OK closes the dialog with its window");
+        assert_eq!(host.take::<SelfClosing>(), Some(DialogResult::Ok(())), "open {round}: OK answers");
+    }
+}
+
 /// Automation cannot change the unsaved question's choice or its "Apply to All" box while an answer waits, as a
 /// programmatic OK cannot: the fields keep reporting the answer that waits.
 #[trial]
@@ -4111,6 +4128,15 @@ fn dialog_windows() -> craft_ui_test_kit::windows::Windows {
     windows
 }
 
+/// The window other than the root's that shows a dialog once `host` ran for a few frames.
+fn dialog_window(windows: &craft_ui_test_kit::windows::Windows, host: &mut DialogHost) -> Option<ViewportId> {
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| host.run(ui));
+    }
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    out.trees.iter().map(|(window, _)| *window).find(|window| *window != ViewportId::ROOT)
+}
+
 /// The scope that shows a dialog decides its placement, even when another scope measured it first.
 #[trial]
 fn measuring_a_dialog_does_not_choose_its_window() {
@@ -4760,6 +4786,49 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
 }
 
+/// A dialog that replaces an open one gives the focus back to the control that opened the first, whether the focus stood
+/// in the replaced dialog or nowhere.
+#[trial]
+fn a_replacement_dialog_returns_the_focus_to_the_opener_of_the_first() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    fn parent(close: &Arc<AtomicBool>) -> Parent {
+        Parent { ask: Arc::new(AtomicBool::new(false)), close: Arc::clone(close) }
+    }
+
+    for focused in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let close = Arc::new(AtomicBool::new(false));
+        let (shown, closing) = (Rc::clone(&host), Arc::clone(&close));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            if craft_ui::contract::clicked(&Button::new("Settings").show(ui)) {
+                host.open(parent(&closing));
+            }
+            host.run(ui);
+        });
+        fixture.settle();
+        let opener = fixture.by_label("Settings").expect("the opener shows");
+        fixture.access(AccessActionKind::Focus, &opener).idle(2);
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let ask = fixture.by_label("Ask").expect("the first dialog shows");
+        fixture.access(AccessActionKind::Focus, &ask).idle(2);
+        if !focused {
+            let held = fixture.focused().expect("the dialog's button has the focus");
+            fixture.ctx().memory_mut(|memory| memory.surrender_focus(held));
+            fixture.idle(2);
+        }
+        assert_eq!(fixture.focused().is_some(), focused, "precondition: the focus stands in the dialog or nowhere");
+        host.borrow_mut().open(parent(&close));
+        fixture.settle();
+        assert!(host.borrow().is_open::<Parent>(), "focus in the first dialog {focused}: the replacement shows");
+        close.store(true, Ordering::Relaxed);
+        fixture.settle();
+        assert!(!host.borrow().is_open::<Parent>(), "focus in the first dialog {focused}: the replacement closed");
+        assert_eq!(fixture.tree().focused_key(), opener.node, "focus in the first dialog {focused}: the focus is back on its opener");
+    }
+}
+
 /// A dialog opens with the focus on its default button, in the footer: the page keys scroll its body from there.
 #[trial]
 fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
@@ -4787,28 +4856,33 @@ fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
     assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
 }
 
+/// A dialog whose rows do not fit in its greatest height.
+struct LongDialog;
+
+impl StackDialog for LongDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("long-list")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        use craft_ui::contract::overlay::SizeLimits;
+
+        let dialog = Dialog::new("Long list").overlay(|layer| layer.size_limits(SizeLimits::at_most(vec2(500.0, 300.0))));
+        let buttons = [FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("Done", DialogRole::Accept)];
+        let shown = dialog.buttons(buttons).show(ui, |ui, _| {
+            for row in 0..80 {
+                Text::new(format!("Row {row}")).show(ui);
+            }
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
 /// A hosted dialog that replaces an open dialog starts with its body scrolled to the top.
 #[trial]
 fn a_replacement_dialog_starts_at_the_top_of_its_body() {
-    struct LongDialog;
-
-    impl StackDialog for LongDialog {
-        type Result = ();
-
-        fn id(&self) -> DialogId {
-            dialog_id("long-list")
-        }
-
-        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-            let shown = Dialog::new("Long list").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
-                for row in 0..80 {
-                    Text::new(format!("Row {row}")).show(ui);
-                }
-            });
-            shown.output.closed.map(|_| DialogResult::Cancel)
-        }
-    }
-
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = running(&host);
     host.borrow_mut().open(LongDialog);
@@ -4823,13 +4897,74 @@ fn a_replacement_dialog_starts_at_the_top_of_its_body() {
     assert!(visible(&fixture, "Row 0") && !visible(&fixture, "Row 79"), "the replacement starts at the top");
 }
 
+/// A dialog in a window of its own starts at the top of its body each time it opens: one that replaces an open dialog, and
+/// one opened again after it closed.
+#[trial]
+fn a_dialog_in_its_own_window_starts_at_the_top_each_time_it_opens() {
+    use craft_ui::testing::input::key_press;
+
+    for reopened in [false, true] {
+        let windows = dialog_windows();
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(500.0, 300.0))));
+        // Whether the dialog's window shows its first and its last row once `keys` had their effect.
+        let rows = |host: &mut DialogHost, keys: Vec<egui::Event>| {
+            let mut out = windows.frame(vec![], keys, |ui| host.run(ui));
+            for _ in 0..30 {
+                out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            }
+            let painted: Vec<_> = out.texts.iter().filter(|(window, _)| *window != ViewportId::ROOT).flat_map(|(_, texts)| texts).collect();
+            ["Row 0", "Row 79"].map(|row| painted.iter().any(|text| text.text == row && text.visible_bounds.is_positive()))
+        };
+        let mut host = DialogHost::new();
+        host.open(LongDialog);
+        let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window");
+        windows.focus(window);
+        assert_eq!(rows(&mut host, vec![]), [true, false], "reopened {reopened}: the first dialog starts at the top");
+        let end = vec![key_press(egui::Key::End, Modifiers::NONE)];
+        assert_eq!(rows(&mut host, end), [false, true], "reopened {reopened}: End scrolls it to the bottom");
+        if reopened {
+            assert!(host.cancel::<LongDialog>(&windows.ctx), "the open dialog cancels");
+            assert_eq!(rows(&mut host, vec![]), [false, false], "the closed dialog is gone");
+        }
+        host.open(LongDialog);
+        assert_eq!(rows(&mut host, vec![]), [true, false], "reopened {reopened}: the next dialog starts at the top");
+    }
+}
+
+/// A dialog that replaces an open one in a window of its own takes its first focus there, as a newly opened one does.
+#[trial]
+fn a_replacement_dialog_in_its_own_window_takes_its_first_focus() {
+    use craft_ui::testing::input::key_press;
+
+    let windows = dialog_windows();
+    let mut host = DialogHost::new();
+    host.open(LongDialog);
+    let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window");
+    windows.focus(window);
+    let focused = |host: &mut DialogHost, keys: Vec<egui::Event>| {
+        windows.frame(vec![], keys, |ui| host.run(ui));
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        let (_, tree) = out.trees.iter().find(|(shown, _)| *shown == window).expect("the dialog keeps its window");
+        tree.name_of(tree.focused_key()).map(str::to_owned)
+    };
+    let first = focused(&mut host, vec![]);
+    assert_eq!(first.as_deref(), Some("Done"), "a dialog opens on its default button");
+    let moved = focused(&mut host, vec![key_press(egui::Key::Tab, Modifiers::NONE)]);
+    assert!(moved.is_some() && moved != first, "Tab moves the focus to another button: {moved:?}");
+    host.open(LongDialog);
+    assert_eq!(focused(&mut host, vec![]), first, "the replacement opens on its default button too");
+}
+
 /// A hosted dialog that replaces an open one of its type opens anew, in a layer of the host's window and in a window of
 /// its own: what its body resets as it opens is reset again, and only once while the dialog stays open.
 #[trial]
 fn a_replacement_dialog_opens_anew_in_a_layer_and_in_its_own_window() {
     use craft_ui::runtime::overlay;
 
-    struct Watched(Rc<Cell<bool>>);
+    struct Watched(Arc<AtomicBool>);
 
     impl StackDialog for Watched {
         type Result = ();
@@ -4842,7 +4977,7 @@ fn a_replacement_dialog_opens_anew_in_a_layer_and_in_its_own_window() {
             let opening = &self.0;
             let shown = Dialog::new("Watched").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
                 if overlay::drawing_parent(ui.ctx()).is_some_and(|layer| overlay::opening(ui.ctx(), layer)) {
-                    opening.set(true);
+                    opening.store(true, Ordering::Relaxed);
                 }
                 Text::new("Row").show(ui);
             });
@@ -4852,16 +4987,16 @@ fn a_replacement_dialog_opens_anew_in_a_layer_and_in_its_own_window() {
 
     for own_window in [false, true] {
         let windows = if own_window { dialog_windows() } else { craft_ui_test_kit::windows::Windows::new() };
-        let opening = Rc::new(Cell::new(false));
+        let opening = Arc::new(AtomicBool::new(false));
         let mut host = DialogHost::new();
         for turn in 1..=3 {
-            host.open(Watched(Rc::clone(&opening)));
+            host.open(Watched(Arc::clone(&opening)));
             for _ in 0..4 {
                 windows.frame(vec![], vec![], |ui| host.run(ui));
             }
-            assert!(opening.take(), "dialog {turn} opens anew, in its own window: {own_window}");
+            assert!(opening.swap(false, Ordering::Relaxed), "dialog {turn} opens anew, in its own window: {own_window}");
             let out = windows.frame(vec![], vec![], |ui| host.run(ui));
-            assert!(!opening.get(), "dialog {turn} stays open, in its own window: {own_window}");
+            assert!(!opening.load(Ordering::Relaxed), "dialog {turn} stays open, in its own window: {own_window}");
             assert_eq!(out.trees.iter().any(|(window, _)| *window != ViewportId::ROOT), own_window, "dialog {turn}");
         }
     }

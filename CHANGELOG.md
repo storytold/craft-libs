@@ -26,8 +26,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui: a task bar goes back to its side once that side has room
 
 - A `TaskBar` takes its side by the anchor of each pass. A bar that hung above an anchor with no room below it, such as an
-  artboard that fills the canvas, hangs under the next selection when there is room. Before, it stayed above every later
-  anchor until it closed. `Place::following_anchor` sets the same for other layers.
+  artboard that reaches the bottom of the canvas, hangs under the next selection when there is room. Before, it stayed
+  above every later selection that had room above it, until the bar closed. `Place::following_anchor` sets the same for
+  other layers.
+
+### craft-ui: Enter and Escape reach a dialog while nothing has the focus
+
+- While a modal dialog covers a canvas and nothing in the window has the focus, Enter and Escape go to the dialog: Enter
+  presses its default button where `Dialog::close_on_enter` is set, and Escape closes it. The canvas's tool, its session
+  control and the inline containers that close on Escape (`CancelRule::Close`) get neither key. Before, they took the
+  key first: an eyedropper on a canvas took the Escape, and the dialog over it stayed open. A canvas inside the dialog
+  still gets both keys.
 
 ### craft-color-ui: a Color Picker that opens again at once starts anew
 
@@ -39,8 +48,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui: a dialog that replaces an open one opens anew
 
 - A dialog that replaces an open one of its type in a `DialogHost` counts as opened anew, also in a window of its own. Its
-  lists start on the row they open on, and the body of a dialog in the host's window starts at the top. Before, they kept
-  the state of the dialog that was replaced.
+  lists start on the row they open on, its body starts at the top, and it takes its first focus. Before, it kept the state
+  of the dialog that was replaced.
+- When the new dialog closes, the focus goes back to the control that opened the first one. Before, nothing had the focus.
+
+### craft-ui: a dialog in a window of its own opens anew each time
+
+- A dialog in a window of its own that closed itself, as one does when its OK is pressed, shows again when a `DialogHost`
+  opens it again. Before, the host listed it as open and no window showed.
+- Its body starts at the top each time it opens. Before, it opened where it was scrolled to when it closed.
+
+### craft-ui: a layer that fades out keeps its scroll position
+
+- The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
+  during the fade.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 

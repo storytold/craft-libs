@@ -1235,20 +1235,29 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
 /// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
-/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself.
+/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself. A layer that
+/// appears anew while the pass before still showed it (a dialog that replaces an open one under the same id) keeps the
+/// opener of the one it replaces, unless the focus stands outside them: a stop inside is gone once the layer closes.
 fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
-    match state.last_scopes.get(&id).filter(|_| !entering) {
-        Some(last) => last.opener,
-        None => noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)))),
+    let last = state.last_scopes.get(&id);
+    if let Some(last) = last.filter(|_| !entering) {
+        return last.opener;
+    }
+    let at = noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None))));
+    let inside = |at: StopKey| state.last_stops.iter().any(|rec| rec.stop.key() == at && state.within(rec.scope, id));
+    match last.filter(|last| !last.closing) {
+        Some(replaced) if at.is_none_or(inside) => replaced.opener,
+        _ => at,
     }
 }
 
 /// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
 /// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
-/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is. `viewport` is the window
-/// the layer showed in.
+/// or nowhere, as for a scope that went away. A scope this pass did not show does not play one. `viewport` is the window
+/// the layer showed in, where the next pass that shows the scope is its first one again and takes its initial focus.
 pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
     with_viewport(ctx, viewport, |state| {
+        state.seen.remove(&id);
         if let Some(scope) = state.scopes.get_mut(&id) {
             scope.closing = true;
         }

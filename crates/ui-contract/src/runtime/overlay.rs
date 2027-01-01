@@ -923,6 +923,13 @@ pub(crate) fn appears(ctx: &Context, id: Id, exiting: bool) -> bool {
     reopened(ctx, id, exiting) || with_persist(ctx, pass::current_viewport(ctx), |persist| !persist.appeared.contains_key(&id))
 }
 
+/// [`appears`] for a container shown in an OS window of its own, read in the pass of the window it opens from, before
+/// its own window's pass runs: that window has not shown it, or no longer counts it as shown (`end_stack_dialog`).
+pub(crate) fn appears_in_own_window(ctx: &Context, id: Id) -> bool {
+    let window = crate::runtime::egui::viewports::viewport_id(id);
+    PerViewport::<Persist>::with_existing(ctx, window, |persist| !persist.appeared.contains_key(&id)).unwrap_or(true)
+}
+
 /// Records that the layer `id` shows in the running viewport in this pass; returns whether it appears in it
 /// ([`appears`]). A layer shown in a popup window is recorded in its opener's viewport too, where its host runs.
 pub(crate) fn note_appeared(ctx: &Context, id: Id, exiting: bool) -> bool {
@@ -1386,8 +1393,8 @@ pub fn hold_for_new_modal(ctx: &Context) {
 
 /// Ends the layers that `dialog` showed in this viewport in the current or previous pass and removes them from the
 /// current stack. Clears their shown memory, open state, and appearance records so a dialog that reuses their ids
-/// starts a new opening. Also clears appearance records in windows the dialog showed. The ended layers' focus scopes
-/// close so the end of the pass can return focus to their openers.
+/// starts a new opening. The layers shown in an OS window of the dialog's own, the dialog itself among them, end the same
+/// way. The ended layers' focus scopes close so the end of the pass can return focus to their openers.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
@@ -1402,6 +1409,9 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
     });
+    // The pass of `viewport` holds no entry of a layer that shows in another window: each window of the dialog lists its
+    // own in `appeared`.
+    let mut ended: Vec<(ViewportId, Id)> = Vec::new();
     PerViewport::<Persist>::each_viewport(ctx, |window, persist| {
         if window == viewport {
             for id in &shown {
@@ -1409,15 +1419,16 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
             }
         }
         if persist.dialog_owner == Some((viewport, dialog)) {
-            persist.appeared.clear();
+            ended.extend(persist.appeared.drain().map(|(id, _)| (window, id)));
             persist.dialog_owner = None;
         }
     });
     crate::runtime::windows::clear_dialog_fallbacks(ctx, viewport, dialog);
-    for id in shown {
+    ended.extend(shown.into_iter().map(|id| (viewport, id)));
+    for (window, id) in ended {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
-        crate::runtime::focus::end_scope(ctx, viewport, id);
+        crate::runtime::focus::end_scope(ctx, window, id);
     }
 }
 

@@ -246,13 +246,16 @@ fn a_selection_bar_hangs_above_its_anchor_flips_below_without_room_and_cannot_be
 }
 
 /// A bar that stays open while its anchor changes takes its side by the new anchor: above one with no room below it, and
-/// under the next one that has the room. A drag then leaves it where it was dropped.
+/// under the next one that has the room, also when that one leaves room above it as well. A drag then leaves the bar
+/// where it was dropped.
 #[trial]
 fn an_open_bar_hangs_under_each_anchor_that_has_room_below() {
     for fixed in [false, true] {
         let scene = scene();
         let mut fixture = fixture(&scene, fixed);
-        for (anchor, below) in [(low_frame(), false), (frame(DocVec::ZERO), true), (low_frame(), false), (frame(DocVec::ZERO), true)] {
+        // A frame in the middle of the canvas, with room for the bar on both sides.
+        let middle = || frame(DocVec::new(0.0, 80.0));
+        for (anchor, below) in [(low_frame(), false), (middle(), true), (low_frame(), false), (middle(), true)] {
             scene.borrow_mut().anchor = anchor;
             fixture.settle();
             let shown = seen(&scene);
@@ -260,6 +263,8 @@ fn an_open_bar_hangs_under_each_anchor_that_has_room_below() {
             let at = format!("fixed {fixed}: anchor {:?}, bar {:?}", shown.bounds, shown.rect);
             assert_eq!(centred_under_anchor(&shown), below, "{at}");
             assert_eq!(shown.rect.bottom() <= shown.bounds.top() + SLACK, !below, "{at}");
+            let above = shown.bounds.top() - shown.area.top();
+            assert!(above > 1.5 * shown.rect.height(), "{at}: precondition, the bar also has room above its anchor in {:?}", shown.area);
         }
         if fixed {
             continue;

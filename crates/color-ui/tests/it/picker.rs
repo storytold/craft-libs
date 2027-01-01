@@ -364,7 +364,7 @@ fn a_dialog_reopened_keeps_only_web_colors_and_recalls_the_values_kept_on_ok() {
 }
 
 /// A dialog that is opened again in the frame after the press of Escape that closed it has the focus in its hex field,
-/// as the first opening had, so Escape closes it each time.
+/// as the first opening had. Escape closes each of them.
 #[trial]
 fn a_dialog_opened_again_at_once_has_the_focus_in_its_hex_field() {
     use craft_ui::testing::focus::key_release;
@@ -382,6 +382,38 @@ fn a_dialog_opened_again_at_once_has_the_focus_in_its_hex_field() {
         let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
         assert!(matches!(answer, Some(DialogResult::Cancel)), "opening {turn}: Escape closes the dialog");
     }
+}
+
+/// On its Color Swatches view the picker has nothing in focus, and the eyedropper on the canvas under it takes every
+/// Escape that it is offered. One Escape closes the picker.
+#[trial]
+fn one_escape_closes_a_picker_on_its_swatches_over_an_eyedropper() {
+    use craft_behavior::{CanvasView, kurbo};
+    use craft_color_ui::ui::DropperTool;
+    use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let dropper = Rc::new(RefCell::new(DropperTool::new(|_| None)));
+    let (shown, hosted) = (Rc::clone(&dialogs), Rc::clone(&dropper));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), kurbo::Point::new(300.0, 200.0), 1.0);
+        let _ = Canvas::new("Document").document(kurbo::Size::new(600.0, 400.0)).view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut());
+            }
+        });
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(vec2(900.0, 700.0));
+    let libraries = vec![PickerLibrary::new("Basic", vec![(Label::from("Brick"), SWATCH_RED)])];
+    let request = craft_ui::runtime::requests::ColorRequest::new("fill", SWATCH_RED).on_swatches();
+    dialogs.borrow_mut().open(ColorPickerDialog::from_request(request).swatch_view(PickerSwatches::new(libraries, "No swatches")));
+    fixture.settle();
+    assert!(fixture.by_label("Brick").is_some(), "precondition: the picker shows its swatches");
+    assert_eq!(fixture.focused(), None, "precondition: nothing has the focus");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
+    assert!(matches!(answer, Some(DialogResult::Cancel)), "one Escape closes the picker");
+    assert!(!dropper.borrow_mut().cancelled(), "the eyedropper gets no Escape");
 }
 
 /// A replacement picker shows its new color and gives its hex field the focus.
