@@ -6,12 +6,7 @@ use std::collections::BTreeSet;
 use craft_geom::{Anchor, AnchorKind, SubPath};
 use kurbo::{CubicBez, ParamCurveArclen};
 
-use super::{ACCURACY, TINY, part};
-
-/// The shortest rest (pt) at the end of a run that is a piece of its own. On a curve of up to about 10,000 pt, the cuts at
-/// both ends of a piece and its measured length are together off by less than this, so a piece has no rest when it is
-/// divided by its own length.
-const SHORTEST_REST: f64 = 1e-4;
+use super::{ACCURACY, SAME_LENGTH, TINY, part};
 
 /// What a piece [`divide_dashes`] cuts is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +144,7 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     let (dash, gap) = (dash * scale, gap * scale);
     // What is left past `end` is no piece of its own: the length measured and the sum of many pieces are not exact. A
     // fitted pattern leaves no rest but the rounding of that sum. A run or a dash shorter than the rest still makes a piece.
-    let shortest = if fit { TINY } else { SHORTEST_REST };
+    let shortest = if fit { TINY } else { SAME_LENGTH };
     let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0);
     let most = (end / (dash + gap)).ceil() * if gap > 0.0 { 2.0 } else { 1.0 };
     if !(most.is_finite() && most <= room as f64) {

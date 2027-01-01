@@ -240,6 +240,77 @@ fn the_length_a_drag_asks_for() {
     assert!(extend_length_to(&sp, false, pt(f64::NAN, 0.0), ExtendMode::Straight).is_none());
 }
 
+/// An end that was brought nearest a point stands there: the same point asks for no length, and the path stays as it is.
+#[test]
+fn an_end_that_stands_nearest_the_point_stays_there() {
+    let tilted = line(&[(20.3, 30.7), (121.7, 55.3)], false);
+    let level = line(&[(0.0, 0.0), (100.0, 0.0)], false);
+    let wave = SubPath::new(
+        vec![
+            Anchor::with_handles(pt(20.0, 30.0), pt(20.0, 30.0), pt(60.0, 10.0)),
+            Anchor::with_handles(pt(130.0, 60.0), pt(90.0, 90.0), pt(130.0, 60.0)),
+        ],
+        false,
+    );
+    let (straight, bezier, arc) = (ExtendMode::Straight, ExtendMode::Bezier, ExtendMode::Arc);
+    for (path, at_start, to, mode) in [
+        (&tilted, false, pt(60.2, 51.1), straight),
+        (&tilted, true, pt(60.2, 51.1), straight),
+        (&tilted, true, pt(-30.2, 44.1), bezier),
+        (&wave, false, pt(-30.2, 44.1), straight),
+        (&wave, true, pt(150.0, 60.0), bezier),
+        (&wave, false, pt(150.0, 60.0), bezier),
+        // A far point, from an end that is cut back on a curve.
+        (&wave, false, pt(900.0, 9000.0), straight),
+        (&wave, true, pt(-3700.0, -8100.0), straight),
+        (&wave, false, pt(9000.0, 90000.0), straight),
+        // Points outside the circle of the end and inside it, and one that is nearest the path itself.
+        (&quarter(), false, pt(-540.0, 720.0), arc),
+        (&quarter(), true, pt(720.0, -540.0), arc),
+        (&quarter(), false, pt(-30.0, 40.0), arc),
+        (&quarter(), false, pt(-3.0, -20.0), arc),
+        (&quarter(), false, pt(160.0, -20.0), arc),
+        // A point past the other end: the path keeps the least that shortening leaves.
+        (&level, false, pt(-50.0, 0.0), straight),
+    ] {
+        let len = extend_length_to(path, at_start, to, mode).unwrap();
+        assert!(len.abs() > 1.0, "{to:?} {mode:?}: {len}");
+        let out = extend_open(path, at_start, len, mode).unwrap();
+        assert_eq!(extend_length_to(&out, at_start, to, mode), Some(0.0), "{to:?} {mode:?}");
+        assert_eq!(extend_open(&out, at_start, 0.0, mode), Some(out), "{to:?} {mode:?}");
+    }
+}
+
+/// A length of less than a ten-thousandth of a point is none.
+#[test]
+fn a_point_just_beside_the_end_asks_for_no_length() {
+    let sp = line(&[(0.0, 0.0), (100.0, 0.0)], false);
+    for (x, want) in [(100.00009, 0.0), (99.99991, 0.0), (100.00011, 0.00011), (99.99989, -0.00011)] {
+        let len = extend_length_to(&sp, false, pt(x, 0.0), ExtendMode::Straight).unwrap();
+        assert!(near(len, want, 1e-6), "{x}: {len}");
+    }
+}
+
+/// An arc ends at the place of its circle nearest the point: a little shorter or longer, it ends farther away.
+#[test]
+fn an_arc_ends_nearest_the_point() {
+    let sp = quarter();
+    for (at_start, to) in
+        [(false, pt(-540.0, 720.0)), (true, pt(720.0, -540.0)), (false, pt(-80.0, -90.0)), (false, pt(-30.0, 40.0)), (false, pt(-3.0, -20.0))]
+    {
+        let off = |len: f64| {
+            let out = extend_open(&sp, at_start, len, ExtendMode::Arc).unwrap();
+            let end = if at_start { out.anchors.first() } else { out.anchors.last() };
+            end.unwrap().p.distance(to)
+        };
+        let len = extend_length_to(&sp, at_start, to, ExtendMode::Arc).unwrap();
+        assert!(off(len) < off(len - 0.01) && off(len) < off(len + 0.01), "{to:?}: {len}");
+    }
+    // A point beside the other half of the circle is nearest the end of the half circle.
+    let half = extend_length_to(&sp, false, pt(30.0, -150.0), ExtendMode::Arc).unwrap();
+    assert!(near(half, std::f64::consts::PI * 100.0, 6.0), "{half}");
+}
+
 #[test]
 fn crossings_are_found_on_both_paths() {
     let a = PathData::single(line(&[(0.0, 0.0), (100.0, 100.0)], false));

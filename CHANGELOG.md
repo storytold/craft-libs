@@ -336,6 +336,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
   instead of the arrow.
 
+### craft-pathops: an end that stands nearest a point has no length to go
+
+- `extend_length_to` gives exactly 0 when the end is less than 0.0001 pt away from the place nearest the point. Before, it
+  gave a rest of up to a few millionths of a point, so an app that extended a path to the same point again moved the end
+  and, in a straight line or along an arc, could add an anchor.
+- With `ExtendMode::Arc`, the length is measured on the circle that the end follows. Before, the end stopped a fraction of a
+  point beside the nearest place, or well short of it when the point was near the center of the circle.
+- `extend_open` cuts a curve more exactly when it shortens a path. Before, a straight line that went on from the cut could
+  end up to about 0.1 pt beside the place nearest a point that was 10,000 pt away.
+
 ### craft-pathops: dashes divided again by the same lengths stay whole
 
 - `divide_dashes` without `fit` gives a rest shorter than 0.0001 pt at the end of a run to the piece before it. Before, a
