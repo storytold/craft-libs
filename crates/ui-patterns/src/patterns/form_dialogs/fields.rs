@@ -123,10 +123,11 @@ pub struct DialogFields {
     reset: BTreeSet<String>,
 }
 
-/// Equal when the values are; the opening snapshot is bookkeeping, not content.
+/// Equal when the values and the mixed marks are; the opening snapshot and the marks of the reset buttons are bookkeeping,
+/// not content.
 impl PartialEq for DialogFields {
     fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
+        self.values == other.values && self.mixed == other.mixed
     }
 }
 
@@ -339,10 +340,10 @@ impl DialogFields {
         changed
     }
 
-    /// Whether any value differs from the snapshot (Reset is enabled only then).
+    /// Whether any value or mixed mark of the snapshot differs (Reset is enabled only then).
     // new.
     pub fn changed(&self) -> bool {
-        self.opening.iter().any(|(key, value)| self.values.get(key) != Some(value))
+        self.opening.iter().any(|(key, value)| self.values.get(key) != Some(value)) || !self.opening_mixed.is_subset(&self.mixed)
     }
 
     /// Keeps only the keys `allowed` names whose value passes `fits`: what a remembered map goes

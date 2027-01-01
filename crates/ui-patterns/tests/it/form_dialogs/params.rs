@@ -1932,8 +1932,40 @@ fn a_mixed_key_shows_mixed_stays_out_of_the_answer_and_a_custom_row_sees_it_unti
     fixture.settle();
     assert_eq!(seen.load(Ordering::Relaxed), SEEN_PLAIN, "the custom row sees the mark gone after an edit");
 
+    assert!(values.borrow().changed(), "the marks of the snapshot are gone");
     assert!(values.borrow_mut().reset(), "Reset changes the values");
     assert!(values.borrow().is_mixed("width") && !values.borrow().contains("width"), "Reset marks the key again");
+    assert!(!values.borrow().changed(), "every mark of the snapshot is back");
+}
+
+/// A custom row that only marks its key mixed, or only takes that mark away, edits the values: they keep the change, and
+/// the output names the row as edited.
+#[trial]
+fn a_custom_row_that_changes_only_its_mixed_mark_edits_the_values() {
+    let params = vec![Param::custom("light", "Light", |ui, fields, _| {
+        let turn = ui.button("Turn");
+        if turn.clicked() {
+            if fields.is_mixed("light") {
+                fields.remove("light");
+            } else {
+                fields.set_mixed("light");
+            }
+        }
+        turn
+    })];
+    let (values, edited) = (Rc::new(RefCell::new(DialogFields::new())), Rc::new(RefCell::new(Vec::new())));
+    let (shown, named) = (Rc::clone(&values), Rc::clone(&edited));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        named.borrow_mut().extend(out.edited);
+    });
+    fixture.settle();
+    let turn = fixture.texts().iter().find(|painted| painted.text == "Turn").map(|painted| painted.rect.center()).expect("the row's button");
+    for marked in [true, false] {
+        fixture.click_at(turn).settle();
+        assert_eq!(values.borrow().is_mixed("light"), marked, "the values keep what the press did to the mark");
+        assert_eq!(std::mem::take(&mut *edited.borrow_mut()), ["light"], "marked {marked}: the press is an edit of the row");
+    }
 }
 
 // A drag of a slider is one gesture: one begin, updates and one commit with one gesture id, a second pass of every

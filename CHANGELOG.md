@@ -163,6 +163,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reduced. Before, the button reported none.
 - Reset in the hosted New Document dialog restores the details memory that the app gave with `HostedNewDocument::memory`.
   Before, the button cleared that memory.
+- The mixed marks of `DialogFields` count in `==` and in `DialogFields::changed`. Reset Panel takes the mark from a mixed
+  row, and a row without a default then has no value: Reset, by the host or in the footer, marks it again. Before, Reset
+  was disabled there. A custom row that changes only the mark of its key now edits the values. Before, that change was
+  lost.
 - The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
   resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
   settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.

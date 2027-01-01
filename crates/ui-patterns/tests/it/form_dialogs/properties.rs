@@ -460,6 +460,44 @@ fn a_reset_of_the_host_restores_every_tab_and_the_mixed_marks() {
     assert_eq!(mixed(), Some(true), "the next passes keep the mark");
 }
 
+/// Reset Panel takes the mixed mark from a row without a default, which then has no value. The dialog has a Reset for that,
+/// and both the host's and the footer's mark the row again.
+#[trial]
+fn reset_restores_the_mixed_mark_that_reset_panel_took() {
+    for from_footer in [false, true] {
+        let mut fields = DialogFields::new();
+        fields.set_mixed("extra");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host
+            .borrow_mut()
+            .open(HostedPropertiesDialog::new("properties", fields, |values| PropertiesDialog::new("properties", "Properties", tabs(), values)));
+        fixture.idle(6);
+        let state = || {
+            let host = host.borrow();
+            let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+            (fields.is_mixed("extra"), fields.contains("extra"), host.can_reset_by_id(id))
+        };
+        assert_eq!(state(), (true, false, false), "from_footer {from_footer}: Extra opens mixed, with nothing to reset");
+
+        let reset_panel = fixture.by_label("Reset Panel").expect("a resettable tab shows the Reset Panel button");
+        fixture.click(&reset_panel).idle(4);
+        assert_eq!(state(), (false, false, true), "from_footer {from_footer}: Reset Panel takes the mark and leaves no value");
+
+        if from_footer {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+            fixture.click(&reset).idle(4);
+            fixture.hold(Modifiers::NONE);
+        } else {
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+        }
+        fixture.idle(4);
+        assert_eq!(state(), (true, false, false), "from_footer {from_footer}: Extra is mixed again");
+    }
+}
+
 /// The reason a host gives in the two tests below.
 const TOO_LARGE: &str = "Too large";
 
