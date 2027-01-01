@@ -1018,7 +1018,7 @@ mod tests {
         assert!(decoder.decode(&chunk, 0).is_err());
         let next = crate::hevc::decode::synth_tests::missing_reference_picture(1, &[]);
         assert!(decoder.decode(&next, 1).is_err(), "the cut picture's error");
-        assert!(decoder.decode(&[], 2).is_ok());
+        decoder.decode(&[], 2).unwrap();
     }
 
     /// Keep every worker of `decoder`'s pool busy until the returned barrier is waited on, so the
@@ -1090,7 +1090,7 @@ mod tests {
             let mut decoder = Decoder::with_threads(2);
             decoder.set_intra_picture_parallel(Some(split));
             let gate = hold_workers(&decoder);
-            assert!(decoder.decode(&cut_picture(0), 0).is_ok());
+            decoder.decode(&cut_picture(0), 0).unwrap();
             // The job counts its picture in the stats after publishing its rows and before reporting.
             let shared = decoder.shared.clone();
             let stats = shared.stats.lock().unwrap();
