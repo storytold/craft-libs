@@ -727,6 +727,56 @@ fn a_sheet_with_the_natural_height_shows_every_row() {
     assert_eq!(painted.borrow().len(), 5, "every row is shown: {:?}", painted.borrow());
 }
 
+/// A sheet asks for the width of its columns. So a dialog sized from its content, a label that asks for the least width
+/// and a body that scrolls sideways build none of its rows out of view: a pass builds as many rows of 2,000 as of 200.
+#[trial]
+fn a_sheet_that_is_given_no_width_builds_only_the_rows_in_view() {
+    use craft_ui::contract::{Bind, Scroll, ShowContainer as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::form::Field;
+    use craft_ui::layout_components::Stack;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Around {
+        Dialog,
+        Field,
+        SidewaysScroller,
+    }
+    for around in [Around::Dialog, Around::Field, Around::SidewaysScroller] {
+        // The most rows that one pass built, the first one included. Each pass reads the count of the pass before it.
+        let most_built = |count| {
+            let most = Rc::new(Cell::new(0));
+            let (seen, state) = (most.clone(), RefCell::new(GridState::new(a1(), 1.0)));
+            let mut fixture = Fixture::new(move |ui| {
+                let built = craft_ui::testing::row_builds(ui.ctx()).iter().map(|(_, builds)| builds).sum::<u32>();
+                seen.set(seen.get().max(built));
+                let model = Short { rows: LineIndex::uniform(ROW, count), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                let mut state = state.borrow_mut();
+                let mut sheet = |ui: &mut egui::Ui| {
+                    CellGrid::new("Sheet", &model, &mut state).show_sheet(ui);
+                };
+                match around {
+                    Around::Dialog => {
+                        let mut open = true;
+                        let _ = Dialog::new("Data").collection_body().opened(Bind::bound(&mut open)).show(ui, |ui, _| sheet(ui));
+                    }
+                    Around::Field => {
+                        let _ = Field::new("Data").show(ui, |ui, _| sheet(ui));
+                    }
+                    Around::SidewaysScroller => {
+                        let _ = Stack::new().scroll(Scroll::horizontal()).show(ui, |ui, _| sheet(ui));
+                    }
+                }
+            });
+            fixture.room(Vec2::new(400.0, 300.0)).idle(6);
+            most.get()
+        };
+        let (short, long) = (most_built(200), most_built(2_000));
+        assert!(short > 0 && short < 200, "{around:?}: a pass builds the rows in view: {short} of 200");
+        assert_eq!(long, short, "{around:?}: a pass builds as many rows of 2,000");
+    }
+}
+
 /// A header row higher than the shared one.
 static TALL_HEADER: Adjust<CellGridStyle> = Adjust::new("test.tall-header", |style, _| style.sheet.column_header += 10.0);
 

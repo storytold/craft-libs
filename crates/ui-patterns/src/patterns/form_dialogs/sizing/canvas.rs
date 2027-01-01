@@ -6,6 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::form::Field;
+use crate::patterns::form_dialogs::FormReset;
 use crate::pickers::{Anchor9, ReferencePoint, Select};
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
 use crate::runtime::focus::Initial;
@@ -167,17 +168,20 @@ pub struct CanvasSize<'a> {
     /// Files OK's answer in `held` for the host instead of closing; the host answers it.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<CanvasSizeValues>>,
+    /// Where the hosted dialog keeps Reset.
+    #[prop(vis = "pub(crate)")]
+    hosted_reset: Option<&'a mut FormReset<CanvasSizeValues>>,
 }
 
 impl<'a> CanvasSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, CanvasSizeValues>) -> Self {
-        CanvasSize { values, open: None, bytes_per_pixel: 4.0, held: None }
+        CanvasSize { values, open: None, bytes_per_pixel: 4.0, held: None, hosted_reset: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> CanvasSizeOutput {
-        let CanvasSize { values, open, bytes_per_pixel, held } = self;
+        let CanvasSize { values, open, bytes_per_pixel, held, hosted_reset } = self;
         let kit = Kit::for_canvas(ui);
         let words = kit.words();
 
@@ -187,7 +191,7 @@ impl<'a> CanvasSize<'a> {
             title,
             open,
             values,
-            (held, Initial::FirstField),
+            (held, hosted_reset, Initial::FirstField),
             |ui, state| {
                 let size = state.size.original();
                 let has_background = state.has_background;
@@ -273,6 +277,7 @@ pub struct HostedCanvasSize {
     hold: bool,
     /// The OK the host holds back until it answers `answer_ok`.
     held: HeldAnswer<CanvasSizeValues>,
+    reset: FormReset<CanvasSizeValues>,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -283,9 +288,12 @@ impl HostedCanvasSize {
 
     /// A dialog opening with `values`; `build` makes it over the values (`CanvasSize::new` with its settings).
     pub fn new(values: CanvasSizeValues, build: impl for<'b> Fn(Bind<'b, CanvasSizeValues>) -> CanvasSize<'b> + Send + 'static) -> Self {
+        // The rows show the extension that fills the canvas, whatever was set: the values open with it.
+        let values = CanvasSizeValues { extension: values.fill(), ..values };
         HostedCanvasSize {
             id: dialog_id(Self::KEY),
             open: true,
+            reset: FormReset::new(values.clone()),
             values,
             build: Box::new(build),
             hold: false,
@@ -405,12 +413,20 @@ impl StackDialog for HostedCanvasSize {
         Ok(())
     }
 
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.values)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.values)
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<CanvasSizeResult>> {
-        let built = (self.build)(Bind::bound(&mut self.values));
+        let built = (self.build)(Bind::bound(&mut self.values)).hosted_reset(&mut self.reset);
         let built = match self.hold.then_some(&mut self.held) {
             Some(held) => built.held(held),
             None => built,

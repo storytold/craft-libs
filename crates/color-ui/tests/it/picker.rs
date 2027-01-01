@@ -363,6 +363,41 @@ fn a_dialog_reopened_keeps_only_web_colors_and_recalls_the_values_kept_on_ok() {
     assert_eq!(edited(&dialogs), Some(values), "Reset returns the typed values");
 }
 
+/// A Reset of the host returns to the opening color with its typed values, before the first pass too. A dialog whose color
+/// another window edits has no Reset of its own.
+#[trial]
+fn a_reset_of_the_host_returns_to_the_opening_color_with_its_typed_values() {
+    let values = ModelValues::new("cmyk", &[10.0, 20.0, 30.0, 40.0]);
+    let opened = Srgba::from_hex("#123456").expect("a color");
+    for passes in [0, 6] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-reset", name: "Picker reset", version: "0" }).build()));
+        let ctx = fixture.ctx().clone();
+        let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", opened).kept(values));
+        fixture.idle(passes);
+        let colors = || dialogs.borrow().get::<ColorPickerDialog>().map(|dialog| (dialog.current(), dialog.opening())).expect("the picker is open");
+        assert!(!dialogs.borrow().can_reset_by_id(id), "after {passes} passes: the dialog opens with nothing to reset");
+        let set = dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!("#ff0000"));
+        assert_eq!(set, Ok(()), "after {passes} passes: the color is a field of the dialog");
+
+        dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker is open").set_external(true);
+        assert!(!dialogs.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the other window resets its own color");
+        dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker is open").set_external(false);
+        assert!(dialogs.borrow().can_reset_by_id(id), "after {passes} passes: the color can be reset");
+        assert!(dialogs.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: Reset restores the color");
+
+        let (current, opening) = colors();
+        assert_eq!(current, opening, "after {passes} passes: the opening color is back before the next pass");
+        assert_eq!(current.and_then(|picked| picked.model), Some(values), "after {passes} passes: with its typed values");
+        fixture.idle(4);
+        assert_eq!(colors(), (current, opening), "after {passes} passes: the next ones keep it");
+        assert!(!dialogs.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
+    }
+}
+
 /// A working RGB twice as wide as sRGB: 255 is sRGB's half.
 struct WideRgb;
 

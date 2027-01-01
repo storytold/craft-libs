@@ -60,6 +60,15 @@ fn new_workspace_refuses_a_built_in_name_and_answers_a_new_one_with_its_captures
     assert_eq!(answers[0].keeps, WorkspaceKeeps::new(false, false, true), "the boxes that were on are the captures");
 }
 
+/// The host's Reset restores the name and the boxes that New Workspace opened with.
+#[trial]
+fn the_host_resets_new_workspace_to_the_values_it_opened_with() {
+    crate::form_dialogs::hosted_reset::resets(
+        |_| HostedNewWorkspace::<u32>::new(&workspaces()),
+        &[("name", json!("Mine 2")), ("toolbar", json!(true))],
+    );
+}
+
 #[trial]
 fn delete_workspace_answers_the_picked_saved_workspace_and_refuses_the_current_one() {
     let answers: Rc<RefCell<Vec<String>>> = Rc::default();

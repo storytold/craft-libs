@@ -9,11 +9,13 @@ use craft_imaging::layer_style::{
     Contour, ContourPoint, EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
 };
 use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor, CurvesPanel, HostedAdjustDialog, ToneChannels, ToneCurves, ToneSpace};
+use craft_imaging::ui::color_range::{ColorRangeValue, HostedColorRange};
 use craft_imaging::ui::curve::Curve;
 use craft_imaging::ui::layer_style::{ContourEditorDialog, ContourRequest, HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::measure;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -196,6 +198,144 @@ fn a_seed_moves_the_reset_baseline() {
     fixture.click(&reset).idle(2);
     fixture.hold(Modifiers::NONE).settle();
     assert_eq!(value(&host), Some(seeded), "Reset returns to the seed");
+}
+
+/// Opens `make()` on a host and sets each field of `edits` in turn, to a value the dialog does not open with, before the
+/// first pass and after ten. The host then has something to reset. Its Reset restores every listed field before the next
+/// pass, and nothing is left to reset, then and after more passes. A second Reset runs and changes nothing.
+fn resets<D: StackDialog>(make: impl Fn() -> D, edits: &[(&str, serde_json::Value)]) {
+    for passes in [0, 10] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(make());
+        fixture.idle(passes);
+        let listed = || host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+        let opened = listed();
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the dialog opens with nothing to reset");
+        for (field, value) in edits {
+            let case = format!("{field} set after {passes} passes");
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value.clone()), Ok(()), "{case}: the field takes {value}");
+            assert_ne!(listed(), opened, "{case}: the dialog opened with another value");
+            for edited in [true, false] {
+                assert_eq!(host.borrow().can_reset_by_id(id), edited, "{case}: there is something to reset until the first Reset");
+                assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
+                assert_eq!(listed(), opened, "{case}: every field is as it was before the next pass");
+            }
+        }
+        fixture.idle(4);
+        assert_eq!(listed(), opened, "after {passes} passes: the next ones keep every field");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the next ones leave nothing to reset");
+    }
+}
+
+/// Layer Style's page is a part of what it resets: a page that adds an effect goes, and its effect with it.
+#[trial]
+fn the_host_resets_each_dialog_to_the_values_it_opened_with() {
+    resets(
+        brightness_contrast,
+        &[("contrast", serde_json::json!(35.0)), ("brightness", serde_json::json!(5.0)), ("legacy", serde_json::json!(true))],
+    );
+    resets(
+        || HostedColorRange::new("Color Range", ColorRangeValue::default(), [200, 100]),
+        &[("invert", serde_json::json!(true)), ("fuzziness", serde_json::json!(90.0))],
+    );
+    resets(layer_style, &[("page", serde_json::json!("blendingOptions")), ("page", serde_json::json!("innerShadow"))]);
+}
+
+/// An adjustment whose Reset sets its own values (`reset_with`) gets those from the host's Reset too, from the opening value
+/// as well, and the Reset is an edit. A seed is the value that the next Reset restores.
+#[trial]
+fn a_reset_of_the_host_sets_the_adjustments_own_target_or_its_seed() {
+    let (neutral, seeded) =
+        (BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy: false }, BrightnessContrast { brightness: 5.0, contrast: 5.0, legacy: false });
+    for (dialog, target) in [(brightness_contrast().reset_with(move |_, _| neutral), neutral), (brightness_contrast(), seeded)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(dialog);
+        fixture.idle(10);
+        let held = || host.borrow().get::<Adjust>().map(|dialog| (*dialog.value(), dialog.edited()));
+        if target == seeded {
+            host.borrow_mut().get_mut::<Adjust>().expect("the dialog is open").seed(seeded);
+            assert!(!host.borrow().can_reset_by_id(id), "a seed leaves nothing to reset");
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "contrast", serde_json::json!(35.0)), Ok(()));
+        }
+        assert!(host.borrow().can_reset_by_id(id), "the value is not {target:?}");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+        assert_eq!(held(), Some((target, true)), "the Reset sets the value and is an edit");
+        fixture.idle(4);
+        assert_eq!(held(), Some((target, true)), "the next passes keep it");
+        assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+    }
+}
+
+/// A fixture that shows `host` every pass, after a measuring run when it is `measured`, as a host inside a measured body
+/// shows. The list holds what the contour editor said of a change in each pass once the host had shown it.
+fn contour_fixture(host: &Rc<RefCell<DialogHost>>, measured: bool) -> (Fixture, Rc<RefCell<Vec<bool>>>) {
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let (shown, asked) = (Rc::clone(host), Rc::clone(&told));
+    let mut fixture = Fixture::new(move |ui| {
+        if measured {
+            let ctx = ui.ctx().clone();
+            let builder = egui::UiBuilder::new().sizing_pass().invisible();
+            measure::run(&ctx, || ui.scope_builder(builder, |ui| shown.borrow_mut().run(ui)));
+        }
+        shown.borrow_mut().run(ui);
+        asked.borrow_mut().extend(shown.borrow().get::<ContourEditorDialog>().map(ContourEditorDialog::changed));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    (fixture, told)
+}
+
+/// The contour editor's Reset through the host gives the contour it opened with back. The editor says that the contour
+/// changed, at once and in the next pass, as it does for an edit. A Reset that finds nothing to restore is no change.
+#[trial]
+fn a_reset_of_the_host_restores_the_contour() {
+    let point = |input: f32, output: f32| ContourPoint { input, output, corner: true };
+    let contour = Contour { name: "Custom".into(), points: vec![point(0.0, 0.0), point(0.5, 0.5), point(1.0, 1.0)] };
+    for measured in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let (mut fixture, told) = contour_fixture(&host, measured);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(ContourEditorDialog::new(ContourRequest::new("contour", contour.clone())));
+        fixture.idle(10).settle();
+        let middle = fixture.by_label("Point 2 of 3").expect("the middle point");
+        fixture.drag(&middle, Vec2::new(0.0, middle.rect.height())).settle();
+        let held =
+            || host.borrow().get::<ContourEditorDialog>().map(|dialog| (dialog.current().clone(), dialog.changed())).expect("the editor is open");
+        let (edited, changed) = held();
+        assert!(edited.points[1].output < 0.5, "measured {measured}: the drag lowers the middle point: {edited:?}");
+        assert!(!changed, "measured {measured}: the passes after the drag change nothing");
+
+        for restores in [true, false] {
+            let case = format!("measured {measured}, an edited contour {restores}");
+            told.borrow_mut().clear();
+            assert_eq!(host.borrow().can_reset_by_id(id), restores, "{case}: whether there is something to reset");
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the editor has a Reset");
+            assert_eq!(held(), (contour.clone(), restores), "{case}: the contour is the opening one before the next pass");
+            fixture.idle(3);
+            let told = told.borrow();
+            assert_eq!(told.first(), Some(&restores), "{case}: whether the next pass tells a change");
+            assert!(told.len() > 1 && !told[1..].contains(&true), "{case}: the passes after it tell none: {told:?}");
+        }
+    }
+}
+
+/// New puts the focus into the field of the name it asks for, also in a host that is measured before it shows.
+#[trial]
+fn new_in_the_contour_editor_focuses_the_name() {
+    for measured in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let (mut fixture, _) = contour_fixture(&host, measured);
+        host.borrow_mut().open(ContourEditorDialog::new(ContourRequest::new("contour", Contour::linear())));
+        fixture.idle(10).settle();
+        let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+        assert_ne!(focused(&fixture).as_deref(), Some("Name"), "measured {measured}: the editor opens without a name field");
+        let new = fixture.by_label("New…").expect("the New button");
+        fixture.click(&new).settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Name"), "measured {measured}: the name field has the focus");
+    }
 }
 
 // A dialog given a JSON form lists the form's keys for its value, with the dialog's own fields beside them, and the

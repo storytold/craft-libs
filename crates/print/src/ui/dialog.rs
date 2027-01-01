@@ -19,7 +19,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, set_color_field,
+    DialogFields, FieldValue, FormDialog, FormReset, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, set_color_field,
     set_param_field,
 };
 use craft_ui::patterns::presets::{
@@ -936,6 +936,21 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
     rows.find(|params| params.iter().any(|param| param.key == key))
 }
 
+/// Runs `set` on the sections' values. The app fills them until the first pass, so the first set that changes one before
+/// that pass is an edit of the values the app filled: `reset` restores those.
+fn edit_fields(
+    reset: &mut FormReset<DialogFields>,
+    fields: &mut DialogFields,
+    set: impl FnOnce(&mut DialogFields) -> Result<(), String>,
+) -> Result<(), String> {
+    let filled = reset.opening().is_none().then(|| fields.clone());
+    let done = set(fields);
+    if let Some(filled) = filled.filter(|filled| *filled != *fields) {
+        *reset = FormReset::new(filled);
+    }
+    done
+}
+
 /// `params` as rows over `values`; the colour, path and eyedropper requests they file go to `requests`.
 fn param_rows(ui: &mut Ui, requests: &mut HostRequests, title: &Label, params: &[Param], values: &mut DialogFields) {
     let mut rows = ParamRows::new(title.clone(), params, Bind::bound(values)).show(ui);
@@ -1037,6 +1052,9 @@ pub struct PrintDialog<'a> {
     /// Shows the reason under the rows while the settings and the values are the refused ones.
     #[prop(vis = "pub(crate)")]
     refusal: Option<(Label, Settings, DialogFields)>,
+    /// Where the hosted dialog keeps Reset.
+    #[prop(vis = "pub(crate)")]
+    hosted_reset: Option<&'a mut FormReset<DialogFields>>,
 }
 
 /// What [`PrintDialog::show`] returns.
@@ -1119,6 +1137,7 @@ impl<'a> PrintDialog<'a> {
             ok_waits: false,
             finish_held: false,
             refusal: None,
+            hosted_reset: None,
         }
     }
 
@@ -1156,6 +1175,7 @@ impl<'a> PrintDialog<'a> {
             ok_waits,
             finish_held,
             refusal,
+            hosted_reset,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<PrintDialogWords>();
@@ -1179,6 +1199,9 @@ impl<'a> PrintDialog<'a> {
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
+        }
+        if let Some(reset) = hosted_reset {
+            form = form.hosted_reset(reset);
         }
         let mut moved = EditEvents::new();
         let mut refresh = false;
@@ -1507,6 +1530,8 @@ pub struct HostedPrint {
     id: DialogId,
     state: State,
     fields: DialogFields,
+    /// Resets the sections' values. The app fills them until the first pass or the first set that changes one.
+    reset: FormReset<DialogFields>,
     sections: Vec<PrintSection>,
     sheet: Option<PrintSheet>,
     moves: Vec<EditEvent<egui::Pos2>>,
@@ -1562,6 +1587,7 @@ impl HostedPrint {
             id: dialog_id("print"),
             state,
             fields,
+            reset: FormReset::default(),
             sections,
             sheet: None,
             moves: Vec::new(),
@@ -1942,6 +1968,7 @@ impl StackDialog for HostedPrint {
             .hold_ok(self.hold)
             .ok_waits(ok_waits)
             .finish_held(finish_held)
+            .hosted_reset(&mut self.reset)
             .sheet_index(Bind::bound(&mut self.sheet_index))
             .section(Bind::bound(&mut self.section))
             .preset_name(Bind::bound(&mut self.preset_name));
@@ -2048,6 +2075,16 @@ impl StackDialog for HostedPrint {
         self.conclude(finish)
     }
 
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.fields)
+    }
+
+    /// Before the first pass the values are the ones the app filled until a set changes one: there is nothing to restore.
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.fields);
+        true
+    }
+
     /// The `Settings` keys (`printer`, `copies`, `duplex`, `grayscale`, `collate`), each section parameter's value as
     /// [`DialogFields`] serializes it, and the dialog's own: `section` (the shown section), `sheet`, `sheets`, `notes`,
     /// `preset` (the held preset) and, in the preset editor, `name`. A `Settings` key an app's row shows in the
@@ -2101,7 +2138,7 @@ impl StackDialog for HostedPrint {
     /// section parameter's set is recorded as an edit of its row, as the user's is ([`HostRequests::set_field`]).
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if let Some(params) = row_of_setting(self.layout, &self.sections, &self.header, field) {
-            return set_param_field(params, &mut self.fields, field, value);
+            return edit_fields(&mut self.reset, &mut self.fields, |fields| set_param_field(params, fields, field, value));
         }
         match field {
             "printer" => {
@@ -2167,7 +2204,8 @@ impl StackDialog for HostedPrint {
                 let section =
                     self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
                 let section = section.ok_or_else(|| FieldRefusal::Unknown.message(field))?;
-                return self.requests.set_field(&section.params, &mut self.fields, field, value);
+                let params = &section.params;
+                return edit_fields(&mut self.reset, &mut self.fields, |fields| self.requests.set_field(params, fields, field, value));
             }
         }
         Ok(())
@@ -2178,12 +2216,12 @@ impl StackDialog for HostedPrint {
     /// chosen printer, a preset to apply, the Done choice, the rows edited and what they asked of the app.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
         let values = (self.state.settings.clone(), self.fields.clone(), self.section.clone(), self.sheet_index, self.preset_name.clone());
-        let recorded = (self.requests.clone(), self.printer_chosen.clone(), self.done_chosen);
+        let recorded = (self.requests.clone(), self.printer_chosen.clone(), self.done_chosen, self.reset.clone());
         let presets = self.preset_events.len();
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
                 (self.state.settings, self.fields, self.section, self.sheet_index, self.preset_name) = values;
-                (self.requests, self.printer_chosen, self.done_chosen) = recorded;
+                (self.requests, self.printer_chosen, self.done_chosen, self.reset) = recorded;
                 self.preset_events.truncate(presets);
                 return Err(refusal);
             }

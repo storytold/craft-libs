@@ -2,7 +2,7 @@
 
 use craft_behavior::PixelSize;
 use craft_theme::{Size, Srgba};
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
@@ -565,6 +565,113 @@ fn a_preset_set_by_automation_is_named_in_the_table_events() {
     let left: Vec<_> = result.table_events.into_iter().map(|event| (event.edit, event.colors)).collect();
     assert_eq!(left, [restore(), preset("GIF 16")], "the result has the events the host did not take");
     assert!(table_events(&host).is_empty(), "each event is given once");
+}
+
+/// A Reset restores the settings. The view, the frame, the download speed and the destination stay. With the number of
+/// colors it restores the generated table, once, whether the host resets the dialog or its button does.
+#[trial]
+fn a_reset_restores_the_settings_and_the_generated_table_once() {
+    super::hosted_reset::resets(|_| HostedSaveForWeb::new("poster.psd", IMAGE, texture()), &[("quality", 40.into()), ("format", "gif".into())]);
+
+    let kept: [(&str, serde_json::Value); 4] =
+        [("view", "original".into()), ("frame", 2.into()), ("kbps", 256.0.into()), ("path", "/tmp/poster.gif".into())];
+    for pressed in [false, true] {
+        let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).animation(Animation::new(4, 10.0));
+        let (host, mut fixture) = open(web);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().open_dialogs()[0].id;
+        for (field, value) in &kept {
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value.clone()), Ok(()), "{field} is taken");
+        }
+        assert!(!host.borrow().can_reset_by_id(id), "pressed {pressed}: none of these is a setting");
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "colors", 16.into()), Ok(()));
+        fixture.idle(4);
+        assert_eq!(table_events(&host), [(ColorTableEdit::Restore, Vec::new())], "pressed {pressed}: the set restores the table");
+
+        if pressed {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+            fixture.click(&reset).idle(4);
+            fixture.hold(Modifiers::NONE);
+        } else {
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "the number of colors is reset");
+        }
+        fixture.idle(4);
+        assert_eq!(current(&host).colors, 8, "pressed {pressed}: the number of colors is back");
+        assert_eq!(table_events(&host), [(ColorTableEdit::Restore, Vec::new())], "pressed {pressed}: so is the table, once");
+        let shown = super::hosted::listed(&host, id);
+        for (field, value) in &kept {
+            assert_eq!(&shown[*field], value, "pressed {pressed}: {field} stays");
+        }
+    }
+}
+
+/// The dialog opens with the settings it remembers in place of the app's, so a Reset of the host restores those, before the
+/// first pass too.
+#[trial]
+fn a_reset_of_the_host_restores_the_remembered_settings() {
+    let remembering = || HostedSaveForWeb::new("poster.psd", IMAGE, texture()).remember(SaveKey::new("test.web.reset"));
+    for passes in [0, 4] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(remembering());
+        for (field, value) in [("format", "gif".into()), ("colors", 16.into()), ("choice", serde_json::Value::from("done"))] {
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is taken");
+        }
+        assert!(host.borrow_mut().confirm::<HostedSaveForWeb>(&ctx), "Done answers at once");
+        host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the settings").remember(&ctx);
+
+        let id = host.borrow_mut().open(remembering());
+        fixture.idle(passes);
+        let shown = super::hosted::listed(&host, id);
+        assert!(host.borrow_mut().set_json_field(&ctx, id, "colors", "many".into()).is_err(), "a text is no number of colors");
+        assert_eq!(super::hosted::listed(&host, id), shown, "after {passes} passes: the refused number leaves every field");
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "colors", 4.into()), Ok(()));
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes the number of colors is reset");
+        fixture.idle(4);
+        let restored = current(&host);
+        assert_eq!((restored.format, restored.colors), (WebFormat::Gif, 16), "after {passes} passes: the remembered settings");
+    }
+}
+
+/// Save… asks for a file name in the format as it stands. Until the dialog has taken the answer, the host's Reset restores
+/// nothing and automation sets no other format. A canceled request ends that.
+#[trial]
+fn the_format_stays_while_the_save_request_is_out() {
+    let mut png = SaveForWebOptions::default();
+    png.format = WebFormat::Png24;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(vec![WebPreset::new("PNG", png)]));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow().open_dialogs()[0].id;
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "format", "gif".into()), Ok(()));
+    fixture.idle(4);
+    let asks_for_a_name = || {
+        assert!(!host.borrow_mut().confirm::<HostedSaveForWeb>(&ctx), "OK waits for the file name");
+        let request = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("OK asks for a file name");
+        assert_eq!(request.file_name.as_deref(), Some("poster.gif"));
+        request.key
+    };
+    let keeps_the_format = |when: &str| {
+        assert!(!host.borrow().can_reset_by_id(id), "{when}: there is nothing to reset");
+        assert!(!host.borrow_mut().reset_by_id(&ctx, id), "{when}: Reset restores nothing");
+        for (field, value) in [("format", "png24"), ("preset", "PNG")] {
+            assert!(host.borrow_mut().set_json_field(&ctx, id, field, value.into()).is_err(), "{when}: {field} sets no other format");
+        }
+        assert_eq!(current(&host).format, WebFormat::Gif, "{when}: the format stays");
+    };
+    asks_for_a_name();
+    keeps_the_format("while the request is out");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").cancel_requests();
+    fixture.idle(4);
+    assert!(host.borrow().can_reset_by_id(id), "the canceled request leaves the format to reset");
+
+    let key = asks_for_a_name();
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").answer_path(key, PathBuf::from("/tmp/poster.gif"));
+    keeps_the_format("until a pass takes the answer");
+    fixture.idle(6);
+    let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
+    assert_eq!((saved.options.format, saved.path), (WebFormat::Gif, Some(PathBuf::from("/tmp/poster.gif"))));
 }
 
 /// The Preset row names the chosen preset and each pick requests a fresh encode, even with equal settings.

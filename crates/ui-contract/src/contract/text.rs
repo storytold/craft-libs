@@ -1679,10 +1679,12 @@ impl<C: Component> Cx<'_, C> {
     }
 }
 
-/// Text fields in the scope's focus registrations. Retirement includes the preceding pass so hiding a row
-/// can clear its draft after its current stop has gone; validity reads only the scope's current registrations.
+/// Text fields in the scope's focus registrations, in the window that shows the scope. Retirement includes the preceding
+/// pass so hiding a row can clear its draft after its current stop has gone; validity reads only the scope's current
+/// registrations.
 fn scope_texts(ctx: &egui::Context, scope: egui::Id, retiring: bool) -> Vec<egui::Id> {
-    crate::runtime::focus::with(ctx, |focus| {
+    let viewport = crate::runtime::focus::viewport_of_scope(ctx, scope);
+    crate::runtime::focus::with_viewport(ctx, viewport, |focus| {
         let mut fields = egui::IdSet::default();
         let current = focus.scopes.contains_key(&scope);
         for (scopes, stops, use_records) in

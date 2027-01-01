@@ -423,6 +423,38 @@ fn reset_puts_the_opening_settings_back_into_the_selected_row() {
     assert_eq!(held[0].1, "jpg", "the other row keeps its own settings");
 }
 
+/// The host's Reset restores the settings that the selected row opened with, before a pass has seen the edit and after. The
+/// other rows keep theirs, edited or not.
+#[trial]
+fn a_reset_of_the_host_restores_the_selected_row_alone() {
+    super::hosted_reset::resets(
+        |_| HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(opening_assets()),
+        &[("format", "tif".into())],
+    );
+
+    for passes in [0, 4] {
+        let (host, mut fixture) = over(opening_assets(), Vec2::new(1500.0, 1000.0));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().open_dialogs()[0].id;
+        let set = |field: &str, value: &str| host.borrow_mut().set_json_field(&ctx, id, field, value.into());
+        let formats = || held(&host).into_iter().map(|(_, format, _)| format).collect::<Vec<_>>();
+        assert_eq!(set("format", "tif"), Ok(()));
+        fixture.idle(4);
+        assert_eq!(set("row", "thumb"), Ok(()));
+        fixture.idle(4);
+        assert!(!host.borrow().can_reset_by_id(id), "the second row is as it opened, whatever the first one holds");
+
+        assert_eq!(set("format", "png"), Ok(()));
+        fixture.idle(passes);
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes the format is reset");
+        assert_eq!(formats(), ["tif", "webp"], "after {passes} passes: the selected row alone is restored");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
+        fixture.idle(4);
+        assert_eq!(formats(), ["tif", "webp"], "after {passes} passes: the next ones keep both");
+        assert_eq!(size_row(&fixture, "Width"), "20", "after {passes} passes: the row keeps its own pixel size");
+    }
+}
+
 /// The Image Size rows beside the list work on the selected row's asset: they show that asset's sides, and they change
 /// with the row the list selects — the document's sides are not what the settings edit.
 #[trial]

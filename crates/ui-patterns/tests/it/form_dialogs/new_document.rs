@@ -181,6 +181,40 @@ fn initial_host_memory_survives_automation_before_the_first_frame() {
     }
 }
 
+/// A Reset of the host restores the settings and clears what the details rows keep; the shown tab stays. A field set after
+/// it, before the next pass, is a new edit: the details rows keep that one.
+#[trial]
+fn a_reset_of_the_host_clears_the_memory_of_the_details_rows() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Two", Counted { name: String::new(), count: 2 }).expect("a saved preset");
+    let dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options))).saved(saved);
+    let id = host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let noted = |fixture: &Fixture| {
+        fixture.texts().iter().find_map(|painted| painted.text.strip_prefix("Noted").map(|notes| notes.trim().to_owned())).expect("the details row")
+    };
+    for (field, value) in [("count", json!(1)), ("preset", json!("Two")), ("tab", json!("saved"))] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is taken");
+    }
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "count card", "the set field and the card are noted");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the count is reset");
+    let restored = super::hosted::listed(&host, id);
+    assert_eq!((&restored["count"], &restored["tab"]), (&json!(0), &json!("saved")), "the count is back at once and the tab stays");
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "", "the details rows keep nothing");
+
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("Two")), Ok(()));
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the card is reset");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(3)), Ok(()));
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "count", "the field set after the Reset is noted, and the card is not");
+}
+
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it
 /// asked for comes out once per click, and Create answers the edited settings.
 #[trial]

@@ -319,6 +319,39 @@ fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
     assert_eq!(written(&result), [("a1".to_owned(), WIDE)], "the file holds the one artboard it was asked for");
 }
 
+/// The host's Reset restores the opening ticks. While the save request is out, and from its answer to the pass that takes
+/// it, there is nothing to reset: the ticks stay as the request was filed for. A canceled request ends that.
+#[trial]
+fn a_reset_of_the_host_leaves_the_ticks_to_the_save_request() {
+    let poster = |_: &egui::Context| HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(artboards());
+    super::hosted_reset::resets(poster, &[("assets", json!(["a1"]))]);
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(poster(&ctx));
+    fixture.idle(10);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "assets", json!(["a1"])), Ok(()));
+    fixture.idle(4);
+    let keeps_the_ticks = |when: &str| {
+        assert!(!host.borrow().can_reset_by_id(id), "{when}: there is nothing to reset");
+        assert!(!host.borrow_mut().reset_by_id(&ctx, id), "{when}: Reset restores nothing");
+        assert_eq!(ticked(&host), ["a1"], "{when}: the ticks stay");
+    };
+    assert!(!matches!(press_export(&host, &mut fixture).kind, PathKind::Folder), "one artboard asks for a file");
+    keeps_the_ticks("while the request is out");
+    host.borrow_mut().get_mut::<HostedExportAs>().expect("the dialog is open").cancel_requests();
+    fixture.idle(4);
+    assert!(host.borrow().can_reset_by_id(id), "the canceled request leaves the tick to reset");
+
+    let request = press_export(&host, &mut fixture);
+    host.borrow_mut().get_mut::<HostedExportAs>().expect("the dialog is open").answer_path(request.key.clone(), PathBuf::from("/tmp/out.png"));
+    keeps_the_ticks("until a pass takes the answer");
+    fixture.idle(6);
+    let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
+    assert_eq!(written(&result), [("a1".to_owned(), WIDE)], "the file holds the one artboard it was asked for");
+}
+
 /// Between the host's answer and the pass that takes it, automation cannot change the ticks: the path answers the
 /// artboards it was asked for.
 #[trial]

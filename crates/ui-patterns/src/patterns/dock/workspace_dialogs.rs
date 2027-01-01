@@ -13,7 +13,7 @@ use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::form_dialogs::list_manager::DELETE as LIST_DELETE;
 use crate::patterns::form_dialogs::{
-    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout,
+    ActionEnabled, FormDialog, FormReset, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout,
     ListManagerWords,
 };
 use crate::pickers::Select;
@@ -93,6 +93,8 @@ pub struct NewWorkspaceDialog<'a, P> {
     automation_key: Option<Arc<str>>,
     /// The OK the app judges ([`HostedNewWorkspace`] under [`held_ok`](HoldsOk::held_ok)).
     held: Option<HeldName<'a>>,
+    /// Where [`HostedNewWorkspace`] keeps Reset.
+    hosted_reset: Option<&'a mut FormReset<NewWorkspace>>,
 }
 
 /// New Workspace's held OK: the app checks the name and says why it refuses one, so OK is enabled whatever the name is.
@@ -106,12 +108,12 @@ struct HeldName<'a> {
 impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
     /// New Workspace over `set`, whose names it checks.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None, automation_key: None, held: None }
+        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None, automation_key: None, held: None, hosted_reset: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewWorkspaceDialogOutput {
-        let NewWorkspaceDialog { set, offered, open, bound, automation_key, held } = self;
+        let NewWorkspaceDialog { set, offered, open, bound, automation_key, held, hosted_reset } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
         let mut form = match bound {
             Some(bound) => FormDialog::new(words.new_title.clone(), bound),
@@ -122,6 +124,9 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
         }
         if let Some(key) = &automation_key {
             form = form.automation_key(key.clone());
+        }
+        if let Some(reset) = hosted_reset {
+            form = form.hosted_reset(reset);
         }
         let app_judges = held.is_some();
         let mut select = None;
@@ -326,6 +331,7 @@ pub struct HostedNewWorkspace<P> {
     held: Option<HeldAnswer<NewWorkspace>>,
     /// A refusal waits to select the name.
     select_name: bool,
+    reset: FormReset<NewWorkspace>,
 }
 
 /// The id of the first deletable workspace: where Delete Workspace starts.
@@ -357,6 +363,7 @@ impl<P: Clone> HostedNewWorkspace<P> {
             automation_key: Arc::from(NEW_KEY),
             held: None,
             select_name: false,
+            reset: FormReset::new(NewWorkspace::default()),
         }
     }
 
@@ -375,9 +382,10 @@ impl<P: Clone> HostedNewWorkspace<P> {
         self
     }
 
-    /// The name and captures the dialog opens with; without it, `NewWorkspace::default()`.
+    /// The name and captures the dialog opens with, which Reset restores; without it, `NewWorkspace::default()`.
     #[must_use]
     pub fn value(mut self, value: NewWorkspace) -> Self {
+        self.reset = FormReset::new(value.clone());
         self.value = value;
         self
     }
@@ -428,6 +436,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
             .opened(Bind::bound(&mut self.open))
             .automation_key(self.automation_key.clone());
         dialog.held = self.held.as_mut().map(|answer| HeldName { answer, select });
+        dialog.hosted_reset = Some(&mut self.reset);
         let shown = dialog.show(ui);
         // A refusal that ended while another dialog was over this one leaves no name to select.
         if self.held.as_ref().and_then(HeldAnswer::refusal).is_none() {
@@ -490,6 +499,14 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
         }
         *on = value.as_bool().ok_or_else(|| rejected(field, &value))?;
         Ok(())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.value)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.value)
     }
 }
 

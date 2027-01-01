@@ -1,8 +1,8 @@
 //! The size dialogs `ImageSize` and `CanvasSize`: the rows, the readouts and the dialog around them that the two share,
 //! and the `Resample` and `CanvasExtension` choices.
 
-use super::FormDialog;
 use super::size_model::{LinkedSize, MAX_DOCUMENT_SIDE};
+use super::{FormDialog, FormReset};
 use crate::contract::{Bind, Bracket, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, Sizing};
 use crate::dialog::{DialogResult, FieldRefusal, HeldAnswer};
 use crate::display::Text;
@@ -287,19 +287,23 @@ fn set_size_json(size: &mut LinkedSize, field: &str, value: &serde_json::Value) 
 
 /// A size dialog on `FormDialog`: `rows` edits the values and `answer` makes the result from them at OK. OK, Cancel
 /// and Alt-for-Reset follow `ParamDialog`; OK is refused while the pixel size is empty or over the limit. With `held`,
-/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]).
+/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]). With `reset`, a
+/// hosted dialog resets the values itself ([`FormDialog::hosted_reset`]).
 pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     ui: &mut Ui,
     title: Label,
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
-    (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Initial),
+    (held, reset, initial_focus): (Option<&'a mut HeldAnswer<S>>, Option<&'a mut FormReset<S>>, Initial),
     mut rows: impl FnMut(&mut Ui, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
     let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
     if let Some(held) = held {
         dialog = dialog.held(held);
+    }
+    if let Some(reset) = reset {
+        dialog = dialog.hosted_reset(reset);
     }
     if let Some(open) = open {
         dialog = dialog.opened(open);

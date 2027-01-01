@@ -8,13 +8,13 @@ use super::model::{
 };
 use super::options::{apply_preset, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, Last, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures,
+    WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
-use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
+use crate::patterns::form_dialogs::{FormReset, LinkedSize};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
@@ -50,12 +50,17 @@ pub struct HostedSaveForWeb {
     presets: Vec<WebPreset>,
     animation: Option<Animation>,
     remember: Option<SaveKey>,
+    /// Whether the remembered settings and view were recalled: once, before the first show, OK, set or Reset reads them.
+    recalled: bool,
+    reset: FormReset<SaveForWebOptions>,
     pictures: WebPictures,
     taken: u64,
     wanted: Vec<WantedVariant>,
     frame: u32,
     requests: HostRequests,
     saving: bool,
+    /// The host answered the save request and the dialog has not taken the answer yet.
+    answering: bool,
     variant_pending: bool,
     confirm_after_variant: Option<FinishAction>,
     accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
@@ -258,12 +263,15 @@ impl HostedSaveForWeb {
             presets: Vec::new(),
             animation: None,
             remember: None,
+            recalled: false,
+            reset: FormReset::default(),
             pictures: WebPictures::new().original(original),
             taken: 0,
             wanted: Vec::new(),
             frame: 0,
             requests: HostRequests::new(),
             saving: false,
+            answering: false,
             variant_pending: false,
             confirm_after_variant: None,
             accepted_after_variant: None,
@@ -362,8 +370,14 @@ impl HostedSaveForWeb {
     /// Answers the file dialog request `key` with the chosen path, which finishes the dialog.
     pub fn answer_path(&mut self, key: impl Into<String>, path: PathBuf) {
         self.saving = false;
+        self.answering = true;
         self.path = Some(path.clone());
         self.requests.answer_path(key, path);
+    }
+
+    /// Whether the format stays: Save… asked for a file name in it, and the dialog has not taken the answer yet.
+    fn format_held(&self) -> bool {
+        self.saving || self.answering
     }
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
@@ -376,10 +390,24 @@ impl HostedSaveForWeb {
         self.refused_after_variant = None;
         self.confirm_after_variant = None;
         self.saving = false;
+        self.answering = false;
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field changes the palette's reduction.
+    /// Replaces the settings and the view with the remembered ones, once, as the dialog's first pass would: automation may
+    /// set, reset or confirm before any pass. Reset restores these settings.
+    fn recall(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.recalled, true) {
+            return;
+        }
+        if let Some(last) = self.remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<Last>>(ctx, key)) {
+            self.view = last.view;
+            self.options = last.options.without_document_fields();
+        }
+        self.reset = FormReset::new(self.options.clone());
+    }
+
+    /// Drops the edits of the generated table when a field or Reset changes the palette's reduction.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
         if self.options.reduction() != before {
             self.inputs.push(WebInput::Preset(None));
@@ -429,7 +457,8 @@ impl StackDialog for HostedSaveForWeb {
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
     /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
-    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
+        self.recall(ctx);
         self.refused_after_variant = None;
         if let Some((_, result)) = self.accepted_after_variant.take() {
             return Some(result);
@@ -488,10 +517,15 @@ impl StackDialog for HostedSaveForWeb {
         Some(fields)
     }
 
-    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        // Before the first show a refusal leaves the app's settings, as a refused list does.
+        if !self.recalled {
+            return self.set_json_fields(ctx, &[(field.to_owned(), value)]);
+        }
         let before = self.options.reduction();
         let rejected = || FieldRefusal::Rejects(&value).message(field);
         match field {
+            "format" | "preset" if self.format_held() => Err(FieldRefusal::Inactive.message(field)),
             "view" => {
                 self.view = parsed(field, &value)?;
                 Ok(())
@@ -632,15 +666,21 @@ impl StackDialog for HostedSaveForWeb {
 
     /// A refused batch restores the options and destination directly: replaying the old format can apply a preset,
     /// and replaying an unset destination is refused. It also drops the presses, edits and inputs that its earlier
-    /// fields filed, which [`json_fields`](StackDialog::json_fields) does not list.
+    /// fields filed, which [`json_fields`](StackDialog::json_fields) does not list. The remembered settings come in with
+    /// the first field before the first pass: a refusal takes them out again.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
+        let opened = (self.recalled, self.reset.clone());
         let path = self.path.clone();
         let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
         let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
-        let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
+        let set = fields.iter().try_for_each(|(field, value)| {
+            self.recall(ctx);
+            self.set_json_field(ctx, field, value.clone())
+        });
         if set.is_err() {
             self.options = options;
+            (self.recalled, self.reset) = opened;
             self.path = path;
             (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
             self.inputs.truncate(filed.0);
@@ -650,11 +690,30 @@ impl StackDialog for HostedSaveForWeb {
         set
     }
 
+    /// None while the format stays for the file name that Save… asked for.
+    fn can_reset(&self) -> bool {
+        !self.format_held() && self.reset.can_reset(&self.options)
+    }
+
+    /// Restores the settings. The view, the frame, the download speed and the destination stay. Settings that change the
+    /// palette's reduction drop the edits of the generated table, as a field does.
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        if self.format_held() {
+            return false;
+        }
+        self.recall(ctx);
+        let before = self.options.reduction();
+        let reset = self.reset.reset(ctx, &mut self.options);
+        self.restore_if_reduced(before);
+        reset
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<SaveForWebResult>> {
+        self.recall(ui.ctx());
         // A measuring run keeps the host's answers and the inputs: the real run of the pass takes them.
         let measuring = crate::runtime::measure::active(ui.ctx());
         let frame = crate::runtime::frame::running(ui.ctx()).map(|pass| pass.frame_nr);
@@ -692,13 +751,16 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
+                recalled: true,
+                hosted_reset: Some(&mut self.reset),
                 ..dialog
             };
-            // Hosted field setters already report reduction changes to the host.
+            // Hosted field setters and the host's Reset already report reduction changes to the host.
             dialog.show_with_bound_restore(ui, false)
         };
         if !measuring {
             self.variant_pending = shown.variant_pending;
+            self.answering = false;
         }
         if let Some(last) = shown.wanted_variants.first() {
             self.taken = last.request.revision;

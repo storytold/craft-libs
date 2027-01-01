@@ -364,6 +364,44 @@ fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
     assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
 }
 
+/// The host's Reset covers the rows of every tab, with the row that opened without a value and the one that opened mixed. A
+/// form whose rows are read-only has no Reset.
+#[trial]
+fn a_reset_of_the_host_restores_every_tab_and_the_mixed_marks() {
+    super::hosted_reset::resets(
+        |_| {
+            HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values))
+        },
+        &[("size", json!(20.0)), ("title", json!("hello")), ("extra", json!(5.0)), ("indent", json!(7.0))],
+    );
+
+    let mut fields = DialogFields::new();
+    fields.set_mixed("title");
+    let locked = Arc::new(AtomicBool::new(false));
+    let read_only = Arc::clone(&locked);
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", fields, move |values| {
+        PropertiesDialog::new("properties", "Properties", tabs(), values).read_only(read_only.load(Ordering::Relaxed))
+    }));
+    fixture.settle();
+    let mixed = || host.borrow().get_by_id::<HostedPropertiesDialog>(id).map(|dialog| dialog.fields().is_mixed("title"));
+    assert_eq!(mixed(), Some(true), "Title opens mixed");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "title", json!("hello")), Ok(()));
+    assert_eq!(mixed(), Some(false), "a text is no mixed value");
+
+    locked.store(true, Ordering::Relaxed);
+    assert!(!host.borrow().can_reset_by_id(id), "a read-only form has nothing to reset");
+    assert!(!host.borrow_mut().reset_by_id(&ctx, id), "and its Reset restores nothing");
+    assert_eq!(listed(&host, id).get("title"), Some(&json!("hello")), "the text stays");
+    locked.store(false, Ordering::Relaxed);
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the edit is still there to reset");
+    assert_eq!(mixed(), Some(true), "Title is mixed again");
+    fixture.settle();
+    assert_eq!(mixed(), Some(true), "the next passes keep the mark");
+}
+
 #[trial]
 fn a_measuring_run_keeps_the_hosted_dialogs_tab() {
     let host = Rc::new(RefCell::new(DialogHost::new()));

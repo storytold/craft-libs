@@ -31,8 +31,11 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod hosted;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+pub use hosted::FormReset;
 
 craft_ui::words! {
     /// The words a form dialog adds beside the common OK and Cancel.
@@ -257,6 +260,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     kept_edited: Option<EditedFn<'a>>,
     /// The host's opening values: each pass given them keeps them as the values Reset restores.
     opening: Option<V>,
+    /// Where a hosted dialog keeps Reset between its passes (`hosted_reset`).
+    hosted_reset: Option<&'a mut FormReset<V>>,
     /// Where OK files the values instead of closing; a refusal shows until the values change.
     held: Option<&'a mut HeldAnswer<V>>,
     automation_key: Option<Arc<str>>,
@@ -301,6 +306,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             answers: Vec::new(),
             reset_with: None,
             opening: None,
+            hosted_reset: None,
             on_reset: None,
             kept_edited: None,
             held: None,
@@ -552,6 +558,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Keeps the opening value in `reset`, from which the dialog on a `DialogHost` that shows this form answers
+    /// `StackDialog::can_reset` and `StackDialog::reset`. The form's own Reset restores the value `reset` holds. After a
+    /// Reset of the host, the next pass runs [`on_reset`](FormDialog::on_reset) before the body.
+    pub fn hosted_reset(mut self, reset: &'a mut FormReset<V>) -> Self {
+        self.hosted_reset = Some(reset);
+        self
+    }
+
     /// Runs when Reset is picked, for what the body keeps in its own memory.
     pub fn on_reset(mut self, restore: impl FnMut(&mut BodyCx<'_>) + 'a) -> Self {
         self.on_reset = Some(Box::new(restore));
@@ -605,9 +619,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             on_reset,
             kept_edited,
             opening,
+            mut hosted_reset,
             held: hold,
             automation_key,
         } = self;
+        let [on_reset, mut restore_kept] = hosted::for_both(on_reset);
         // A measuring run files and closes nothing: the real run that follows does.
         let measuring_run = crate::runtime::measure::active(ui.ctx());
         // The app accepted the held OK: this pass finishes it. A second pass of the frame finds the answer already taken.
@@ -763,6 +779,12 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             // measures its body in a run of its own too (a re-layout under a child dialog), inside a real run of the form.
             let measuring = measuring_run || crate::runtime::measure::active(ui.ctx());
             let first = cx.appeared() && !measuring;
+            if !measuring
+                && hosted_reset.as_deref_mut().is_some_and(|reset| reset.begin(crate::runtime::focus::open_scope(ui.ctx()), first))
+                && let Some(restore) = restore_kept.as_mut()
+            {
+                restore(cx);
+            }
             let mut held = bind.borrow_mut();
             let before = match held.reborrow().read(cx) {
                 Some(Mixed::Same(value)) if !(fresh && first) => value,
@@ -804,10 +826,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 });
                 (ok, running, form.accept && !measuring && !no_ok)
             };
-            match &opening {
-                Some(opening) if !measuring => cx.memory::<Opened<V>>().0 = Some(opening.clone()),
-                None if first => cx.memory::<Opened<V>>().0 = Some(values.clone()),
-                _ => {}
+            if !measuring && let Some(opened) = hosted::opened(opening.as_ref(), hosted_reset.as_deref_mut(), first, &before, &values) {
+                cx.memory::<Opened<V>>().0 = Some(opened);
+            }
+            if !measuring && let Some(reset) = hosted_reset.as_deref_mut() {
+                reset.end(kept_edited.as_ref().is_some_and(|edited| edited(cx)));
             }
             if history && !measuring {
                 let mut steps = steps.unwrap_or_else(|| EditHistory::new(&values));

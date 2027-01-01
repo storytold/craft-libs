@@ -478,6 +478,21 @@ pub(crate) fn with_viewport<R>(ctx: &Context, viewport: ViewportId, f: impl FnOn
     PerViewport::<State>::with(ctx, viewport, f)
 }
 
+/// The window that shows the scope `id`, in its running or its last pass: the running window first, then any other, as a
+/// caller between passes runs in the root window and a dialog may have a window of its own. The running window where none
+/// shows the scope.
+pub(crate) fn viewport_of_scope(ctx: &Context, id: Id) -> ViewportId {
+    let running = viewport(ctx);
+    let mut shown_in = None;
+    PerViewport::<State>::each_viewport(ctx, |viewport, state| {
+        let shows = state.scopes.contains_key(&id) || state.last_scopes.contains_key(&id);
+        if shows && (viewport == running || shown_in.is_none()) {
+            shown_in = Some(viewport);
+        }
+    });
+    shown_in.unwrap_or(running)
+}
+
 /// Counts the focus writes of the process. A component's `Facts` carry the count they were read at, so a write
 /// during its pass (a request, a layer taking focus into itself) shows as a changed count and the facts are read
 /// again. Another context's write only causes an extra read.

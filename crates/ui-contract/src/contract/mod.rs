@@ -863,9 +863,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// Whether the width the collection asks for, where its body does not give it one, holds its widest row. A
-    /// collection whose cells take their size from the collection (a grid of thumbnail cards) answers false: it asks
-    /// for `ideal_width`, and the items step does not build its items to measure a width it does not read. On by
-    /// default.
+    /// collection whose cells take their size from the collection (a grid of thumbnail cards, the cells of a sheet)
+    /// answers false: it asks for `ideal_width`, and the items step does not build its items to measure a width it does
+    /// not read. Under a label it builds the first item, for the least width of them all. On by default.
     fn width_from_items(&self) -> bool {
         true
     }

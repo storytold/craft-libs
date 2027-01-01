@@ -33,12 +33,13 @@ use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow, ThumbSize, ToggleCell, ToggleState};
 
 use crate::patterns::form_dialogs::{
-    EXPORT_MAX_SCALE, FormDialog, FormOutput, HostRequests, LinkedSize, MAX_DOCUMENT_SIDE, PreviewPane, PreviewRequest, PreviewState, PreviewView,
-    Resample, ResetFooter, ResetPick, SizeError, SizingWords, resize_from_scale_up_to,
+    EXPORT_MAX_SCALE, FormDialog, FormOutput, FormReset, HostRequests, LinkedSize, MAX_DOCUMENT_SIDE, PreviewPane, PreviewRequest, PreviewState,
+    PreviewView, Resample, ResetFooter, ResetPick, SizeError, SizingWords, resize_from_scale_up_to,
 };
 use crate::pickers::Select;
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label, UnitKind, Units};
+use crate::runtime::memory::saved_value;
 
 use crate::runtime::overlay::CloseReason;
 use crate::sections::Section;
@@ -345,6 +346,13 @@ pub struct ExportAsDialog<'a> {
     /// The ticked asset ids a hosted dialog filed its save request for, when it filed one outside a pass (automation's
     /// OK): `Some(None)` for no list. Unset, the dialog keeps what its last pass before the save dialog showed.
     filed: Option<Option<Vec<String>>>,
+    /// The asset list as a hosted dialog was given it: the ticks Reset restores. Unset, they are those of the first pass.
+    opened_assets: Option<&'a [ExportAsset]>,
+    /// Whether the settings already start from the remembered ones, so the first pass reads none: a hosted dialog reads
+    /// them before any pass, and automation may have set a field since.
+    recalled: bool,
+    /// Where [`HostedExportAs`] keeps Reset.
+    hosted_reset: Option<&'a mut FormReset<ExportOptions>>,
 }
 
 impl<'a> ExportAsDialog<'a> {
@@ -371,6 +379,9 @@ impl<'a> ExportAsDialog<'a> {
             max_rows: None,
             assets: None,
             filed: None,
+            opened_assets: None,
+            recalled: false,
+            hosted_reset: None,
         }
     }
 
@@ -397,6 +408,9 @@ impl<'a> ExportAsDialog<'a> {
             max_rows,
             mut assets,
             filed: filed_outside,
+            opened_assets,
+            recalled,
+            hosted_reset,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<ExportWords>();
@@ -439,6 +453,8 @@ impl<'a> ExportAsDialog<'a> {
         let latest = RefCell::new(None::<ExportOptions>);
         // The path the host answered, with the asset list as it stood when the answer was taken.
         let answered = RefCell::new(None::<(PathBuf, Vec<ExportAsset>)>);
+        // The host restores the ticks as it resets, and a tick set since stays: the pass that follows leaves them.
+        let host_reset = Cell::new(hosted_reset.as_deref().is_some_and(FormReset::is_pending));
         let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
             .ok_label(words.export.clone())
             .ok_enabled(!saving)
@@ -459,43 +475,39 @@ impl<'a> ExportAsDialog<'a> {
         // settings the selected row opened with, fitted to that row's own asset, whether or not the caller gave
         // opening settings. The caller's opening settings stand for a dialog over one file and for a list with no
         // rows in it.
-        let row_opening = rows_cell.as_ref().and_then(|cell| {
-            let held = cell.borrow();
-            held.rows.get(held.selected.min(held.rows.len().saturating_sub(1))).map(|row| (row.asset.options.clone(), row.asset.source))
-        });
-        if let Some((options, asset)) = row_opening {
-            dialog = dialog.opening(options.fitted(&formats, &methods, asset));
+        let row_opening = rows_cell.as_ref().and_then(|cell| selected_row(&cell.borrow()).map(|row| row_opening(row, &formats, &methods)));
+        if let Some(opening) = row_opening {
+            dialog = dialog.opening(opening);
         } else if let Some(opening) = opening {
-            let last = remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<ExportOptions>>(ui.ctx(), key));
+            let last = remember.as_ref().filter(|_| !recalled).and_then(|key| saved_value::<Option<ExportOptions>>(ui.ctx(), key));
             dialog = dialog.opening(opened_options(opening, last, &formats, &methods, source));
+        }
+        if let Some(reset) = hosted_reset {
+            dialog = dialog.hosted_reset(reset);
         }
         // Reset puts the ticks back as the dialog opened with them, for the assets still listed.
         // While the save dialog is open the ticks stay as the request was filed for.
         dialog = dialog.on_reset(|cx| {
-            if saving {
+            if host_reset.take() || saving {
                 return;
             }
             let Some(list) = asset_list.as_ref() else { return };
             let Some(opened) = cx.memory::<Held>().opened_assets.clone() else { return };
             if let Ok(mut list) = list.try_borrow_mut() {
-                for asset in list.iter_mut() {
-                    if let Some(was) = opened.iter().find(|was| was.id == asset.id) {
-                        asset.export = was.export;
-                    }
-                }
+                restore_ticks(list.as_mut_slice(), &opened);
             }
         });
         // A tick that differs from the opening is an edit too, so Reset is enabled when only the ticks changed.
         dialog = dialog.kept_edited(|cx| {
             let Some(list) = asset_list.as_ref() else { return false };
-            let Some(opened) = cx.memory::<Held>().opened_assets.clone() else { return false };
+            let Some(opened) = cx.memory::<Held>().opened_assets.as_ref() else { return false };
             let Ok(list) = list.try_borrow() else { return false };
-            list.iter().any(|asset| opened.iter().any(|was| was.id == asset.id && was.export != asset.export))
+            ticks_differ(list.as_slice(), opened)
         });
         let shown = dialog.show(ui, |ui, form, values| {
             let first = form.first();
             if first {
-                let last = remember.as_ref().and_then(|key| form.saved::<Option<ExportOptions>>(key).clone());
+                let last = remember.as_ref().filter(|_| !recalled).and_then(|key| form.saved::<Option<ExportOptions>>(key).clone());
                 *values = opened_options(values.clone(), last, &formats, &methods, source);
                 if let Some(cell) = rows_cell.as_ref() {
                     // Each row opens with the settings the app gave it, fitted to the row's own asset.
@@ -525,7 +537,8 @@ impl<'a> ExportAsDialog<'a> {
             let mut held = form.memory::<Held>().clone();
             held.adopt(preview.as_ref());
             if form.first() {
-                held.opened_assets = asset_list.as_ref().filter(|_| listed).map(|list| list.borrow().clone());
+                let given = opened_assets.map(<[ExportAsset]>::to_vec);
+                held.opened_assets = given.or_else(|| asset_list.as_ref().filter(|_| listed).map(|list| list.borrow().clone()));
             }
             // The row of the row list whose settings this pass edits; `None` without a row list.
             let mut editing = None;
@@ -783,8 +796,12 @@ pub struct HostedExportAs {
     file_name: String,
     source: PixelSize,
     options: ExportOptions,
-    /// The settings the dialog was made with: what Reset restores, whatever automation sets before the first show.
+    /// The settings the dialog opens with, whatever automation sets before the first show: what Reset restores without a
+    /// row. Until the remembered ones are recalled they are the ones the dialog was made with.
     opening: ExportOptions,
+    /// Whether the settings are the ones the first pass shows: they are recalled once, before the first show, OK, set or
+    /// Reset reads them.
+    recalled: bool,
     formats: Vec<ExportFormat>,
     methods: Vec<Resample>,
     title: Option<Label>,
@@ -814,6 +831,9 @@ pub struct HostedExportAs {
     estimates: Vec<ExportAsRowEstimate>,
     /// The asset list with the ticks as the user or automation left them; empty for no list.
     assets: Vec<ExportAsset>,
+    /// The asset list as the app gave it: the ticks Reset restores.
+    opened_assets: Vec<ExportAsset>,
+    reset: FormReset<ExportOptions>,
     /// The host answered the save request and the dialog has not taken the answer yet: the ticks stay as they were.
     answering: bool,
     /// The ticked asset ids automation's OK filed the save request for (`Some(None)` for no list), until it is answered.
@@ -856,6 +876,7 @@ impl HostedExportAs {
             file_name: file_name.into(),
             source,
             opening: options.clone(),
+            recalled: false,
             options,
             formats: ExportFormat::standard(),
             methods: Vec::new(),
@@ -877,6 +898,8 @@ impl HostedExportAs {
             max_rows: None,
             estimates: Vec::new(),
             assets: Vec::new(),
+            opened_assets: Vec::new(),
+            reset: FormReset::default(),
             answering: false,
             filed: None,
             #[cfg(feature = "testing")]
@@ -909,7 +932,12 @@ impl HostedExportAs {
     /// mutually exclusive, and a caller that gives both gets the rows.
     #[must_use]
     pub fn rows(mut self, assets: impl IntoIterator<Item = ExportAsAsset>) -> Self {
-        self.rows = Some(ExportAsRows::new(assets));
+        let rows = ExportAsRows::new(assets);
+        // The first pass shows the selected row's settings, so they are the ones automation reads before it.
+        if let Some(row) = selected_row(&rows) {
+            self.options.clone_from(&row.options);
+        }
+        self.rows = Some(rows);
         self
     }
 
@@ -952,6 +980,7 @@ impl HostedExportAs {
     /// The artboards list, beside [`rows`](Self::rows), the assets each with their own settings.
     #[must_use]
     pub fn assets(mut self, assets: Vec<ExportAsset>) -> Self {
+        self.opened_assets.clone_from(&assets);
         self.assets = assets;
         self
     }
@@ -964,6 +993,33 @@ impl HostedExportAs {
     /// The number of ticked assets.
     fn ticked(&self) -> usize {
         self.assets.iter().filter(|asset| asset.export).count()
+    }
+
+    /// Replaces the settings with the ones the first pass shows, once: automation may set, reset or confirm before any
+    /// pass. They are the remembered ones where there are any, else the app's, fitted to the formats and the source. With a
+    /// row list they are the selected row's, and each row's are fitted to its own asset.
+    fn recall(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.recalled, true) {
+            return;
+        }
+        let last = self.remember.as_ref().and_then(|key| saved_value::<Option<ExportOptions>>(ctx, key));
+        self.opening = opened_options(self.opening.clone(), last, &self.formats, &self.methods, self.source);
+        if let Some(rows) = self.rows.as_mut() {
+            for row in &mut rows.rows {
+                row.options = row_opening(row, &self.formats, &self.methods);
+            }
+        }
+        self.options = self.reset_target();
+    }
+
+    /// The settings Reset restores: the ones the selected row opened with, or without a row the ones the dialog opened
+    /// with. Before the dialog recalls its settings, both are as the app gave them.
+    fn reset_target(&self) -> ExportOptions {
+        match self.rows.as_ref().and_then(selected_row) {
+            Some(row) if self.recalled => row_opening(row, &self.formats, &self.methods),
+            Some(row) => row.asset.options.clone(),
+            None => self.opening.clone(),
+        }
     }
 
     /// The formats the list offers.
@@ -1044,6 +1100,7 @@ impl StackDialog for HostedExportAs {
     /// Answers what the save answer answers. Without a path it asks for the save dialog as Export does and answers
     /// none until the app answers the path.
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
+        self.recall(ctx);
         // The row list decides what Export may write by its ticked rows; the artboards list by its own ticks.
         if self.rows.is_some() {
             let written = written_options(&self.options, self.rows.as_ref());
@@ -1129,7 +1186,11 @@ impl StackDialog for HostedExportAs {
     /// an asset list, `assets` takes the ticked assets to a list of their ids. A path set here is used as given,
     /// without the save dialog: for an export of more than one file (several Scale All rows, layers or ticked
     /// assets) it has to name a folder, as [`ExportAsResult::path`] says.
-    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        // Before the first show a refusal leaves the app's settings, as a refused list does.
+        if !self.recalled {
+            return self.set_json_fields(ctx, &[(field.to_owned(), value)]);
+        }
         if field == "path" {
             let path = value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             self.path = Some(PathBuf::from(path));
@@ -1197,11 +1258,15 @@ impl StackDialog for HostedExportAs {
 
     /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the options, the
     /// path, the rows and the assets as they were before the first: no value sets a path back to none, and an option
-    /// set again would reach the row the list selected.
+    /// set again would reach the row the list selected. The remembered settings come in with the first field before the
+    /// first pass: a refusal takes them out again.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let opened = (self.recalled, self.opening.clone());
         let before = (self.options.clone(), self.path.clone(), self.rows.clone(), self.assets.clone());
         for (field, value) in fields {
+            self.recall(ctx);
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.recalled, self.opening) = opened;
                 (self.options, self.path, self.rows, self.assets) = before;
                 return Err(refusal);
             }
@@ -1209,11 +1274,37 @@ impl StackDialog for HostedExportAs {
         Ok(())
     }
 
+    /// None while the save dialog is open: the settings and the ticks stay as the request was filed for, as the setters
+    /// leave them.
+    fn can_reset(&self) -> bool {
+        !self.saving && !self.answering && (self.options != self.reset_target() || ticks_differ(&self.assets, &self.opened_assets))
+    }
+
+    /// Restores the settings of the selected row, and of no other. Without a row list it restores the dialog's settings and
+    /// the ticks of the asset list. The path stays.
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        if self.saving || self.answering {
+            return false;
+        }
+        self.recall(ctx);
+        let target = self.reset_target();
+        self.reset.reset_to(ctx, &mut self.options, target);
+        // The pass that follows reads the row's own settings when it shows another row, so they are restored with it.
+        if let Some(rows) = self.rows.as_mut()
+            && let Some(row) = rows.rows.get_mut(rows.selected)
+        {
+            row.options.clone_from(&self.options);
+        }
+        restore_ticks(&mut self.assets, &self.opened_assets);
+        true
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ExportAsResult>> {
+        self.recall(ui.ctx());
         let measuring = crate::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let dialog = ExportAsDialog {
@@ -1232,8 +1323,11 @@ impl StackDialog for HostedExportAs {
             files: self.files,
             rows: self.rows.as_mut().map(Bind::bound),
             max_rows: self.max_rows,
+            opened_assets: (!self.assets.is_empty()).then_some(self.opened_assets.as_slice()),
             assets: (!self.assets.is_empty()).then(|| Bind::bound(&mut self.assets)),
             filed: self.filed.clone(),
+            recalled: true,
+            hosted_reset: Some(&mut self.reset),
             ..ExportAsDialog::new(self.file_name.clone(), self.source, Bind::bound(&mut self.options))
         };
         let mut shown = dialog.show(ui);
@@ -1293,6 +1387,37 @@ fn opened_options(
     source: PixelSize,
 ) -> ExportOptions {
     last.unwrap_or(base).fitted(formats, methods, source)
+}
+
+/// The row of `rows` whose settings the dialog edits, kept inside the rows the app gave; `None` for a list without rows.
+fn selected_row(rows: &ExportAsRows) -> Option<&ExportAsRow> {
+    rows.rows.get(rows.selected.min(rows.rows.len().saturating_sub(1)))
+}
+
+/// The settings `row` opened with, fitted to its own asset.
+fn row_opening(row: &ExportAsRow, formats: &[ExportFormat], methods: &[Resample]) -> ExportOptions {
+    row.asset.options.clone().fitted(formats, methods, row.asset.source)
+}
+
+/// The tick `opened` holds for the asset `id`. The dialog lists the assets in the order it was given them, so the entry
+/// `at` its place is read first.
+fn opened_tick(opened: &[ExportAsset], at: usize, id: &str) -> Option<bool> {
+    let same = opened.get(at).filter(|was| was.id == id);
+    same.or_else(|| opened.iter().find(|was| was.id == id)).map(|was| was.export)
+}
+
+/// Whether an asset's tick differs from the one `opened` holds for it.
+fn ticks_differ(assets: &[ExportAsset], opened: &[ExportAsset]) -> bool {
+    assets.iter().enumerate().any(|(at, asset)| opened_tick(opened, at, &asset.id).is_some_and(|was| was != asset.export))
+}
+
+/// Puts the ticks of `assets` back to the ones `opened` holds.
+fn restore_ticks(assets: &mut [ExportAsset], opened: &[ExportAsset]) {
+    for (at, asset) in assets.iter_mut().enumerate() {
+        if let Some(was) = opened_tick(opened, at, &asset.id) {
+            asset.export = was;
+        }
+    }
 }
 
 /// What the rows read besides the dialog's state.

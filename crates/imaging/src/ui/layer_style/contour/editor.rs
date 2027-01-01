@@ -7,10 +7,11 @@ use craft_ui::contract::{Bind, BodyCx, Entry, Show as _, ShowContainer as _, cli
 use craft_ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::runtime::measure;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -49,8 +50,12 @@ pub struct ContourEditorDialog {
     key: String,
     initial: Contour,
     draft: Draft,
+    reset: FormReset<Draft>,
     sampler: Option<ContourSampler>,
+    /// The last pass changed the contour, or the host reset it between that pass and the one before.
     changed: bool,
+    /// The host's Reset changed the contour since the last pass.
+    changed_since: bool,
     action: Option<ContourAction>,
     focus_name: bool,
 }
@@ -58,13 +63,16 @@ pub struct ContourEditorDialog {
 impl ContourEditorDialog {
     /// The editor on the contour of `request`.
     pub fn new(request: ContourRequest) -> Self {
+        let draft = Draft { contour: request.contour.clone(), naming: None };
         ContourEditorDialog {
             id: dialog_id("contourEditor"),
             key: request.key,
-            initial: request.contour.clone(),
-            draft: Draft { contour: request.contour, naming: None },
+            initial: request.contour,
+            reset: FormReset::new(draft.clone()),
+            draft,
             sampler: None,
             changed: false,
+            changed_since: false,
             action: None,
             focus_name: false,
         }
@@ -92,9 +100,9 @@ impl ContourEditorDialog {
         &self.draft.contour
     }
 
-    /// The contour changed in the last pass.
+    /// The contour changed in the last pass. A Reset of the host is reported at once and in the next pass.
     pub fn changed(&self) -> bool {
-        self.changed
+        self.changed || self.changed_since
     }
 
     /// The contour is the one the dialog opened with.
@@ -120,9 +128,12 @@ impl StackDialog for ContourEditorDialog {
         let before = self.draft.contour.clone();
         let extras = [(Extra::Load, &words.load), (Extra::Save, &words.save), (Extra::New, &words.new)];
         let named = Cell::new(false);
-        let focus_name = std::mem::take(&mut self.focus_name);
+        // A measuring run leaves the focus of the name field, and a Reset since the last pass, to the real run.
+        let measuring = measure::active(ui.ctx());
+        let focus_name = !measuring && std::mem::take(&mut self.focus_name);
         let sampler = self.sampler;
         let shown = FormDialog::new(words.editor.clone(), Bind::bound(&mut self.draft))
+            .hosted_reset(&mut self.reset)
             .outer_gesture(true)
             .history(true)
             .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true)))
@@ -199,11 +210,24 @@ impl StackDialog for ContourEditorDialog {
             }
             _ => {}
         }
-        self.changed = self.draft.contour != before;
+        if !measuring {
+            self.changed = std::mem::take(&mut self.changed_since) || self.draft.contour != before;
+        }
         match (shown.accepted, shown.closed) {
             (Some(draft), _) => Some(DialogResult::Ok(draft.contour)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.draft)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        let before = self.draft.contour.clone();
+        let reset = self.reset.reset(ctx, &mut self.draft);
+        self.changed_since |= self.draft.contour != before;
+        reset
     }
 }

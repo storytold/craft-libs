@@ -15,7 +15,7 @@ use craft_timeline::ui::{
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::dialog::{DialogHost, DialogResult, DialogStack, StackDialog as _};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::access::Declared;
@@ -1326,6 +1326,32 @@ fn a_narrow_review_dialog_keeps_time_in_the_label_column() {
     let run = |text: &str| dialog.fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} shows"));
     let (time, name) = (run(words.time.as_str()), run(words.name.as_str()));
     assert!((time.right() - name.right()).abs() < 1.0, "Time ends in the label column with Name: time {time:?}, name {name:?}");
+}
+
+/// A Reset of the host restores the values of the marker that the dialog opened on, and Done saves them.
+#[trial]
+fn a_reset_of_the_host_restores_the_marker() {
+    let point = Marker { id: MarkerId(1), start: secs(1.0), name: "Music hit".into(), ..Marker::default() };
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 900.0));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(review(&point, TimeFormat::timecode(FrameRate::FPS_30)));
+    fixture.settle();
+    assert!(!host.borrow().can_reset_by_id(id), "the dialog opens with nothing to reset");
+    let range = fixture.by_label(MarkerWords::default().range.as_str()).expect("the Range box");
+    fixture.click(&range).settle();
+    assert!(host.borrow().can_reset_by_id(id), "the host can reset the range");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Reset restores the point");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+
+    fixture.advance(1.0);
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.click(&done).settle();
+    let answer = host.borrow_mut().take::<MarkerDialog>().and_then(DialogResult::ok).map(|result| result.action);
+    let Some(MarkerDialogAction::Save(draft)) = &answer else { panic!("Done saves the values: {answer:?}") };
+    assert_eq!((draft.name.as_str(), draft.range), ("Music hit", false), "the marker is a point again");
 }
 
 /// Range checked on a point marker starts it one frame long at the format's rate: at 119.88 fps one frame of that

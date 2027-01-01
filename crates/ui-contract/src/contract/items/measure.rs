@@ -75,11 +75,18 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         crate::contract::steps::measuring(&ctx, || self.largest_row_in(comp, (ui, env), id))
     }
 
+    /// Whether the measure of the rows reads each of them (`largest_row_in`): for the collection's width, the size of
+    /// its items, its unwrapped rows or its columns. Otherwise only a label asks for a row's least, and as the cells
+    /// take their size from the collection, its first row has the least of every row.
+    fn measures_every_row(&self, comp: &C) -> bool {
+        comp.width_from_items() || comp.measures_items() || comp.items().unwrapped_rows || self.header.measured_columns().next().is_some()
+    }
+
     /// Builds the rows once to measure the largest and records it under `sub(id, "largest")` for `extent`, when this
     /// pass's width comes from the rows, the collection `measures_items` or has `unwrapped_rows` (its rows take the
     /// widest row's width), or a column takes its widest cell's width.
     /// A collection that does not take its width from its items (`Collection::width_from_items`) builds them here only
-    /// for `measures_items` or a content column.
+    /// for `measures_items`, its unwrapped rows or a content column, and its first row under a label.
     pub(super) fn record_largest(&mut self, comp: &C, at: &Measuring<'_, '_>, id: Id) {
         let room = match at.at {
             ShowAt::Rect(rect) => rect.size(),
@@ -97,18 +104,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             }
             return;
         }
-        // A collection its body gives no width takes its width from its rows (`width_from_content`).
-        let from_rows = (!at.place.gives_width() || self.content_sized(comp)) && comp.width_from_items();
+        // A collection its body gives no width takes its width from its rows (`width_from_content`), and so does one in a
+        // room without a bound (`items_extent`).
+        let given = at.place.gives_width() && !self.content_sized(comp) && room.x.is_finite();
+        let from_rows = !given && comp.width_from_items();
         // A collection that is the first control under a label holds every row the label's placement must leave room
         // for: its least is its widest row's least, as a row of controls reports the sum of theirs.
         let labelled = crate::runtime::access::scope::label_awaiting_min(at.ui.ctx());
-        if room.x.is_finite()
-            && !from_rows
-            && !comp.measures_items()
-            && !comp.items().unwrapped_rows
-            && !self.header.has_content_columns()
-            && labelled.is_none()
-        {
+        if !from_rows && !comp.measures_items() && !comp.items().unwrapped_rows && !self.header.has_content_columns() && labelled.is_none() {
             return;
         }
         self.header.measure(at.scx, comp.column_lead(at.scx));
@@ -217,6 +220,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     fn largest_row_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, Line, Vec<(craft_behavior::ColumnKey, f32)>, f32) {
         let ctx = ui.ctx().clone();
         let labelled = crate::runtime::access::scope::label_awaiting_min(&ctx).is_some();
+        let every = self.measures_every_row(comp);
         let mut least = 0.0_f32;
         let mut memory = MemoryStage::open_peek(&ctx, id);
         let cells: Vec<(craft_behavior::ColumnKey, Rect)> =
@@ -243,6 +247,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                     Some((_, held)) => *held = held.max(width),
                     None => widest.push((column, width)),
                 }
+            }
+            if !every {
+                break;
             }
         }
         (largest, run, widest, least)

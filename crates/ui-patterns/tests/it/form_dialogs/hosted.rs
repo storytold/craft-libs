@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-const PICTURE: PixelSize = PixelSize::new(1600, 900);
+pub(crate) const PICTURE: PixelSize = PixelSize::new(1600, 900);
 
 /// The final live values remain available exactly once, even when cancellation carries no result fields.
 #[trial]
@@ -141,7 +141,7 @@ fn about() -> HostedAbout {
 }
 
 #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime, which the bare path is not")]
-fn canvas_size() -> HostedCanvasSize {
+pub(crate) fn canvas_size() -> HostedCanvasSize {
     HostedCanvasSize::new(CanvasSizeValues::new(PICTURE), |values| CanvasSize::new(values))
 }
 
@@ -263,22 +263,22 @@ fn a_held_image_size_focuses_width_and_a_keep_request_does_not_change_the_hold()
     }
 }
 
-fn image_size() -> HostedImageSize {
+pub(crate) fn image_size() -> HostedImageSize {
     image_size_of(ImageSizeValues::new(PICTURE))
 }
 
 /// The document of the guide dialogs: 3000 × 2000 px at 300 ppi, measured in pixels.
-fn guide_units() -> GuideUnits {
+pub(crate) fn guide_units() -> GuideUnits {
     GuideUnits::new(UnitKind::Pixels, 3000.0, 2000.0, 300.0)
 }
 
-fn guide_layout() -> HostedGuideLayoutDialog {
+pub(crate) fn guide_layout() -> HostedGuideLayoutDialog {
     HostedGuideLayoutDialog::new(GuideLayoutValues::default(), |values| {
         GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values)
     })
 }
 
-fn new_guide() -> HostedNewGuideDialog {
+pub(crate) fn new_guide() -> HostedNewGuideDialog {
     HostedNewGuideDialog::new(NewGuideValues::default(), |values| NewGuideDialog::new(guide_units(), values))
 }
 
@@ -302,7 +302,7 @@ fn automate<D: StackDialog>(dialog: D, field: &str, value: Value) -> Option<D::R
 }
 
 /// A fixture that runs `host` every pass, in a room large enough for every form.
-fn fixture(host: &Rc<RefCell<DialogHost>>) -> Fixture {
+pub(crate) fn fixture(host: &Rc<RefCell<DialogHost>>) -> Fixture {
     let shown = Rc::clone(host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(Vec2::new(1400.0, 1000.0));
@@ -512,7 +512,7 @@ fn new_guide_refuses_ok_while_the_position_text_does_not_parse() {
 }
 
 /// The fields automation lists for the open dialog `id`.
-fn listed(host: &RefCell<DialogHost>, id: DialogId) -> Value {
+pub(crate) fn listed(host: &RefCell<DialogHost>, id: DialogId) -> Value {
     host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap_or(Value::Null)
 }
 

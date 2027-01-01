@@ -4,6 +4,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns, craft-ui-panels: the dialog host resets the hosted forms that Alt resets
+
+- `DialogHost::reset_by_id` and `can_reset_by_id` reach the Reset of these hosted forms: the format options, image size,
+  canvas size, export, save for web, new document, properties, guide and workspace dialogs, and the hosted forms of
+  `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-print` and `craft-timeline`. Before, they
+  worked on a `HostedParamDialog` alone. The hosted save PDF dialog has no Reset of the host yet.
+- `can_reset_by_id` tells whether a Reset changes something. `reset_by_id` answers true for a dialog with a Reset, also
+  when it has nothing to change, and false for a dialog without one. A read-only parameter dialog has none.
+- `FormReset` holds the values that a hosted form opened with. A dialog gives it to its form with
+  `FormDialog::hosted_reset` and answers `StackDialog::can_reset` and `StackDialog::reset` from it. The host's Reset and
+  the form's own Reset restore the same values.
+- Reset in the hosted save for web dialog reports the `Restore` of the color table when it changes how the palette is
+  reduced. Before, the button reported none.
+- The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
+  resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
+  settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.
+- The hosted save for web dialog keeps its format from the request for a file name until it has taken the answer. It has
+  no Reset in that time and refuses `format` and `preset` from automation. Before, the name could carry the extension of
+  one format and the result another format.
+- The host's Reset and OK reach the text typed into a dialog that shows in a window of its own. Before, a Reset left the
+  text in its field, and `confirm_by_id` answered with the last valid value while the typed one was not valid.
+- `PatternFillDialog::changed` and `ContourEditorDialog::changed` tell of a change between two passes, such as a Reset
+  of the host, at once and in the next pass. Before, the next pass dropped it.
+
+### craft-table, craft-ui-contract: a sheet builds only the rows it shows
+
+- A `CellGrid` in a dialog sized from its content, under a label or in a body that scrolls sideways built every row of
+  the sheet in each pass to find the widest one. A sheet takes its width from its columns, so it now builds the rows in
+  view alone.
+- Under a label, a collection that answers false to `Collection::width_from_items`, such as a `CellGrid` or a `TileGrid`
+  of cards, builds its first item for its least width, and no other.
+- A `TileGrid` of cards in a body that scrolls sideways asks for the width of its card columns, as in every other body.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use craft_ui::canvas::RasterSource;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field};
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::runtime::env::Label;
 use egui::{Context, Ui};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ pub struct HostedColorRange {
     title: Label,
     open: bool,
     value: ColorRangeValue,
+    reset: FormReset<ColorRangeValue>,
     size: [u32; 2],
     tool: SampleTool,
     show_image: bool,
@@ -48,6 +49,7 @@ impl HostedColorRange {
             id: dialog_id(KEY),
             title: title.into(),
             open: true,
+            reset: FormReset::new(value.clone()),
             value,
             size,
             tool: SampleTool::default(),
@@ -132,8 +134,9 @@ impl StackDialog for HostedColorRange {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ColorRangeValue>> {
-        let HostedColorRange { title, open, value, size, tool, show_image, preview, canvas, mask, image, picture_scale, error, .. } = self;
-        let shown = FormDialog::new(title.clone(), Bind::bound(value)).opened(Bind::bound(open)).show(ui, |ui, _, value| {
+        let HostedColorRange { title, open, value, reset, size, tool, show_image, preview, canvas, mask, image, picture_scale, error, .. } = self;
+        let form = FormDialog::new(title.clone(), Bind::bound(value)).opened(Bind::bound(open)).hosted_reset(reset);
+        let shown = form.show(ui, |ui, _, value| {
             let mut body = ColorRangeDialog::new(title.clone(), Bind::bound(value))
                 .picture_scale(*picture_scale)
                 .document(*size)
@@ -175,6 +178,14 @@ impl StackDialog for HostedColorRange {
     fn confirm(&mut self, ctx: &Context) -> Option<ColorRangeValue> {
         let _ = ctx;
         Some(self.value.clone())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.value)
+    }
+
+    fn reset(&mut self, ctx: &Context) -> bool {
+        self.reset.reset(ctx, &mut self.value)
     }
 
     fn json_fields(&self) -> Option<Value> {

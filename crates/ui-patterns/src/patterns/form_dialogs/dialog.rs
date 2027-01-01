@@ -2585,11 +2585,12 @@ impl HostedParamDialog {
         self.requests.take_help_link()
     }
 
-    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them.
-    fn reset_goal(&self) -> DialogFields {
+    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them. `None` for a read-only
+    /// dialog, whose footer has no Reset.
+    fn reset_goal(&self) -> Option<DialogFields> {
         let mut fields = self.fields.clone();
-        let reset_to = (self.build)(&mut fields).reset_to;
-        reset_target(&self.opening, reset_to.as_ref())
+        let ParamDialog { reset_to, read_only, .. } = (self.build)(&mut fields);
+        (!read_only).then(|| reset_target(&self.opening, reset_to.as_ref()))
     }
 
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.
@@ -3057,16 +3058,15 @@ impl StackDialog for HostedParamDialog {
 
     /// Whether the Reset footer's restore would change the values.
     fn can_reset(&self) -> bool {
-        self.fields != self.reset_goal()
+        self.reset_goal().is_some_and(|target| self.fields != target)
     }
 
     /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them.
     fn reset(&mut self, ctx: &Context) -> bool {
+        let Some(target) = self.reset_goal() else { return false };
         self.retire_drafts(ctx);
-        let target = self.reset_goal();
-        let changed = self.fields != target;
         self.fields = target;
-        changed
+        true
     }
 
     /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A
