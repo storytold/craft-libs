@@ -161,6 +161,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the form's own Reset restore the same values.
 - Reset in the hosted save for web dialog reports the `Restore` of the color table when it changes how the palette is
   reduced. Before, the button reported none.
+- Reset in the hosted New Document dialog restores the details memory that the app gave with `HostedNewDocument::memory`.
+  Before, the button cleared that memory.
 - The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
   resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
   settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.

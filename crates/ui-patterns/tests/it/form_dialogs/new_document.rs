@@ -181,6 +181,38 @@ fn initial_host_memory_survives_automation_before_the_first_frame() {
     }
 }
 
+/// What the details row of [`Counted`] shows of its memory.
+fn noted(fixture: &Fixture) -> String {
+    fixture.texts().iter().find_map(|painted| painted.text.strip_prefix("Noted").map(|notes| notes.trim().to_owned())).expect("the details row")
+}
+
+/// A Reset of the host and the Reset of the footer restore the details memory that the app gave. A field that
+/// automation set is noted in that memory, also before the first pass, and Reset takes the note back.
+#[trial]
+fn reset_restores_the_details_memory_that_the_app_gave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options)));
+    let id = host.borrow_mut().open(dialog.memory(vec!["given".to_owned()]));
+    for from_footer in [false, true] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+        fixture.idle(10);
+        assert_eq!(noted(&fixture), "given count", "from_footer {from_footer}: the set field is noted");
+        if from_footer {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let reset = fixture.by_label("Reset").expect("Alt turns Close into Reset");
+            fixture.click(&reset).idle(4);
+            fixture.hold(Modifiers::NONE);
+        } else {
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "the count is reset");
+        }
+        fixture.idle(10);
+        assert_eq!(super::hosted::listed(&host, id)["count"], json!(0), "from_footer {from_footer}: the count is back");
+        assert_eq!(noted(&fixture), "given", "from_footer {from_footer}: the details rows have the memory of the app again");
+    }
+}
+
 /// A Reset of the host restores the settings and clears what the details rows keep. The shown tab stays, and the rows
 /// keep a field set after Reset. Reset also closes the Save Document Preset pane and clears the rows at the opening settings.
 #[trial]
@@ -193,9 +225,6 @@ fn a_reset_of_the_host_clears_the_memory_of_the_details_rows() {
     let dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options))).saved(saved);
     let id = host.borrow_mut().open(dialog);
     fixture.idle(10);
-    let noted = |fixture: &Fixture| {
-        fixture.texts().iter().find_map(|painted| painted.text.strip_prefix("Noted").map(|notes| notes.trim().to_owned())).expect("the details row")
-    };
     for (field, value) in [("count", json!(1)), ("preset", json!("Two")), ("tab", json!("saved"))] {
         assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is taken");
     }

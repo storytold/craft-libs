@@ -632,6 +632,8 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     reset_saved_card: bool,
     /// Where [`HostedNewDocument`] keeps Reset.
     hosted_reset: Option<&'a mut FormReset<S>>,
+    /// What Reset puts in the bound memory: the memory [`HostedNewDocument`] was given; the default when `None`.
+    opening_memory: Option<&'a S::Memory>,
 }
 
 impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
@@ -662,6 +664,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             pictures: None,
             reset_saved_card: false,
             hosted_reset: None,
+            opening_memory: None,
         }
     }
 
@@ -760,6 +763,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             pictures,
             reset_saved_card,
             hosted_reset,
+            opening_memory,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
         S::set_resolution_units(&mut setup, print_resolution_unit, screen_resolution_unit);
@@ -798,8 +802,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             reset_saved_card,
         };
 
-        // The host clears the bound memory as it resets, and notes the fields set since there: the pass that follows
-        // clears only the session.
+        // The host restores the bound memory as it resets, and notes the fields set since there: the pass that follows
+        // resets only the session.
         let host_reset = Cell::new(hosted_reset.as_deref().is_some_and(FormReset::is_pending));
         let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
             .ok_label(words.create.clone())
@@ -810,7 +814,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             .on_reset(|cx| {
                 cx.memory::<Session<S>>().reset();
                 if let (false, Some(cell)) = (host_reset.take(), &memory_cell) {
-                    *cell.borrow_mut() = S::Memory::default();
+                    *cell.borrow_mut() = opening_memory.cloned().unwrap_or_default();
                 }
             });
         if let Some(open) = open {
@@ -911,13 +915,16 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
     actions: Vec<String>,
     /// What the details rows keep, bound to the dialog, so a field automation sets is noted where the rows read it.
     memory: S::Memory,
+    /// The memory the host gave, which Reset restores.
+    opening_memory: S::Memory,
 }
 
 impl<S: DocumentSettings> HostedNewDocument<S> {
-    /// Supplies the host's initial details memory before the dialog is opened or receives automation.
-    /// Callers that omit this keep [`Default::default`].
+    /// Supplies the host's initial details memory before the dialog is opened or receives automation. Reset restores
+    /// it. Callers that omit this keep [`Default::default`].
     #[must_use]
     pub fn memory(mut self, memory: S::Memory) -> Self {
+        self.opening_memory.clone_from(&memory);
         self.memory = memory;
         self
     }
@@ -991,6 +998,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
             setup: None,
             actions: Vec::new(),
             memory: S::Memory::default(),
+            opening_memory: S::Memory::default(),
         };
         let setup = hosted.setup_now();
         hosted.options.open(&setup, Env::of_root(ctx).words::<NewDocumentWords>().untitled.as_str());
@@ -1154,12 +1162,12 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         self.reset.can_reset(&self.options)
     }
 
-    /// Restores the settings and clears what the details rows keep. The shown tab stays.
+    /// Restores the settings and the memory of the details rows. The shown tab stays.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
         let reset = self.reset.reset(ctx, &mut self.options);
         if reset {
             self.requests.drop_answers();
-            self.memory = S::Memory::default();
+            self.memory.clone_from(&self.opening_memory);
         }
         reset
     }
@@ -1185,6 +1193,7 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
             .answers(answers);
         dialog.opening = opening;
         dialog.hosted_reset = Some(&mut self.reset);
+        dialog.opening_memory = Some(&self.opening_memory);
         if let Some(setup) = &self.setup {
             dialog = dialog.setup(setup.clone());
         }
