@@ -25,7 +25,7 @@ The font folders:
 The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
-- Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
+- Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. Its files are listed without opening them. The registry adds fonts that programs register by full path.
 - Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all TrueType and OpenType fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families. When fontconfig has no font, the shared collection holds the font store's fonts alone.
 
 `listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.
@@ -106,7 +106,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 ## Shared collection for the UI and documents
 
-With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. If fontconfig has no fonts, the build leaves out fontique's system fonts. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
+With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. On Windows a scan lists DirectWrite's files and the font store's, and does not build the collection: the first call of `collection()` does, or a scan for which DirectWrite gives no list. Elsewhere the first scan builds it and lists its files. craft-ui's font fallback queries the same collection on every system. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. If fontconfig has no fonts, the build leaves out fontique's system fonts. The collection is kept until a refresh, and on Linux and FreeBSD so is that file list. A rescan builds a new collection, on Windows only when there is one already. `system::generation()` tells holders of an older clone to take a new one.
 
 ## Try it
 
@@ -114,4 +114,5 @@ With the `system` feature, `system::collection()` returns the process's fontique
 cargo run -p craft-font-catalog --example fonts             # counts, folders, faces outside them
 cargo run -p craft-font-catalog --example fonts -- Arial     # a family's faces
 cargo run -p craft-font-catalog --example fonts -- --watch   # report fonts installed or removed
+cargo run --release -p craft-font-catalog --example launch_time   # time the font lookup, with and without a saved list
 ```

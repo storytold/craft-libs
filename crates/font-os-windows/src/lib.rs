@@ -2,7 +2,7 @@
 //! on Windows 10 1809 and later: the per-user font registry (`HKCU\Software\Microsoft\Windows
 //! NT\CurrentVersion\Fonts`), `AddFontResourceW` and `RemoveFontResourceW` for the running
 //! session, and the `WM_FONTCHANGE` broadcast. It also lists the files of the fonts GDI has
-//! loaded ([`gdi_font_files`]), hears that the session's fonts changed (`watch_font_changes`, on
+//! loaded ([`gdi_font_files`]) and of DirectWrite's system fonts ([`directwrite_font_files`]), hears that the session's fonts changed (`watch_font_changes`, on
 //! Windows only), and gives a file's change time ([`change_time`]).
 //!
 //! This is one of the crates in `crates/` that may use `unsafe` (AGENTS.md): the session calls, the
@@ -70,6 +70,22 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
     }
 }
 
+/// The local files of the fonts in DirectWrite's system font collection, sorted and without repeats: the fonts
+/// installed for all users and for this user, and those of font services that the collection holds. It makes no font
+/// face and opens no font file. With `check` DirectWrite first looks for fonts added or removed since its last look.
+/// `None` when DirectWrite gives no such list, as before Windows 10, and on other systems.
+pub fn directwrite_font_files(check: bool) -> Option<Vec<PathBuf>> {
+    #[cfg(windows)]
+    {
+        directwrite::font_files(check)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = check;
+        None
+    }
+}
+
 /// When the data or the attributes of the file at `path` last changed, in steps of 100 ns since
 /// 1601. Unlike the modification time, a program that copies or unpacks a file doesn't set it.
 /// The file is opened for its attributes only. `None` when it can't be, when its file system
@@ -80,6 +96,8 @@ pub fn change_time(path: &Path) -> Option<i64> {
 
 #[cfg(windows)]
 mod changes;
+#[cfg(windows)]
+mod directwrite;
 #[cfg(windows)]
 mod gdi;
 
