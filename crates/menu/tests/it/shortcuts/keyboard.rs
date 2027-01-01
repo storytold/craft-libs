@@ -3,6 +3,7 @@
 //! after the chips of every row.
 
 use craft_keymap::{Binding, CommandDef, Keymap, Platform, Profiles, Scope, Scopes};
+use craft_menu::shortcuts::KeyboardPlace;
 use craft_ui::contract::Role;
 use craft_ui::testing::{Target, trial};
 use egui::Shape;
@@ -272,4 +273,26 @@ fn the_add_button_follows_the_chips_of_every_row() {
             .fold(f32::MIN, f32::max);
         assert!(add.rect.left() - before < 24.0, "the add button {:?} follows its chips ({before})", add.rect);
     }
+}
+
+/// Across the dialog, the keys take its whole width and the clicked key's shortcuts stand under them, beside the
+/// commands, instead of sharing the keys' row.
+#[trial]
+fn across_the_dialog_the_keys_take_the_width_and_the_key_list_stands_beside_the_commands() {
+    let placed = |place: KeyboardPlace| {
+        move |options: &mut craft_menu::shortcuts::Options| {
+            pane_like_an_app(options);
+            options.keyboard_place = place;
+        }
+    };
+    let above = Rig::tuned(Platform::Windows, placed(KeyboardPlace::Above));
+    let mut across = Rig::tuned(Platform::Windows, placed(KeyboardPlace::Across));
+    let (q_above, q_across) = (cap(&above, "Q").rect, cap(&across, "Q").rect);
+    assert!(q_across.width() > q_above.width(), "the keys get the key list's share too: {q_across:?} against {q_above:?}");
+    across.click("Q");
+    let dialog = across.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let space = cap(&across, "Space").rect;
+    let heading = across.fixture.texts().iter().find(|text| text.text == "Key: Q").expect("the clicked key's list").rect;
+    assert!(heading.top() > space.bottom(), "the key list stands under the keys: {heading:?} under {space:?}");
+    assert!(heading.left() > dialog.center().x, "the key list stands beside the commands, at the right: {heading:?} in {dialog:?}");
 }

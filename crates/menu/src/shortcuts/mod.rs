@@ -436,6 +436,9 @@ pub enum KeyboardPlace {
     Below,
     /// Over the table and the detail pane, across the dialog: the keyboard first, then the commands.
     Above,
+    /// Over the table and the detail pane like [`Above`](Self::Above), with the keys across the dialog's whole width.
+    /// The clicked key's shortcuts head the detail pane's column, beside the table, instead of standing beside the keys.
+    Across,
 }
 
 /// How a key of the keyboard pane ([`Options::keyboard`]) writes the name of the command it runs.

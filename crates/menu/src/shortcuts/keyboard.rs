@@ -706,7 +706,9 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
     let mods = state.keyboard.mods;
     let index = state.keyboard.index(env.keymap);
     // Over the commands, the legend reads under the keys it explains; under them, it heads the pane.
-    let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
+    let legend_below = env.options.keyboard_place != KeyboardPlace::Below;
+    // Across the dialog the keys take the whole width, and the key list stands beside the table instead.
+    let across = env.options.keyboard_place == KeyboardPlace::Across;
     // The legend: each word on the solid fill its keys take.
     let legend = |ui: &mut Ui| {
         for (tone, word) in
@@ -730,23 +732,28 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                 legend(ui);
             }
         });
-        // The keys take most of the width; the clicked key's shortcuts the rest, under the keys' own height.
-        Grid::new(&COLUMNS).fill_width().show(ui, |ui, _| {
-            Stack::new().fill_width().show(ui, |ui, _| {
-                let caps = KeyCaps {
-                    common: craft_ui::contract::Common::new(),
-                    caps: cap_views(env, &state.keyboard, &index.1, mods),
-                    keys: env.key.clone(),
-                    names: env.options.cap_names,
-                    key: None,
-                    toggled: None,
-                };
-                let pane = caps.id_salt("shortcuts.keyboardCaps").sizing(Sizing::FillWidth).show(ui);
-                picked_key = pane.key;
-                toggled = toggled.or(pane.toggled);
+        let mut keys = |ui: &mut Ui| {
+            let caps = KeyCaps {
+                common: craft_ui::contract::Common::new(),
+                caps: cap_views(env, &state.keyboard, &index.1, mods),
+                keys: env.key.clone(),
+                names: env.options.cap_names,
+                key: None,
+                toggled: None,
+            };
+            let pane = caps.id_salt("shortcuts.keyboardCaps").sizing(Sizing::FillWidth).show(ui);
+            picked_key = pane.key;
+            toggled = toggled.or(pane.toggled);
+        };
+        if across {
+            Stack::new().fill_width().show(ui, |ui, _| keys(ui));
+        } else {
+            // The keys take most of the width; the clicked key's shortcuts the rest, under the keys' own height.
+            Grid::new(&COLUMNS).fill_width().show(ui, |ui, _| {
+                Stack::new().fill_width().show(ui, |ui, _| keys(ui));
+                Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
             });
-            Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
-        });
+        }
         if legend_below {
             Row::new().show(ui, |ui, _| legend(ui));
         }
@@ -757,6 +764,22 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
     if let Some(key) = picked_key {
         state.keyboard.key = Some(key);
     }
+    act(env, state, mods, go, assign);
+}
+
+/// The clicked key's shortcuts and Assign to Selected on their own, for [`KeyboardPlace::Across`], where they head the
+/// detail pane's column.
+pub(crate) fn key_section(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    let mods = state.keyboard.mods;
+    let index = state.keyboard.index(env.keymap);
+    let mut go = None;
+    let mut assign = false;
+    Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
+    act(env, state, mods, go, assign);
+}
+
+/// Goes to the command a key's link named, or gives the selected command the clicked key with `mods`.
+fn act(env: &mut Env<'_>, state: &mut DialogState, mods: Mods, go: Option<CommandRef>, assign: bool) {
     if let Some(c) = go {
         state.go_to(env, &c);
     }
