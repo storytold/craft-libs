@@ -36,8 +36,12 @@ impl ControlDerivation {
         if self == Self::Preserve {
             return std::borrow::Cow::Borrowed(RULES);
         }
-        let mut rules = vec![rule(&[T::LineControlEdge], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1)];
+        let edge = rule(&[T::LineControlEdge], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1);
+        // The common rules start with the corrected edge. If pins make both minima impossible, the stricter control
+        // minimum wins last and the bar miss is reported.
+        let mut rules = vec![edge];
         rules.extend_from_slice(RULES);
+        rules.push(edge);
         for rule in &mut rules {
             if rule.fgs == [T::OverlayHandleStroke] {
                 rule.standard = NON_TEXT_MIN.0;
@@ -245,6 +249,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePage => Same(T::SurfaceCanvas),
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
+        T::SurfaceMenuBar | T::SurfaceOptionsBar | T::SurfaceToolBar | T::SurfaceStatusBar => Same(T::SurfaceChrome),
         T::SurfaceLane => Same(T::SurfaceSunken),
         // A step lighter than the panel in either mode, as a dialog's title strip stands apart from its body.
         T::SurfaceTitle => Same(T::SurfaceRaised),
@@ -475,10 +480,20 @@ pub const CONTROL_EDGE_MIN: (f64, f64) = (0.0, 3.0);
 /// and still stands below enabled text.
 pub const DISABLED_TEXT_MIN: (f64, f64) = (0.0, TEXT_MIN.0);
 
+/// The bars a theme can colour one by one. Each is `surface.chrome` until the theme sets it, and every rule that lists
+/// them lists the chrome too, so the contrast pass leaves out an unset bar: the chrome's pair covers it. Counting it again
+/// would weigh the chrome five times where the pass compares how many pairs fail, which can move the colours of a theme
+/// that sets no bar, and would report one failing pair five times.
+pub(super) const BARS: [ColorToken; 4] = [T::SurfaceMenuBar, T::SurfaceOptionsBar, T::SurfaceToolBar, T::SurfaceStatusBar];
+
 const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceBackground),
     Token(T::SurfacePanel),
     Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
     // A flat dialog's title strip: the title in `text.normal` stands on it.
@@ -493,6 +508,10 @@ const DISABLED_TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceBackground),
     Token(T::SurfacePanel),
     Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
     Token(T::SurfaceTitle),
@@ -502,15 +521,44 @@ const DISABLED_TEXT_BGS: &[Bg] = &[
 const SELECTED_BGS: &[Bg] = &[Token(T::StateSelected), Token(T::StateSelectedHover)];
 const CONTROL_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::SurfaceSunken)];
 /// The focus line also marks focus on the title bars and tab strips, which sit on the background.
-const FOCUS_BGS: &[Bg] =
-    &[Token(T::SurfaceBackground), Token(T::SurfacePanel), Token(T::SurfaceChrome), Token(T::SurfaceRaised), Token(T::SurfaceSunken)];
+const FOCUS_BGS: &[Bg] = &[
+    Token(T::SurfaceBackground),
+    Token(T::SurfacePanel),
+    Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
+    Token(T::SurfaceRaised),
+    Token(T::SurfaceSunken),
+];
 /// Where a mark or a badge ring is drawn: control surfaces and the hover and pressed fills. The
 /// selected fills are left out: no single colour reaches the minimum on both a light panel and
 /// Classic's dark selection fill.
 const MARK_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::SurfaceSunken), Token(T::StateHover), Token(T::StatePressed)];
 const HALO_BGS: &[Bg] = &[HaloOver(Rgba::BLACK), HaloOver(Rgba::WHITE)];
 /// Where a panel's edge or a separator between panels is drawn: the window background and the panels and chrome it parts.
-const PANEL_EDGE_BGS: &[Bg] = &[Token(T::SurfaceBackground), Token(T::SurfacePanel), Token(T::SurfaceChrome)];
+const PANEL_EDGE_BGS: &[Bg] = &[
+    Token(T::SurfaceBackground),
+    Token(T::SurfacePanel),
+    Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
+];
+
+/// Fields and selects appear on the control surfaces, the chrome, and bars that hold controls.
+const CONTROL_EDGE_BGS: &[Bg] = &[
+    Token(T::SurfacePanel),
+    Token(T::SurfaceRaised),
+    Token(T::SurfaceSunken),
+    Token(T::SurfaceChrome),
+    Token(T::SurfaceMenuBar),
+    Token(T::SurfaceOptionsBar),
+    Token(T::SurfaceToolBar),
+    Token(T::SurfaceStatusBar),
+];
 
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
 /// backgrounds later (state fills, `accent.indicator`) come before the text drawn on them.
@@ -524,6 +572,9 @@ pub(super) const RULES: &[PairRule] = &[
     // The edges of panels and the lines between them are boundaries a user must find: high contrast draws them at the
     // boundary minimum on the surfaces they part, so the layout reads at a glance. Standard keeps the theme's own lines.
     rule(&[T::LineBorder, T::LineDivider], PANEL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
+    // Fields and selects get this edge minimum in High contrast. Control surfaces take priority when bars conflict.
+    rule(&[T::LineControlEdge], CONTROL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
+    rule(&[T::LineControlEdge], CONTROL_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),

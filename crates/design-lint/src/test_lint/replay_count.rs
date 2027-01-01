@@ -19,7 +19,9 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprMethodCall, Item, ItemFn, Local, Macro, Pat, PatIdent, PatType, Signature, Type};
 
-use super::{CLOSURES_DEEP, LocalClosure, REPLAY_COUNT, Words, evaluated_macro_args, finding, is_test_fn, macro_args, peel};
+use super::{
+    CLOSURES_DEEP, LocalClosure, LocalId, REPLAY_COUNT, Scope, StdMem, Words, evaluated_macro_args, finding, is_drop, is_test_fn, macro_args, peel,
+};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -64,7 +66,7 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     if counters.values().all(HashSet::is_empty) {
         return Vec::new();
     }
-    let kit = file.kit();
+    let kit = file.kit(StdMem::of(tree));
     let mut findings = Vec::new();
     for test in file.found.iter().filter(|function| function.test) {
         let reached = file.reached(test);
@@ -170,6 +172,7 @@ struct Kit {
     makers: HashSet<String>,
     /// The functions of the file that run a frame.
     runners: HashSet<String>,
+    std_mem: StdMem,
 }
 
 impl Kit {
@@ -192,9 +195,9 @@ impl<'a> Functions<'a> {
     }
 
     /// What runs frames in the file.
-    fn kit(&self) -> Kit {
+    fn kit(&self, std_mem: StdMem) -> Kit {
         let types = KIT.into_iter().filter(|name| !self.structs.contains(*name)).collect();
-        let mut kit = Kit { types, modules: self.modules.clone(), makers: HashSet::new(), runners: HashSet::new() };
+        let mut kit = Kit { types, modules: self.modules.clone(), makers: HashSet::new(), runners: HashSet::new(), std_mem };
         kit.makers = self.names(|function| matches!(&function.sig.output, syn::ReturnType::Type(_, ty) if kit.has(ty)));
         loop {
             let runners = self.names(|function| {
@@ -438,7 +441,7 @@ enum Held {
 }
 
 /// The locals that hold an earlier count, with what each one read and the frames before it.
-type Before = HashMap<String, (Counter, usize)>;
+type Before = HashMap<LocalId, (Counter, usize)>;
 
 /// Follows a test's counts from a `let` to an assertion.
 struct Counts<'a> {
@@ -446,13 +449,12 @@ struct Counts<'a> {
     kit: &'a Kit,
     /// How many modules of the file are around the function.
     depth: usize,
-    locals: HashMap<String, Held>,
+    scope: Scope,
+    locals: HashMap<LocalId, Held>,
     /// The closures that a `let` gave a local, which run where the test calls them.
-    closures: HashMap<String, Rc<LocalClosure<Before>>>,
+    closures: HashMap<LocalId, Rc<LocalClosure<Before>>>,
     /// How many of them are read where the function names them, one in another.
     running: usize,
-    /// The locals of the blocks around the current node, in order.
-    declared: Vec<String>,
     before: Before,
     /// The calls so far that ran a frame.
     frames: usize,
@@ -468,10 +470,10 @@ impl<'a> Counts<'a> {
             counters,
             kit,
             depth,
+            scope: Scope::default(),
             locals: HashMap::new(),
             closures: HashMap::new(),
             running: 0,
-            declared: Vec::new(),
             before: HashMap::new(),
             frames: 0,
             closure_runs: false,
@@ -485,16 +487,21 @@ impl<'a> Counts<'a> {
         let mut names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
         let Some(name) = names.pop().filter(|name| functions.contains(name)) else { return false };
         if names.is_empty() {
-            return !self.locals.contains_key(&name);
+            return !self.scope.has(&name);
         }
         let above = names.iter().filter(|module| *module == "super").count();
         above <= self.depth && names.iter().all(|module| module == "self" || module == "super" || self.kit.modules.contains(module))
     }
 
+    /// The local that a path names, if it is a name alone.
+    fn named(&self, path: &syn::Path) -> Option<LocalId> {
+        Some(self.scope.local(&path.get_ident()?.to_string()))
+    }
+
     /// What an expression gives a local.
     fn held(&self, value: &Expr) -> Held {
         match peel(value) {
-            Expr::Path(path) => path.path.get_ident().and_then(|name| self.locals.get(&name.to_string())).copied().unwrap_or(Held::Other),
+            Expr::Path(path) => self.named(&path.path).and_then(|local| self.locals.get(&local)).copied().unwrap_or(Held::Other),
             Expr::Closure(_) if self.closure_runs => Held::Runner,
             Expr::Call(call) => {
                 let Expr::Path(path) = &*call.func else { return Held::Other };
@@ -540,65 +547,71 @@ impl<'a> Counts<'a> {
             self.closure_runs = false;
             names.elems.iter().zip(&values.elems).for_each(|(name, value)| self.bind(name, value));
         } else if let Some(name) = bound_name(pat) {
-            self.declared.push(name.clone());
-            self.give(name.clone(), value);
-            if matches!(pat, Pat::Type(pat) if self.kit.has(&pat.ty)) {
-                self.locals.insert(name, Held::Kit);
-            } else if let Expr::Closure(closure) = peel(value) {
-                self.closures.insert(name, LocalClosure::new(closure, &self.before));
+            // The value names what was there before the new local.
+            let closure = match peel(value) {
+                Expr::Closure(closure) => Some(LocalClosure::new(closure, &self.scope, &self.before)),
+                _ => None,
+            };
+            let (count, held) = (self.read(value), self.held(value));
+            let of_kit = matches!(pat, Pat::Type(pat) if self.kit.has(&pat.ty));
+            let local = self.scope.declare(&name);
+            self.give(local.clone(), count, if of_kit { Held::Kit } else { held });
+            if let Some(closure) = closure {
+                self.closures.insert(local, closure);
             }
         } else {
             Counts::visit_pat(self, pat);
         }
     }
 
-    /// Notes that a local has a new value.
-    fn give(&mut self, name: String, value: &Expr) {
-        match self.read(value) {
-            Some(counter) => _ = self.before.insert(name.clone(), (counter, self.frames)),
-            None => _ = self.before.remove(&name),
+    /// Notes that a local has a new value, with the counter that the value is of.
+    fn give(&mut self, local: LocalId, count: Option<Counter>, held: Held) {
+        match count {
+            Some(counter) => _ = self.before.insert(local.clone(), (counter, self.frames)),
+            None => _ = self.before.remove(&local),
         }
-        self.closures.remove(&name);
-        self.locals.insert(name, self.held(value));
+        self.closures.remove(&local);
+        self.locals.insert(local, held);
     }
 
     /// Reads the closure in the local `name` once more, with the counts where the test names it. `calls`: the test calls it
     /// there, so its frames run. Another function that gets it may not call it.
     fn run(&mut self, name: &str, calls: bool) {
-        // Without the closure, a function of its name in its body is not taken for it.
-        let Some(local) = self.closures.remove(name) else { return };
+        let Some(local) = self.closures.get(&self.scope.local(name)).cloned() else { return };
         if self.running == CLOSURES_DEEP {
-            self.closures.insert(name.to_owned(), local);
             return;
         }
-        let LocalClosure { closure, copies } = &*local;
+        let LocalClosure { closure, names, copies } = &*local;
+        let outer = std::mem::replace(&mut self.scope.names, names.clone());
         let around = copies.clone().map(|copies| std::mem::replace(&mut self.before, copies));
-        let (locals, frames, closure_runs, declared) = (self.locals.clone(), self.frames, self.closure_runs, self.declared.len());
-        // Its parameters are other values than the counts of the same names around it.
-        let parameters = closure.inputs.iter().flat_map(|input| Words::of(input.to_token_stream()).idents);
-        let hidden: Vec<_> = parameters.filter_map(|name| self.before.remove_entry(&name)).collect();
+        let (locals, frames, closure_runs) = (self.locals.clone(), self.frames, self.closure_runs);
         self.running += 1;
         visit::visit_expr_closure(self, closure);
         self.running -= 1;
-        self.before.extend(hidden);
         if let Some(before) = around {
             self.before = before;
         }
-        self.declared.truncate(declared);
+        self.scope.names = outer;
         self.locals = locals;
         if !calls {
             self.frames = frames;
         }
         self.closure_runs = closure_runs;
-        self.closures.insert(name.to_owned(), local);
+    }
+
+    /// Reads code whose patterns bind names for that code alone.
+    fn scoped(&mut self, read: impl FnOnce(&mut Self)) {
+        let outer = self.scope.names.clone();
+        read(self);
+        self.scope.names = outer;
     }
 
     /// Notes that a local can have another value now, which this rule does not follow.
     fn change(&mut self, local: &Expr) {
         if let Expr::Path(path) = peel(local)
-            && let Some(name) = path.path.get_ident()
+            && let Some(local) = self.named(&path.path)
         {
-            self.before.remove(&name.to_string());
+            self.before.remove(&local);
         }
     }
 }
@@ -607,47 +620,70 @@ impl<'ast> Visit<'ast> for Counts<'_> {
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_block(&mut self, block: &'ast Block) {
-        let mut outer = (self.locals.clone(), self.closures.clone(), self.before.clone());
-        let declared = self.declared.len();
+        let (outer, locals, closures) = (self.scope.names.clone(), self.locals.clone(), self.closures.clone());
+        let declared = self.scope.declared;
         visit::visit_block(self, block);
-        let own: HashSet<String> = self.declared.drain(declared..).collect();
-        for (name, held) in &mut outer.0 {
-            // `{ fixture = mount(); }` gives a local from outside the block its type for good.
-            if !own.contains(name) && self.locals.get(name) == Some(&Held::Kit) {
-                *held = Held::Kit;
+        self.scope.names = outer;
+        // The locals of the block end with it.
+        self.locals.retain(|local, _| local.1 <= declared);
+        self.before.retain(|local, _| local.1 <= declared);
+        // `{ fixture = mount(); }` gives a local from outside the block its type for good. The block of a branch may not run,
+        // so what takes the type or a closure away does not count after it.
+        self.closures = closures;
+        for (local, held) in locals {
+            if self.locals.get(&local) != Some(&Held::Kit) {
+                self.locals.insert(local, held);
             }
         }
-        (self.locals, self.closures) = (outer.0, outer.1);
-        for name in own {
-            match outer.2.remove(&name) {
-                Some(count) => _ = self.before.insert(name, count),
-                None => _ = self.before.remove(&name),
-            }
+    }
+
+    /// The names of `if let` are those of the condition and the first branch.
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.scoped(|counts| {
+            counts.visit_expr(&e.cond);
+            counts.visit_block(&e.then_branch);
+        });
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
         }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        self.scoped(|counts| visit::visit_expr_while(counts, e));
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.scoped(|counts| {
+            counts.visit_pat(&e.pat);
+            counts.visit_block(&e.body);
+        });
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.scoped(|counts| visit::visit_arm(counts, arm));
     }
 
     /// The frames of a closure run where the test calls it, if it does.
     fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
-        let (outer, frames, declared) = (self.locals.clone(), self.frames, self.declared.len());
+        let (outer, locals, frames) = (self.scope.names.clone(), self.locals.clone(), self.frames);
         visit::visit_expr_closure(self, closure);
         self.closure_runs = self.frames > frames;
-        self.locals = outer;
-        self.declared.truncate(declared);
+        self.scope.names = outer;
+        self.locals = locals;
         self.frames = frames;
     }
 
     fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
-        let name = pat.ident.to_string();
-        self.closures.remove(&name);
-        self.declared.push(name.clone());
-        self.locals.insert(name, Held::Other);
+        let local = self.scope.declare(&pat.ident.to_string());
+        self.locals.insert(local, Held::Other);
         visit::visit_pat_ident(self, pat);
     }
 
     fn visit_pat_type(&mut self, pat: &'ast PatType) {
         visit::visit_pat_type(self, pat);
         if let Some(name) = bound_name(&pat.pat).filter(|_| self.kit.has(&pat.ty)) {
-            self.locals.insert(name, Held::Kit);
+            self.locals.insert(self.scope.local(&name), Held::Kit);
         }
     }
 
@@ -670,7 +706,12 @@ impl<'ast> Visit<'ast> for Counts<'_> {
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
         visit::visit_expr_assign(self, assign);
         match &*assign.left {
-            Expr::Path(path) if path.path.get_ident().is_some() => self.give(path.path.to_token_stream().to_string(), &assign.right),
+            Expr::Path(path) => {
+                if let Some(local) = self.named(&path.path) {
+                    let (count, held) = (self.read(&assign.right), self.held(&assign.right));
+                    self.give(local, count, held);
+                }
+            }
             // `(before, width) = ..`
             Expr::Tuple(tuple) => tuple.elems.iter().for_each(|local| self.change(local)),
             local => self.change(local),
@@ -695,16 +736,17 @@ impl<'ast> Visit<'ast> for Counts<'_> {
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         let Expr::Path(path) = &*call.func else { return visit::visit_expr_call(self, call) };
-        let name = path.path.get_ident().map(ToString::to_string).unwrap_or_default();
         // `drop(refresh)` calls nothing.
-        if name == "drop" && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+        if is_drop(&path.path, &self.kit.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
             return;
         }
         call.args.iter().for_each(|arg| self.visit_expr(arg));
-        if self.running < CLOSURES_DEEP && self.closures.contains_key(&name) {
+        let name = path.path.get_ident().map(ToString::to_string).unwrap_or_default();
+        let local = self.scope.local(&name);
+        if self.running < CLOSURES_DEEP && self.closures.contains_key(&local) {
             self.run(&name, true);
         } else {
-            let runner = self.locals.get(&name) == Some(&Held::Runner);
+            let runner = self.locals.get(&local) == Some(&Held::Runner);
             self.frames += usize::from(runner || self.names_one_of(&path.path, &self.kit.runners));
         }
     }
@@ -733,7 +775,7 @@ impl<'ast> Visit<'ast> for Counts<'_> {
         let [left, right, ..] = args.as_slice() else { return };
         let same = |count: &Expr, before: &Expr| {
             let Expr::Path(path) = peel(before) else { return false };
-            let before = path.path.get_ident().and_then(|name| self.before.get(&name.to_string()));
+            let before = self.named(&path.path).and_then(|local| self.before.get(&local));
             before.is_some_and(|(before, frames)| *frames < self.frames && self.read(count).as_ref() == Some(before))
         };
         if same(left, right) || same(right, left) {

@@ -19,6 +19,11 @@ pub use craft_behavior::dock::SIDE_ZONE_DEPTH_SHARE;
 
 /// The sizes of a dock's drop bands and zones and of the windows it floats, resolved from the theme's tokens.
 /// A dock's component style calls [`Self::style`] from `Component::style`, so the sizes are cached with it.
+/// They follow the tokens: an `Adjust` of a tab or a button leaves the dock's headers and rail columns as they are, and a
+/// `TokenAdjust` changes the dock and what it holds. Two styles count beside the tokens, because the dock sizes its
+/// windows and groups before it shows them: [`title_row`](Self::title_row) and
+/// [`titled_row`](Self::titled_row) follow an `Adjust` of [`TitleRowStyle`](crate::sections::TitleRowStyle), and [`strip_gap`](Self::strip_gap) and the rule and room under a
+/// window's title row follow one of [`ContainerStyle`](crate::contract::ContainerStyle).
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DockSizes {
@@ -56,13 +61,24 @@ pub struct DockSizes {
     pub least_pane: f32,
     /// The height of a group's tab strip or section title row (the panel header height), which every group height includes.
     pub strip: f32,
+    /// The room between that strip and the body of an open group (`ContainerStyle::header_gap` of a dock group), which
+    /// the height of every open group includes ([`open_strip`](Self::open_strip)).
+    pub strip_gap: f32,
     /// The height of a column bar (`size.bar.column`).
     pub bar: f32,
     /// The height of a floating window's title row, which is the bar of the column the window holds.
     pub title_row: f32,
+    /// [`title_row`](Self::title_row) of a window that names itself ([`FloatingGroup::titled`](super::FloatingGroup::titled)).
+    pub titled_row: f32,
     /// The divider rule a floating window draws under its title row, which the container lays out in a band of its
     /// own: the rule's width in whole physical pixels on the window's display ([`Self::pixels_per_point`]).
     pub title_rule: RuleWidth,
+    /// Whether that rule is drawn (`ContainerStyle::header_rule` of a floating window).
+    pub title_ruled: bool,
+    /// The room between the title row and its rule (`ContainerStyle::header_lead` of a floating window).
+    pub title_lead: f32,
+    /// The room between the title row, or its rule, and the body (`ContainerStyle::header_gap` of a floating window).
+    pub title_gap: f32,
     /// The display scale the sizes that depend on it are for: the running window's, or with [`Self::at_scale`] an OS
     /// window's own.
     pub pixels_per_point: f32,
@@ -167,6 +183,11 @@ impl ColumnsBeside {
     }
 }
 
+/// The room a container's look gives: none where it is unset, negative or not finite, as the container lays it out.
+fn room_of(value: Option<f32>) -> f32 {
+    value.filter(|room| room.is_finite()).unwrap_or(0.0).max(0.0)
+}
+
 impl DockSizes {
     /// The sizes in the root scope's style, for code outside a style pass:
     /// `StyleCx::with_root(ctx, DockSizes::style)`.
@@ -189,6 +210,9 @@ impl DockSizes {
         };
         let (rail_button, rail_first, rail_step) = rail(RailDensity::Regular);
         let (dense_rail_button, dense_rail_first, dense_rail_step) = rail(RailDensity::Dense);
+        // The window lays its title row out as a container does, so its chrome counts what that style sets.
+        let window = cx.container_style::<super::FloatingGroupStyle>();
+        let group = cx.container_style::<super::DockGroupStyle>();
         DockSizes {
             zone_depth: size.rail.width,
             edge_band: size.control.md,
@@ -203,9 +227,14 @@ impl DockSizes {
             strip_reach: size.hit.target,
             least_pane: size.pane.least,
             strip: size.panel_header,
+            strip_gap: room_of(group.header_gap),
             bar: size.bar.column,
-            title_row: super::floating::title_row(cx.tokens),
-            title_rule: cx.rule(RuleKind::Divider).width,
+            title_row: super::floating::title_row(cx, false),
+            titled_row: super::floating::title_row(cx, true),
+            title_rule: window.rule.map_or_else(|| cx.rule(RuleKind::Divider).width, |rule| rule.width),
+            title_ruled: window.header_rule,
+            title_lead: room_of(window.header_lead),
+            title_gap: room_of(window.header_gap),
             pixels_per_point: cx.frame_ctx().pixels_per_point(),
             top_band: crate::contract::grip_band(cx.tokens),
             least: size.panel_header,
@@ -227,6 +256,12 @@ impl DockSizes {
         }
     }
 
+    /// The height above the body of an open group: its tab strip and the room under it. A minimized group is as high as
+    /// its [`strip`](Self::strip).
+    pub fn open_strip(&self) -> f32 {
+        self.strip + self.strip_gap
+    }
+
     /// The height above a floating window's body: its title row, the rule under it and, for a window in the app
     /// window (`in_app`), the band over it.
     pub fn window_chrome(&self, in_app: bool) -> f32 {
@@ -236,14 +271,25 @@ impl DockSizes {
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
     /// (`FloatingGroup::grip`) and a compact one (`FloatingGroup::compact`) draw no rule and keep no band for one.
     pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
-        let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
-        self.title_row + rule + if in_app { self.top_band } else { 0.0 }
+        let width = if ruled && self.title_ruled { room_of(Some(self.title_rule.points(self.pixels_per_point))) } else { 0.0 };
+        // As in the container, a rule without a width has no room before it either.
+        let rule = if width > 0.0 { self.title_lead + width } else { 0.0 };
+        self.title_row + rule + self.title_gap + if in_app { self.top_band } else { 0.0 }
     }
 
     /// The sizes for a window on a display of `pixels_per_point`: an OS window lays out at its own monitor's scale.
     #[must_use]
     pub fn at_scale(mut self, pixels_per_point: f32) -> Self {
         self.pixels_per_point = pixels_per_point;
+        self
+    }
+
+    /// The sizes for a window that names itself (`on`), whose title row is [`titled_row`](Self::titled_row) high.
+    #[must_use]
+    pub fn titled(mut self, on: bool) -> Self {
+        if on {
+            self.title_row = self.titled_row;
+        }
         self
     }
 

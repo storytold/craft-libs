@@ -57,25 +57,25 @@ fn stroke_regions_survive_malformed_outlines() {
     let elsewhere = Rect::new(20.0, 0.0, 30.0, 10.0).to_path(0.0);
     let leading_close = [&[ClosePath], square.elements()].concat();
     let trailing_line = [square.elements(), &[LineTo((12.0, 0.0).into())]].concat();
-    let cases: &[&[kurbo::PathEl]] = &[
-        &[ClosePath],
-        &leading_close,
-        &[LineTo((1.0, 0.0).into())],
-        &[QuadTo((0.0, 1.0).into(), (1.0, 0.0).into())],
-        &[CurveTo((0.0, 1.0).into(), (1.0, 1.0).into(), (1.0, 0.0).into())],
-        &trailing_line,
+    // Each outline with the least area that its region has.
+    let cases: &[(&[kurbo::PathEl], f64)] = &[
+        (&[ClosePath], 0.0),
+        (&leading_close, 100.0),
+        (&[LineTo((1.0, 0.0).into())], 0.0),
+        (&[QuadTo((0.0, 1.0).into(), (1.0, 0.0).into())], 0.0),
+        (&[CurveTo((0.0, 1.0).into(), (1.0, 1.0).into(), (1.0, 0.0).into())], 0.0),
+        (&trailing_line, 100.0),
     ];
 
-    for &elements in cases {
+    for &(elements, least) in cases {
         let mut outline = BezPath::new();
         outline.extend(elements.iter().copied());
         let outlines = [outline, elsewhere.clone()];
-        for inputs in [&outlines[..1], &outlines[..]] {
+        for (inputs, least) in [(&outlines[..1], least), (&outlines[..], least + signed_area(&elsewhere))] {
             let region = stroke_region(inputs);
             assert_eq!(region, try_stroke_region(inputs).unwrap(), "{elements:?}");
-            if inputs.len() == 2 {
-                assert!(signed_area(&region.to_bezpath()).abs() >= signed_area(&elsewhere), "{elements:?}");
-            }
+            let area = signed_area(&region.to_bezpath()).abs();
+            assert!(area >= least - 1e-6, "{elements:?}: {area}");
         }
     }
 }

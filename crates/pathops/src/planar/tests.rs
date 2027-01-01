@@ -2079,6 +2079,30 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// The invisible closing edge of a bow tie passes the middle of a piece nearer than the line the piece is
+/// of. The piece does not lie along that edge, so it is cut from the line.
+#[test]
+fn a_piece_is_cut_from_the_subpath_that_it_lies_on() {
+    let line = poly(&[(-20.0, 50.0001), (20.0, 50.0001)], false);
+    let bow_tie = poly(&[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (0.0, 100.0)], false);
+    let piece = poly(&[(-10.0, 50.0), (10.0, 50.0)], false);
+    for (at, subpaths) in [(0, [line.clone(), bow_tie.clone()]), (1, [bow_tie.clone(), line])] {
+        let cut = cut_out(&PathData::new(subpaths.to_vec()), &piece, true, 1e-3).expect("on the line");
+        assert_eq!(cut.subpaths.len(), 3);
+        assert_eq!(cut.subpaths[2 * (1 - at)], bow_tie);
+        let ends: Vec<_> = cut.subpaths[at..at + 2].iter().map(ends).map(|(a, b)| [a.x, b.x]).collect();
+        assert_eq!(ends, [[-20.0, -10.0], [10.0, 20.0]]);
+    }
+    assert_eq!(cut_out(&PathData::single(bow_tie), &piece, true, 1e-3), None);
+    // A line that joins the same ends and is beside the piece on its way is another one.
+    let piece = poly(&[(0.0, 0.0), (100.0, 0.0)], false);
+    let short = poly(&[(45.0, 0.0), (55.0, 0.0)], false);
+    for (off, is_cut) in [(1.5, false), (0.5, true)] {
+        let beside = poly(&[(0.0, 0.0), (10.0, off), (30.0, off), (40.0, 0.0), (100.0, 0.0)], false);
+        assert_eq!(cut_out(&PathData::new(vec![short.clone(), beside]), &piece, false, 1.0).is_some(), is_cut, "{off}");
+    }
+}
+
 /// Fill closing leaves a straight open path open, even if its closing curve would overshoot.
 #[test]
 fn cut_out_keeps_open_paths_without_area_open() {
@@ -2313,6 +2337,53 @@ fn rect_index_tests_an_item_once_and_stops_at_the_first_that_passes() {
     assert_eq!(tested(&[]), (false, vec![0, 1, 2]));
     assert_eq!(tested(&[1]), (true, vec![0, 1]));
     assert_eq!(tested(&[3]), (false, vec![0, 1, 2]), "the line out of reach is not tested");
+}
+
+/// The segments that a cut leaves whole keep their handles to the bit and the anchors between them their
+/// kind, on both sides of an open path and round the start of a closed one.
+#[test]
+fn cut_out_keeps_the_whole_segments_it_leaves() {
+    use craft_geom::{Anchor, AnchorKind};
+    let p = |x: f64, y: f64| Point::new(x, y);
+    let mut anchors = vec![
+        Anchor::with_handles(p(0.1, 0.7), p(0.1, 0.7), p(3.3, 19.1)),
+        Anchor::with_handles(p(20.3, 21.7), p(11.9, 21.7), p(27.7, 21.7)),
+        Anchor::with_handles(p(41.9, 3.1), p(37.3, 13.9), p(41.9, 3.1)),
+        Anchor::with_handles(p(141.9, 3.1), p(141.9, 3.1), p(147.7, 17.3)),
+        Anchor::with_handles(p(170.9, 33.1), p(159.1, 29.9), p(181.3, 37.7)),
+        Anchor::with_handles(p(199.3, 71.9), p(191.7, 51.1), p(199.3, 71.9)),
+    ];
+    // Its handles are in line, but it is not smooth.
+    anchors[1].kind = AnchorKind::Corner;
+    let on_the_line = poly(&[(70.0, 3.1), (90.0, 3.1)], false);
+    let cut = |closed: bool| cut_out(&PathData::single(SubPath::new(anchors.clone(), closed)), &on_the_line, false, 1e-3).unwrap().subpaths;
+    let parts = cut(false);
+    let [before, after] = parts.as_slice() else { panic!("{parts:?}") };
+    assert_eq!((&before.anchors.to_vec()[..3], &after.anchors.to_vec()[1..]), (&anchors[..3], &anchors[3..]));
+    assert_eq!((before.anchors[3].p, after.anchors[0].p), (p(70.0, 3.1), p(90.0, 3.1)));
+    let ring = cut(true);
+    let [round] = ring.as_slice() else { panic!("{ring:?}") };
+    // The run between two stops, round the start of the ring, is that piece too.
+    let ring = SubPath::new(anchors.clone(), true);
+    let run = run_around(&ring, &[p(70.0, 3.1), p(90.0, 3.1)], ring.segment(4).eval(0.5), 1e-3).unwrap();
+    for round in [round.anchors.to_vec(), run.anchors.to_vec()] {
+        assert_eq!((&round[1..4], &round[4..7]), (&anchors[3..], &anchors[..3]));
+    }
+}
+
+/// A run leaves out the parts of segments that are only rounding, and one without a length is none. A run
+/// that starts a real distance past an anchor starts there, however long the segment is.
+#[test]
+fn a_span_has_no_segments_of_only_rounding() {
+    use super::shape_builder::span;
+    let sp = poly(&[(0.1, 0.7), (9.3, 4.1), (7.7, 13.9), (3.1, 17.3)], false);
+    let run = span(&sp, 1.0 - 1e-13, 2.0 + 1e-13).unwrap();
+    assert_eq!(run.anchors, [sp.anchors[1], sp.anchors[2]]);
+    let long = poly(&[(0.0, 0.0), (3e12, 0.0)], false);
+    assert!(span(&long, 5e-13, 1.0).unwrap().anchors[0].p.x > 0.0);
+    for (from, to) in [(1.0 - 1e-13, 1.0 + 1e-13), (2.0, 1.0), (f64::NAN, 1.0), (f64::NEG_INFINITY, 1.0), (0.0, f64::NAN), (0.0, f64::INFINITY)] {
+        assert_eq!(span(&sp, from, to), None, "{from} {to}");
+    }
 }
 
 #[test]
@@ -2798,6 +2869,24 @@ fn joining_touches_keeps_every_contact() {
     assert!(anchor(&s[0], Point::new(50.0, 0.0)), "{:?}", s[0]);
     // The sweep joins the exact one itself.
     assert!(!join_touches([bar, wedge(50.0, 0.0)].iter_mut(), 1e-6));
+}
+
+#[test]
+fn joining_a_touch_keeps_the_handle_at_the_other_end() {
+    use super::touch::join_touches;
+    let mut line = BezPath::new();
+    line.move_to((-10.0, 0.0));
+    line.line_to((0.0, 0.0));
+    let (start, handle, end) = (Point::new(1e-5, 0.0), Point::new(12.0, 0.1), Point::new(20.0, 10.0));
+    let mut curve = BezPath::new();
+    curve.move_to(start);
+    curve.curve_to(Point::new(5.0, 10.0), handle, end);
+
+    assert!(join_touches([&mut line, &mut curve], 1e-6));
+    let [kurbo::PathEl::MoveTo(moved), kurbo::PathEl::CurveTo(_, kept, fixed)] = curve.elements() else { panic!("{curve:?}") };
+    assert_ne!(*moved, start);
+    assert_eq!(*fixed, end);
+    assert_eq!([kept.x.to_bits(), kept.y.to_bits()], [handle.x.to_bits(), handle.y.to_bits()]);
 }
 
 #[test]

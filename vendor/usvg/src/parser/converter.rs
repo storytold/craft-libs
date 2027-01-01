@@ -1,8 +1,10 @@
 // Copyright 2018 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -15,7 +17,7 @@ use fontdb::ID;
 use svgtypes::{Length, LengthUnit as Unit, PaintOrderKind, TransformOrigin};
 use tiny_skia_path::PathBuilder;
 
-use super::svgtree::{self, AId, EId, FromValue, SvgNode};
+use super::svgtree::{self, AId, EId, FromValue, NodeId, SvgNode};
 use super::units::{self, convert_length};
 use super::{Error, Options, marker};
 #[cfg(feature = "text")]
@@ -35,11 +37,42 @@ pub struct State<'a> {
     pub(crate) fe_image_link: bool,
     /// A viewBox of the parent SVG element.
     pub(crate) view_box: NonZeroRect,
+    // Craft patch (shared definitions in several viewports): how many lengths of the drawing so far
+    // were percentages of a `view_box`.
+    pub(crate) view_box_reads: Rc<Cell<usize>>,
     /// A size of the parent `use` element.
     /// Used only during nested `svg` size resolving.
     /// Width and height can be set independently.
     pub(crate) use_size: (Option<f32>, Option<f32>),
     pub(crate) opt: &'a Options<'a>,
+}
+
+// Craft patch (shared definitions in several viewports): what a paint server, clip path, mask or
+// filter element that several elements share was converted to.
+#[derive(Clone, Default)]
+struct Definition {
+    /// Whether it has percentages of the viewport it is used in.
+    reads_view_box: bool,
+    /// The id in the cache by the width and height of the `view_box` it was converted in, or by zeros
+    /// when it is the same in all of them.
+    ids: HashMap<[u32; 2], String>,
+}
+
+impl Definition {
+    fn key(&self, state: &State) -> [u32; 2] {
+        if self.reads_view_box {
+            [state.view_box.width(), state.view_box.height()].map(f32::to_bits)
+        } else {
+            [0; 2]
+        }
+    }
+}
+
+impl State<'_> {
+    // Craft patch (shared definitions in several viewports).
+    pub(crate) fn count_view_box_read(&self) {
+        self.view_box_reads.set(self.view_box_reads.get() + 1);
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +97,14 @@ pub struct Cache {
     pub masks: HashMap<String, Arc<Mask>>,
     pub filters: HashMap<String, Arc<filter::Filter>>,
     pub paint: HashMap<String, Paint>,
+    /// The definitions that elements share, by the id of their element.
+    definitions: HashMap<String, Definition>,
+    // Craft patch (limit of a drawing): two fields.
+    /// The stops in each gradient element that a gradient was looked up in.
+    pub(crate) stops: HashMap<NodeId, Arc<[Stop]>>,
+    /// How many elements the drawing may still convert, or `None` once it converted too many. An
+    /// element counts each time it is converted, and so does each copy of what it was converted to.
+    elements_left: Option<usize>,
 
     // used for ID generation
     all_ids: HashSet<u64>,
@@ -94,7 +135,7 @@ macro_rules! font_lookup {
 }
 
 impl Cache {
-    pub(crate) fn new(#[cfg(feature = "text")] fontdb: Arc<Database>) -> Self {
+    pub(crate) fn new(max_elements: usize, #[cfg(feature = "text")] fontdb: Arc<Database>) -> Self {
         Self {
             #[cfg(feature = "text")]
             fontdb,
@@ -114,6 +155,9 @@ impl Cache {
             masks: HashMap::new(),
             filters: HashMap::new(),
             paint: HashMap::new(),
+            definitions: HashMap::new(),
+            stops: HashMap::new(),
+            elements_left: Some(max_elements),
 
             all_ids: HashSet::new(),
             linear_gradient_index: 0,
@@ -124,6 +168,56 @@ impl Cache {
             filter_index: 0,
             image_index: 0,
         }
+    }
+
+    // Craft patch (limit of a drawing): four methods.
+    /// Counts `count` more elements as converted. `false` when they are more than the drawing may still
+    /// convert, and for every call after that.
+    pub(crate) fn count_elements(&mut self, count: usize) -> bool {
+        self.elements_left = self.elements_left.and_then(|left| left.checked_sub(count));
+        !self.is_over_limit()
+    }
+
+    /// Counts the elements in the text or filter `node`, which is converted as a whole. `node` itself and
+    /// runs of text do not count.
+    pub(crate) fn count_in(&mut self, node: SvgNode) -> bool {
+        let inside = node.descendants().skip(1);
+        !self.is_over_limit() && self.count_elements(inside.filter(|n| n.is_element()).count())
+    }
+
+    /// Counts a copy of `group`.
+    pub(crate) fn count_group(&mut self, group: &Group) -> bool {
+        !self.is_over_limit() && self.count_elements(nodes_in(group))
+    }
+
+    /// Whether the drawing converts more elements than it may.
+    pub(crate) fn is_over_limit(&self) -> bool {
+        self.elements_left.is_none()
+    }
+
+    // Craft patch (shared definitions in several viewports): two methods.
+    /// The id that the definition `node` has in the cache for an element in the viewport of `state`, when
+    /// it was converted for one that gives it the same lengths.
+    pub(crate) fn shared_id(&self, node: SvgNode, state: &State) -> Option<&str> {
+        let definition = self.definitions.get(node.element_id())?;
+        let id = definition.ids.get(&definition.key(state))?;
+        if definition.reads_view_box {
+            // What holds the definition depends on the viewport too.
+            state.count_view_box_read();
+        }
+        Some(id)
+    }
+
+    /// Share the definition `node`, in the cache as `id`, with the elements in the viewport of `state`, or
+    /// with all when no percentage of a viewport was read since there were `reads` of them.
+    pub(crate) fn share(&mut self, node: SvgNode, state: &State, reads: usize, id: String) {
+        let definition = self
+            .definitions
+            .entry(node.element_id().to_string())
+            .or_default();
+        definition.reads_view_box |= state.view_box_reads.get() != reads;
+        let key = definition.key(state);
+        definition.ids.insert(key, id);
     }
 
     // TODO: macros?
@@ -252,6 +346,22 @@ impl Cache {
         self.cache_has_opsz.insert(font, has_opsz);
         has_opsz
     }
+}
+
+// Craft patch (limit of a drawing)
+/// The nodes that a copy of `group` has: `group`, all in it, the outlines of its texts and the content of
+/// its SVG images.
+fn nodes_in(group: &Group) -> usize {
+    let in_child = |node: &Node| match node {
+        Node::Group(g) => nodes_in(g),
+        Node::Text(text) => 1 + nodes_in(text.flattened()),
+        Node::Image(image) => match image.kind() {
+            ImageKind::SVG(tree) => 1 + nodes_in(tree.root()),
+            _ => 1,
+        },
+        Node::Path(_) => 1,
+    };
+    1 + group.children.iter().map(in_child).sum::<usize>()
 }
 
 // TODO: is there a simpler way?
@@ -423,31 +533,23 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         parent_markers: Vec::new(),
         fe_image_link: false,
         view_box: view_box.rect,
+        view_box_reads: Rc::default(),
         use_size: (None, None),
         opt,
     };
 
     let mut cache = Cache::new(
+        // Craft patch (limit of a drawing): the number that the parser reads it as.
+        opt.max_elements.min(i32::MAX as usize),
         #[cfg(feature = "text")]
         opt.fontdb.clone(),
     );
 
+    // Craft patch (shared definitions in several viewports): the ids of all elements, because a shape,
+    // group or text keeps its id in the tree too.
     for node in svg_doc.descendants() {
-        if let Some(tag) = node.tag_name() {
-            if matches!(
-                tag,
-                EId::ClipPath
-                    | EId::Filter
-                    | EId::LinearGradient
-                    | EId::Mask
-                    | EId::Pattern
-                    | EId::RadialGradient
-                    | EId::Image
-            ) {
-                if !node.element_id().is_empty() {
-                    cache.all_ids.insert(string_hash(node.element_id()));
-                }
-            }
+        if !node.element_id().is_empty() {
+            cache.all_ids.insert(string_hash(node.element_id()));
         }
     }
 
@@ -470,6 +572,11 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         tree.root.children.push(Node::Group(Box::new(g)));
     }
 
+    // Craft patch (limit of a drawing)
+    if cache.is_over_limit() {
+        return Err(Error::ElementsLimitReached);
+    }
+
     // Clear cache to make sure that all `Arc<T>` objects have a single strong reference.
     cache.clip_paths.clear();
     cache.masks.clear();
@@ -483,6 +590,10 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         None,
         &mut cache,
     );
+    // Craft patch (limit of a drawing)
+    if cache.is_over_limit() {
+        return Err(Error::ElementsLimitReached);
+    }
     tree.collect_paint_servers();
     // Craft patch (lists of resources): each call returns its list.
     tree.clip_paths = tree.root.collect_clip_paths();
@@ -530,6 +641,7 @@ fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool)
         parent_markers: Vec::new(),
         fe_image_link: false,
         view_box: NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap(),
+        view_box_reads: Rc::default(),
         use_size: (None, None),
         opt,
     };
@@ -615,6 +727,10 @@ pub(crate) fn convert_children(
     parent: &mut Group,
 ) {
     for node in parent_node.children() {
+        // Craft patch (limit of a drawing)
+        if cache.is_over_limit() {
+            break;
+        }
         convert_element(node, state, cache, parent);
     }
 }
@@ -625,6 +741,11 @@ pub(crate) fn convert_element(node: SvgNode, state: &State, cache: &mut Cache, p
         Some(v) => v,
         None => return,
     };
+
+    // Craft patch (limit of a drawing)
+    if !cache.count_elements(1) {
+        return;
+    }
 
     if !tag_name.is_graphic() && !matches!(tag_name, EId::G | EId::Switch | EId::Svg) {
         return;
@@ -687,8 +808,9 @@ fn convert_element_impl(
             super::image::convert(node, state, cache, parent);
         }
         EId::Text => {
+            // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }
@@ -721,6 +843,11 @@ pub(crate) fn convert_clip_path_elements(
             Some(v) => v,
             None => continue,
         };
+
+        // Craft patch (limit of a drawing)
+        if !cache.count_elements(1) {
+            break;
+        }
 
         if !tag_name.is_graphic() {
             continue;
@@ -758,8 +885,9 @@ fn convert_clip_path_elements_impl(
             }
         }
         EId::Text => {
+            // Craft patch (limit of a drawing)
             #[cfg(feature = "text")]
-            {
+            if cache.count_in(node) {
                 super::text::convert(node, state, cache, parent);
             }
         }

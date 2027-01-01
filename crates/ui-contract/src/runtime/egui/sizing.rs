@@ -128,9 +128,14 @@ pub(crate) fn discardable(ctx: &Context) -> bool {
 }
 
 /// Whether egui discards the pass that `output` ends and runs another one in its place. It sees the asks of every end
-/// hook, those of plugins that run after the runtime's included.
+/// hook, those of plugins that run after the runtime's included, and not those of their output hooks.
 pub(crate) fn output_discarded(ctx: &Context, output: &egui::FullOutput) -> bool {
-    output.platform_output.requested_discard() && output.platform_output.num_completed_passes < pass_limit(ctx)
+    output.platform_output.requested_discard() && output_discardable(ctx, output)
+}
+
+/// Whether the frame of the pass that `output` ends has another pass left.
+pub(crate) fn output_discardable(ctx: &Context, output: &egui::FullOutput) -> bool {
+    output.platform_output.num_completed_passes < pass_limit(ctx)
 }
 
 /// The configured number of passes available to one frame.

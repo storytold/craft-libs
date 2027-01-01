@@ -1,12 +1,15 @@
 //! [`PatternFillDialog`].
 
 use super::editor::ANGLE_RANGE;
-use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternSwatch, PatternWords};
+use std::sync::Arc;
+
+use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternPickerFn, PatternSwatch, PatternWords};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CanvasGesture, Sampler as _, ShowContainer as _};
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::runtime::env::Env;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -30,6 +33,8 @@ pub struct PatternFillDialog {
     initial: PatternFillOptions,
     current: PatternFillOptions,
     swatches: Vec<PatternSwatch>,
+    patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
     changed: bool,
     canvas: Option<egui::Id>,
     /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it.
@@ -48,12 +53,30 @@ impl PatternFillDialog {
             initial: options.clone(),
             current: options,
             swatches,
+            patterns: None,
+            pattern_picker: None,
             changed: false,
             canvas: None,
             open: true,
             new_preset: false,
             new_presets: Vec::new(),
         }
+    }
+
+    /// [`PatternFillEditor::patterns`]: the host's library rows, folders and patterns, in place of the flat swatches.
+    /// The `pattern` field still takes only one of the swatches.
+    #[must_use]
+    pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
+        self.patterns = Some(patterns);
+        self
+    }
+
+    /// [`PatternFillEditor::pattern_picker`]: the host's settings for the pattern picker, kept while the dialog is
+    /// open.
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
     }
 
     /// Shows the "Create a new preset from this pattern" button right of the pattern picker; the app takes its presses
@@ -65,8 +88,8 @@ impl PatternFillDialog {
         self
     }
 
-    /// The canvas whose primary drag moves the pattern while Link with Layer is on: the body passes
-    /// that gesture to it each pass.
+    /// The canvas whose primary drag moves a bitmap pattern, with Link with Layer on or off: the body passes that
+    /// gesture to it each pass, and the app runs the drag.
     #[must_use]
     pub fn canvas(mut self, canvas: egui::Id) -> Self {
         self.canvas = Some(canvas);
@@ -159,20 +182,26 @@ impl StackDialog for PatternFillDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PatternFillOptions>> {
         let words = Env::of(ui).words::<PatternWords>();
-        let PatternFillDialog { current, swatches, changed, canvas, open, new_preset, new_presets, .. } = self;
+        let PatternFillDialog { current, swatches, patterns, pattern_picker, changed, canvas, open, new_preset, new_presets, .. } = self;
         let before = current.clone();
         // The body may run twice in a pass (a measuring run, then the real one): the last run's press counts, once.
         let mut copied = false;
         let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current)).opened(Bind::bound(open));
         let shown = form.show(ui, |ui, _, value| {
-            // While Link with Layer is on, a drag on the document moves the pattern: the modal layer lets that press
-            // through to the canvas, and the app's drag sets the phase.
-            let link = value.link && value.colors.is_none();
+            // A drag on the document moves the pattern, linked with the layer or not: the modal layer lets that press
+            // through to the canvas, and the app's drag sets the phase. A preset pattern has no phase to drag.
+            let bitmap = value.colors.is_none();
             Stack::new().show(ui, |ui, cx| {
-                if let (Some(canvas), true) = (*canvas, link) {
+                if let (Some(canvas), true) = (*canvas, bitmap) {
                     cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                 }
                 let mut editor = PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches);
+                if let Some(patterns) = patterns.as_ref() {
+                    editor = editor.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    editor = editor.pattern_picker(adjust);
+                }
                 if *new_preset {
                     editor = editor.new_preset();
                 }

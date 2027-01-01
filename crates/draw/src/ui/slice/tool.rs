@@ -2,14 +2,18 @@
 //! [`SliceOverlay`](super::SliceOverlay)'s parts, so the tool gets only the presses away from every slice: it draws a new
 //! slice in Slice mode and clears the selection in Select mode.
 
-use super::{CLICK_SLOP, Run, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceRefusal, SliceRules, SliceToolSettings, SliceToolWords, slice_at};
+use super::{
+    CLICK_SLOP, Run, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOverlayStyle, SliceRefusal, SliceRules, SliceToolSettings, SliceToolWords,
+    slice_at,
+};
 use crate::geometry::slice::fixed_ratio_pixels;
 use craft_behavior::geometry::{Constraint, marquee_pixels, square_pixels};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, GestureId};
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, RulerText, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::style::DataColor;
 
 /// The Slice and Slice Select tools. The app owns one value, sets its [`mode`](Self::mode) from the selected tool and
@@ -22,10 +26,15 @@ use craft_ui::style::DataColor;
 ///   Alt draws it from the centre under [`SliceRules::modifiers`]. Fixed Ratio keeps the ratio
 ///   ([`fixed_ratio_pixels`]). Fixed Size is exactly its pixels, made by a click and previewed from the press.
 /// - The pointer snaps by the canvas's snapping, the press included.
+/// - While the drag draws a slice, the readout beside the pointer shows the W and H the release would commit, in the
+///   canvas's ruler units.
 ///
-/// Select mode: a press away from every slice clears the selection. With a slice selected and no drag running the tool
-/// claims Delete and Backspace and always takes them, so they never reach the app's Delete Layer or Clear: a stored slice
-/// reports `Command(Delete)`, an auto slice nothing, and Lock Slices `Refused(Locked)`.
+/// Select mode: a press away from every slice clears the selection.
+///
+/// Delete and Backspace: with no drag running the tool claims them in Slice mode always, and in Select mode with a
+/// slice selected, and always takes a key it claimed, so it never reaches the app's Delete Layer or Clear: a selected
+/// stored slice reports `Command(Delete)`, an auto slice or no selected slice nothing, and Lock Slices with a slice
+/// selected `Refused(Locked)` (with none selected, nothing).
 ///
 /// Colour ([`color`](Self::color)): the slice colour of the dashed preview line; the theme's line colour without one.
 ///
@@ -156,6 +165,27 @@ impl SliceTool {
         self.drag = Some(drag);
     }
 
+    /// The W and H readout beside the pointer, while the drag draws a slice: the size its release would commit, in the
+    /// canvas's ruler units (pixels on a canvas that states none).
+    fn show_readout(&self, cx: &mut ToolContext<'_>) {
+        let Some(drag) = &self.drag else { return };
+        let rect = self.new_rect(drag.start, drag.at, drag.mods);
+        if !self.drawn(rect, drag.run.began()) {
+            return;
+        }
+        let (words, units) = (cx.words::<SliceToolWords>(), cx.units());
+        let rulers = cx.space().map(|space| space.rulers()).unwrap_or_default();
+        // A slice is whole pixels, so pixel rulers write none of the tenths other lengths in pixels show.
+        let length = |ruler: &RulerText, value: f64| match ruler.kind {
+            UnitKind::Pixels => units.show(ruler.kind, ruler.units.distance(value, 0.0)),
+            _ => ruler.format_value(&units, value, 0.0),
+        };
+        cx.readout(vec![
+            (Label::from(words.readout_width.as_str().to_owned()), length(&rulers.x, rect.width())),
+            (Label::from(words.readout_height.as_str().to_owned()), length(&rulers.y, rect.height())),
+        ]);
+    }
+
     fn fresh(&mut self) -> GestureId {
         self.ids = self.ids.next();
         self.ids
@@ -203,6 +233,7 @@ impl CanvasTool for SliceTool {
         self.drag = Some(Drag { run: Run::new(id, label, Rect::from_origin_size(at, (0.0, 0.0))), start: at, at, mods: pointer.mods });
         // Fixed Size is drawn from the press.
         self.update_new();
+        self.show_readout(cx);
         ToolAction::Claimed
     }
 
@@ -213,6 +244,7 @@ impl CanvasTool for SliceTool {
             drag.mods = pointer.mods;
         }
         self.update_new();
+        self.show_readout(cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -239,23 +271,29 @@ impl CanvasTool for SliceTool {
         let (Some(drag), Some(space), Some(style)) = (&self.drag, cx.space(), cx.style()) else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
         let quad = space.view.quad(rect).to_vec();
-        let colors = &style.tokens.color.overlay;
-        draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(colors.handle_fill));
+        let look = style.adjusted_style(SliceOverlayStyle::of(style));
+        draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(style.tokens.color.overlay.handle_fill));
         let mut path = quad.clone();
         path.push(quad[0]);
-        let line: StrokeColor = self.color.map_or_else(|| style.color(colors.line).into(), |color| DataColor::new(color.into()).into());
-        draw.dashed(&path, Dashes::new(style.tokens.stroke.dash, style.tokens.stroke.dash_gap), StrokeWidth::Thin, line);
+        let line: StrokeColor = self.color.map_or_else(|| look.line.into(), |color| DataColor::new(color.into()).into());
+        draw.dashed(&path, Dashes::new(look.dash, look.dash_gap), StrokeWidth::Thin, line);
     }
 
     fn claims(&self) -> ToolClaims {
-        if self.mode == SliceMode::Select && self.drag.is_none() && self.selected.is_some() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
+        let takes = match self.mode {
+            SliceMode::Slice => true,
+            SliceMode::Select => self.selected.is_some(),
+        };
+        if takes && self.drag.is_none() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Delete { .. } if self.claims() != ToolClaims::NONE => {
                 if self.locked {
-                    self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    if self.selected.is_some() {
+                        self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    }
                 } else if self.items.iter().any(|item| Some(item.number) == self.selected && item.origin.stored()) {
                     self.events.push(SliceEvent::Command(SliceCommand::Delete));
                 }

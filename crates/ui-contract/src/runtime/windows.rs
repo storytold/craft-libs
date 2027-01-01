@@ -16,7 +16,7 @@ use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
-use craft_window::native::NativeWindow;
+use craft_window::native::{Corners, NativeWindow};
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
@@ -79,7 +79,10 @@ use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 #[cfg(feature = "testing")]
 pub(crate) use stacking::corrected as corrected_order;
-pub(crate) use viewport::{PopupOpen, SizeOwner, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+pub(crate) use viewport::{
+    PopupOpen, SizeOwner, ViewportOpen, close_popup, keep_focus_in_opener, place_popup, popup_opener, show_popup, show_viewport, take_close_request,
+    unplaced,
+};
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 
@@ -99,6 +102,10 @@ const MODAL_FOCUS_WAIT: f64 = 0.2;
 /// it, closed and handed it back to the window it was opened from: the OS takes the focus from the closed window at once
 /// and gives it to the opener only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
+
+/// How long, in seconds, the popup window of a list that leaves the focus on its opener waits for the press that gave it
+/// the OS focus before it hands the focus back ([`keep_focus_in_opener`]).
+const FOCUS_PRESS_WAIT: f64 = 0.1;
 
 /// Seconds between the root passes that decide a focus return again while a minimized window hides the window it goes to
 /// ([`viewport::settle_focus_returns`]).
@@ -340,6 +347,7 @@ struct BeforeEnd {
     modal_focus: Option<f64>,
     modal_restore: Option<(ViewportId, u64)>,
     modal_opened: Option<u64>,
+    blocked_presses: Vec<Press>,
 }
 
 /// A window raised without the focus.
@@ -959,6 +967,8 @@ pub(crate) struct Record {
     native: Option<NativeWindow>,
     /// The pass of the last failed search for the OS window, so the search repeats only every `SEARCH_EVERY` passes.
     searched: Option<u64>,
+    /// The last corner preference accepted by Windows.
+    rounded: Option<Corners>,
     /// The opacity the window was last set to; 1 is opaque.
     opacity: Option<f32>,
     /// Windows keeps an existing palette in place with zero opacity while an inline popup covers it.
@@ -1010,6 +1020,19 @@ pub(crate) struct Record {
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
     /// while the layer shows. For a drop mark's window ([`lift_drop_mark`]): the window the keys belong to.
     opener: Option<ViewportId>,
+    /// For the popup window of a layer that leaves the focus on its opener ([`keep_focus_in_opener`]): the opener's window
+    /// had the focus in its last pass.
+    opener_had_focus: bool,
+    /// The popup window of such a layer had the focus in its opener's last pass.
+    popup_had_focus: bool,
+    /// What such a popup window needed the keys for in its opener's last pass.
+    key_need: crate::runtime::focus::KeyNeed,
+    /// Such a popup window's layer took the need for the keys, and its window waits for the opener's to have the focus to
+    /// take it from there.
+    wants_focus: bool,
+    /// Such a popup window got the focus, or a press while it has the focus, and has not given the focus back or found
+    /// that its layer needs the keys: the pass time from which it gives the focus back.
+    owes_focus: Option<f64>,
     /// The opener has a modal layer above the layer this window shows or an app-reported modal that opened after it.
     under_modal: bool,
     /// The window shows a layer of its opener ([`lift_layer`]) or a drop mark ([`lift_drop_mark`]) above the palettes.
@@ -2715,6 +2738,7 @@ fn keep_left_out(ctx: &Context) {
                 modal_focus: shared.modal_focus,
                 modal_restore: shared.modal_restore,
                 modal_opened: shared.modal_opened,
+                blocked_presses: shared.blocked_presses.clone(),
             });
         }
         shared.kept = (shared.shown.clone(), shared.immediate.clone());
@@ -2736,6 +2760,8 @@ pub(crate) fn take_back_left_out(ctx: &Context, discarded: bool) {
             shared.modal_focus = before.modal_focus;
             shared.modal_restore = before.modal_restore;
             shared.modal_opened = before.modal_opened;
+            // The end dropped them with the modal, whose menus they still close.
+            shared.blocked_presses = before.blocked_presses;
         }
         shared.app = before.app;
         // A focus the app gained in a window that did show has activated the system reader.

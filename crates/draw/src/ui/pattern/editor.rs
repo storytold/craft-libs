@@ -24,6 +24,19 @@ use egui::{Rect, Response, Ui};
 /// The angle of the dial runs over half a turn each way.
 pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 
+/// A host's settings for the bitmap mode's pattern picker: it takes the picker the editor builds and returns it with
+/// the host's props, such as a gear menu in the browser's toolbar (`tools`), a bar above the presets (`head`), groups
+/// closed until the user opens one (`default_open`), a resizable popover (`resizable`) or the field's thumbnail size
+/// (`face_thumb_size`). The editor keeps the value and the edits.
+///
+/// The editor uses only the picker's pick. The rest of the picker's output has no effect here: props that report
+/// through it (`action_rows`, `edit_face`, a row menu, the browser's rename, delete and footer events) get no result
+/// back. Closures the host passes (`tools`, `head`) run as the host wrote them.
+///
+/// `'f` is how long the closure lives: a borrowing closure for [`PatternFillEditor::pattern_picker`], `'static` for
+/// [`PatternFillDialog::pattern_picker`](super::PatternFillDialog::pattern_picker), which keeps it.
+pub type PatternPickerFn<'f> = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'f;
+
 /// What [`PatternFillEditor`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -63,12 +76,17 @@ impl Outcome for PatternFillOutput {
 /// A tile shows its swatch's [`picture`](PatternSwatch::picture); without one, the swatch's name. Keyboard: Tab
 /// through the fields; the grid takes arrows. Right to left the rows mirror. The editor is the body a host passes to
 /// a paint chip's pattern editor.
+///
+/// A host with a pattern library in folders gives its own rows ([`patterns`](Self::patterns)) and its picker settings
+/// ([`pattern_picker`](Self::pattern_picker)); without them the picker lists the swatches flat with its defaults.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct PatternFillEditor<'a> {
     label: Label,
     options: Bind<'a, PatternFillOptions>,
     swatches: &'a [PatternSwatch],
+    patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
     /// Bitmap mode shows the "Create a new preset from this pattern" button.
     new_preset: bool,
 }
@@ -76,7 +94,23 @@ pub struct PatternFillEditor<'a> {
 impl<'a> PatternFillEditor<'a> {
     /// The editor named `label` over `options`, offering `swatches`.
     pub fn new(label: impl Into<Label>, options: Bind<'a, PatternFillOptions>, swatches: &'a [PatternSwatch]) -> Self {
-        PatternFillEditor { label: label.into(), options, swatches, new_preset: false }
+        PatternFillEditor { label: label.into(), options, swatches, patterns: None, pattern_picker: None, new_preset: false }
+    }
+
+    /// The rows the pattern picker and the preset grid list in place of the flat swatches: the host's library with
+    /// its folders (group rows) and patterns, keyed by [`PatternSwatch::id`]. Each row brings its own preview: the
+    /// swatches' pictures are not used for these rows. In bitmap mode the swatches still decide whether there are
+    /// patterns at all, so the rows should list the same patterns.
+    pub fn patterns(mut self, patterns: &'a PresetSource<'a, String>) -> Self {
+        self.patterns = Some(patterns);
+        self
+    }
+
+    /// The host's settings for the bitmap mode's pattern picker ([`PatternPickerFn`]): a gear menu, a bar above the
+    /// presets, folders closed until the user opens one, a resize grip. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
+        self.pattern_picker = Some(adjust);
+        self
     }
 
     /// Shows the "+" button right of the pattern picker in bitmap mode, for a host that can add the current pattern
@@ -88,12 +122,13 @@ impl<'a> PatternFillEditor<'a> {
 
     /// Draws the editor and reports the edit.
     pub fn show(self, ui: &mut Ui) -> PatternFillOutput {
-        let PatternFillEditor { label, mut options, swatches, new_preset } = self;
+        let PatternFillEditor { label, mut options, swatches, patterns, pattern_picker, new_preset } = self;
         let env = Env::of(ui);
         let words = env.words::<PatternWords>();
         let units = env.units();
         let name: Arc<str> = label.as_str().into();
-        let rows = PresetSource::new(swatches, PresetFns::new(tile_rows));
+        let flat = PresetSource::new(swatches, PresetFns::new(tile_rows));
+        let rows = patterns.unwrap_or(&flat);
         let mut events = EditEvents::new();
         let mut copied = false;
         let shown = FieldGroup::new(label).show(ui, |ui, cx| {
@@ -105,7 +140,7 @@ impl<'a> PatternFillEditor<'a> {
             let mut take = |edits: EditEvents<PatternFillOptions>| next.extend(edits);
             if let Some(colors) = current.colors {
                 let browser = Field::new(words.pattern.clone()).id_salt("grid").show(ui, |ui, _| {
-                    PresetBrowser::new(words.pattern.clone(), Bind::bound(&mut state), &rows)
+                    PresetBrowser::new(words.pattern.clone(), Bind::bound(&mut state), rows)
                         .selection(Bind::given(Selection::single(current.pattern.clone())))
                         .cell_shape(CellShape::Square)
                         .view_lock(PresetView::Grid)
@@ -132,9 +167,13 @@ impl<'a> PatternFillEditor<'a> {
                                     let picker = PresetPicker::pattern(
                                         words.pattern.clone(),
                                         Bind::given(Some(current.pattern.clone())),
-                                        &rows,
+                                        rows,
                                         Bind::bound(&mut state),
-                                    )
+                                    );
+                                    let picker = match pattern_picker {
+                                        Some(adjust) => adjust(picker),
+                                        None => picker,
+                                    }
                                     .show(ui);
                                     let copy = new_preset
                                         && clicked(

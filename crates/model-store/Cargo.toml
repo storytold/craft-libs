@@ -1,0 +1,32 @@
+[package]
+name = "craft-model-store"
+description = "The AI models that a program has installed: a folder for each model, a download in a worker process that goes on after it was cut off, and a check of the size and SHA-256 of every file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# A program with a download worker, for the tests of this crate.
+[[bin]]
+name = "model-store-probe"
+path = "src/bin/model-store-probe.rs"
+test = false
+doc = false
+
+[target.'cfg(any(unix, windows))'.dependencies]
+craft-atomic = { workspace = true }
+craft-guard = { workspace = true }
+craft-naming = { workspace = true }
+craft-owner-only = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+tempfile = "3"

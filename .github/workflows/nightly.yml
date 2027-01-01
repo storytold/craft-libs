@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+# The run restores the Workspace Linux leg's cache entry and saves none of its own. The gate saves on main unless
+# this says otherwise, and GitHub's cache service enforces it.
+cache-mode: read
+
 concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: false
@@ -50,12 +54,43 @@ jobs:
             printf '    gh workflow run nightly.yml --ref %s -f seed=%s\n' "$GITHUB_REF_NAME" "$seed"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The hash of the profile overrides, which is in the name of the Workspace cache entries (workspace.yml, `platforms`).
+  profile:
+    name: Cache entry name
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      profile: ${{ steps.profile.outputs.profile }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-workspace-tests.sh
+            .config/cargo-*.toml
+          sparse-checkout-cone-mode: false
+      - name: Hash the profile overrides
+        id: profile
+        run: |
+          profile=$(bash scripts/ci-workspace-tests.sh profile)
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
+
   full:
     name: Full tests
-    needs: seed
+    needs: [seed, profile]
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
+      # The Workspace Linux leg's entry, with its compiled workspace crates. Cargo builds only what changed since that
+      # entry, as long as `dev-strip` and the builds of scripts/ci-workspace-tests.sh are the same in both workflows
+      # (scripts/test-workspace-tests.py checks them).
+      cache-workspace-crates: true
+      cache-version: v2-${{ needs.profile.outputs.profile }}
+      dev-strip: true
       timeout-minutes: 120
       tools: cargo-nextest@0.9.150
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev

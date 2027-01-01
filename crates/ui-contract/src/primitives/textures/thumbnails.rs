@@ -2,7 +2,7 @@
 //! revision (`ThumbSource`); the library uploads, stores, evicts, asks for a redraw and paints (`Thumbnails::paint`).
 
 use super::limits::MAX_TEXTURE;
-use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
+use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader, keep_visible};
 use super::store::{CachedTexture, Revision, TextureKey, TextureLedger, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
@@ -411,6 +411,10 @@ impl<K: TextureKey> Thumbnails<K> {
     /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
     /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
+    ///
+    /// A memoized view that is recorded keeps the picture it is given at [`Priority::VISIBLE`] or above; a view that
+    /// draws one asked for below that keeps it with [`TextureStore::keep_for_replay`](super::TextureStore::keep_for_replay)
+    /// on [`cache`](Self::cache).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         match self.resolve(ctx, source, key, request, priority) {
             TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
@@ -440,7 +444,11 @@ impl<K: TextureKey> Thumbnails<K> {
         if let Some(state) = self.loader.ask(ctx, key, revision, priority) {
             return state;
         }
-        let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        let stand_in = || {
+            let (state, recorded) = self.loader.cache().peek(ctx, key, revision);
+            keep_visible(ctx, recorded, priority);
+            TextureState::Loading { stand_in: state.shown(), waited: None }
+        };
         // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
         // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
         // not `measure::effect`, whose record the purity probe reports.
@@ -465,7 +473,8 @@ impl<K: TextureKey> Thumbnails<K> {
         let guard = source.revision_guard(key, &request);
         match source.render(key, &request) {
             ThumbRender::Ready(image) => {
-                let texture = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
+                let (texture, recorded) = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
+                keep_visible(ctx, recorded, priority);
                 let mut inner = self.lock();
                 inner.renders += 1;
                 TextureState::Ready(texture)

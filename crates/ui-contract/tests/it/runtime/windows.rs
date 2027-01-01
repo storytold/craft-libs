@@ -3347,6 +3347,49 @@ fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
     assert_eq!(*bed.closed.borrow(), [], "the popover stays open");
 }
 
+/// The window of a layer that leaves the focus on its opener opens without the system's focus on every system, so the
+/// palette types on. A menu's window takes it.
+#[trial]
+fn a_list_of_choices_opens_without_taking_the_palettes_focus() {
+    for os in EVERY_OS {
+        for (overlay, takes) in [(Overlay::dropdown().dismiss(Dismiss::new()), false), (Overlay::menu(), true)] {
+            let keys = overlay.keys;
+            let bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+            bed.open.set(true);
+            let mut commands = Vec::new();
+            let mut opened = None;
+            for _ in 0..PAST_THE_WAIT {
+                let out = bed.frame(vec![]);
+                if let Some(popup) = popup_window(&out, bed.palette) {
+                    let active = out.builders.iter().find(|(id, _)| *id == popup).and_then(|(_, builder)| builder.active);
+                    opened.get_or_insert((popup, active));
+                }
+                commands.extend(out.commands);
+            }
+            let (popup, active) = opened.expect("the layer opened in the palette shows in a popup window");
+            // A window whose builder names no choice opens active, and macOS makes one active that a command shows.
+            let shown = os == Os::Mac && commands.contains(&(popup, ViewportCommand::Visible(true)));
+            assert_eq!(active.unwrap_or(true) || shown, takes, "{os:?} {keys:?}: whether its window takes the focus");
+        }
+    }
+}
+
+/// A press in the window of a list of choices moves the system's focus from the palette to it, by way of frames in which
+/// no window of the app has it. The list stays open, and the palette asks for the focus once.
+#[trial]
+fn a_list_of_choices_stays_open_while_a_press_brings_its_window_the_focus() {
+    for os in EVERY_OS {
+        let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), Overlay::dropdown().dismiss(Dismiss::new()));
+        bed.open.set(true);
+        bed.popup = popup_window(&bed.frames(PAST_THE_WAIT), bed.palette).expect("the layer opened in the palette shows in a popup window");
+        bed.leave_the_app();
+        bed.frames(2);
+        bed.focus(bed.popup);
+        let asked: usize = (0..PAST_THE_WAIT).map(|_| focus_requests(&bed.frame(vec![]), bed.palette)).sum();
+        assert_eq!((asked, bed.closed.borrow().as_slice()), (1, [].as_slice()), "{os:?}: the focus requests of the palette and the closes");
+    }
+}
+
 /// On Windows the palette owns the window of a layer that stays open while the app is inactive, and the window stands as
 /// an ordinary one throughout: Windows keeps it above the palette, behind the other app's windows. A menu closes then
 /// and has no owner.
@@ -13668,6 +13711,7 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     };
     assert_eq!(asked(Cursor::System(CursorIcon::PointingHand)), Some(egui::CursorIcon::PointingHand), "the system cursor reaches the menu window");
     assert_eq!(asked(Cursor::Painted(PaintedCursor::IBeam)), Some(egui::CursorIcon::Text), "the painted I-beam uses the text cursor");
+    assert_eq!(asked(Cursor::Painted(PaintedCursor::Grabbing)), Some(egui::CursorIcon::Grabbing), "the painted fist uses the closed hand");
     let ring = craft_behavior::CursorRing::new(vec![egui::pos2(9.0, 0.0), egui::pos2(0.0, 9.0), egui::pos2(-9.0, 0.0)]);
     let ringed = Cursor::Painted(PaintedCursor::IBeam.ringed(vec![ring]));
     assert_eq!(asked(ringed), Some(egui::CursorIcon::Text), "and so does one with a ring round it");
@@ -17449,6 +17493,44 @@ fn a_press_that_a_modal_blocks_closes_the_menu_inside_the_modal() {
         let expected = (!picks).then_some(CloseReason::Outside);
         assert_eq!(closed.borrow().first(), expected.as_ref(), "{case}: what the blocked press closes the menu for");
         assert!(!received.get(), "{case}: the press reaches no window");
+    }
+}
+
+/// The press that a modal's window blocks still closes the menu inside the modal when only a discarded pass, the one that
+/// got the press, leaves that window out, also when a plugin that runs after the runtime asks for the discard.
+#[trial]
+fn a_press_blocked_in_a_discarded_pass_without_the_modal_closes_the_menu_inside_it() {
+    for late in [false, true] {
+        let windows = on_x11();
+        let discards = Discards::on(&windows, late);
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        let (open, leaves_out, closed) = (Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = |blocked: Vec<Event>| {
+            windows.frame(blocked, vec![], |ui| {
+                if leaves_out.take() {
+                    discards.ask(ui.ctx());
+                    return;
+                }
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let at = Pos2::new(250.0, 250.0);
+        after_frames(4, || frame(vec![]));
+        open.set(true);
+        after_frames(4, || frame(vec![]));
+        frame(vec![moved(at)]);
+        assert_eq!(*closed.borrow(), [], "late {late}: the menu stays open without a press");
+        leaves_out.set(true);
+        frame(vec![press(at), release(at)]);
+        assert!(!leaves_out.get(), "late {late}: the pass that left the dialog out ran");
+        frame(vec![]);
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "late {late}: the blocked press closes the menu");
     }
 }
 

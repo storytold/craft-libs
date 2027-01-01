@@ -137,6 +137,11 @@ fn a_fallback_font_gives_the_characters_it_has() {
     // ABeeZee has the grave accents and Ubuntu the breve. The breve that was there stays.
     let marks = "a\u{340}\u{300}\u{311}";
     assert_eq!(read("Ubuntu", marks), [span(&[("Ubuntu", ""), ("Ubuntu", ""), ("Ubuntu", ""), ("Ubuntu", marks)])]);
+    // Both fonts draw `à` with one glyph, and only ABeeZee has the acute accent after it.
+    let marks = "a\u{300}\u{301}\u{311}";
+    assert_eq!(read("Ubuntu", marks), [span(&[("Ubuntu", ""), ("ABeeZee", ""), ("Ubuntu", marks)])]);
+    let marks = "q\u{301}\u{311}";
+    assert_eq!(read("Ubuntu", marks), [span(&[("Ubuntu", ""), ("ABeeZee", ""), ("Ubuntu", marks)])]);
 }
 
 /// The resolver is asked once for a character that no font has, and for 16 such characters at most.

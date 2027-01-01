@@ -184,11 +184,13 @@ pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
     let mut player_target = bounds.map(|(_, size)| size);
     let mut emf_collector = EmfCollector::new();
     let mut parsed = 0usize;
+    let mut whole = false;
     while !cv.full() {
         let (Some(words), Some(func)) = (input.u32(pos), pos.checked_add(4).and_then(|o| input.u16(o))) else { break };
         let Some(len) = (words as usize).checked_mul(2).filter(|l| *l >= 6) else { break };
         let Some(next) = pos.checked_add(len).filter(|next| *next <= input.len()) else { break };
         if func == 0 {
+            whole = true;
             break;
         }
         // A record that draws nothing is passed over without reading it.
@@ -213,6 +215,7 @@ pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
         parsed += 1;
         pos = next;
     }
+    cv.unread |= !whole;
     if parsed == 0 {
         return Err(Error::NoRecords);
     }
@@ -236,11 +239,13 @@ pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
     Ok(ParsedWmf { cv, frame, embedded_emf, embedded_emf_capped })
 }
 
+/// Plays a record. The handlers give None for one that is not read in full, which sets
+/// [`Canvas::unread`], and `Some` for one that is read and draws nothing.
 fn record(cv: &mut Canvas, func: u16, r: Bytes) {
     if cv.full() {
         return;
     }
-    let _ = match func {
+    let read = match func {
         0x0103 => r.u16(6).map(|m| cv.set_map_mode(u32::from(m))),
         0x0106 => r.u16(6).map(|m| cv.set_polyfill(u32::from(m))),
         0x0104 => r.u16(6).map(|m| cv.set_rop2(u32::from(m))),
@@ -269,13 +274,9 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x0324 => counted_points(r).map(|pts| cv.poly(&pts, true, true, true)),
         0x0538 => polypolygon(r).map(|ops| cv.shape(ops, true, true)),
         0x041B => rect16(r, 6).map(|[l, t, rr, b]| cv.shape(geom::rect(l, t, rr, b), true, true)),
-        0x061C => {
-            let [ew, eh] = [r.i16(8), r.i16(6)];
-            let (Some(ew), Some(eh)) = (ew, eh) else { return };
-            rect16(r, 10).map(|[l, t, rr, b]| {
-                cv.shape(geom::round_rect(l, t, rr, b, f64::from(ew), f64::from(eh)), true, true);
-            })
-        }
+        0x061C => rect16(r, 10).zip(xy16(r, 6)).map(|([l, t, rr, b], (ew, eh))| {
+            cv.shape(geom::round_rect(l, t, rr, b, ew, eh), true, true);
+        }),
         0x0415 => rect16(r, 6).map(|rect| cv.exclude_clip_rect(rect)),
         0x0416 => rect16(r, 6).map(|rect| cv.intersect_clip_rect(rect)),
         0x0418 => rect16(r, 6).map(|[l, t, rr, b]| cv.shape(geom::ellipse(l, t, rr, b), true, true)),
@@ -291,9 +292,8 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x02FA => create_pen(cv, r),
         0x02FC => create_brush(cv, r),
         0x02FB => {
-            let f = font(r).unwrap_or_default();
-            cv.add_object(None, Obj::Font(Arc::new(f)));
-            Some(())
+            cv.add_object(None, Obj::Font(Arc::new(font(r).unwrap_or_default())));
+            (r.0.len() >= 24).then_some(())
         }
         0x0142 => {
             // A pattern the reader cannot decode still takes its handle slot, and is counted as a
@@ -348,22 +348,34 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x012E => r.u16(6).map(|a| cv.set_text_align(u32::from(a))),
         0x0A32 => ext_text_out(cv, r),
         0x0521 => text_out(cv, r),
-        // PATBLT: rop(4), height, width, y, x.
-        0x061D => r.u32(6).map(|rop| cv.fill_rop([i16s(r, 16), i16s(r, 14), i16s(r, 12), i16s(r, 10)], rop)),
+        0x061D | 0x0F43 | 0x0B41 | 0x0940 => bitmap_record(cv, func, r),
         0x012D => r.u16(6).map(|h| cv.select(wmf_handle(h))),
         0x01F0 => r.u16(6).map(|h| cv.delete_object(u32::from(h))),
-        // STRETCHDIB: rop(4) usage(2) srcH srcW ySrc xSrc destH destW yDest xDest, then the DIB.
-        0x0F43 => {
-            let rop = r.u32(6).unwrap_or(0);
-            dib_blit(cv, r, 28, rop, [i16s(r, 26), i16s(r, 24), i16s(r, 22), i16s(r, 20)], [i16s(r, 18), i16s(r, 16), i16s(r, 14), i16s(r, 12)])
-        }
-        0x0B41 => dib_stretchblt(cv, r),
-        0x0940 => dib_bitblt(cv, r),
         _ => {
             cv.skip();
             Some(())
         }
     };
+    cv.unread |= read.is_none();
+}
+
+/// PATBLT and the records that draw a bitmap. None when the record ends before its fixed fields (of
+/// the form without a bitmap, where there is one) do, some of which then read as zero. A bitmap that
+/// is not read is counted as a dropped image.
+fn bitmap_record(cv: &mut Canvas, func: u16, r: Bytes) -> Option<()> {
+    let (_, fields) = match func {
+        // PATBLT: rop(4), height, width, y, x.
+        0x061D => (r.u32(6).map(|rop| cv.fill_rop([i16s(r, 16), i16s(r, 14), i16s(r, 12), i16s(r, 10)], rop)), 18),
+        // STRETCHDIB: rop(4) usage(2) srcH srcW ySrc xSrc destH destW yDest xDest, then the DIB.
+        0x0F43 => {
+            let rop = r.u32(6).unwrap_or(0);
+            let (dst, src) = ([i16s(r, 26), i16s(r, 24), i16s(r, 22), i16s(r, 20)], [i16s(r, 18), i16s(r, 16), i16s(r, 14), i16s(r, 12)]);
+            (dib_blit(cv, r, 28, rop, dst, src), 28)
+        }
+        0x0B41 => (dib_stretchblt(cv, r), 28),
+        _ => (dib_bitblt(cv, r), 24),
+    };
+    (r.0.len() >= fields).then_some(())
 }
 
 /// Records that change nothing the picture keeps: relative-absolute and stretch modes, character
@@ -401,7 +413,7 @@ fn create_brush(cv: &mut Canvas, r: Bytes) -> Option<()> {
         b.hatch = u32::from(r.u16(12).unwrap_or(0));
     }
     cv.add_object(None, Obj::Brush(b));
-    Some(())
+    (r.0.len() >= 14).then_some(())
 }
 
 /// DIBCREATEPATTERNBRUSH: style, colour usage, then a DIB (MS-WMF 2.3.4.8). The DIB's own palette
@@ -535,14 +547,14 @@ fn charset(cv: &Canvas) -> u8 {
 /// array of i16 advances.
 fn ext_text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let (y, x) = (r.i16(6)?, r.i16(8)?);
-    let n = usize::from(r.u16(10)?).min(MAX_CHARS);
+    let n = cv.chars_read(usize::from(r.u16(10)?), MAX_CHARS);
     let opts = u32::from(r.u16(12)?);
     let has_rect = opts & (ETO_OPAQUE | ETO_CLIPPED) != 0;
     let rect = if has_rect { Some([i16s(r, 14), i16s(r, 16), i16s(r, 18), i16s(r, 20)]) } else { None };
     let at = if has_rect { 22 } else { 14 };
     // A string running past the record is cut to what the record holds.
     let avail = r.0.len().saturating_sub(at);
-    let n = n.min(avail);
+    let n = cv.chars_read(n, avail);
     let bytes = r.slice(at, n)?;
     let dx_at = at + n.next_multiple_of(2);
     let dx: Vec<f32> = if r.0.len() >= dx_at + 2 * n { (0..n).filter_map(|i| r.i16(dx_at + 2 * i)).map(f32::from).collect() } else { Vec::new() };
@@ -553,7 +565,7 @@ fn ext_text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
 
 /// TEXTOUT (MS-WMF 2.3.3.20): string length, the string padded to a word, then y and x.
 fn text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
-    let n = usize::from(r.u16(6)?).min(MAX_CHARS);
+    let n = cv.chars_read(usize::from(r.u16(6)?), MAX_CHARS);
     let bytes = r.slice(8, n)?;
     let at = 8 + n.next_multiple_of(2);
     let (y, x) = (r.i16(at)?, r.i16(at + 2)?);

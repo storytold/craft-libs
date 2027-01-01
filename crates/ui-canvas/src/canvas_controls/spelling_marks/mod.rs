@@ -16,7 +16,7 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SpellingMarksStyle {
-    /// The overlay occupies no flow space.
+    /// The overlay occupies no flow space and draws where the view puts the document, so no value here has an effect.
     #[style(metrics)]
     pub metrics: Metrics,
     /// The tone's mark colour.
