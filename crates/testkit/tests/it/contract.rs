@@ -344,6 +344,7 @@ impl Small {
 
     /// Writes all of `files` or none.
     fn written(&self, s: &Session, files: &Files, stop: Stop) -> io::Result<()> {
+        assert!(self.0 != Fault::Panic || files.iter().all(|(to, _)| !to.exists()), "a fault");
         if self.0 == Fault::WritesNothing {
             return Ok(());
         }
@@ -416,6 +417,7 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::FileTwice, LEFTOVER),
         (Fault::ShortFileIsEmpty, COMPLETE),
         (Fault::InTurn, LEFTOVER),
+        (Fault::Panic, writers::PANIC),
     ];
     assert_eq!(missed(&faults, writers::check), Vec::<String>::new());
 }
@@ -462,6 +464,7 @@ impl Paints for Small {
     }
 
     fn paint(&self, (): &(), area: Area) -> Picture {
+        assert!(self.0 != Fault::Panic, "a fault");
         let side = |from: f64, to: f64| (from as i32..to as i32).collect::<Vec<_>>();
         let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
         let whole = columns.len() == 60;
@@ -509,6 +512,7 @@ fn each_fault_of_a_scene_breaks_its_rule() {
         (Fault::PartsDiffer, PARTS),
         (Fault::HiddenOnlyInTheWhole, PARTS),
         (Fault::PaintsNothing, SCENE),
+        (Fault::Panic, painting::PANIC),
     ];
     assert_eq!(missed(&faults, painting::check), Vec::<String>::new());
 }
