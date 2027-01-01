@@ -702,6 +702,7 @@ pub struct SubNode {
     pub(crate) access_key: Option<char>,
     pub(crate) shortcut: Option<String>,
     pub(crate) url: Option<String>,
+    pub(crate) read_by_text: bool,
     pub(crate) has_popup: Option<PopupKind>,
     pub(crate) current: bool,
     pub(crate) part: PartRef,
@@ -757,6 +758,7 @@ impl SubNode {
             access_key: None,
             shortcut: None,
             url: None,
+            read_by_text: false,
             has_popup: None,
             current: false,
             part,
@@ -860,6 +862,13 @@ impl SubNode {
     /// component's key use, which delivers it to the focused part.
     pub fn shortcut(&mut self, text: impl Into<String>) -> &mut Self {
         self.shortcut = Some(text.into());
+        self
+    }
+
+    /// The words of the sub-node are the text runs below it, so it needs no name: a heading of a document, which can be
+    /// blank.
+    pub fn read_by_text(&mut self) -> &mut Self {
+        self.read_by_text = true;
         self
     }
 

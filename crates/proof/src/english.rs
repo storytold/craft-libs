@@ -99,6 +99,18 @@ fn names(lang: ProofLang) -> &'static [&'static str] {
     }
 }
 
+/// Does `lang` look for Language packs and the system's dictionaries? Only without a SCOWL
+/// dictionary of its own.
+fn searches_beyond_user_folders(lang: ProofLang) -> bool {
+    crate::scowl::dict(lang).is_none()
+}
+
+/// The Hunspell names whose Language packs spell `lang`, best first; none when its SCOWL dictionary
+/// is embedded.
+pub(crate) fn pack_names(lang: ProofLang) -> &'static [&'static str] {
+    if searches_beyond_user_folders(lang) { names(lang) } else { &[] }
+}
+
 /// The Hunspell pairs of `lang` without SCOWL, from `find` (a folder search for some names,
 /// [`crate::hunspell::candidates_exact`]): its own names first, and only then Australian English's
 /// British fallback, so every en_AU source (a dictionaries folder, a pack, the system) comes before
@@ -231,10 +243,10 @@ fn key(lang: ProofLang) -> &'static str {
 /// [`crate::hunspell::user_candidates`]), with the first failure before it (the file `lang`
 /// would rather use), for [`note_error`].
 fn load(lang: ProofLang) -> (Loaded, Option<(PathBuf, String)>) {
-    let candidates = if crate::scowl::dict(lang).is_some() {
-        crate::hunspell::user_candidates(own_names(lang))
-    } else {
+    let candidates = if searches_beyond_user_folders(lang) {
         exact_candidates(lang, crate::hunspell::candidates_exact)
+    } else {
+        crate::hunspell::user_candidates(own_names(lang))
     };
     if candidates.is_empty() {
         log::info!("English spelling: no Hunspell {} dictionary to read first; using SCOWL or the built-in word list", key(lang));

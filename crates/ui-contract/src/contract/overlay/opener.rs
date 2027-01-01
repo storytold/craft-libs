@@ -79,7 +79,8 @@ pub struct Opener {
     pub(crate) fired: bool,
     /// How the opener fired, for where the layer hangs.
     pub(crate) opening: Opening,
-    /// The opener is pressed with the primary button, for `Trigger::Hold`.
+    /// The opener is pressed with the primary button: `Trigger::Hold` counts from it, and a focus the press took is no
+    /// reason to close the layer.
     pub(crate) pressed: bool,
     /// A `Trigger::Click` opener's primary click completed in this pass: the release of the press that opened the
     /// layer, whose activation is that opening and no pick.

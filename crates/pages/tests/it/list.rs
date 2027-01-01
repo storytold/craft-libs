@@ -332,6 +332,30 @@ fn a_double_click_with_alt_picks_again_the_rows_that_are_left() {
     assert_eq!(host.renames(), [(0, vec![0, 1], "abc".to_owned())]);
 }
 
+/// A row that the app removed before the first click, and left in its pick, is not picked again by the second one. Alone
+/// with such a row, a picked row is renamed as the only one: its field shows its name.
+#[trial]
+fn a_picked_row_that_is_gone_is_not_picked_or_renamed() {
+    let mut host = Host::new(false);
+    *host.picked.borrow_mut() = Selection::new(vec![0, 1, 3], Some(1), Some(1));
+    host.fixture.settle();
+    host.names.borrow_mut().truncate(3);
+    host.click("Spread");
+    assert_eq!(host.rows(), [1], "CONTROL: the first click picks its row alone");
+    host.click("Spread");
+    assert_eq!(host.rows(), [0, 1]);
+
+    let mut host = Host::new(false);
+    host.click("Spread");
+    *host.picked.borrow_mut() = Selection::new(vec![1, 3], Some(1), Some(1));
+    host.names.borrow_mut().truncate(3);
+    host.fixture.settle();
+    host.fixture.key(Key::F2, Modifiers::NONE);
+    host.fixture.idle(2);
+    let field = host.fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).into_iter().next().expect("the name field is open");
+    assert_eq!(host.fixture.tree().value_of(field.node), Some("Spread"));
+}
+
 /// Rows the app picked between the two clicks of a double-click stay picked, and the name goes to them. An app that
 /// picks the row a press makes active leaves that row alone picked, and the rows from before the first click stay out.
 #[trial]

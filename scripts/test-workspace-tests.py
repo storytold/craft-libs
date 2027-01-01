@@ -29,11 +29,14 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-wasm-test-targets.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-test-groups.py
+  python3 scripts/test-ci-root.py
   python3 scripts/test-ci-deny-warnings.py
   python3 scripts/test-workflow-profiles.py
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
   python3 scripts/test-workflow-limits.py
+  python3 scripts/test-split-jobs.py
   python3 scripts/test-fetch-test-data.py
   python3 scripts/test-pr-tests.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
@@ -144,8 +147,8 @@ NO_TIFF_FEATURES = "dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,web
 NO_TIFF = f"-p craft-image-codecs --no-default-features --features {NO_TIFF_FEATURES} --locked --profile ci {CONFIG}"
 TARGETS = "--lib --bins --tests"
 EXAMPLES = "--example stubicc --example h264_h264enc_bench"
-AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-ui-patterns",
-                  "craft-ui-shell", "craft-ui-gallery", "craft-menu")
+AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-contract-tests", "craft-ui-widgets", "craft-ui-panels",
+                  "craft-ui-patterns", "craft-ui-shell", "craft-ui-gallery", "craft-menu")
 AUDIT = " | ".join(f"package({name})" for name in AUDIT_PACKAGES)
 # The shards: two hash partitions of every test outside the audit crates, the audit crates, the
 # default-feature crates and craft-image-codecs without TIFF.

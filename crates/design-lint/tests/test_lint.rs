@@ -9,14 +9,17 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
-    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
-    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
-    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
+    LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
+    SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
+    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 16] = [
+const RULES: [(&str, &str, &[usize]); 19] = [
+    (BUILT_PATH, "built-path.rs", &[3, 7, 9, 10, 18, 24, 31, 36, 44, 45, 52, 58]),
+    (LOST_ERROR, "lost-error.rs", &[5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 22, 26, 27]),
+    (EITHER_OUTCOME, "either-outcome.rs", &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19]),
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -124,6 +127,26 @@ fn code_outside_tests_is_not_checked() {
     let src = "pub fn pause() {\n    std::thread::sleep(WAIT);\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::thread::sleep(WAIT);\n        assert!(done());\n    }\n}\n";
     let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
     assert_eq!(found, [(SLEEP, 9)]);
+}
+
+#[test]
+fn a_built_path_outside_tests_is_not_checked() {
+    let program = "fn cli() -> &'static str {\n    env!(\"CARGO_BIN_EXE_my-cli\")\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", program), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{program}}}\n")), [(BUILT_PATH, 4)]);
+}
+
+/// The binary has a name in the message only when the code has it in one piece.
+#[test]
+fn a_built_path_finding_names_the_replacement() {
+    let messages = |path: &str| {
+        let src = format!("fn cli() -> &'static str {{\n    env!({path})\n}}\n");
+        let found = analyze_tests(&src, Path::new("crates/x/tests/it/t.rs"), true, &|_| true);
+        found.into_iter().map(|f| (f.rule, f.message.split('`').nth(1).unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    let replacement = |name: &str| [(BUILT_PATH, format!("craft_testkit::bin_path!(\"{name}\")"))];
+    assert_eq!(messages("\"CARGO_BIN_EXE_my-cli\""), replacement("my-cli"));
+    assert_eq!(messages("concat!(\"CARGO_BIN_EXE_\", \"my-cli\")"), replacement("name"));
 }
 
 /// A malformed key panics wherever it runs, and a component's own key runs in every test that shows it.
@@ -570,6 +593,9 @@ fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
         ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
         // `::std` is the crate, whatever `std` is in the file.
         ("use crate::store as std;", "::std::option::Option::is_some_and(found(path), check)"),
+        ("use crate::store as std; use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} type Result<T> = ::std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
         ("impl Store { fn is_some_and(&self) {} }", "found(path).is_some_and(check)"),
         ("impl Store { fn keep(&self, check: Check) {} }", "found(path).is_some_and(&check)"),
     ];
@@ -625,6 +651,20 @@ fn the_order_of_a_mode_with_higher_bits_is_not_the_access_of_others() {
     for compared in ["0o4077 >= 0o4000", "0o4077 >= SPECIAL", "0o7777 >= 0o4000", "0o777 <= SPECIAL", "0o700 <= ZERO"] {
         assert_eq!(found(compared), [], "{compared}");
     }
+    // A mode with the higher bit alone and one with a bit for others are on two sides of these.
+    for compared in ["0o4077 > 0o4000", "0o4077 > SPECIAL", "0o4077 <= 0o4000", "0o4077 >= 0o4001"] {
+        assert_eq!(found(compared), [(PRIVATE_MODE, 4)], "{compared}");
+    }
+    for compared in ["0o4077 < 0o4000", "0o4077 > 0o3777", "0o4077 <= 0o3777"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    // No mode has the bit of the limit here, so the bits for others change no answer.
+    for compared in ["0o10077 > 0o4000", "0o10077 <= 0o4000", "0o10077 > SPECIAL", "0o4077 > 0o3000", "0o4077 > 0o077"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    assert_eq!(found("0o14077 > 0o4000"), [(PRIVATE_MODE, 4)]);
+    let turned = |order: &str| found(&format!("MASK; 0o4000 {order} meta.mode() & 0o4077"));
+    assert_eq!(["<", ">=", "<=", ">"].map(|order| turned(order).len()), [1, 1, 0, 0]);
 }
 
 /// The module that gives an access list counts by its whole path, in a call and in an import.
@@ -784,6 +824,76 @@ fn an_image_made_with_a_copy_of_its_samples_is_found() {
     };
     assert_eq!(marked("one line"), []);
     assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule reads the strings of one call, in the code that `thread/spawn` reads.
+#[test]
+fn a_process_file_read_as_utf8_is_found() {
+    const OWN: &str = "crates/x/src/lib.rs";
+    let of = |body: &str| format!("fn f(pid: u32) -> io::Result<()> {{\n    {body};\n    Ok(())\n}}\n");
+    for body in [
+        "std::fs::read_to_string(\"/proc/self/status\")?",
+        "let stat = fs::read_to_string(format!(\"/proc/{pid}/stat\")).ok()",
+        "read_to_string(Path::new(\"/proc/self/task/7/comm\"))?",
+        "io::read_to_string(File::open(\"/proc/self/cmdline\")?)?",
+        "File::open(format!(\"/proc/{pid}/environ\"))?.take(4096).read_to_string(&mut text)?",
+        "log::info!(\"{}\", std::fs::read_to_string(\"/proc/self/stat\")?)",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [(PROCESS_TEXT, 2)], "{body}");
+    }
+    let message_for = |file: &str| {
+        let src = of(&format!("std::fs::read_to_string(\"/proc/self/{file}\")?"));
+        analyze_tests(&src, Path::new(OWN), false, &|_| true).into_iter().find(|f| f.rule == PROCESS_TEXT).unwrap().message
+    };
+    let environ = message_for("environ");
+    assert!(environ.contains("OsStr"), "{environ}");
+    assert!(!environ.contains("from_utf8_lossy"), "{environ}");
+    let stat = message_for("stat");
+    assert!(stat.contains("from_utf8_lossy"), "{stat}");
+
+    for body in [
+        "std::fs::read(\"/proc/self/status\")?",
+        "std::fs::read_to_string(\"/proc/stat\")?",
+        "std::fs::read_to_string(Path::new(\"/proc\").join(\"stat\"))?",
+        "std::fs::read_to_string(\"/proc/sys/fs/binfmt_misc/status\")?",
+        "std::fs::read_to_string(\"/proc/sys/kernel/random/boot_id\")?",
+        "std::fs::read_to_string(dir.join(\"status\"))?",
+        "std::fs::read_to_string(path).map_err(|_| \"/proc/self/status\")?",
+        "#[cfg(test)]\n    std::fs::read_to_string(\"/proc/self/status\")?",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [], "{body}");
+    }
+
+    let src = of("std::fs::read_to_string(\"/proc/self/status\")?");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(hits_at(path, &src), [], "{path}");
+    }
+    assert_eq!(hits(&src, &[]), []);
+    for test_src in [
+        format!("#![cfg(test)]\n{src}"),
+        format!("#[cfg(test)]\nmod tests {{\n{src}}}\n"),
+        format!("impl X {{\n#[cfg(test)]\n{src}}}\n"),
+        format!("trait X {{\n#[cfg(test)]\n{src}}}\n"),
+    ] {
+        assert_eq!(hits_at(OWN, &test_src), [], "{test_src}");
+    }
+
+    let read = r#"std::fs::read_to_string("/proc/self/status")"#;
+    for (cfg, expected) in [("", &[(PROCESS_TEXT, 2)][..]), ("#[cfg(test)] ", &[])] {
+        for src in [
+            of(&format!("let _ = match pid {{ {cfg}0 => {read}?, _ => String::new() }}")),
+            of(&format!("let _ = X {{ {cfg}text: {read}? }}")),
+            format!("impl X {{\n    {cfg}const READ: fn() = || {{ let _ = {read}; }};\n}}"),
+        ] {
+            assert_eq!(hits_at(OWN, &src), expected, "{src}");
+        }
+    }
+
+    let marked =
+        |reason: &str| hits_at(OWN, &of(&format!("// file/process-text: allow({reason})\n    std::fs::read_to_string(\"/proc/self/comm\")?")));
+    assert_eq!(marked("the program sets its own name"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (PROCESS_TEXT, 3)]);
+    assert_eq!(hits_at(OWN, &format!("// file/process-text: allow(the program sets its own name)\n{src}")), [(TEST_MARKER, 1), (PROCESS_TEXT, 3)]);
 }
 
 /// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
@@ -980,6 +1090,12 @@ fn a_macro_that_nothing_expands_includes_no_file() {
     assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("modules!();\n", ""))), []);
     assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child;\n    }}\n}}\n")), [(COMMITTED_TEXT, 3)]);
     assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("mod child", "struct Child"))), []);
+    // The code of a module in braces is in the file itself, up to a module in it.
+    assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ fn f(); }}\n    }}\n}}\n")), []);
+    assert_eq!(
+        hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ mod inner; }}\n    }}\n}}\n")),
+        [(COMMITTED_TEXT, 3)]
+    );
 }
 
 /// A module with the name of a root is not one, so the file around it can expand its macros.
@@ -1237,7 +1353,35 @@ fn only_a_frame_makes_a_count_grow() {
     // A closure changes a count where the test calls it.
     let refresh = "let mut refresh = || runs = RUNS.get();";
     for drop in ["drop", "mem::drop", "std::mem::drop", "core::mem::drop"] {
-        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} {drop}(refresh);"), ""), [(REPLAY_COUNT, 9)], "{drop}");
+        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} {drop}(refresh);"), "use std::mem;\n"), [(REPLAY_COUNT, 9)], "{drop}");
+    }
+    // Another `mem` can call what it gets.
+    let other_mem = "mod mem {\n    pub fn drop(mut last: impl FnMut()) {\n        last();\n    }\n}\n";
+    let dropped = format!("fixture.settle(); {refresh} mem::drop(refresh);");
+    for functions in ["", other_mem, "use crate::mem;\n", "mod inner {\n    use std::mem;\n}\n"] {
+        assert_eq!(test(mounted, &dropped, functions), [], "{functions}");
+    }
+    // The import of another module does not count.
+    assert_eq!(test(mounted, &dropped, "use std::mem;\nmod inner {\n    use crate::mem;\n}\n"), [(REPLAY_COUNT, 9)]);
+    let in_tests = |import: &str| {
+        let src = format!(
+            "use std::mem;\nmod tests {{\n    {import}\n    fn panel(_: &mut (), _: &mut Ui) {{\n        RUNS.set(RUNS.get() + 1);\n    }}\n    #[trial]\n    \
+             fn t() {{\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
+             {dropped}\n        assert_eq!(RUNS.get(), runs);\n    }}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    assert_eq!([in_tests("use super::*;"), in_tests("use super::Panel;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
+    assert_eq!([in_tests("use super::mem;"), in_tests("use super::other::mem;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
+    // A name that a pattern binds for a branch, a loop or an arm hides the count there alone.
+    for hides in [
+        "if let Some(runs) = other() { work(runs); }",
+        "if let Some(runs) = other() { work(runs); } else { work(runs); }",
+        "while let Some(runs) = other() { work(runs); }",
+        "for runs in all() { work(runs); }",
+        "match other() { Some(runs) => work(runs), None => {} }",
+    ] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {hides}"), ""), [(REPLAY_COUNT, 9)], "{hides}");
     }
     // It runs with the fixture that it was made with, also where another local has the name.
     let again = "let mut again = || _ = fixture.settle();";
@@ -1438,6 +1582,12 @@ fn a_scope_waits_where_it_ends() {
     assert_eq!(test("", &format!("{called} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
     let renamed = "let workers = s; workers.spawn(|| (&a).read(&mut [0; 1]));";
     assert_eq!(test("", &format!("{renamed} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // A copy of the reference is the scope too, and the name of a field in a pattern hides nothing.
+    for same in ["let workers = s.clone(); workers", "let workers = Clone::clone(&s); workers", "s.clone()", "let Sizes { s: size } = sizes; s"] {
+        let copied = format!("{same}{}", read.trim_start_matches('s'));
+        assert_eq!(test("", &format!("{copied} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)], "{same}");
+        assert_eq!(test("", &format!("{copied} {shut} drop(peer);"), ""), [], "{same}");
+    }
     // The thread around the inner scope still reads, though one in there had its name.
     let hidden = format!("let own = {read} std::thread::scope(|t| {{ let own = t.spawn(|| (&a).read(&mut [0; 1])); }}); {shut}");
     assert_eq!(test("", &hidden, ""), [(SOCKET_WAIT, 6)]);
@@ -2389,6 +2539,68 @@ fn a_short_limit_counts_in_a_test_whose_helpers_do_real_work() {
     assert_eq!(found, [("crates/a/tests/it/called.rs".to_owned(), SHORT_LIMIT, 5)]);
 }
 
+/// `mem::drop` runs nothing of a closure where `mem` is the standard module: by the imports of the blocks and of the module
+/// around the call, those from the modules around that one included.
+#[test]
+fn a_dropped_closure_goes_by_the_mem_that_its_call_can_name() {
+    // A test that drops the closure which would take its short limit back. `imports` stands at the start of its body.
+    let test = |imports: &str| {
+        format!(
+            "#[test]\nfn t() {{ {imports}\n    let mut stream = TcpStream::connect(PEER).unwrap();\n    \
+             stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();\n    let clear = || stream.set_read_timeout(None).unwrap();\n    \
+             mem::drop(clear);\n    stream.read_exact(&mut reply).unwrap();\n}}\n"
+        )
+    };
+    let in_module = |imports: &str| format!("mod tests {{ {imports}\n{}}}\n", test(""));
+    let of_block = "fn other_function() { use other::mem; mem::drop(3); }\n";
+    // Each source has the test after its first line.
+    for (src, is_standard) in [
+        (format!("use std::mem;\n{}", test("")), true),
+        (format!("use std::mem; {of_block}{}", test("")), true),
+        (format!("{of_block}{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("use std::mem;")), true),
+        (format!("use other::mem;\n{}", test("{ use std::mem; }")), false),
+        (format!("use std::mem;\n{}", test("use other::mem;")), false),
+        (format!("use std::mem;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("fn other_function() {{ use std::mem; }}\n{}", test("")), false),
+        (format!("use std::mem; {}", in_module("use super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::{self as outer, mem};")), true),
+        (format!("use std::mem; {}", in_module("use self::super::mem;")), true),
+        (format!("use std::mem; {}", in_module("use super::*;")), true),
+        (format!("use std::mem; mod outer {{ use super::mem; {}}}\n", in_module("use super::super::mem;")), true),
+        (format!("use other::mem; {}", in_module("use super::mem;")), false),
+        (format!("use std::mem; {}", in_module("use super::inner::mem;")), false),
+        // From the module of another file.
+        (format!("\n{}", test("use super::mem;")), true),
+        (format!("use self::super::super::mem;\n{}", test("")), true),
+        (format!("use std::mem; {}", in_module("use super::super::mem;")), true),
+        (format!("use super::other::mem;\n{}", test("")), false),
+        // In the arguments of a macro.
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use std::mem; mem::drop(clear); true });")), true),
+        (format!("\n{}", test("").replace("mem::drop(clear);", "assert!({ use other::mem; mem::drop(clear); true });")), false),
+        (format!("use std::mem; {}", in_module("")), false),
+        (format!("use std::mem as memory; {}", in_module("use super::memory as mem;")), false),
+        (format!("use std::*;\n{}", test("")), true),
+        (format!("use core::*;\n{}", test("")), true),
+        (format!("{of_block}{}", test("use std::{fs::File, *};")), true),
+        (format!("use std::*; {}", in_module("use super::*;")), true),
+        (format!("use std::*; {}", in_module("use super::mem;")), true),
+        // The import of the block goes before what is around it, and a module or an import of the name before a glob.
+        (format!("use other::mem;\n{}", test("use std::*;")), true),
+        (format!("use std::*;\n{}", test("mod mem { pub fn drop(run: impl FnOnce()) { run() } }")), false),
+        (format!("use std::*; mod mem {{ pub fn drop(run: impl FnOnce()) {{ run() }} }}\n{}", test("")), false),
+        (format!("use std::*; use other::mem;\n{}", test("")), false),
+        (format!("fn other_function() {{ use std::*; }}\n{}", test("")), false),
+        (format!("use std::*; {}", in_module("")), false),
+        (format!("use std::fs::*;\n{}", test("")), false),
+        // Code that does not compile, whose name leads back to itself.
+        (format!("use self::mem;\n{}", test("")), false),
+    ] {
+        let expected = if is_standard { vec![(SHORT_LIMIT, 5)] } else { vec![] };
+        assert_eq!(hits(&src, &[]), expected, "{src}");
+    }
+}
+
 #[test]
 fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
     let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
@@ -2446,6 +2658,11 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
          else { timeout = Duration::from_secs(1); } peer.reply(timeout).unwrap()",
         "let mut got = first; if got.is_none() { got = peer.next_within(Duration::from_secs(1)); } else { got = peer.next_within(LONG); } \
          got.unwrap()",
+        // One branch sets the error of its work, and the other a result that the limit can fail.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).ok(); } got.unwrap()",
+        "let mut got = first; if got.is_some() { got = peer.reply_within(Duration::from_secs(1)).ok(); } \
+         else { got = peer.reply_within(LONG).err(); } got.unwrap()",
         "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(); stream.read_exact(&mut reply).unwrap()",
         "let limit = |stream: &TcpStream| stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(&stream); \
          stream.read_exact(&mut reply).unwrap()",
@@ -2458,6 +2675,12 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
     for call in [
         "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(limits.is_valid())",
         "let mut timeout = Duration::from_secs(1); timeout = LONG; peer.reply(timeout).unwrap()",
+        // This `mem` is one of the file, which can call the closure.
+        "mod mem { pub fn drop(last: impl FnOnce()) { last() } } stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         let clear = || stream.set_read_timeout(None).unwrap(); mem::drop(clear); stream.read_exact(&mut reply).unwrap()",
+        // Both branches set the error of the work.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).err(); } got.unwrap()",
         "settings.timeout = Duration::from_secs(1); settings.timeout = LONG; peer.reply(&settings).unwrap()",
         "let mut limits = PeerLimits { first: Duration::from_secs(1) }; limits.first = LONG; peer.reply(&limits).unwrap()",
         "match peer.reply_within(Duration::from_secs(1)) { Ok(_) => panic!(\"a reply\"), Err(_) => {} }",
@@ -2860,7 +3083,23 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
 
     let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
     assert_eq!(found(&equals), []);
+    // A command or a package in quotes is a part of an argument, also where the quotes go on in the next line.
+    let echoed =
+        "        echo 'cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p other-b'\n        cargo clippy -p craft-single";
+    assert_eq!(found(&freebsd_workflow("a", "craft-a").replace("        cargo clippy -p craft-single", echoed)), []);
+    for text in ["'env.TEXT=\"-p other-b\"'", "'env.TEXT=\"a \\\n          -p other-b\"'"] {
+        let configured = freebsd_workflow("a", "craft-a").replace("-p craft-a", &format!("--config {text} -p craft-a"));
+        assert_eq!(found(&configured), [], "{text}");
+    }
+    // The quotes around a whole script are those of YAML.
+    let script = "cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p craft-a -- -D warnings";
+    let (before, _) = freebsd_workflow("a", "craft-a").split_once("command: |").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap();
+    for quote in ['\'', '"'] {
+        assert_eq!(found(&format!("{before}command: {quote}{script}{quote}\n")), [], "{quote}");
+    }
     let quoted = ["-p 'craft-a'", "-p \"craft-a\"", "--package='craft-a'", "--config 'env.TEXT=\"a;b\"' -p craft-a"];
+    let whole = freebsd_workflow("a", "craft-a").replace("--target x86_64-unknown-freebsd \\", "'--target=x86_64-unknown-freebsd' \\");
+    assert_eq!(found(&whole.replace("-p craft-a", "'--package=craft-a'")), []);
     let redirected = ["2>&1 -p craft-a", "&>log -p craft-a"];
     let escaped = ["--config \"env.TEXT=\\\"a;b\\\"\" -p craft-a", "--config a\\;b -p craft-a", "--config '\\' -p craft-a"];
     for quoted in quoted.into_iter().chain(redirected).chain(escaped) {
@@ -2882,6 +3121,12 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
         "paths: &paths ['Cargo.toml', 'crates/a/**'] # both\n",
         "paths: [crates/a/**]\n",
         "paths: [\n      'crates/a/**', # files\n      'Cargo.toml',\n    ]\n",
+        // A comma or a bracket in quotes is a part of the entry.
+        "paths: ['docs/a,crates/b/**', 'crates/a/**']\n",
+        "paths: ['docs/[a-c]/**', 'crates/a/**']\n",
+        "paths: [docs/what's-new/**, crates/a/**]\n",
+        "paths: [\n      'docs/[a-c]/**',\n      \"crates/a/**\",\n    ]\n",
+        "paths:\n      - 'docs/a,crates/b/**'\n      - 'crates/a/**'\n",
     ] {
         assert_eq!(listed(list), [], "{list}");
     }

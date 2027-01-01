@@ -199,22 +199,60 @@ impl Component for ListRow<'_> {
             _ => cx.room,
         };
         let room = offered.unwrap_or(0.0);
-        let columns = self
-            .toggles
-            .iter()
-            .map(|toggle| &toggle.column)
-            .chain(self.texts.iter().map(|text| &text.column))
-            .chain(self.statuses.iter().map(|status| &status.column));
-        let toggles: f32 = columns.filter_map(|key| self.cells.iter().find(|(column, _)| column == key)).map(|(_, cell)| cell.width()).sum();
+        // The room of the columns the row fills or keeps, and of toggle columns outside the label span.
+        let span = self.label_span(&self.cells);
+        let beside = |at: usize, key: &ColumnKey| {
+            self.kept_columns.contains(key)
+                || self.toggles.iter().any(|toggle| toggle.column == *key)
+                || self.texts.iter().any(|text| text.column == *key)
+                || self.statuses.iter().any(|status| status.column == *key)
+                || (self.toggle_columns.contains(key) && span.is_none_or(|(_, first, last)| at < first || at > last))
+        };
+        let toggles: f32 = self.cells.iter().enumerate().filter(|(at, (column, _))| beside(*at, column)).map(|(_, (_, cell))| cell.width()).sum();
         self.measure_hosted(cx);
-        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        // A document label is laid out as it paints, at the document's size; its colour does not change its size.
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
+            let runs = [run];
+            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size()
+        });
+        let widths =
+            self.widths_for_label(cx.style, sizes, cx.resolved.label, document.map(|size| size.x), &|run| cx.layout_at(run, f32::INFINITY).size().x);
         if self.thumbnails_only {
             let extent = self.thumbs_extent(sizes, &widths);
             return Vec2::new(extent.x + toggles, extent.y + above);
         }
         let probe = self.place_in(&[], sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(room, height)), rtl);
         let probe_min = probe.min_width + toggles;
-        let band = offered.map_or(f32::INFINITY, |_| (probe.label.width() - toggles).max(0.0));
+        // Wrapped lines and a label field take the width the painted row gives its label, which its columns, trailing
+        // items and indent decide together.
+        let band = match offered {
+            Some(_) if self.lines.is_some() || self.label_field.is_some() => {
+                // A collection that proposes a width has placed the columns; any other measure has only their widths, so
+                // the label takes what the columns outside its span leave.
+                let column_row = cx.env.facts_of(cx.resolved.id).and_then(|facts| facts.column_row).filter(|_| !self.cells.is_empty());
+                let cells_rtl = column_row.map_or_else(
+                    || self.cells.first().zip(self.cells.last()).is_some_and(|((_, first), (_, last))| first.center().x > last.center().x),
+                    |(_, rtl)| rtl,
+                );
+                let start = |rect: Rect| if cells_rtl { -rect.right() } else { rect.left() };
+                let origin = column_row.map(|(row, _)| start(row)).or_else(|| self.cells.iter().map(|(_, cell)| start(*cell)).reduce(f32::min));
+                match origin.filter(|_| matches!(cx.proposal, Proposal::Width(_))) {
+                    Some(origin) => {
+                        let left = if cells_rtl { -origin - room } else { origin };
+                        let rect = Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(room, height));
+                        self.place_in(&self.cells, sizes, &widths, rect, cells_rtl).label.width()
+                    }
+                    None => {
+                        let outside = |at: usize| span.is_none_or(|(_, first, last)| at < first || at > last);
+                        let taken: f32 = self.cells.iter().enumerate().filter(|(at, _)| outside(*at)).map(|(_, (_, cell))| cell.width()).sum();
+                        let left = Rect::from_min_size(Pos2::ZERO, Vec2::new((room - taken).max(0.0), height));
+                        let label_cell: Vec<_> = self.label_column(&self.cells).map(|key| (key.clone(), left)).into_iter().collect();
+                        self.place_in(&label_cell, sizes, &widths, left, rtl).label.width()
+                    }
+                }
+            }
+            _ => f32::INFINITY,
+        };
         if let Some(field) = &mut self.label_field
             && let Some(item) = field.item.as_mut()
             && let Some(size) = &mut field.size
@@ -224,11 +262,6 @@ impl Component for ListRow<'_> {
         let wrapped = self.lines.as_ref().map_or(0.0, |text| {
             let run = text.run().look(&cx.style.detail).wrap(self.lines_wrap());
             sizes.gap + cx.layout_at(&run, band).size().y
-        });
-        // A document label is laid out as it paints, at the document's size; its colour does not change its size.
-        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
-            let runs = [run];
-            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size()
         });
         let detail = if self.detail_line() { lines.detail } else { 0.0 };
         let text = self.label_height(lines) + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
@@ -305,8 +338,12 @@ impl Component for ListRow<'_> {
         }
         self.adopt_facts(&cx.env, cx.resolved.id);
         self.measure_hosted(cx);
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).filter(|_| self.fits_label()).map(|run| {
+            let runs = [run];
+            DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size().x
+        });
         let sizes = &cx.style.slotted();
-        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, document, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, cx.flow.is_rtl());
         let lines = self.text_lines(cx.style, &cx.tokens.typography);
         let badge = self.badge_slot(&placed, sizes, cx.flow.is_rtl());
@@ -714,7 +751,13 @@ impl Component for ListRow<'_> {
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
             ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
         }
-        let widths = self.widths_for_label(style, sizes, cx.resolved.label, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
+            let runs = [run];
+            ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size())
+        });
+        let widths =
+            self.widths_for_label(style, sizes, cx.resolved.label, document.map(|size| size.x), &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        let document = document.map(|size| size.y);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
         {
@@ -740,10 +783,6 @@ impl Component for ListRow<'_> {
         let label_hue = self.hued(ui, cx, HueTarget::Label);
         // The row's icon ink: a data hue aimed at the icon, else the style's icon ink. An inked thumbnail takes it too.
         let icon_ink = self.hued(ui, cx, HueTarget::Icon).unwrap_or_else(|| cx.resolve(&style.icon.color));
-        let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
-            let runs = [run];
-            ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
-        });
         self.paint_lead(ui, cx, &placed);
         if let Some(open) = self.group
             && placed.disclosure.is_some()
@@ -839,11 +878,24 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// Whether the width of the label's text decides where the trailing items go.
+    fn fits_label(&self) -> bool {
+        self.trailing_after_label || self.has_further_chords()
+    }
+
     /// The widths a row in `sizes`, those `style` lays out by, places its parts by, with the label's own where the row needs it.
-    fn widths_for_label(&self, style: &ListRowStyle, sizes: &Sizes, label: &str, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Widths {
+    /// `document` is the width of the label as document text, in a row that paints it so.
+    fn widths_for_label(
+        &self,
+        style: &ListRowStyle,
+        sizes: &Sizes,
+        label: &str,
+        document: Option<f32>,
+        text_width: &dyn Fn(&TextRun<'_>) -> f32,
+    ) -> Widths {
         let mut widths = self.widths(sizes, &style.detail, text_width);
-        if self.trailing_after_label || self.has_further_chords() {
-            widths.label_text = Some(text_width(&self.label_run(label).look(self.label_look(style))));
+        if self.fits_label() {
+            widths.label_text = Some(document.unwrap_or_else(|| text_width(&self.label_run(label).look(self.label_look(style)))));
         }
         widths
     }

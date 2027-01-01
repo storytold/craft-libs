@@ -158,7 +158,8 @@ fn label_rows() -> Vec<Row> {
         row!("ToggleButton", craft_ui::buttons::ToggleButton<'static>: [text]),
         row!("SplitButton", craft_ui::buttons::SplitButton<'static, String>: [text]),
         row!("Link", craft_ui::buttons::Link: [text]),
-        row!("CommandSearch", craft_ui::buttons::CommandSearch: [text]).other(&["Ctrl+Shift+F"]),
+        // The second shortcut is how macOS writes the first.
+        row!("CommandSearch", craft_ui::buttons::CommandSearch: [text]).other(&["Ctrl+Shift+F", "⇧⌘F"]),
         row!("Badge", craft_ui::display::Badge: [text, muted]),
         row!("Kbd", craft_ui::display::Kbd: [text]),
         row!("Text", craft_ui::display::Text: [text]),

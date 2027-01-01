@@ -23,6 +23,7 @@ pub use board::binds_scoped;
 pub use board::clear_focus_vantage;
 #[doc(hidden)]
 pub use board::declare_child;
+pub(crate) use board::discard as discard_for_instance;
 #[doc(hidden)]
 pub use board::focus_within;
 pub(crate) use board::instance_shows;

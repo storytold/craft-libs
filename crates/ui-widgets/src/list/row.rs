@@ -429,6 +429,12 @@ pub struct ListRow<'a> {
     /// label band spans the empty toggle columns next to it, as Layer Style's Styles row starts at the row's start.
     #[prop(flag)]
     pub(super) in_label_column: bool,
+    /// In a list too narrow for the whole row, the row keeps the indent it has without its trailing items while the items
+    /// fit beside it, and they take their room from the label. Set it on every row of a tree in which only some rows have a required
+    /// trailing item, so that the names of one level start at the same place. A row with more than a name in its label
+    /// band (a rename editor, a component, a progress bar, wrapped lines) still narrows its indent first.
+    #[prop(flag)]
+    pub(super) level_indent: bool,
     /// Whether the row is its own AccessKit node; a face inside another component's part turns it off.
     #[prop]
     pub(super) node: bool,
@@ -607,6 +613,8 @@ pub struct ListRow<'a> {
     /// The toggle columns whose cell in this row does not flip, from the same facts: their cells paint inactive and
     /// show no hover.
     pub(super) closed_toggles: Vec<ColumnKey>,
+    /// The toggle columns that stay empty while the row has no toggle in them (`keep_column`).
+    pub(super) kept_columns: Vec<ColumnKey>,
     pub(super) toggles: Vec<ToggleCell>,
     pub(super) texts: Vec<TextCell>,
     /// The status cells (`cell_status`), in the order added.
@@ -806,6 +814,7 @@ impl<'a> ListRow<'a> {
             heading: false,
             space_above: false,
             in_label_column: false,
+            level_indent: false,
             node: true,
             ink: RowInk::Normal,
             tone: Tone::Neutral,
@@ -865,6 +874,7 @@ impl<'a> ListRow<'a> {
             toggle_columns: Vec::new(),
             toggle_keys: Vec::new(),
             closed_toggles: Vec::new(),
+            kept_columns: Vec::new(),
             toggles: Vec::new(),
             texts: Vec::new(),
             statuses: Vec::new(),
@@ -1057,6 +1067,19 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn toggle(mut self, cell: ToggleCell) -> Self {
         self.toggles.push(cell);
+        self
+    }
+
+    /// Keeps the toggle column `column` empty while this row has no toggle in it, so that the label starts where it does
+    /// in a row with the toggle. Without it the label takes the empty toggle columns next to it. `in_label_column` does
+    /// this for every toggle column before the label. A column that `cells(..)` does not list changes nothing.
+    /// Pass toggle columns only, because a kept column never holds the label. This only keeps the room: the collection's item source must answer `false` from `toggle_enabled` for a column
+    /// whose cell the row lacks, or a press or Space still toggles it.
+    #[must_use]
+    pub fn keep_column(mut self, column: ColumnKey) -> Self {
+        if !self.kept_columns.contains(&column) {
+            self.kept_columns.push(column);
+        }
         self
     }
 

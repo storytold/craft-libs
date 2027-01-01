@@ -1,21 +1,25 @@
 //! `ControlChannel` deadlines and the loopback server's limits: connections, request size, authentication.
 
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_automation::client::{ConnectError, ControlClient};
-use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
+use craft_automation::control::{
+    ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error, undrawn_error_after,
+};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
 use craft_automation::server::{self, ServeOptions, ServerLimits};
 use craft_testkit::port::ReservedPort;
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::testing::trial;
+use craft_ui::testing::{Fixture, trial};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -489,7 +493,6 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
 /// (LoopCraft #129: requests fail fast while the window isn't drawn, slow work keeps its time).
 #[trial]
 fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_keeps_its_time() {
-    use craft_automation::control::undrawn_error;
     let pickup = Duration::from_millis(200);
     let (rx, server) =
         server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().pickup_deadline(pickup))
@@ -498,7 +501,7 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
 
     stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
     let undrawn = read_json(&mut reader).expect("a reply while no frame runs");
-    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error()}), "the reply says the window isn't drawn");
+    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error_after(pickup)}), "the reply says the window isn't drawn");
     let mut channel = ControlChannel::new(rx);
     assert!(channel.next_request().is_none(), "the withdrawn request never runs when frames come back");
 
@@ -506,7 +509,7 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     // says, safe to re-send, so the trial re-sends it until a frame picks it up first.
     let slow = loop {
         stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
-        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader) {
+        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader, pickup) {
             break request;
         }
     };
@@ -515,17 +518,98 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     let (mut other, mut other_reader) = authenticated(server.addr);
     other.write_all(b"{\"id\": 3, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
     let withdrawn = read_json(&mut other_reader).expect("the later request expired");
-    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error()}));
+    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error_after(pickup)}));
     assert!(channel.next_request().is_none(), "the later request was withdrawn");
     slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
     let answered = read_json(&mut reader).expect("the reply of the picked-up request");
     assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
 }
 
+/// Sends the test's request on the connection in `unsent`, which it takes; answers whether it did.
+fn send_once(unsent: &RefCell<Option<TcpStream>>) -> bool {
+    let Some(mut stream) = unsent.take() else { return false };
+    stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    true
+}
+
+/// A channel that already holds the first request the server puts in `rx`.
+fn channel_with_its_request(rx: &Receiver<ControlRequest>) -> ControlChannel {
+    let (tx, queued) = channel();
+    tx.send(rx.recv_timeout(HANG).expect("the server queues the request")).expect("the channel is open");
+    ControlChannel::new(queued)
+}
+
+/// What an app does with the requests in one frame, each step in turn.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The UI thread works this many pickup deadlines long and takes no request.
+    Works(u32),
+    /// The app answers the requests that came.
+    Answers,
+}
+
+/// The reply to one request, sent in the first of `frames`: each entry is one frame of a window that is drawn, and none
+/// is drawn after the last.
+fn reply_over_frames(pickup: Duration, frames: &[&'static [Step]]) -> Value {
+    let step = Rc::new(Cell::new(&[] as &'static [Step]));
+    let served = Rc::new(RefCell::new(None::<Receiver<ControlRequest>>));
+    let request = Rc::new(RefCell::new(None::<TcpStream>));
+    let (now, queue, unsent) = (step.clone(), served.clone(), request.clone());
+    let mut channel = None::<ControlChannel>;
+    let mut fx = Fixture::new(move |_| {
+        if send_once(&unsent) {
+            channel = queue.borrow().as_ref().map(channel_with_its_request);
+        }
+        for step in now.get() {
+            match step {
+                Step::Works(deadlines) => std::thread::sleep(pickup * *deadlines),
+                Step::Answers => {
+                    while let Some(request) = channel.as_mut().and_then(ControlChannel::next_request) {
+                        request.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
+                    }
+                }
+            }
+        }
+    });
+    let (rx, server) =
+        server::listen_with(0, TOKEN.into(), WindowHost::of(fx.ctx()), ServerLimits::default().pickup_deadline(pickup)).expect("started");
+    *served.borrow_mut() = Some(rx);
+    let (stream, mut reader) = authenticated(server.addr);
+    *request.borrow_mut() = Some(stream);
+    for steps in frames {
+        step.set(steps);
+        fx.frame(Vec::new());
+    }
+    send_once(&request);
+    read_json(&mut reader).expect("a reply")
+}
+
+/// A drawn window keeps a request however long it is busy or holds the request back, and a request to a window that is
+/// not drawn is withdrawn with the limit in use, also when the window went away after a long frame (#10816).
+#[trial]
+fn a_busy_window_keeps_a_request_and_an_undrawn_one_gives_it_back() {
+    use Step::{Answers, Works};
+    let pickup = Duration::from_millis(400);
+    let answered = json!({"id": 1, "ok": true, "result": "done"});
+    let undrawn = json!({"id": 1, "ok": false, "error": undrawn_error_after(pickup)});
+    let cases: [(&str, &[&'static [Step]], &Value); 5] = [
+        ("one long frame", &[&[Works(4), Answers]], &answered),
+        ("a long frame, then one that answers", &[&[Works(4)], &[Answers]], &answered),
+        ("frames that hold the request back", &[&[Works(1)], &[Works(1)], &[Works(1)], &[Works(1)], &[Answers]], &answered),
+        ("no frame", &[], &undrawn),
+        ("a long frame, then none", &[&[Works(4)]], &undrawn),
+    ];
+    std::thread::scope(|scope| {
+        for (name, frames, expected) in cases {
+            scope.spawn(move || assert_eq!(reply_over_frames(pickup, frames), *expected, "{name}"));
+        }
+    });
+    assert!(undrawn["error"].as_str().is_some_and(|error| error.contains("within 400ms")), "{undrawn}");
+}
+
 /// Polls `channel` for the request just sent: `Some` when a frame picked it up, `None` once the server's withdrawal
 /// reply (read here) came first.
-fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>) -> Option<ControlRequest> {
-    use craft_automation::control::undrawn_error;
+fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>, pickup: Duration) -> Option<ControlRequest> {
     reader.get_ref().set_nonblocking(true).expect("non-blocking");
     let picked = loop {
         if let Some(request) = channel.next_request() {
@@ -539,7 +623,7 @@ fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufRea
     };
     reader.get_ref().set_nonblocking(false).expect("blocking");
     if picked.is_none() {
-        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error()), "only a withdrawal answers first");
+        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error_after(pickup)), "only a withdrawal answers first");
     }
     picked
 }

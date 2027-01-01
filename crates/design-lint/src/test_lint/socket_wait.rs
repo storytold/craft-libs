@@ -15,6 +15,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Arm, Attribute, Block, Expr, ExprCall, ExprMethodCall, Item, ItemFn, Local, Macro, PatIdent, Stmt, Token};
 
+use super::short_limit::Names;
 use super::{SOCKET_WAIT, Words, evaluated_macro_args, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::systems::{System, Systems};
@@ -165,10 +166,17 @@ impl Test {
         [receiver, args.first()].into_iter().flatten().find_map(|expr| self.scope_in(expr))
     }
 
-    /// The scope that an expression is the name of.
+    /// The scope that an expression is the name of, or a copy of the reference to it: `s.clone()`, `Clone::clone(&s)`.
     fn scope_in(&self, expr: &Expr) -> Option<usize> {
-        let Expr::Path(path) = peel(expr) else { return None };
-        self.scope_names.get(&path.path.get_ident()?.to_string()).copied()
+        match peel(expr) {
+            Expr::Path(path) => self.scope_names.get(&path.path.get_ident()?.to_string()).copied(),
+            Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => self.scope_in(&call.receiver),
+            Expr::Call(call) => {
+                let clones = matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "clone"));
+                clones.then(|| self.scope_in(call.args.first()?)).flatten()
+            }
+            _ => None,
+        }
     }
 
     /// Reads the closures that a call runs on a thread of the scope `scope`, or on one of no scope.
@@ -409,9 +417,10 @@ impl<'ast> Visit<'ast> for Test {
         }
         visit::visit_local(self, local);
         let scope = local.init.as_ref().and_then(|init| self.scope_in(&init.expr));
-        // A name that a pattern binds stands for no scope any more.
-        let bound = Words::of(local.pat.to_token_stream());
-        self.scope_names.retain(|name, _| !bound.has(name));
+        // A name that a pattern binds stands for no scope any more. The name of a field in it binds nothing.
+        let mut bound = Names::default();
+        bound.visit_pat(&local.pat);
+        self.scope_names.retain(|name, _| !bound.0.contains(name));
         let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) else { return };
         if let Some(scope) = scope {
             self.scope_names.insert(name, scope);

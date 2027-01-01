@@ -50,7 +50,8 @@ no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,ex
   --locked --profile ci "${config[@]}")
 # The replay audit (craft-libs#2336): these crates' tests again, with every memoized view that would
 # replay also run for real and compared with its replay.
-audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
+audit_packages=(craft-ui-contract craft-ui-contract-tests craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery
+  craft-menu)
 audit_crates=$(printf ' | package(%s)' "${audit_packages[@]}")
 audit_crates=${audit_crates:3}
 filter=${CRAFT_TEST_FILTER:-all()}

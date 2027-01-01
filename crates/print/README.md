@@ -287,11 +287,11 @@ open, the dialog's settings decide it; grey kept in the dialog does the same onc
 off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
 (`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
 and two-sided controls. `driver_settings_dialog_sheet` returns the paper and orientation the user
-changed in the dialog (`DriverSheet`: the upright paper's size in micrometers, and whether it is
-turned), so an app can set its own paper controls to them. What the dialog returns as it opened
-on it is `None`, and the size is also `None` when the driver names a paper that it does not list
-and gives no size. The driver's other options, vendor options and private
-settings included, are kept, so a driver that also keeps pages per sheet in its private
+changed in the dialog (`DriverSheet`: the upright paper's size in micrometers, whether that is a
+custom size, and whether the paper is turned), so an app can set its own paper controls to them.
+The `size` or `landscape` that the dialog returns as it opened on it is `None`, and the size is
+also `None` when the driver names a paper that it does not list and gives no size. The driver's
+other options, vendor options and private settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks
 above still run on the ticket the driver validates; they read the validated ticket, not the

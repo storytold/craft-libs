@@ -84,7 +84,8 @@ pub struct Dismiss {
     pub outside: Outside,
     /// Enter pressed inside and left untaken.
     pub enter: bool,
-    /// Focus moved out of the layer's scope.
+    /// Focus moved out of the layer's scope. While a primary press on the layer's opener holds the focus, the layer stays
+    /// open for the click to answer; it closes in the pass after the release if the click left it open.
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,
@@ -980,6 +981,9 @@ pub struct PlacementChange {
     pub pointer: Option<Pos2>,
     /// What changed the rect.
     pub kind: PlacementKind,
+    /// The gesture is a resize: a grip, or the keyboard Size mode. False for a move, also where the layer's size differs
+    /// from the one the move began at because its room or its content changed.
+    pub resizes: bool,
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,

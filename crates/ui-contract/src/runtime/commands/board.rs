@@ -2630,6 +2630,14 @@ pub(crate) fn take<S>(ctx: &Context, instance: Option<Id>, app: bool, from_ref: 
     })
 }
 
+/// Drops the queued commands routed to `instance` that `refused` names, which the instance cannot run now. They did not
+/// run, so they are not recorded as delivered. A measuring run drops none.
+pub(crate) fn discard(ctx: &Context, instance: Id, refused: impl Fn(&CommandRef) -> bool) {
+    if !crate::runtime::measure::active(ctx) {
+        with(ctx, |board| board.queue.retain(|fired| fired.target != Some(instance) || !refused(&fired.command)));
+    }
+}
+
 /// The next command of set `S` routed to the instance of its scope at `at` (a canvas that is one itself) or, when
 /// `at` is no instance of it, to the innermost instance in `around`, the chain of the context `at` was shown in.
 #[doc(hidden)]

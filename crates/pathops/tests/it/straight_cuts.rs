@@ -268,3 +268,52 @@ fn points_and_stretches_of_a_line_stay_on_it() {
         }
     }
 }
+
+/// A stretch between anchors keeps their points and handles, even when the curve's formula overflows.
+#[test]
+fn a_stretch_between_anchors_keeps_their_points() {
+    use craft_pathops::addons::pathtools::slice;
+    let p = Point::new;
+    let anchors = vec![
+        Anchor::with_handles(p(0.0, 0.0), p(0.0, 0.0), p(0.0, 1e308)),
+        Anchor::with_handles(p(1.0, 0.0), p(1.0, 1e308), p(1.0, 0.0)),
+        Anchor::corner(p(9.0, 0.0)),
+    ];
+    let sp = SubPath::new(anchors, false);
+    for (stretch, want) in [((0.0, 1.0), [p(0.0, 0.0), p(1.0, 0.0)]), ((1.0, 2.0), [p(1.0, 0.0), p(9.0, 0.0)])] {
+        let piece = slice(&sp, stretch);
+        let points: Vec<Point> = piece.anchors.iter().map(|a| a.p).collect();
+        assert_eq!(points, want, "{stretch:?}");
+        if stretch.0 == 0.0 {
+            assert_eq!(piece.segment(0), sp.segment(0));
+        }
+    }
+}
+
+/// A path that fills nothing changes no union, also when one of its edges runs a hair beside an edge of another path.
+#[test]
+fn a_path_without_a_filled_area_leaves_the_union_of_the_others() {
+    let quad = PathData::single(SubPath::polyline(&[(0.0, 0.0), (10.0, 9e-7), (10.0, 4.0), (0.0, 4.0)].map(Point::from), true));
+    let rect = shapes::rectangle(Rect::new(-1.0, -4.0, 11.0, -3e-7)).subpaths;
+    let twice = PathData::new([rect.clone(), rect].concat());
+    let (alone, with) = ([(&quad, FillRule::NonZero)], [(&quad, FillRule::NonZero), (&twice, FillRule::EvenOdd)]);
+    assert_eq!(unite_all(&with), unite_all(&alone));
+    assert_eq!(try_unite_all(&with).unwrap(), try_unite_all(&alone).unwrap());
+    assert!(try_unite_all(&with[1..]).unwrap().is_empty());
+}
+
+/// A curve that runs beside a line keeps its distance when the caller asks for a precision finer than that.
+#[test]
+fn a_fine_precision_keeps_a_curve_beside_a_line_apart() {
+    let open = |bp: &str| Shape::new(PathData::from_bezpath(&kurbo::BezPath::from_svg(bp).unwrap()), FillRule::NonZero, 0);
+    // Between the two level lines the curve is nearly straight and 0.0002 beside the upright one.
+    let stack = [open("M0.0001,0 C0.000233,1 0.000233,2 0.0001,3"), open("M0,-1 L0,4"), open("M-1,1.499 L1,1.499"), open("M-1,1.501 L1,1.501")];
+    let map = adjacency(&stack, 1e-6).unwrap();
+    let curve = map.edges.iter().filter(|e| e.sources == [0]).flat_map(|e| e.path.anchors().map(|(_, _, a)| a.p)).collect::<Vec<_>>();
+    let middle: Vec<Point> = curve.into_iter().filter(|p| (p.y - 1.5).abs() < 0.01).collect();
+    assert!(middle.len() >= 4, "{middle:?}");
+    assert!(middle.iter().all(|p| (p.x - 0.0002).abs() < 2e-5), "{middle:?}");
+    // The ends of the upright line's own pieces are exactly on it at this precision too.
+    let line = map.edges.iter().filter(|e| e.sources == [1]).flat_map(|e| e.path.anchors().map(|(_, _, a)| a.p.x)).collect::<Vec<_>>();
+    assert!(line.len() >= 6 && line.iter().all(|x| *x == 0.0), "{line:?}");
+}

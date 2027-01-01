@@ -30,7 +30,7 @@ pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
-mod paint_ui;
+pub(crate) mod paint_ui;
 mod props;
 mod registry;
 #[doc(hidden)]
@@ -64,7 +64,7 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) use change::PROBE;
 pub use change::{Change, ChangeCx, Changeable};
 pub(crate) use change::{Taken, change_kept, changed, note_measured};

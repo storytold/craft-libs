@@ -2095,8 +2095,8 @@ impl Scan<'_> {
     }
 
     /// Declares the locals of a `let` or of a parameter. `value` is `None` when the check does not track it.
-    /// Reads through tuples and slices; the names of other patterns are not tracked. A local with the type of an
-    /// instant whose value holds no reading is not tracked, as a parameter of that type is not.
+    /// Reads through tuples, slices, `Some(..)` and `Ok(..)`; the names of other patterns are not tracked. A local with
+    /// the type of an instant whose value holds no reading is not tracked, as a parameter of that type is not.
     fn bind_let(&mut self, pat: &Pat, value: Option<Value>) {
         let (elems, slice) = match pat {
             Pat::Ident(p) => {
@@ -2114,6 +2114,11 @@ impl Scan<'_> {
             }
             Pat::Paren(p) => return self.bind_let(&p.pat, value),
             Pat::Reference(p) => return self.bind_let(&p.pat, value),
+            // The name gets what `unwrap()` would give.
+            Pat::TupleStruct(p) if p.elems.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
+                let held = value.map(|value| value.unwrapped()).filter(Value::tracked);
+                return self.bind_let(&p.elems[0], held);
+            }
             Pat::Tuple(p) => (&p.elems, false),
             Pat::Slice(p) => (&p.elems, true),
             _ => return self.bind_pattern(pat, None),

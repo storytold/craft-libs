@@ -88,6 +88,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
 use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, Props as _, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogOutput};
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -490,7 +491,8 @@ pub struct Options {
     /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
     /// ignored.
     pub size: Option<egui::Vec2>,
-    /// true; false shows the table read-only with Close and Summarize.
+    /// true; false shows the table read-only with Close and Summarize. When it turns false while a question is open, the
+    /// dialog drops the question unanswered.
     pub editable: bool,
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
@@ -545,7 +547,7 @@ pub struct Options {
     pub cap_names: CapNames,
     /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
     /// dialog has in the table layout). true: one Undo takes a reassignment back, the footer's where it has one, else
-    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo).
+    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo). A read-only dialog offers no Undo.
     pub single_undo: bool,
     /// false: a Match Case checkbox beside Search, off when the dialog opens. Ticked, a row matches only when
     /// its command's name, as written or translated, contains the query with the exact case; ids, aliases,
@@ -889,7 +891,9 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// Reads a craft-keymap JSON set the app loaded after [`Outcome::Import`]. With sets it becomes
     /// a new set, which is loaded; without, its overrides replace the keymap's as one undo step.
-    /// Returns the set's name.
+    /// Returns the set's name on success. Refused text adds no set or shortcuts and shows an error.
+    /// If there are too many sets, a user set that shares its name with a new built-in can still get
+    /// another name, which [`Outcome::Changed`] reports.
     pub fn import_json(self, ui: &Ui, state: &mut DialogState, text: &str) -> Result<String, ProfileError> {
         self.import_json_in(&Say::of(ui), state, text)
     }
@@ -902,11 +906,16 @@ impl<'a> ShortcutsDialog<'a> {
     }
 
     /// Opens the review of a foreign set the app read: what will change, what did not match and
-    /// why, with suggestions to pick from.
+    /// why, with suggestions to pick from. Moves the dialog to the shortcuts page when an app tab is
+    /// shown, and announces the review's heading.
     pub fn review_import(self, ui: &Ui, state: &mut DialogState, set: ForeignSet, options: ImportOptions) {
         self.with_env(&Say::of(ui), |env| {
             state.begin(env);
             state.review_import(env, set, options);
+            if let Some(review) = &state.review {
+                let heading = env.text.words().import_set.fill(&[("set", review.name.as_str())]);
+                announce(ui.ctx(), heading, Politeness::Polite);
+            }
         });
     }
 }
@@ -955,10 +964,10 @@ pub(crate) fn footer_undoes(options: &Options) -> bool {
     options.editable && options.layout != Layout::CommandLists
 }
 
-/// Whether a reassignment's message offers its own Undo: always, or under [`Options::single_undo`] only where the
-/// footer has none.
+/// Whether a reassignment's message offers its own Undo: in every editable dialog, or under [`Options::single_undo`]
+/// only where the footer has none. A read-only dialog's message offers none.
 pub(crate) fn message_undoes(options: &Options) -> bool {
-    !options.single_undo || !footer_undoes(options)
+    options.editable && (!options.single_undo || !footer_undoes(options))
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run. Each button is keyed
@@ -1078,7 +1087,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
                     UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
                     UndoButtons::History => (state.can_undo(), state.can_redo()),
                 };
-                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let steps = env.options.editable && !state.modal();
+                let (undo, redo) = (steps && undo, steps && redo);
                 let Some(step) = cx.take_step(undo, redo) else { break };
                 // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {

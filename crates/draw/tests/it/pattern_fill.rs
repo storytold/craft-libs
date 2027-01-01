@@ -1,14 +1,14 @@
 //! The Pattern Fill dialog's automation: its fields, set and confirmed through the host; its "Create a new preset
 //! from this pattern" button; and the editor's tooltips.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_draw::ui::{PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternPickerFn, PatternSwatch};
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::contract::{Bind, Outcome as _, Role, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, dialog_id};
 use craft_ui::patterns::presets::{DefaultOpen, PresetFns, PresetPicker, PresetRow, PresetSource};
 use craft_ui::runtime::measure;
@@ -267,4 +267,39 @@ fn pattern_fill_angle_and_scale_carry_their_measured_tooltips() {
         let one_line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(tip), "{label}: resting the pointer shows {tip:?}, the editor shows {shown:?}");
     }
+}
+
+/// Whether a click reaches a canvas (a button stands in for it) under the Pattern Fill dialog of `options`.
+fn reaches_canvas(options: PatternFillOptions) -> bool {
+    let (host, canvas, reached) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+    let (shown, seen, took) = (Rc::clone(&host), Rc::clone(&canvas), Rc::clone(&reached));
+    let mut fixture = Fixture::new(move |ui| {
+        let surface = Button::new("Canvas").show(ui);
+        seen.set(Some((surface.response().id, surface.response().rect.center())));
+        if clicked(&surface) {
+            took.set(true);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 900.0));
+    fixture.settle();
+    let (id, at) = canvas.get().expect("the canvas showed");
+    host.borrow_mut().open(PatternFillDialog::new(options, swatches()).canvas(id));
+    fixture.idle(4);
+    fixture.click_at(at).settle();
+    reached.get()
+}
+
+/// A press on the document reaches the canvas under a bitmap Pattern Fill dialog whether or not Link with Layer is on,
+/// so the pattern can be dragged either way; a preset pattern has no phase and leaves the canvas blocked.
+#[trial]
+fn a_pattern_drag_reaches_the_canvas_with_link_with_layer_on_or_off() {
+    let mut linked = PatternFillOptions::bitmap("bubbles");
+    linked.link = true;
+    assert!(reaches_canvas(linked.clone()), "linked: the press reaches the canvas");
+    let mut unlinked = linked;
+    unlinked.link = false;
+    assert!(reaches_canvas(unlinked), "unlinked: the press reaches the canvas");
+    let preset = PatternFillOptions::preset("bubbles", PatternColors::new(Srgba::BLACK, Srgba::WHITE));
+    assert!(!reaches_canvas(preset), "a preset pattern leaves the canvas blocked");
 }
