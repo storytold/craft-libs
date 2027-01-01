@@ -247,9 +247,9 @@ impl PickRequest {
     }
 
     /// Whether a service with an in-app chooser shows this request there instead of the system's file dialog: it
-    /// asks for the chooser, or carries buttons or a note the system's dialogs cannot show.
+    /// asks for the chooser, or carries buttons or a note with text the system's dialogs cannot show.
     pub fn wants_chooser(&self) -> bool {
-        self.fallback || !self.actions.is_empty() || self.info.is_some()
+        self.fallback || !self.actions.is_empty() || self.info.as_deref().is_some_and(|info| !info.trim().is_empty())
     }
 }
 

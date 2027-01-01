@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
-use crate::service::{Settling, ends_with_extension, suggested_type};
+use crate::service::{Settling, ends_with_extension, matches_suffix_pattern, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -301,7 +301,8 @@ impl FileChooser {
         self.note = None;
     }
 
-    /// The file type picked for a Save, when the request offers types.
+    /// The index of the file type the chooser holds (the only filter when there is one, shown or not), when the request
+    /// has filters.
     fn picked_type(&self) -> Option<usize> {
         (!self.request.filters.is_empty()).then_some(self.filter)
     }
@@ -494,7 +495,7 @@ impl FileChooser {
                 None => button,
             }
         }));
-        let info = self.request.info.clone();
+        let info = self.request.info.clone().filter(|info| !info.trim().is_empty());
 
         let selection_shown = self.selection.clone();
         let FileChooser { cause, dialog_opened, location, name, filter, note, .. } = self;
@@ -638,7 +639,7 @@ impl FileChooser {
 }
 
 /// Whether `entry` shows under `filter`: a folder always does; a file when the pick takes files and it has one of the
-/// filter's extensions (any case; `*` takes any), or with no filter.
+/// filter's extensions or matches one of its glob patterns (any case; `*` takes any), or with no filter.
 fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
     // ui-egui: crates/ui-egui/src/file_browser.rs:50 (`matches`).
     if entry.folder {
@@ -648,8 +649,9 @@ fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
         return false;
     }
     let Some(filter) = filter else { return true };
-    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`.
-    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted))
+    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`. A glob pattern
+    // (`jp?g`) matches as the service settles a Save name.
+    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted) || matches_suffix_pattern(&entry.name, wanted))
 }
 
 impl StackDialog for FileChooser {

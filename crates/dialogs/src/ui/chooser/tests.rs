@@ -422,6 +422,19 @@ fn a_compound_extension_lists_and_opens_its_files() {
     assert_eq!(open.answer(), picked("/d/backup.tar.gz"));
 }
 
+// A type that lists a glob pattern lists the files the pattern matches, as the service settles a Save name: with only
+// literal suffixes compared, the type would list nothing and an Open would have nothing to click.
+#[trial]
+fn a_pattern_type_lists_the_files_it_matches() {
+    let tree = FakeDirectories::new().file("/d/photo.jpeg").file("/d/photo.png");
+    let request = PickRequest::open("import").directory("/d").filter("Pictures", &["jp?g"]).info("Pictures only.");
+    let mut open = Chooser::open_over(tree, request);
+    assert!(open.fixture.by_label("photo.png").is_none(), "a file the pattern does not match is left out");
+    open.click("photo.jpeg");
+    open.click("Open");
+    assert_eq!(open.answer(), picked("/d/photo.jpeg"));
+}
+
 /// No window: `pump_with(.., None::<&NoWindow>)`.
 struct NoWindow;
 

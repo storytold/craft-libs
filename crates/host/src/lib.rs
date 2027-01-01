@@ -340,6 +340,18 @@ mod tests {
         assert_eq!(files.take_action(id).map(|pressed| pressed.index), Some(0));
     }
 
+    /// A note with no text is no reason to leave the system's dialog: only buttons, a note with text or `fallback` ask for
+    /// the in-app chooser.
+    #[test]
+    fn a_request_with_a_blank_note_and_no_buttons_keeps_the_system_dialog() {
+        assert!(!PickRequest::open("import").wants_chooser());
+        assert!(!PickRequest::open("import").info("").wants_chooser());
+        assert!(!PickRequest::open("import").info("  ").wants_chooser());
+        assert!(PickRequest::open("import").info("Note").wants_chooser());
+        assert!(PickRequest::open("import").info("").action(PickAction::new("Copy")).wants_chooser());
+        assert!(PickRequest::open("import").fallback(true).wants_chooser());
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.
