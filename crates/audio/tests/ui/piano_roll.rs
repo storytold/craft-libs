@@ -690,6 +690,37 @@ fn an_end_drag_resizes_the_whole_selection_once_on_release_and_a_release_near_it
     assert_eq!(resize_of(&committed).1, Tick::ZERO, "a release back near where the drag began changes nothing");
 }
 
+/// A selected note already shorter than a grid cell stays as short in the preview while the selection is shortened, and
+/// grows by the drag when it is lengthened: it never jumps to the cell.
+#[trial]
+fn a_held_resize_previews_a_note_shorter_than_a_cell_without_growing_it_to_the_cell() {
+    let long = PianoNote::new(1, beats(0), beats(3), 60);
+    let short = PianoNote::new(2, beats(4) + Tick(BEAT.0 / 4), Tick(BEAT.0 / 4), 62);
+    for lengthen in [false, true] {
+        let mut roll = Roll::new(Setup { notes: vec![long.clone(), short.clone()], top: 64.0, ..Setup::default() });
+        roll.host.borrow_mut().selection = vec![1, 2];
+        roll.fixture.idle(2);
+        let (held, note) = (roll.note(0), roll.note(1));
+        let beat = held.width() / 3.0;
+        // How far right anything that starts where the short note does is drawn, on the short note's row.
+        let reach = |roll: &Roll| {
+            let shapes = roll.fixture.shape_bounds();
+            let own = shapes.iter().filter(|shape| (shape.left() - note.left()).abs() <= 2.0 && note.y_range().contains(shape.center().y));
+            own.map(|shape| shape.right()).fold(f32::MIN, f32::max)
+        };
+        let before = reach(&roll);
+        let by = if lengthen { beat } else { -beat };
+        roll.fixture.drag_hold_at(pos2(held.right() - 1.0, held.center().y), vec2(by, 0.0));
+        assert_eq!(resize_of(roll.take_edits().last().expect("the drag reported")).1, if lengthen { BEAT } else { Tick::ZERO - BEAT });
+        let grown = reach(&roll) - before;
+        if lengthen {
+            assert!((grown - beat).abs() <= 2.0, "the short note grows by the drag's beat of {beat} points: {grown}");
+        } else {
+            assert!(grown.abs() <= 2.0, "the short note keeps its length: it grew {grown} points");
+        }
+    }
+}
+
 /// Escape pressed in the frame the held resize is let go cancels it: no length changes, whatever the release does
 /// (LoopCraft #64: "escape with the release in one frame changes nothing").
 #[trial]

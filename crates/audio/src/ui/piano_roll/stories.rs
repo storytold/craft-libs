@@ -200,7 +200,7 @@ impl Doc {
             }
             NoteEdit::Resize { notes, dlen, least, .. } => {
                 for note in self.notes.iter_mut().filter(|note| notes.contains(&note.id)) {
-                    note.len = (note.len + *dlen).max(*least);
+                    note.len = (note.len + *dlen).max(note.len.min(*least));
                 }
             }
             NoteEdit::Lengthen { notes, by } => {
