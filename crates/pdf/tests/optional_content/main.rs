@@ -978,6 +978,31 @@ fn an_output_edit_that_shifts_the_edited_layers_own_view_state_into_reach_is_ref
 }
 
 #[test]
+fn a_view_state_an_edit_shifts_into_reach_follows_the_visibility_asked_for() {
+    for state in ["ON", "OFF"] {
+        let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+        view_state_off(&mut doc, l[0]);
+        if state == "ON" {
+            let mut view = Dict::new();
+            view.set("ViewState", Object::name("ON"));
+            let mut usage = Dict::new();
+            usage.set("View", Object::Dict(view));
+            set_usage(&mut doc, l[0], Object::Dict(usage));
+        }
+        // Dropping the Print application the edit empties brings the View one into the first 256.
+        let mut apps = vec![print_application("Print", vec![l[0]])];
+        apps.extend((0..255).map(|_| Object::Null));
+        apps.push(usage_application("View", "View", l[0]));
+        set_config(&mut doc, "AS", Object::Array(apps));
+        assert!(properties(&doc, l[0]).unwrap().visible, "{state}: the view state is out of reach");
+        let change = LayerEdit { visible: Some(true), print: Some(OutputState::WhenVisible), ..edit() };
+        assert_eq!(set_properties(&mut doc, l[0], &change), Ok(()), "{state}");
+        assert!(properties(&doc, l[0]).unwrap().visible, "{state}");
+        assert_eq!(view_state(&doc, l[0]).as_deref(), Some(b"ON".as_slice()), "{state}");
+    }
+}
+
+#[test]
 fn a_view_group_that_is_a_reference_to_a_reference_still_counts_for_its_state() {
     let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
     let mut view = Dict::new();

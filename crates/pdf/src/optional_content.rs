@@ -42,10 +42,11 @@
 //!   refused. When `/Usage` or the category in it is a stream, so is one that writes a state there:
 //!   the print or export state, or the visibility of a layer that has a view state. Both hold even
 //!   if the property is already as asked, except that a layer that shows as asked already has no
-//!   view state to write, so its `/Usage` refuses nothing. A usage application that is a stream refuses only an edit that would change
-//!   the stream. When its `/OCGs` is a reference, the list is an object of its own: an edit changes
-//!   that list and leaves the stream alone, unless the list has another holder, where the change
-//!   would need a copy of it in the stream.
+//!   view state to write, so its visibility is not refused. A usage application that is a stream
+//!   refuses only an edit that would change the stream. When its `/OCGs` is a reference, the list is
+//!   an object of its own: an edit changes that list and leaves the stream alone, unless the list,
+//!   or what leads to it, has another holder or that can't be ruled out, where the change would need
+//!   a copy of the list in the stream.
 //! - A stream where an array belongs is no list to either. An edit that adds to one writes an array
 //!   in its place and leaves the stream object as it was.
 //! - The renderer applies the View state only when its `view_auto_state` setting is on (the

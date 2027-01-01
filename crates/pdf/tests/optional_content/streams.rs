@@ -133,6 +133,10 @@ fn a_usage_that_is_a_stream_is_read_and_refuses_the_edit_that_would_change_it() 
         assert!(damaged(&error), "{change:?}: {error:?}");
         assert_eq!(written(&doc), before, "{change:?}");
     }
+    // Hidden already, so there is no view state to write.
+    let before = written(&doc);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(written(&doc), before);
     let lock = LayerEdit { name: Some("Renamed".into()), locked: Some(true), ..edit() };
     set_properties(&mut doc, l[0], &lock).unwrap();
     assert_eq!(doc.get(usage), streamed, "the stream is left as it was");

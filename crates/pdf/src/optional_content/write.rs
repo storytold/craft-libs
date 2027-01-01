@@ -21,8 +21,9 @@ use super::{
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
 /// usage applications readers read (the document is then unchanged); a property already as asked
-/// leaves the file as it was. Also refused, even then, when the edit has to open a stream where a
-/// dictionary belongs (see the [module](super) docs).
+/// leaves the file as it was, but for a `/D` that is no dictionary, which may become an empty one.
+/// Also refused, even then, when the edit has to open a stream where a dictionary belongs (see the
+/// [module](super) docs).
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     set_properties_all(doc, &[layer], edit)
 }
@@ -59,10 +60,31 @@ pub(super) fn edit_layers(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
     let before = doc.clone();
     apply(doc, &layers, edit, &switched, counts, work)?;
     if edit.sets_outputs() {
+        if let Some(visible) = edit.visible {
+            follow_view_state(doc, &layers, visible, work)?;
+        }
         within_reach(&mut work.reader(doc), &layers, edit)?;
-        keeps_others(work.reader(&before), work.reader(doc), &seen, &switched, edit)?;
+        keeps_others(work.reader(&before), work.reader(doc), &seen, edit)?;
     }
     Ok(())
+}
+
+/// Writes the view state of those of `layers` that the edit's print and export states left showing
+/// otherwise than `visible`: dropping an emptied application can move a View application, and with
+/// it a view state that did not count before, into reach.
+fn follow_view_state(doc: &mut Document, layers: &[ObjRef], visible: bool, work: &Rc<Work>) -> Result<(), LayerError> {
+    let moved = shown_otherwise(&mut work.reader(doc), layers, visible);
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let edit = LayerEdit { visible: Some(visible), ..LayerEdit::default() };
+    for layer in layers.iter().filter(|l| moved.contains(l)) {
+        let mut group = DictSlot::indirect(doc, *layer, work)?;
+        edit_group(doc, &mut group.dict, &edit, true, work)?;
+        group.close(doc)?;
+    }
+    let left = shown_otherwise(&mut work.reader(doc), layers, visible);
+    if left.is_empty() { Ok(()) } else { Err(LayerError::ViewBeyondReaders) }
 }
 
 /// Those of `layers` that do not show by default as `visible` says, by the rules of
@@ -123,9 +145,8 @@ fn applied(reader: &mut Reader, event: &str, category: &[u8], caps: &auto::Caps)
 /// Whether every layer but those `edited` keeps the recommendations readers read for it: listing or
 /// unlisting a layer can push another's usage application past the budget, or free budget for one
 /// that was out of reach. Print reads the Print, View and Export categories of a Print application.
-/// The edited layers are held to the same except for the state `edit` asks to change, and those
-/// `switched` may show otherwise. `old` reads the document before the edit and `new` the one after it.
-fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, switched: &HashSet<ObjRef>, edit: &LayerEdit) -> Result<(), LayerError> {
+/// The edited layers are held to the same except for the states `edit` asks to change. `old` reads the document before the edit and `new` the one after it.
+fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, edit: &LayerEdit) -> Result<(), LayerError> {
     if !with_default_config(&mut old, |_, c| c.is_some()) || !with_default_config(&mut new, |_, c| c.is_some()) {
         return Ok(());
     }
@@ -143,8 +164,8 @@ fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, swit
     let was = applied(&mut old, "View", b"View", &auto::VIEW);
     let now = applied(&mut new, "View", b"View", &auto::VIEW);
     // Dropping an emptied application moves the ones after it up, into or out of the few View reads.
-    // The edited layers count too unless the edit changed their visibility.
-    let mut changed = was.symmetric_difference(&now).filter(|g| !switched.contains(g));
+    // The edited layers count too unless the edit sets their visibility.
+    let mut changed = was.symmetric_difference(&now).filter(|g| edit.visible.is_none() || !edited.contains(g));
     let shows_by_state = |g: &ObjRef| view_state(&mut old, *g) != OutputState::WhenVisible;
     if changed.any(shows_by_state) { Err(LayerError::ViewBeyondReaders) } else { Ok(()) }
 }
