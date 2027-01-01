@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: an app can underline its links only under the pointer
+
+- `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
+  ring. A link in a sentence or on the inverse surface keeps its line, and so does every enabled link at high contrast.
+- `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
+  `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
+- A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
