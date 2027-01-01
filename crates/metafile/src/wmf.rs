@@ -4,16 +4,144 @@
 use std::sync::Arc;
 
 use crate::bytes::Bytes;
-use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, Obj, Pen, colorref};
-use crate::dib;
+use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, MAX_TILE_SIDE, Obj, Pen, colorref};
+use crate::combine::MAX_REGION_RECTS;
+use crate::dib::{self, Rgba};
 use crate::geom::{self, ArcKind, P};
+use crate::parts::Input;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, MAX_CHARS, decode_bytes};
 use crate::{Error, Frame, MAX_PATH_OPS};
 
-const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
+pub(crate) const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 const DEFAULT_INCH: f64 = 1440.0;
 /// A placeable WMF plays into a target sized in points; brushes are laid out in 96-dpi pixels.
 const PT_PER_PX: f64 = 72.0 / 96.0;
+const META_ESCAPE: u16 = 0x0626;
+const META_ESCAPE_ENHANCED_METAFILE: u16 = 0x000F;
+const WMFC_IDENTIFIER: u32 = 0x4346_4D57;
+const WMFC_COMMENT_TYPE: u32 = 0x0000_0001;
+const WMFC_VERSION: u32 = 0x0001_0000;
+const WMFC_HEADER_LEN: usize = 34;
+/// Largest embedded EMF reassembled from `META_ESCAPE_ENHANCED_METAFILE` chunks (16 MiB).
+pub(crate) const MAX_EMBEDDED_EMF_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) struct ParsedWmf {
+    pub cv: Canvas,
+    pub frame: Option<Frame>,
+    pub embedded_emf: Option<Vec<u8>>,
+    pub embedded_emf_capped: bool,
+}
+
+enum CollectorState {
+    Empty,
+    Collecting { buf: Vec<u8>, total: usize, expected_records: u32, seen_records: u32 },
+    Done(Vec<u8>),
+    Invalid,
+}
+
+/// Reassembles an embedded EMF from `META_ESCAPE_ENHANCED_METAFILE` (`0x0626` / `0x000F`) chunks
+/// ([MS-WMF] §2.3.6.14).
+struct EmfCollector {
+    state: CollectorState,
+    capped: bool,
+}
+
+impl EmfCollector {
+    fn new() -> Self {
+        Self { state: CollectorState::Empty, capped: false }
+    }
+
+    fn push(&mut self, r: Bytes) {
+        if r.u16(6) != Some(META_ESCAPE_ENHANCED_METAFILE) {
+            return;
+        }
+        // Only "WMFC" with CommentType == 1 carries an embedded EMF; other MFCOMMENT records are ignored.
+        if r.u32(10) != Some(WMFC_IDENTIFIER) || r.u32(14) != Some(WMFC_COMMENT_TYPE) {
+            return;
+        }
+        if !matches!(self.state, CollectorState::Empty | CollectorState::Collecting { .. }) {
+            return;
+        }
+        let Some(byte_count) = r.u16(8).map(usize::from) else {
+            self.state = CollectorState::Invalid;
+            return;
+        };
+        if byte_count < WMFC_HEADER_LEN || 10usize.checked_add(byte_count).is_none_or(|end| end > r.0.len()) {
+            self.state = CollectorState::Invalid;
+            return;
+        }
+        let (Some(version), Some(flags), Some(record_count)) = (r.u32(18), r.u32(24), r.u32(28)) else {
+            self.state = CollectorState::Invalid;
+            return;
+        };
+        let (Some(current_size), Some(remaining), Some(total_size)) =
+            (r.u32(32).map(|v| v as usize), r.u32(36).map(|v| v as usize), r.u32(40).map(|v| v as usize))
+        else {
+            self.state = CollectorState::Invalid;
+            return;
+        };
+        if version != WMFC_VERSION
+            || flags != 0
+            || record_count == 0
+            || current_size == 0
+            || total_size == 0
+            || WMFC_HEADER_LEN.checked_add(current_size).is_none_or(|n| n > byte_count)
+        {
+            self.state = CollectorState::Invalid;
+            return;
+        }
+        if total_size > MAX_EMBEDDED_EMF_BYTES {
+            self.capped = true;
+            self.state = CollectorState::Invalid;
+            return;
+        }
+        let Some(chunk) = r.slice(44, current_size) else {
+            self.state = CollectorState::Invalid;
+            return;
+        };
+        let state = std::mem::replace(&mut self.state, CollectorState::Invalid);
+        self.state = match state {
+            CollectorState::Empty => {
+                if current_size.checked_add(remaining) != Some(total_size) {
+                    CollectorState::Invalid
+                } else {
+                    let mut buf = Vec::new();
+                    buf.extend_from_slice(chunk);
+                    if remaining == 0 {
+                        if record_count == 1 { CollectorState::Done(buf) } else { CollectorState::Invalid }
+                    } else {
+                        CollectorState::Collecting { buf, total: total_size, expected_records: record_count, seen_records: 1 }
+                    }
+                }
+            }
+            CollectorState::Collecting { mut buf, total, expected_records, mut seen_records } => {
+                if total_size != total
+                    || record_count != expected_records
+                    || seen_records >= expected_records
+                    || buf.len().checked_add(current_size).and_then(|n| n.checked_add(remaining)) != Some(total)
+                {
+                    CollectorState::Invalid
+                } else {
+                    buf.extend_from_slice(chunk);
+                    seen_records += 1;
+                    if remaining == 0 {
+                        if seen_records == expected_records && buf.len() == total { CollectorState::Done(buf) } else { CollectorState::Invalid }
+                    } else {
+                        CollectorState::Collecting { buf, total, expected_records, seen_records }
+                    }
+                }
+            }
+            other => other,
+        };
+    }
+
+    fn finish(self) -> (Option<Vec<u8>>, bool) {
+        match self.state {
+            CollectorState::Done(buf) => (Some(buf), self.capped),
+            _ => (None, self.capped),
+        }
+    }
+}
 
 pub(crate) fn is_wmf(b: Bytes) -> bool {
     if b.u32(0) == Some(PLACEABLE_KEY) {
@@ -22,22 +150,24 @@ pub(crate) fn is_wmf(b: Bytes) -> bool {
     matches!(b.u16(0), Some(1 | 2)) && b.u16(2) == Some(9) && matches!(b.u16(4), Some(0x100 | 0x300))
 }
 
-/// Reads all records. Returns the drawing state and the picture frame, or an error when no record
-/// could be read at all.
-pub(crate) fn parse(input: Bytes) -> Result<(Canvas, Option<Frame>), Error> {
-    let placeable = input.u32(0) == Some(PLACEABLE_KEY);
+/// Reads all records. Returns the drawing state, picture frame, and any complete embedded EMF
+/// reassembled from `META_ESCAPE_ENHANCED_METAFILE`, or an error when no record could be read.
+pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
+    let head = Bytes(input.head);
+    let mut input = input.body;
+    let placeable = head.u32(0) == Some(PLACEABLE_KEY);
     // Placeable bounds: logical corners (left, top, right, bottom) and their size in points.
     let (hdr, bounds) = if placeable {
-        let [l, t, r, b] = [6, 8, 10, 12].map(|o| input.i16(o).map(f64::from));
+        let [l, t, r, b] = [6, 8, 10, 12].map(|o| head.i16(o).map(f64::from));
         let (Some(l), Some(t), Some(r), Some(b)) = (l, t, r, b) else { return Err(Error::BadHeader) };
-        let inch = input.u16(14).filter(|v| *v > 0).map_or(DEFAULT_INCH, f64::from);
+        let inch = head.u16(14).filter(|v| *v > 0).map_or(DEFAULT_INCH, f64::from);
         let (w, h) = (r - l, b - t);
         let bounds = (w > 0.0 && h > 0.0).then_some(([l, t, r, b], (w * 72.0 / inch, h * 72.0 / inch)));
         (22, bounds)
     } else {
         (0, None)
     };
-    let hsize = input.u16(hdr + 2).ok_or(Error::BadHeader)? as usize;
+    let hsize = head.u16(hdr + 2).ok_or(Error::BadHeader)? as usize;
     if hsize < 9 {
         return Err(Error::BadHeader);
     }
@@ -52,15 +182,27 @@ pub(crate) fn parse(input: Bytes) -> Result<(Canvas, Option<Frame>), Error> {
     }
     // Keep the player target independent of subsequent mapping changes.
     let mut player_target = bounds.map(|(_, size)| size);
+    let mut emf_collector = EmfCollector::new();
     let mut parsed = 0usize;
+    let mut whole = false;
     while !cv.full() {
         let (Some(words), Some(func)) = (input.u32(pos), pos.checked_add(4).and_then(|o| input.u16(o))) else { break };
         let Some(len) = (words as usize).checked_mul(2).filter(|l| *l >= 6) else { break };
-        let Some(rec) = input.slice(pos, len) else { break };
+        let Some(next) = pos.checked_add(len).filter(|next| *next <= input.len()) else { break };
         if func == 0 {
+            whole = true;
             break;
         }
-        record(&mut cv, func, Bytes(rec));
+        // A record that draws nothing is passed over without reading it.
+        if func == META_ESCAPE {
+            if len >= 8 && input.u16(pos + 6) == Some(META_ESCAPE_ENHANCED_METAFILE) {
+                let Some(rec) = input.slice(pos, len) else { break };
+                emf_collector.push(Bytes(rec));
+            }
+        } else if !IGNORED.contains(&func) {
+            let Some(rec) = input.slice(pos, len) else { break };
+            record(&mut cv, func, Bytes(rec));
+        }
         if func == 0x020C && cv.window_set && player_target.is_none() && !cv.viewport_set {
             let we = cv.map.window_ext();
             let target = (we.0.abs(), we.1.abs());
@@ -71,9 +213,9 @@ pub(crate) fn parse(input: Bytes) -> Result<(Canvas, Option<Frame>), Error> {
             player_target = Some(target);
         }
         parsed += 1;
-        let Some(next) = pos.checked_add(len) else { break };
         pos = next;
     }
+    cv.unread |= !whole;
     if parsed == 0 {
         return Err(Error::NoRecords);
     }
@@ -93,14 +235,17 @@ pub(crate) fn parse(input: Bytes) -> Result<(Canvas, Option<Frame>), Error> {
         None if cv.window_set => Some(Frame { rect: cv.map.window_rect(), size: None }),
         None => None,
     };
-    Ok((cv, frame))
+    let (embedded_emf, embedded_emf_capped) = emf_collector.finish();
+    Ok(ParsedWmf { cv, frame, embedded_emf, embedded_emf_capped })
 }
 
+/// Plays a record. The handlers give None for one that is not read in full, which sets
+/// [`Canvas::unread`], and `Some` for one that is read and draws nothing.
 fn record(cv: &mut Canvas, func: u16, r: Bytes) {
     if cv.full() {
         return;
     }
-    let _ = match func {
+    let read = match func {
         0x0103 => r.u16(6).map(|m| cv.set_map_mode(u32::from(m))),
         0x0106 => r.u16(6).map(|m| cv.set_polyfill(u32::from(m))),
         0x0104 => r.u16(6).map(|m| cv.set_rop2(u32::from(m))),
@@ -129,13 +274,9 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x0324 => counted_points(r).map(|pts| cv.poly(&pts, true, true, true)),
         0x0538 => polypolygon(r).map(|ops| cv.shape(ops, true, true)),
         0x041B => rect16(r, 6).map(|[l, t, rr, b]| cv.shape(geom::rect(l, t, rr, b), true, true)),
-        0x061C => {
-            let [ew, eh] = [r.i16(8), r.i16(6)];
-            let (Some(ew), Some(eh)) = (ew, eh) else { return };
-            rect16(r, 10).map(|[l, t, rr, b]| {
-                cv.shape(geom::round_rect(l, t, rr, b, f64::from(ew), f64::from(eh)), true, true);
-            })
-        }
+        0x061C => rect16(r, 10).zip(xy16(r, 6)).map(|([l, t, rr, b], (ew, eh))| {
+            cv.shape(geom::round_rect(l, t, rr, b, ew, eh), true, true);
+        }),
         0x0415 => rect16(r, 6).map(|rect| cv.exclude_clip_rect(rect)),
         0x0416 => rect16(r, 6).map(|rect| cv.intersect_clip_rect(rect)),
         0x0418 => rect16(r, 6).map(|[l, t, rr, b]| cv.shape(geom::ellipse(l, t, rr, b), true, true)),
@@ -151,9 +292,8 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x02FA => create_pen(cv, r),
         0x02FC => create_brush(cv, r),
         0x02FB => {
-            let f = font(r).unwrap_or_default();
-            cv.add_object(None, Obj::Font(Arc::new(f)));
-            Some(())
+            cv.add_object(None, Obj::Font(Arc::new(font(r).unwrap_or_default())));
+            (r.0.len() >= 24).then_some(())
         }
         0x0142 => {
             // A pattern the reader cannot decode still takes its handle slot, and is counted as a
@@ -170,9 +310,35 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
             cv.add_object(None, b);
             Some(())
         }
-        // Palettes, old-style pattern brushes and regions take a handle slot too, so later
-        // SELECTOBJECT handles count them; selecting one draws nothing.
-        0x00F7 | 0x01F9 | 0x06FF => {
+        // CREATEREGION. A region that cannot be read still takes its handle slot.
+        0x06FF => {
+            cv.add_object(None, Obj::Region(region(r).map(Arc::new)));
+            Some(())
+        }
+        // SELECTCLIPREGION.
+        0x012C => r.u16(6).map(|h| cv.select_region(u32::from(h))),
+        // OFFSETCLIPRGN.
+        0x0220 => xy16(r, 6).map(|d| cv.offset_clip(d)),
+        0x0228 | 0x0429 | 0x012A | 0x012B => {
+            let read = paint_region(cv, r, func);
+            if read.is_none() {
+                cv.skip();
+            }
+            read
+        }
+        // CREATEPATTERNBRUSH. As with a DIB pattern, one that is not read takes its handle slot and
+        // is counted as a dropped image unless it has no pixels.
+        0x01F9 => {
+            let brush = pattern_brush(r);
+            if brush.is_none() && r.i16(8) != Some(0) && r.i16(10) != Some(0) {
+                cv.drop_image();
+            }
+            cv.add_object(None, brush.map_or(Obj::Other, Obj::Brush));
+            Some(())
+        }
+        // Palettes take a handle slot too, so later SELECTOBJECT handles count them; selecting one
+        // draws nothing.
+        0x00F7 => {
             cv.add_object(None, Obj::Other);
             Some(())
         }
@@ -182,29 +348,40 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x012E => r.u16(6).map(|a| cv.set_text_align(u32::from(a))),
         0x0A32 => ext_text_out(cv, r),
         0x0521 => text_out(cv, r),
-        // PATBLT: rop(4), height, width, y, x.
-        0x061D => r.u32(6).map(|rop| cv.fill_rop([i16s(r, 16), i16s(r, 14), i16s(r, 12), i16s(r, 10)], rop)),
+        0x061D | 0x0F43 | 0x0B41 | 0x0940 => bitmap_record(cv, func, r),
         0x012D => r.u16(6).map(|h| cv.select(wmf_handle(h))),
         0x01F0 => r.u16(6).map(|h| cv.delete_object(u32::from(h))),
-        // STRETCHDIB: rop(4) usage(2) srcH srcW ySrc xSrc destH destW yDest xDest, then the DIB.
-        0x0F43 => {
-            let rop = r.u32(6).unwrap_or(0);
-            dib_blit(cv, r, 28, rop, [i16s(r, 26), i16s(r, 24), i16s(r, 22), i16s(r, 20)], [i16s(r, 18), i16s(r, 16), i16s(r, 14), i16s(r, 12)])
-        }
-        0x0B41 => dib_stretchblt(cv, r),
-        0x0940 => dib_bitblt(cv, r),
-        f if IGNORED.contains(&f) => Some(()),
         _ => {
-            cv.skipped = cv.skipped.saturating_add(1);
+            cv.skip();
             Some(())
         }
     };
+    cv.unread |= read.is_none();
+}
+
+/// PATBLT and the records that draw a bitmap. None when the record ends before its fixed fields (of
+/// the form without a bitmap, where there is one) do, some of which then read as zero. A bitmap that
+/// is not read is counted as a dropped image.
+fn bitmap_record(cv: &mut Canvas, func: u16, r: Bytes) -> Option<()> {
+    let (_, fields) = match func {
+        // PATBLT: rop(4), height, width, y, x.
+        0x061D => (r.u32(6).map(|rop| cv.fill_rop([i16s(r, 16), i16s(r, 14), i16s(r, 12), i16s(r, 10)], rop)), 18),
+        // STRETCHDIB: rop(4) usage(2) srcH srcW ySrc xSrc destH destW yDest xDest, then the DIB.
+        0x0F43 => {
+            let rop = r.u32(6).unwrap_or(0);
+            let (dst, src) = ([i16s(r, 26), i16s(r, 24), i16s(r, 22), i16s(r, 20)], [i16s(r, 18), i16s(r, 16), i16s(r, 14), i16s(r, 12)]);
+            (dib_blit(cv, r, 28, rop, dst, src), 28)
+        }
+        0x0B41 => (dib_stretchblt(cv, r), 28),
+        _ => (dib_bitblt(cv, r), 24),
+    };
+    (r.0.len() >= fields).then_some(())
 }
 
 /// Records that change nothing the picture keeps: relative-absolute and stretch modes, character
-/// spacing and justification, mapper flags, palettes, escapes and the layout. Every other record
+/// spacing and justification, mapper flags, palettes and the layout. Every other record
 /// the reader does not play is counted as skipped.
-const IGNORED: &[u16] = &[0x0105, 0x0107, 0x0108, 0x020A, 0x0231, 0x0234, 0x0035, 0x0037, 0x0139, 0x0436, 0x0626, 0x0149];
+const IGNORED: &[u16] = &[0x0105, 0x0107, 0x0108, 0x020A, 0x0231, 0x0234, 0x0035, 0x0037, 0x0139, 0x0436, 0x0149];
 
 /// A 16-bit WMF handle as a canvas object index: stock objects are `0x8000 | index`, which the
 /// canvas reads with the 32-bit stock flag.
@@ -236,7 +413,7 @@ fn create_brush(cv: &mut Canvas, r: Bytes) -> Option<()> {
         b.hatch = u32::from(r.u16(12).unwrap_or(0));
     }
     cv.add_object(None, Obj::Brush(b));
-    Some(())
+    (r.0.len() >= 14).then_some(())
 }
 
 /// DIBCREATEPATTERNBRUSH: style, colour usage, then a DIB (MS-WMF 2.3.4.8). The DIB's own palette
@@ -248,6 +425,79 @@ fn dib_pattern_brush(r: Bytes) -> Option<Brush> {
     let n = dib::info_len(dib)?;
     let img = dib::decode(Bytes(dib.slice(0, n)?), dib.tail(n)?, false)?;
     Brush::pattern(img, usage == 1)
+}
+
+/// FILLREGION (0x0228), FRAMEREGION (0x0429), INVERTREGION (0x012A) and PAINTREGION (0x012B): a region
+/// handle, for the first two a brush handle, then the height and the width of a frame. None when the
+/// handle names no region that was read.
+fn paint_region(cv: &mut Canvas, r: Bytes, func: u16) -> Option<()> {
+    let region = cv.region_object(u32::from(r.u16(6)?))?;
+    match func {
+        0x0228 => cv.fill_region(&region, Some(wmf_handle(r.u16(8)?))),
+        0x0429 => cv.frame_region(&region, wmf_handle(r.u16(8)?), f64::from(r.i16(12)?), f64::from(r.i16(10)?)),
+        0x012A => cv.invert_region(&region),
+        _ => cv.fill_region(&region, None),
+    }
+    Some(())
+}
+
+/// CREATEPATTERNBRUSH (MS-WMF 2.3.4.4): a Bitmap16 object without its pixels (type, width, height,
+/// bytes a row, planes, bits a pixel and four bytes that are not used), 18 bytes that are not used,
+/// then the pixels from 38, the top row first, each row padded to a word. A set bit of a one-bit bitmap
+/// takes the background color and a clear one the text color. Pixels of 24 and 32 bits are blue, green
+/// and red, as in a DIB. None for other depths, whose colors the record does not give, for a side past
+/// [`MAX_TILE_SIDE`] and when the pixels run past the record.
+fn pattern_brush(r: Bytes) -> Option<Brush> {
+    let side = |off: usize| usize::try_from(r.i16(off)?).ok().filter(|n| (1..=MAX_TILE_SIDE).contains(n));
+    let (w, h) = (side(8)?, side(10)?);
+    let [planes, bits] = *r.slice(14, 2)?.first_chunk::<2>()?;
+    if planes != 1 || !matches!(bits, 1 | 24 | 32) {
+        return None;
+    }
+    let bits = usize::from(bits);
+    let stride = (w * bits).div_ceil(16) * 2;
+    let mut px = Vec::with_capacity(w * h * 4);
+    for row in r.slice(38, stride * h)?.chunks_exact(stride) {
+        for x in 0..w {
+            let color = if bits == 1 {
+                [if row.get(x / 8)? & (0x80 >> (x % 8)) != 0 { 255 } else { 0 }; 3]
+            } else {
+                let [b, g, r] = *row.get(x * bits / 8..)?.first_chunk::<3>()?;
+                [r, g, b]
+            };
+            px.extend(color);
+            px.push(255);
+        }
+    }
+    Brush::pattern(Rgba { w, h, px }, bits == 1)
+}
+
+/// CREATEREGION: a region object (MS-WMF 2.2.1.5) with its scan count at 16 and its scans from 28.
+/// A scan (2.2.2.21) is a count of x values, a top and a bottom, the values as left and right pairs,
+/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the fields before
+/// the scans or the scans run past the record, when the scans hold more than [`MAX_REGION_RECTS`]
+/// rectangles, or when the two counts of a scan differ.
+fn region(r: Bytes) -> Option<Vec<[f64; 4]>> {
+    r.slice(6, 22)?;
+    let mut rects = Vec::new();
+    let mut at = 28usize;
+    for _ in 0..r.u16(16)? {
+        let n = usize::from(r.u16(at)?);
+        let (top, bottom) = (f64::from(r.i16(at + 2)?), f64::from(r.i16(at + 4)?));
+        if !n.is_multiple_of(2) || rects.len() + n / 2 > MAX_REGION_RECTS {
+            return None;
+        }
+        at += 6;
+        for _ in 0..n / 2 {
+            rects.push([f64::from(r.i16(at)?), top, f64::from(r.i16(at + 2)?), bottom]);
+            at += 4;
+        }
+        if usize::from(r.u16(at)?) != n {
+            return None;
+        }
+        at += 2;
+    }
+    Some(rects)
 }
 
 /// Whether the DIB of a DIBCREATEPATTERNBRUSH record has a readable header that gives it no pixels.
@@ -297,14 +547,14 @@ fn charset(cv: &Canvas) -> u8 {
 /// array of i16 advances.
 fn ext_text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let (y, x) = (r.i16(6)?, r.i16(8)?);
-    let n = usize::from(r.u16(10)?).min(MAX_CHARS);
+    let n = cv.chars_read(usize::from(r.u16(10)?), MAX_CHARS);
     let opts = u32::from(r.u16(12)?);
     let has_rect = opts & (ETO_OPAQUE | ETO_CLIPPED) != 0;
     let rect = if has_rect { Some([i16s(r, 14), i16s(r, 16), i16s(r, 18), i16s(r, 20)]) } else { None };
     let at = if has_rect { 22 } else { 14 };
     // A string running past the record is cut to what the record holds.
     let avail = r.0.len().saturating_sub(at);
-    let n = n.min(avail);
+    let n = cv.chars_read(n, avail);
     let bytes = r.slice(at, n)?;
     let dx_at = at + n.next_multiple_of(2);
     let dx: Vec<f32> = if r.0.len() >= dx_at + 2 * n { (0..n).filter_map(|i| r.i16(dx_at + 2 * i)).map(f32::from).collect() } else { Vec::new() };
@@ -315,7 +565,7 @@ fn ext_text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
 
 /// TEXTOUT (MS-WMF 2.3.3.20): string length, the string padded to a word, then y and x.
 fn text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
-    let n = usize::from(r.u16(6)?).min(MAX_CHARS);
+    let n = cv.chars_read(usize::from(r.u16(6)?), MAX_CHARS);
     let bytes = r.slice(8, n)?;
     let at = 8 + n.next_multiple_of(2);
     let (y, x) = (r.i16(at)?, r.i16(at + 2)?);
@@ -407,11 +657,11 @@ fn dib_stretchblt(cv: &mut Canvas, r: Bytes) -> Option<()> {
 }
 
 /// A DIB at `at`, stretched from source rectangle `src` into `dst` (both in logical units, pixels for `src`).
-/// The raster operation `rop` decides how the pixels combine (see [`dib::prepare`]).
+/// The raster operation `rop` decides how the pixels combine (see [`Canvas::bitmap_rop`]).
 /// A DIB that cannot be read, or is past a limit, is counted as a dropped image. A raster operation
 /// that takes no source fills the destination instead (see [`Canvas::fill_rop`]).
 fn dib_blit(cv: &mut Canvas, r: Bytes, at: usize, rop: u32, dst: [f64; 4], src: [f64; 4]) -> Option<()> {
-    if !dib::uses_source(rop) {
+    if Canvas::sourceless(rop) {
         cv.fill_rop(dst, rop);
         return Some(());
     }

@@ -54,7 +54,15 @@ pub(crate) fn format_time(ms: i64) -> String {
     format!("{hours}:{mins:02}:{secs:02}.{centis:02}")
 }
 
-/// Check if a line is a JACOsub timed caption line: `H:MM:SS.FF H:MM:SS.FF ...` or `@units @units ...`.
+/// Whether a line is timed ([`is_timed_line`]) and its first two words are whole JACOsub times, not
+/// only like times: `00:00:01.00=At 12:30.` is a VPlayer line.
+pub(crate) fn starts_with_times(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let mut time = || words.next().is_some_and(|w| parse_time(w, 0).is_some());
+    is_timed_line(line) && time() && time()
+}
+
+/// Check if a line is a JACOsub timed caption line:`H:MM:SS.FF H:MM:SS.FF ...` or `@units @units ...`.
 pub(crate) fn is_timed_line(line: &str) -> bool {
     let line = line.trim();
     if line.starts_with('#') {
@@ -146,10 +154,10 @@ pub fn parse(text: &str) -> Result<Document> {
                 Some(end_bracket) => stripped[end_bracket + 1..].trim_start(),
                 None => trimmed_rem,
             }
-        } else if let Some(space_idx) = trimmed_rem.find(' ') {
-            let first_token = &trimmed_rem[..space_idx];
+        } else if let Some(separator) = trimmed_rem.find(char::is_whitespace) {
+            let first_token = &trimmed_rem[..separator];
             if first_token.starts_with('D') && first_token[1..].chars().all(|c| c.is_ascii_digit()) {
-                trimmed_rem[space_idx + 1..].trim_start()
+                trimmed_rem[separator..].trim_start()
             } else {
                 trimmed_rem
             }
@@ -216,6 +224,13 @@ mod tests {
 
         let written = write(&doc);
         assert_eq!(written, jss);
+    }
+
+    #[test]
+    fn tab_after_directive_keeps_only_the_subtitle_text() {
+        let doc = parse("0:00:01.00 0:00:03.00 D0\tFirst\tline\n").unwrap();
+        assert_eq!(doc.cues.len(), 1);
+        assert_eq!(doc.cues[0].text, "First\tline");
     }
 
     #[test]

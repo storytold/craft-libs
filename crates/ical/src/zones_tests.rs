@@ -2,19 +2,20 @@
 //! rules, the European Union's, Sydney's, a zone without changes, the United States' change of
 //! rule in 2007), standing in for a caller's time-zone database.
 
+use jiff::SignedDuration;
 use proptest::prelude::*;
 
 use super::*;
 
-fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, day).unwrap()
+fn d(y: i16, m: i8, day: i8) -> Date {
+    Date::new(y, m, day).unwrap()
 }
 
-fn at(y: i32, m: u32, day: u32, h: u32, min: u32) -> NaiveDateTime {
-    d(y, m, day).and_hms_opt(h, min, 0).unwrap()
+fn at(y: i16, m: i8, day: i8, h: i8, min: i8) -> DateTime {
+    d(y, m, day).at(h, min, 0, 0)
 }
 
-fn utc(t: NaiveDateTime) -> i64 {
+fn utc(t: DateTime) -> i64 {
     to_timestamp(t, 0)
 }
 
@@ -35,16 +36,16 @@ impl ZoneRules for Rules {
 }
 
 /// The change on the `nth` `weekday` of `month` at `hour` UTC (`day_before`: the evening before).
-fn change(year: i32, month: u32, nth: i8, hour: u32, day_before: bool, before: i32, after: i32) -> Transition {
-    let day = nth_weekday(year, month, Weekday::Sun, nth).unwrap();
-    let day = if day_before { day.pred_opt().unwrap() } else { day };
-    Transition { at: utc(day.and_hms_opt(hour, 0, 0).unwrap()), before, after }
+fn change(year: i16, month: i8, nth: i8, hour: i8, day_before: bool, before: i32, after: i32) -> Transition {
+    let day = nth_weekday(year, month, Weekday::Sunday, nth).unwrap();
+    let day = if day_before { day.yesterday().unwrap() } else { day };
+    Transition { at: utc(day.at(hour, 0, 0, 0)), before, after }
 }
 
 const H: i32 = 3600;
 
 /// The United States' rule since 2007 (and, with `history`, the one before it up to 2006).
-fn us_eastern(years: std::ops::RangeInclusive<i32>, history: bool) -> Rules {
+fn us_eastern(years: std::ops::RangeInclusive<i16>, history: bool) -> Rules {
     let mut changes = Vec::new();
     for y in years {
         if history && y < 2007 {
@@ -58,12 +59,12 @@ fn us_eastern(years: std::ops::RangeInclusive<i32>, history: bool) -> Rules {
     Rules { before: -5 * H, changes }
 }
 
-fn berlin(years: std::ops::RangeInclusive<i32>) -> Rules {
+fn berlin(years: std::ops::RangeInclusive<i16>) -> Rules {
     let changes = years.flat_map(|y| [change(y, 3, -1, 1, false, H, 2 * H), change(y, 10, -1, 1, false, 2 * H, H)]).collect();
     Rules { before: H, changes }
 }
 
-fn sydney(years: std::ops::RangeInclusive<i32>) -> Rules {
+fn sydney(years: std::ops::RangeInclusive<i16>) -> Rules {
     let changes = years.flat_map(|y| [change(y, 4, 1, 16, true, 11 * H, 10 * H), change(y, 10, 1, 16, true, 10 * H, 11 * H)]).collect();
     Rules { before: 11 * H, changes }
 }
@@ -103,11 +104,124 @@ fn a_definition_gives_each_time_its_offset() {
     while wall < at(2028, 1, 1, 0, 0) {
         let instant = utc(wall);
         assert_eq!(eastern.offset_at(instant), rules.offset_at(instant), "{wall}");
-        wall += chrono::Duration::minutes(30);
+        wall += SignedDuration::from_mins(30);
     }
     assert_eq!(eastern.instant(at(2026, 7, 15, 9, 0)), utc(at(2026, 7, 15, 13, 0)));
     // Before there were any rules: what the first change changes from.
     assert_eq!(eastern.offset_for_wall(at(1500, 6, 1, 0, 0)), -5 * 3600);
+}
+
+#[test]
+fn a_change_of_clocks_is_read_to_the_second() {
+    let eastern = only(EASTERN);
+    let instant = |y, m, day, h, min, s| utc(d(y, m, day).at(h, min, s, 0));
+    for (at, hours) in [
+        (instant(2026, 3, 8, 6, 59, 59), -5),
+        (instant(2026, 3, 8, 7, 0, 0), -4),
+        (instant(2026, 11, 1, 5, 59, 59), -4),
+        (instant(2026, 11, 1, 6, 0, 0), -5),
+        // Before 1970, and in the last year iCalendar can write.
+        (instant(1965, 3, 14, 6, 59, 59), -5),
+        (instant(1965, 3, 14, 7, 0, 0), -4),
+        (instant(9999, 3, 14, 6, 59, 59), -5),
+        (instant(9999, 3, 14, 7, 0, 0), -4),
+        (instant(9999, 11, 7, 6, 0, 0), -5),
+    ] {
+        assert_eq!(eastern.offset_at(at), hours * H, "{}", from_timestamp(at, 0));
+    }
+    // The hour the clocks skip, the hour that comes twice, and what follows each.
+    for (wall, instant) in [
+        (d(2026, 3, 8).at(1, 59, 59, 0), instant(2026, 3, 8, 6, 59, 59)),
+        (d(2026, 3, 8).at(2, 0, 0, 0), instant(2026, 3, 8, 7, 0, 0)),
+        (d(2026, 3, 8).at(2, 59, 59, 0), instant(2026, 3, 8, 7, 59, 59)),
+        (d(2026, 3, 8).at(3, 0, 0, 0), instant(2026, 3, 8, 7, 0, 0)),
+        (d(2026, 11, 1).at(1, 0, 0, 0), instant(2026, 11, 1, 5, 0, 0)),
+        (d(2026, 11, 1).at(1, 59, 59, 0), instant(2026, 11, 1, 5, 59, 59)),
+        (d(2026, 11, 1).at(2, 0, 0, 0), instant(2026, 11, 1, 7, 0, 0)),
+    ] {
+        assert_eq!(eastern.instant(wall), instant, "{wall}");
+    }
+}
+
+#[test]
+fn a_month_has_its_weekdays() {
+    for (year, month, weekday, nth, day) in [
+        // February 2026 is four whole weeks from a Sunday on.
+        (2026, 2, Weekday::Sunday, 1, Some(1)),
+        (2026, 2, Weekday::Saturday, 4, Some(28)),
+        (2026, 2, Weekday::Sunday, 5, None),
+        (2026, 2, Weekday::Saturday, -1, Some(28)),
+        (2026, 2, Weekday::Sunday, -4, Some(1)),
+        (2026, 2, Weekday::Sunday, -5, None),
+        // 29 February.
+        (2024, 2, Weekday::Thursday, 5, Some(29)),
+        (2024, 2, Weekday::Thursday, -5, Some(1)),
+        // Both ends of the calendar.
+        (1, 1, Weekday::Monday, 1, Some(1)),
+        (9999, 12, Weekday::Friday, -1, Some(31)),
+        // Positions no month has.
+        (2026, 3, Weekday::Sunday, 0, None),
+        (2026, 3, Weekday::Sunday, 6, None),
+        (2026, 3, Weekday::Sunday, i8::MIN, None),
+    ] {
+        assert_eq!(nth_weekday(year, month, weekday, nth), day.map(|day| d(year, month, day)), "{nth} {weekday:?} {month}/{year}");
+    }
+}
+
+/// A zone of parts given as start, offsets before and after, and rule (none: empty).
+fn zone_with(parts: &[(&str, &str, &str, &str)]) -> VTimezone {
+    let mut text = "BEGIN:VTIMEZONE\nTZID:X\n".to_string();
+    for (start, from, to, rule) in parts {
+        let rule = if rule.is_empty() { String::new() } else { format!("RRULE:FREQ=YEARLY;{rule}\n") };
+        text += &format!("BEGIN:STANDARD\nDTSTART:{start}\nTZOFFSETFROM:{from}\nTZOFFSETTO:{to}\n{rule}END:STANDARD\n");
+    }
+    only(&(text + "END:VTIMEZONE\n"))
+}
+
+#[test]
+fn a_rule_goes_on_past_the_year_9999() {
+    let end = utc(d(9999, 12, 31).at(23, 59, 59, 0));
+    // The clocks change with the year. East of UTC the year 10000 begins in the last hours of 9999.
+    let new_year = zone_with(&[
+        ("19700101T000000", "+0100", "+0200", "BYMONTH=1;BYMONTHDAY=1"),
+        ("19700701T000000", "+0200", "+0100", "BYMONTH=7;BYMONTHDAY=1"),
+    ]);
+    assert_eq!(new_year.offset_at(end - 3600), H);
+    assert_eq!(new_year.offset_at(end - 3599), 2 * H);
+    assert_eq!(new_year.offset_for_wall(d(9999, 12, 31).at(23, 59, 59, 0)), H);
+    // 1 January 10000 is a Saturday, so that is the first of the month.
+    let saturday =
+        zone_with(&[("19700103T000000", "+0100", "+0200", "BYMONTH=1;BYDAY=1SA"), ("19700701T000000", "+0200", "+0100", "BYMONTH=7;BYMONTHDAY=1")]);
+    assert_eq!(saturday.offset_at(end - 3600), H);
+    assert_eq!(saturday.offset_at(end - 3599), 2 * H);
+    // An instant after 9999 has the offset of the end of the year 10000, which has a 29 February.
+    let leap = zone_with(&[("20200229T000000", "+0100", "+0200", "BYMONTH=2;BYMONTHDAY=29"), ("99991201T000000", "+0200", "+0100", "")]);
+    assert_eq!((leap.offset_at(end), leap.offset_at(i64::MAX)), (H, 2 * H));
+    // A counted rule ends in the year its count says: 11019 for the first, 11018 for the second.
+    let counted = zone_with(&[
+        ("20200301T000000", "+0100", "+0200", "BYMONTH=3;BYMONTHDAY=1;COUNT=9000"),
+        ("20201001T000000", "+0200", "+0100", "BYMONTH=10;BYMONTHDAY=1;COUNT=8999"),
+    ]);
+    assert_eq!((counted.offset_at(end), counted.offset_at(i64::MAX)), (H, 2 * H));
+}
+
+#[test]
+fn a_rule_on_a_day_some_years_lack() {
+    let leap = zone_with(&[
+        ("20200229T020000", "+0100", "+0200", "BYMONTH=2;BYMONTHDAY=29"),
+        ("20200901T020000", "+0200", "+0100", "BYMONTH=9;BYMONTHDAY=1"),
+    ]);
+    for (wall, hours) in [
+        (at(2024, 2, 28, 12, 0), 1),
+        (at(2024, 2, 29, 1, 59), 1),
+        (at(2024, 2, 29, 3, 0), 2),
+        (at(2024, 3, 1, 0, 0), 2),
+        // No 29 February, and no other day in its place.
+        (at(2023, 3, 1, 12, 0), 1),
+        (at(2100, 3, 1, 12, 0), 1),
+    ] {
+        assert_eq!(leap.offset_for_wall(wall), hours * H, "{wall}");
+    }
 }
 
 #[test]
@@ -121,7 +235,7 @@ BEGIN:DAYLIGHT\nDTSTART:20240401T000000\nRRULE:FREQ=YEARLY;BYMONTHDAY=1;BYMONTH=
 BEGIN:STANDARD\nDTSTART:20241001T000000\nRRULE:FREQ=YEARLY\nTZOFFSETFROM:+0130\nTZOFFSETTO:+0100\nEND:STANDARD\n\
 END:VTIMEZONE\n";
     let odd = only(text);
-    let offset = |wall: NaiveDateTime| odd.offset_for_wall(wall) / 60;
+    let offset = |wall: DateTime| odd.offset_for_wall(wall) / 60;
     assert_eq!(offset(at(2019, 7, 1, 12, 0)), 60);
     assert_eq!(offset(at(2020, 7, 1, 12, 0)), 120);
     assert_eq!(offset(at(2021, 1, 1, 12, 0)), 60);
@@ -184,7 +298,7 @@ fn nonsense_definitions_are_no_definitions() {
     let _ = crowded.offset_for_wall(at(2026, 1, 1, 0, 0));
     // Hostile times ask nothing that panics.
     let eastern = only(EASTERN);
-    for wall in [NaiveDateTime::MAX, NaiveDateTime::MIN, NaiveDateTime::default()] {
+    for wall in [DateTime::MAX, DateTime::MIN, DateTime::default()] {
         let _ = (eastern.offset_for_wall(wall), eastern.instant(wall));
     }
     let _ = (eastern.offset_at(i64::MIN), eastern.offset_at(i64::MAX));
@@ -249,6 +363,25 @@ END:VTIMEZONE\n"
     assert_eq!(text.matches("VTIMEZONE").count(), 3, "{text}");
 }
 
+#[test]
+fn definitions_are_written_in_the_first_and_the_last_years() {
+    let part = |kind: &str, start: &str, from: &str, to: &str, rule: &str| {
+        format!("BEGIN:{kind}\r\nDTSTART:{start}\r\nTZOFFSETFROM:{from}\r\nTZOFFSETTO:{to}\r\nRRULE:FREQ=YEARLY;{rule}\r\nEND:{kind}\r\n")
+    };
+    // Years outside 2 to 9990 are moved to the nearest end, and the year before the first one is written.
+    for (years, asked, spring, autumn) in
+        [(1..=2, i32::MIN, "00010325T020000", "00011028T030000"), (9989..=9990, i32::MAX, "99890326T020000", "99891029T030000")]
+    {
+        let (text, _) = written("Europe/Berlin", &berlin(years), asked, asked);
+        let want = format!(
+            "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n{}{}END:VTIMEZONE\r\n",
+            part("DAYLIGHT", spring, "+0100", "+0200", "BYMONTH=3;BYDAY=-1SU"),
+            part("STANDARD", autumn, "+0200", "+0100", "BYMONTH=10;BYDAY=-1SU"),
+        );
+        assert_eq!(text, want);
+    }
+}
+
 fn any_zone() -> impl Strategy<Value = (usize, i32)> {
     (0usize..6, -12 * 60i32..=14 * 60)
 }
@@ -266,11 +399,11 @@ fn zone_of(which: usize, minutes: i32) -> Rules {
 
 proptest! {
     #[test]
-    fn a_written_definition_reads_as_the_zone_it_was_written_for((which, minutes_east) in any_zone(), year in 1971i32..2090, span in 0i32..4, minutes in 0i64..365 * 24 * 60) {
+    fn a_written_definition_reads_as_the_zone_it_was_written_for((which, minutes_east) in any_zone(), year in 1971i16..2090, span in 0i16..4, minutes in 0i64..365 * 24 * 60) {
         let zone = zone_of(which, minutes_east);
-        let (text, read) = written("Example/Zone", &zone, year, year + span);
+        let (text, read) = written("Example/Zone", &zone, i32::from(year), i32::from(year + span));
         // Any time of those years is the instant the rules say.
-        let wall = at(year, 1, 1, 0, 0) + chrono::Duration::minutes(minutes) + chrono::Duration::days(i64::from(span) * 365);
+        let wall = at(year, 1, 1, 0, 0) + SignedDuration::from_mins(minutes) + SignedDuration::from_hours(i64::from(span) * 365 * 24);
         let instant = utc(wall);
         prop_assert_eq!(read.offset_at(instant), zone.offset_at(instant), "{} at {}\n{}", which, wall, text);
         // And a wall-clock time is the instant it shows, where the clock shows it once.

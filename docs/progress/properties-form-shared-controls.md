@@ -1,0 +1,1 @@
+Properties dialogs show shared rows and extra footer buttons when they use the form layout. The selected shared-row placement controls where those rows appear. Footer toggles follow the row's visibility and change rules. Hosted dialogs report the footer button actions and accept updates to editable shared fields and tab rows.

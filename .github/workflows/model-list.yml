@@ -1,0 +1,200 @@
+name: Model list
+
+# Asks the hosts whether the entries of crates/model-list/models.json are still right
+# (crates/model-list/README.md). The rules that need no connection are ordinary tests of the crate.
+# - Links: the addresses, sizes, SHA-256 and license texts of all entries, once a day and on a change
+#   of the crate.
+# - Whole files: every file of an entry is downloaded to its end and not stored, for new and changed
+#   entries on a change of the crate, and for all entries once a week.
+# When a scheduled run fails, the last job opens an issue, or updates the one that is open.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+    # The run with the whole files. The job `entries` compares this text.
+    - cron: "23 2 * * 6"
+  push:
+    branches: [main]
+    paths: ["crates/model-list/**", ".github/workflows/model-list.yml"]
+  pull_request:
+    paths: ["crates/model-list/**", ".github/workflows/model-list.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
+concurrency:
+  # A newer push to a pull request cancels the run it supersedes; the other runs always finish.
+  group: model-list-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  links:
+    name: Links of all entries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      failures: ${{ steps.links.outputs.failures }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
+      - name: Ask the hosts about every entry
+        id: links
+        shell: bash
+        run: |
+          status=0
+          target/release/model-list-check links | tee "$RUNNER_TEMP/links.txt" || status=$?
+          # The last lines are enough for the issue, and an output has a size limit.
+          {
+            echo "failures<<END_OF_FAILURES"
+            grep -E '^(WRONG|NO ANSWER) ' "$RUNNER_TEMP/links.txt" | tail -n 50 | cut -c1-400 || true
+            echo "END_OF_FAILURES"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+  entries:
+    name: Entries to download
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # For a pull request, the first parent of the checked-out commit is the base branch.
+          fetch-depth: 2
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
+      - name: Choose the entries
+        id: ids
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          choose() {
+            old="$RUNNER_TEMP/models.json"
+            case "$EVENT" in
+              schedule)
+                if [[ "$SCHEDULE" == "23 2 * * 6" ]]; then target/release/model-list-check ids; else echo '[]'; fi ;;
+              push | pull_request)
+                # A push can have more than one commit, so its list before is asked for by commit.
+                before='HEAD^1'
+                if [[ "$EVENT" == push ]]; then
+                  git fetch --quiet --depth=1 origin "$BEFORE" >&2 && before="$BEFORE" || before=
+                fi
+                if [[ -n "$before" ]] && git show "$before:crates/model-list/models.json" > "$old" 2>/dev/null; then
+                  target/release/model-list-check ids --changed-from "$old"
+                else
+                  target/release/model-list-check ids
+                fi ;;
+              *) target/release/model-list-check ids ;;
+            esac
+          }
+          ids=$(choose) || { echo "$ids"; exit 1; }
+          echo "ids=$ids" | tee -a "$GITHUB_OUTPUT"
+
+  files:
+    name: Whole files of ${{ matrix.id }}
+    needs: entries
+    if: needs.entries.outputs.ids != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # The runners can share the hosts' limits.
+      max-parallel: 4
+      matrix:
+        id: ${{ fromJSON(needs.entries.outputs.ids) }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
+      - name: Download every file and store nothing
+        env:
+          ID: ${{ matrix.id }}
+        run: |
+          status=0
+          target/release/model-list-check files "$ID" || status=$?
+          if [ "$status" -eq 4 ]; then
+            echo "::warning::A file was not downloaded for $ID."
+            exit 0
+          fi
+          exit "$status"
+
+  report:
+    name: Report a failed scheduled run
+    needs: [links, entries, files]
+    # A job that reaches its time limit can count as canceled.
+    if: >-
+      ${{ always() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - name: Open an issue, or update the open one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILURES: ${{ needs.links.outputs.failures }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: "Model list: a scheduled check failed"
+        run: |
+          {
+            echo "The scheduled check of \`crates/model-list/models.json\` failed: $RUN"
+            echo
+            echo "\`WRONG\` means that an entry no longer matches its host. \`NO ANSWER\` means that the host could not be"
+            echo "asked, also after more tries. \`crates/model-list/README.md\` says what to do. Close this issue when a run passes."
+            if [[ -n "$FAILURES" ]]; then
+              echo
+              echo '```text'
+              echo "${FAILURES//\`/}"
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          open=$(gh issue list --state open --author app/github-actions --search "in:title \"$TITLE\"" --json number,title \
+            --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [[ -n "$open" ]]; then
+            gh issue edit "$open" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi

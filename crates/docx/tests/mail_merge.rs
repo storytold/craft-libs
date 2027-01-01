@@ -398,7 +398,7 @@ fn foreign_mail_merge_spelling_is_preserved_with_and_without_a_real_merge() {
 
 #[test]
 fn explicit_opt_out_removes_unusable_mail_merge_with_aliased_names() {
-    let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true };
+    let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() };
     for unusable in
         [format!(r#"<x:mailMerge xmlns:x="{W}"><x:dataSource/></x:mailMerge>"#), format!(r#"<mailMerge xmlns="{W}"><dataSource/></mailMerge>"#)]
     {
@@ -420,7 +420,7 @@ fn explicit_opt_out_saves_the_edit_and_only_discards_unusable_mail_merge() {
     let mut doc = craft_docx::read(&fixture(&merge(), &broken)).unwrap();
     doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited. ", &craft_wordmodel::CharProps::default()).unwrap();
     assert!(matches!(craft_docx::write(&doc), Err(craft_docx::DocxError::MailMerge(_))));
-    let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true };
+    let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() };
     let saved = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
     let settings = part(&saved, "word/settings.xml");
     assert!(elements(&settings, "w:mailMerge").is_empty());

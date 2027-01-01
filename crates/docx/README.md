@@ -42,6 +42,13 @@ written back as it was read.
 `write(doc)`, `write_as(doc, Flavor)` for `.docx`, `.docm`, `.dotx` and `.dotm`; `write_flat`
 and `write_wordml2003` for the XML forms; `encrypt` for a password.
 
+ODT radio groups retain separate default/current selections in `ContentControl::radio` and
+the checkbox state. A DOCX checkbox SDT has no group membership, so package writes refuse
+these controls by default. A caller that warns about the loss of interactivity may opt into
+`write_as_with_options` with `WriteOptions::flatten_radio_controls`: it writes locked visible
+labels and current selection symbols instead of editable checkboxes. Save as ODT to retain
+editable radio groups and their defaults. This conversion leaves the source model unchanged.
+
 Equations (OMML) are read and written by `craft_math::omml`.
 
 ## Not here yet

@@ -469,6 +469,66 @@ fn palette_images_open_as_rgb() {
     assert!(decode(&build(true, false, &[d], &[0]).bytes).is_err());
 }
 
+/// TIFF LZW (MSB-first, 9-bit codes) of `data` as literals only; valid while the table stays
+/// under 512 entries.
+fn lzw_literals(data: &[u8]) -> Vec<u8> {
+    let (mut out, mut acc, mut nbits) = (Vec::new(), 0u32, 0u32);
+    for code in std::iter::once(256u32).chain(data.iter().map(|&b| u32::from(b))).chain(std::iter::once(257)) {
+        acc = acc << 9 | code;
+        nbits += 9;
+        while nbits >= 8 {
+            out.push((acc >> (nbits - 8)) as u8);
+            nbits -= 8;
+        }
+    }
+    if nbits > 0 {
+        out.push((acc << (8 - nbits)) as u8);
+    }
+    out
+}
+
+/// A palette image with one alpha sample after each index (`BitsPerSample` written once), as
+/// layout applications write EPS previews: it opens as RGBA with the palette colour and the alpha.
+#[test]
+fn palette_with_alpha_opens_as_rgba() {
+    let mut map = vec![0u64; 768];
+    map[0] = 0xffff;
+    map[1] = 16 * 257;
+    map[256 + 1] = 32 * 257;
+    map[512 + 1] = 48 * 257;
+    let with_alpha = |pixels: &[u8], extra: u64, lzw: bool| {
+        let mut d = strips(3, 1, 8, 1, 3, 1, pixels).tag(320, SHORT, &map).tag(338, SHORT, &[extra]);
+        for e in &mut d.entries {
+            match e.0 {
+                277 => e.2 = vec![V::N(2)],
+                259 if lzw => e.2 = vec![V::N(5)],
+                _ => {}
+            }
+        }
+        d.chunks = vec![if lzw { lzw_literals(pixels) } else { pixels.to_vec() }];
+        d
+    };
+    let unassociated = [0, 255, 1, 0, 1, 255];
+    for (little, big) in ORDERS {
+        for lzw in [false, true] {
+            let img = decode_ok(&build(little, big, &[with_alpha(&unassociated, 2, lzw)], &[0]).bytes);
+            assert_eq!((img.layout(), img.sample_type()), (ChannelLayout::Rgba, SampleType::U8));
+            assert_eq!(img.data(), &[255, 0, 0, 255, 16, 32, 48, 0, 16, 32, 48, 255], "little {little} big {big} lzw {lzw}");
+        }
+    }
+    // Associated alpha is turned straight: half-covered (16, 32, 48) was stored as is, so the
+    // colour was premultiplied by 128/255; fully transparent has no colour left.
+    let associated = [1, 128, 1, 0, 0, 255];
+    let img = decode_ok(&build(true, false, &[with_alpha(&associated, 1, false)], &[0]).bytes);
+    assert_eq!(img.data(), &[32, 64, 96, 128, 0, 0, 0, 0, 255, 0, 0, 255]);
+    // Alpha stored as a separate plane is refused, not misread.
+    let mut d = with_alpha(&unassociated, 2, false).tag(284, SHORT, &[2]);
+    d.chunks = vec![vec![0, 1, 0], vec![255, 0, 255]];
+    d.entries.retain(|e| e.0 != 278);
+    let d = d.tag(278, LONG, &[1]);
+    assert!(decode(&build(true, false, &[d], &[0]).bytes).is_err());
+}
+
 #[test]
 fn wide_and_odd_sample_formats() {
     for (little, big) in ORDERS {
@@ -515,7 +575,7 @@ fn every_ifd_and_subifd_is_listed_and_decodable() {
             gray_page(9, 7, 2, None).sub_ifds(sub_ty, &[4, 5]), // 1: page A, two SubIFDs
             gray_page(9, 7, 3, Some(4)),                        // 2: its transparency mask
             gray_page(5, 5, 4, Some(2)),                        // 3: page B (multi-page bit)
-            gray_page(3, 2, 5, Some(1)),                        // 4: SubIFD: reduced copy of A
+            gray_page(3, 2, 5, Some(1)).tag(274, SHORT, &[3]),  // 4: SubIFD: reduced copy of A, upside down
             gray_page(2, 1, 6, Some(1)),                        // 5: SubIFD: smaller copy
         ];
         let b = build(little, big, &dirs, &[0, 1, 2, 3]);
@@ -540,6 +600,9 @@ fn every_ifd_and_subifd_is_listed_and_decodable() {
         let img = decode_ok(&b.bytes);
         assert_eq!((img.dimensions(), img.data()[0]), ((9, 7), 2));
         assert_eq!(probe_size(&b.bytes).unwrap(), (9, 7), "the header probe sizes the page decode opens");
+        assert_eq!([1, 2, 6].map(|page| tiff_page_orientation(&b.bytes, page)), [1, 3, 1], "a page, its SubIFD and a missing page");
+        let inspected = inspect_raster(&b.bytes).unwrap().unwrap();
+        assert_eq!((inspected.width, inspected.height), (9, 7), "the inspected page is the one decode opens");
         assert_eq!(img.warnings, [DecodeWarning::MorePages { total: Some(2) }]);
         // Every directory decodes on request.
         for (i, (w, level)) in [(4, 1u8), (9, 2), (3, 5), (2, 6), (9, 3), (5, 4)].into_iter().enumerate() {
@@ -556,6 +619,62 @@ fn a_file_of_only_thumbnails_still_opens() {
     assert_eq!(tiff_info(&b.bytes).unwrap().default_page(), Some(0));
     assert_eq!(decode_ok(&b.bytes).data()[0], 7);
     assert_eq!(probe_size(&b.bytes).unwrap(), (4, 3));
+}
+
+#[test]
+fn the_resolution_of_each_directory_is_read() {
+    for (little, big) in ORDERS {
+        // A RATIONAL is two LONGs, numerator first, in the file's byte order.
+        let ratio = |n: u64, d: u64| if little { n | d << 32 } else { n << 32 | d };
+        let page = |kind, x, y| gray_page(2, 1, 1, Some(kind)).tag(282, RATIONAL, &[x]).tag(283, RATIONAL, &[y]);
+        let dirs = [
+            page(1, ratio(72, 1), ratio(72, 1)),
+            page(0, ratio(601, 2), ratio(150, 1)).tag(274, SHORT, &[6]),
+            page(0, ratio(100, 1), ratio(50, 1)).tag(296, SHORT, &[3]),
+            page(0, ratio(1, 1), ratio(1, 1)).tag(296, SHORT, &[1]),
+            page(0, ratio(300, 0), ratio(300, 1)),
+            // Without a readable YResolution, the XResolution is that of both axes.
+            gray_page(2, 1, 1, None).tag(282, RATIONAL, &[ratio(300, 1)]),
+            page(0, ratio(100, 1), ratio(300, 0)).tag(296, SHORT, &[3]),
+            page(0, ratio(300, 1), ratio(0, 1)),
+            gray_page(2, 1, 1, None).tag(283, RATIONAL, &[ratio(300, 1)]),
+        ];
+        let b = build(little, big, &dirs, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let default = tiff_default_page(&b.bytes).unwrap();
+        assert_eq!((default.index, default.ifd_offset), (1, b.ifd_at[1]));
+        assert_eq!(decode_ok(&b.bytes).meta.dpi, Some((150.0, 300.5)), "page 1 is turned upright");
+        assert_eq!(file_resolution(&b.bytes), Some((150.0, 300.5)), "the probe answers for the page decode opens");
+        let want =
+            [Some((72.0, 72.0)), Some((300.5, 150.0)), Some((254.0, 127.0)), None, None, Some((300.0, 300.0)), Some((254.0, 254.0)), None, None];
+        for (i, want) in want.into_iter().enumerate() {
+            let read = tiff_directory_resolution(&b.bytes, b.ifd_at[i]);
+            assert_eq!(read, want, "page {i} little {little} big {big}");
+            let decoded = decode_tiff_page(&b.bytes, i, &DecodeOptions { keep_orientation: true, ..Default::default() }).unwrap();
+            assert_eq!(decoded.meta.dpi, read.map(|(x, y)| (x as f32, y as f32)), "page {i} little {little} big {big}");
+        }
+        for outside in [0, b.bytes.len() as u64, u64::MAX] {
+            assert_eq!(tiff_directory_resolution(&b.bytes, outside), None);
+        }
+        let b = build(little, big, &[dirs[0].clone(), page(1, ratio(96, 1), ratio(96, 1))], &[0, 1]);
+        assert_eq!(file_resolution(&b.bytes), Some((72.0, 72.0)));
+        let b = build(little, big, &[dirs[0].clone(), gray_page(2, 1, 1, None)], &[0, 1]);
+        assert_eq!(file_resolution(&b.bytes), None);
+        // A unit that is not a number counts as inches.
+        let b = build(little, big, &[page(0, ratio(300, 1), ratio(300, 1)).tag(296, ASCII, &[3])], &[0]);
+        assert_eq!(tiff_directory_resolution(&b.bytes, b.ifd_at[0]), Some((300.0, 300.0)));
+        assert_eq!(file_resolution(&b.bytes), Some((300.0, 300.0)));
+        // DOUBLEs that are not positive, not finite, or outside the range of the image's resolution.
+        for value in [0.0f64, f64::INFINITY, 1e308, 1e40, 1e-60] {
+            let bits = [value.to_bits()];
+            let page = gray_page(2, 1, 1, None).tag(282, 12, &bits).tag(283, 12, &bits).tag(296, SHORT, &[3]);
+            let b = build(little, big, &[page], &[0]);
+            assert_eq!((tiff_directory_resolution(&b.bytes, b.ifd_at[0]), decode_ok(&b.bytes).meta.dpi), (None, None), "{value}");
+        }
+    }
+    for not_a_tiff in [&b""[..], b"II*", b"not a TIFF header"] {
+        assert!(tiff_default_page(not_a_tiff).is_err());
+        assert_eq!(tiff_directory_resolution(not_a_tiff, 8), None);
+    }
 }
 
 #[test]
@@ -806,12 +925,19 @@ fn zoo() -> Vec<Vec<u8>> {
 }
 
 fn poke(bytes: &[u8]) {
+    poke_all(bytes);
+}
+
+fn poke_all(bytes: &[u8]) {
     let _ = decode(bytes);
     let _ = decode_with(bytes, &DecodeOptions { limits: Limits { max_alloc: 16 << 20, ..Limits::default() }, ..Default::default() });
     let _ = exif_orientation(bytes);
     let _ = tiff_orientation(bytes);
     let _ = probe_size(bytes);
     if let Ok(info) = tiff_info(bytes) {
+        let page = tiff_default_page(bytes).unwrap();
+        assert_eq!(Some(page.index), info.default_page());
+        let _ = tiff_directory_resolution(bytes, page.ifd_offset);
         for i in 0..info.pages.len().min(8) {
             let _ = decode_tiff_page(bytes, i, &DecodeOptions::default());
         }
@@ -832,7 +958,11 @@ fn zoo_decodes_and_never_panics_when_cut_or_corrupted() {
             poke(&f[..cut]);
         }
         for i in (0..f.len()).filter(|i| (i + k) % step == 0) {
-            for flip in [0xffu8, 0x80, 0x01] {
+            // nightly flips each byte three ways; the gate one way per byte, rotating, so the sampled bytes together see all
+            let flips = [0xffu8, 0x80, 0x01];
+            let one = [flips[(i / step) % 3]];
+            for flip in if step == 1 { &flips[..] } else { &one[..] } {
+                let flip = *flip;
                 let mut g = f.clone();
                 g[i] ^= flip;
                 poke(&g);

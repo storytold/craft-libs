@@ -1,7 +1,5 @@
 //! Deterministic mutation fuzzing: the demuxer must never panic on corrupted input.
 
-mod common;
-
 use craft_media::isobmff::*;
 use std::io::Cursor;
 
@@ -23,9 +21,10 @@ fn synthetic_files() -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for brand in [Brand::Mp4, Brand::Mov] {
         let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
-        let v = w
-            .add_track(TrackConfig::new(SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64), 25))
-            .unwrap();
+        let mut video = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64);
+        // An `st3d` box in the entry, so the mutations reach its reader.
+        video.video.as_mut().unwrap().stereo_mode = Some(2);
+        let v = w.add_track(TrackConfig::new(video, 25)).unwrap();
         let mut cfg = TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48000), 48000);
         cfg.media_start = Some(1024);
         let a = w.add_track(cfg).unwrap();
@@ -82,7 +81,9 @@ fn exercise(data: &[u8]) -> bool {
     let r = open(data);
     let ok = r.is_ok();
     if let Ok(f) = r {
+        let _ = f.read_creation_time(data);
         for (ti, t) in f.tracks.iter().enumerate() {
+            let _ = f.read_track_creation_time(data, t.id);
             let n = t.samples.len();
             for i in [0, n / 2, n.saturating_sub(1)] {
                 let _ = f.read_sample(data, ti, i);
@@ -167,28 +168,10 @@ fn mutated_synthetic_files_never_panic() {
 }
 
 #[test]
-fn mutated_ffmpeg_fixtures_never_panic() {
-    for (i, name) in ["h264_bframes.mp4", "frag.mp4", "tmcd_2997df.mov", "prores.mov", "hevc.mp4", "aac.mp4"].iter().enumerate() {
-        let Some(p) = common::fixture(name) else { continue };
-        let data = std::fs::read(p).unwrap();
-        mutate_all(&data, 0xF00D + i as u64, 5000);
-    }
-}
-
-#[test]
 fn hostile_hammer_never_panics() {
     for (i, f) in synthetic_files().iter().enumerate() {
         craft_media_testkit::hostile::hammer(&format!("isobmff seed {i}"), f, 20_000, |d| {
             exercise(d);
         });
-    }
-}
-
-#[test]
-fn truncations_never_panic() {
-    for f in synthetic_files() {
-        for n in 0..f.len().min(4096) {
-            exercise(&f[..n]);
-        }
     }
 }

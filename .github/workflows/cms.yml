@@ -11,6 +11,16 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
@@ -23,7 +33,7 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
       # Release: the FOGRA39 fit and ink-limit tests take about 35 s in debug and 4 s here. Tests that need
       # installed system profiles print "skipped:" when none are present.

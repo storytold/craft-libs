@@ -110,10 +110,11 @@ impl<'a> Deref for Pages<'a> {
 /// repeated entries. This also bounds the stack, visited set and returned pages.
 /// Budget exhaustion or failed frame/page reservation rejects the whole traversal;
 /// it must not trigger the unbounded brute-force page-repair fallback.
-const MAX_PAGE_TREE_WORK: usize = 100_000;
+/// This is the default of [`DecodeLimits::max_page_tree_entries`](crate::DecodeLimits::max_page_tree_entries).
+pub(crate) const MAX_PAGE_TREE_ENTRIES: usize = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
-enum PageTreeError {
+pub(crate) enum PageTreeError {
     Malformed,
     Limit,
     Cancelled,
@@ -324,7 +325,16 @@ impl<'a> ContentReader<'a> {
                 continue;
             }
 
-            let incremental = stream.incremental();
+            // Craft patch: a stream that declares `/Length 0` with only whitespace before a whole
+            // `endstream` token adds no content, whatever its filters. An empty Flate stream never
+            // reaches a final block, but nothing of the page is missing. A stream whose decryption
+            // fails, or whose payload was recovered as empty under a larger or missing `/Length`
+            // or without a verified boundary, still reads as incomplete.
+            let incremental = if stream.is_declared_empty() {
+                Incremental::Plain
+            } else {
+                stream.incremental()
+            };
             let left = cap.saturating_sub(whole_used);
             if matches!(&incremental, Incremental::Whole) && left == 0 {
                 accepting_pieces = false;
@@ -672,8 +682,12 @@ impl<'a> Page<'a> {
     }
 
     /// Return an untyped iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn operations(&self) -> UntypedIter<'_> {
-        self.operations_impl().unwrap_or(UntypedIter::empty())
+        let mut iter = self.operations_impl().unwrap_or(UntypedIter::empty());
+        iter.set_decode_limits(self.ctx.decode_limits());
+        iter
     }
 
     /// Get the raw dictionary of the page.
@@ -687,6 +701,8 @@ impl<'a> Page<'a> {
     }
 
     /// Return a typed iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn typed_operations(&self) -> TypedIter<'_> {
         TypedIter::from_untyped(self.operations())
     }
@@ -788,15 +804,6 @@ impl<'a> Resources<'a> {
         let ctx = parent.ctx.clone();
 
         Self::new(resources, Some(parent), &ctx)
-    }
-
-    // PdfCraft patch: page-tree inheritance stops at any present Resources dictionary.
-    fn for_page(resources: Option<Dict<'a>>, parent: Self) -> Self {
-        let properties = resources.as_ref().map_or_else(|| parent.properties.clone(), |dict| dict.get::<Dict<'_>>(PROPERTIES).unwrap_or_default());
-        let mut result = Self::from_parent(resources.unwrap_or_default(), parent);
-        result.properties = properties.clone();
-        result.page_properties = properties;
-        result
     }
 
     /// Create form resources, using page Properties only when Resources is absent.
@@ -918,7 +925,7 @@ pub const LETTER: Rect = Rect {
 };
 
 pub(crate) mod cached {
-    use crate::page::{MAX_PAGE_TREE_WORK, PageTreeError, Pages};
+    use crate::page::{PageTreeError, Pages};
     use crate::reader::ReaderContext;
     use crate::xref::XRef;
     use core::ops::Deref;
@@ -939,11 +946,9 @@ pub(crate) mod cached {
     }
 
     impl CachedPages {
-        pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
-            Self::new_with_limit(xref, MAX_PAGE_TREE_WORK)
-        }
-
-        pub(super) fn new_with_limit(xref: Arc<XRef>, work_limit: usize) -> Option<Self> {
+        /// The pages of `xref`, within its document's [`max_page_tree_entries`](crate::DecodeLimits::max_page_tree_entries).
+        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, PageTreeError> {
+            let work_limit = xref.decode_limits().max_page_tree_entries();
             // SAFETY:
             // - The XRef's location is stable in memory:
             //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
@@ -954,18 +959,18 @@ pub(crate) mod cached {
             let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
 
             let ctx = ReaderContext::new(xref_reference, false);
-            let pages = match xref_reference.get_with(xref.trailer_data().pages_ref, &ctx) {
-                Some(p) => match Pages::new(&p, &ctx, xref_reference, work_limit) {
-                    Ok(pages) => pages,
-                    Err(PageTreeError::Malformed) => Pages::new_brute_force(&ctx, xref_reference)?,
-                    // A limit is a failed load, never permission to bypass the bound
-                    // or return a partially walked page tree through repair.
-                    Err(PageTreeError::Limit | PageTreeError::Cancelled) => return None,
-                },
-                None => Pages::new_brute_force(&ctx, xref_reference)?,
+            let tree = xref_reference
+                .get_with(xref.trailer_data().pages_ref, &ctx)
+                .ok_or(PageTreeError::Malformed)
+                .and_then(|p| Pages::new(&p, &ctx, xref_reference, work_limit));
+            let pages = match tree {
+                Err(PageTreeError::Malformed) => {
+                    Pages::new_brute_force(&ctx, xref_reference).ok_or(PageTreeError::Malformed)?
+                }
+                result => result?,
             };
 
-            Some(Self { pages, _xref: xref })
+            Ok(Self { pages, _xref: xref })
         }
 
         pub(crate) fn get(&self) -> &Pages<'_> {
@@ -976,7 +981,7 @@ pub(crate) mod cached {
 
 #[cfg(test)]
 mod page_tree_tests {
-    use super::{MAX_PAGE_TREE_WORK, Rotation, cached};
+    use super::{MAX_PAGE_TREE_ENTRIES, PageTreeError, Rotation, cached};
     use crate::object::{FromBytes, Name};
     use crate::{DecodeLimits, Pdf};
     use core::fmt::Write;
@@ -999,8 +1004,24 @@ mod page_tree_tests {
     }
 
     fn cached_with_limit(objects: &[String], limit: usize) -> Option<cached::CachedPages> {
-        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", DecodeLimits::default()).unwrap();
-        cached::CachedPages::new_with_limit(cached::Arc::new(xref), limit)
+        let limits = DecodeLimits::default().with_max_page_tree_entries(limit);
+        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", limits).unwrap();
+        cached::CachedPages::new(cached::Arc::new(xref)).ok()
+    }
+
+    #[test]
+    fn a_page_tree_past_the_default_limit_opens_when_the_caller_raises_it() {
+        // The root and one entry for each kid. The repeated ones name the same page.
+        let kids = "3 0 R ".repeat(MAX_PAGE_TREE_ENTRIES);
+        let bytes = pdf_bytes(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>"),
+            "<< /Type /Page /MediaBox [0 0 40 40] >>".to_string(),
+        ]);
+        let open = |limits| Pdf::new_with_limits(bytes.clone(), limits);
+        assert!(matches!(open(DecodeLimits::default()), Err(crate::LoadPdfError::Invalid)));
+        let raised = DecodeLimits::default().with_max_page_tree_entries(MAX_PAGE_TREE_ENTRIES + 1);
+        assert_eq!(open(raised).unwrap().pages().len(), 1);
     }
 
     #[test]
@@ -1022,7 +1043,10 @@ mod page_tree_tests {
         objects.extend((0..1000).map(|_| String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>")));
         let (xref, _) = crate::xref::root_xref_controlled(pdf_bytes(&objects).into(), b"", DecodeLimits::default(), Some(control)).unwrap();
         armed.store(true, Ordering::Relaxed);
-        assert!(cached::CachedPages::new(cached::Arc::new(xref)).is_none());
+        assert!(matches!(
+            cached::CachedPages::new(cached::Arc::new(xref)),
+            Err(PageTreeError::Cancelled)
+        ));
         assert_eq!(polls.load(Ordering::Relaxed), 100);
         assert_eq!(cached_with_limit(&objects, 100_000).unwrap().get().len(), 1000);
     }
@@ -1047,7 +1071,7 @@ mod page_tree_tests {
         let pdf = Pdf::new_with_limits(pdf_bytes(&objects), limits).unwrap();
         assert_eq!(pdf.pages().len(), 1);
         let page = &pdf.pages()[0];
-        assert_eq!(page.raw().obj_id().unwrap().obj_number, (depth + 2) as i32);
+        assert_eq!(page.raw().obj_id().unwrap().obj_number, depth + 2);
         let media = page.media_box();
         assert_eq!((media.x0, media.y0, media.x1, media.y1), (0.0, 0.0, 300.0, 400.0));
         let crop = page.crop_box();
@@ -1082,7 +1106,7 @@ mod page_tree_tests {
             "<< /Type /Page /MediaBox [0 0 80 80] >>",
         ]
         .map(str::to_string);
-        let pages = cached_with_limit(&objects, MAX_PAGE_TREE_WORK).unwrap();
+        let pages = cached_with_limit(&objects, MAX_PAGE_TREE_ENTRIES).unwrap();
         let ids: Vec<_> = pages.get().iter().map(|page| page.raw().obj_id().unwrap().obj_number).collect();
         assert_eq!(ids, [5, 8, 4, 7]);
         assert!(matches!(pages.get()[0].rotation(), Rotation::Flipped));
@@ -1393,6 +1417,61 @@ mod content_reader_tests {
             let (_, incomplete) = read_content(page_pdf(&data, filter), 4096, 7);
             assert!(incomplete, "failed {filter} must not look like complete content");
         }
+    }
+
+    #[test]
+    fn empty_filtered_streams_add_no_content_and_are_complete() {
+        let (out, incomplete) = read_content(page_pdf(b"", "/Filter /FlateDecode"), 4096, 7);
+        assert!(out.is_empty());
+        assert!(!incomplete, "an empty Flate stream is no content, not cut content");
+
+        let first = stored_zlib(b"q");
+        let last = stored_zlib(b"Q");
+        let pdf = page_pdf_array(
+            &[
+                (first.as_slice(), "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>"),
+                (last.as_slice(), "/Filter /FlateDecode"),
+            ],
+            &[0, 1, 2, 3],
+        );
+        for piece in [1, 7, 4096] {
+            let (out, incomplete) = read_content(pdf.clone(), 4096, piece);
+            assert_eq!(out, b"q   Q ", "piece {piece}");
+            assert!(!incomplete, "piece {piece}");
+        }
+
+        // A `/Length` that promises bytes the file does not hold: the payload recovered between
+        // `stream` and `endstream` is empty, but content is missing.
+        let missing = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 40 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(missing.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a payload recovered as empty is not a declared empty stream");
+
+        let fractional = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0.5 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(fractional.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a fractional length is not a declared empty stream");
+    }
+
+    #[test]
+    fn zero_length_flate_with_payload_and_no_endstream_is_incomplete() {
+        // Neither the declared boundary nor a later `endstream` can be verified, so parsing
+        // must use the last-resort declared length despite the payload following it.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\npayload\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "an unverified zero-length stream must not look complete");
+    }
+
+    #[test]
+    fn zero_length_flate_with_comment_payload_is_incomplete() {
+        // Recovery can skip a comment to find `endstream`, but those bytes are data.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\n% payload\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "comment bytes must not certify an empty stream");
     }
 
     #[test]

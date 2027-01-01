@@ -2,11 +2,16 @@
 
 use crate::canvas::Canvas;
 use crate::dib::Rgba;
-use crate::{Error, Item, MAX_BYTES, MAX_ITEMS, Seg, is_metafile, parse};
+use crate::{Item, MAX_BYTES, PartReader, Seg, is_metafile, parse};
 
+mod chunks;
+mod clips;
 mod limits;
 mod model;
+mod parts;
 mod played;
+mod regions;
+mod tiff;
 
 fn h16(v: i32) -> Vec<u8> {
     (v as i16).to_le_bytes().to_vec()
@@ -134,187 +139,6 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-3
 }
 
-#[test]
-fn wmf_rectangle_with_solid_brush() {
-    let recs = [
-        wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)])),
-        wrec(0x012D, &h16(0)),
-        wrec(0x041B, &cat(vec![h16(70), h16(110), h16(20), h16(10)])),
-    ];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    assert_eq!((p.width, p.height), (100.0, 50.0));
-    assert_eq!(p.items.len(), 1);
-    let (segs, fill, stroke, even_odd) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(100.0, 0.0), Seg::Line(100.0, 50.0), Seg::Line(0.0, 50.0), Seg::Close]);
-    assert_eq!(fill, Some([255, 0, 0, 255]));
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
-    assert!(even_odd);
-}
-
-#[test]
-fn wmf_polyline_with_pen() {
-    let recs = [
-        wrec(0x02FA, &cat(vec![h16(0), h16(4), h16(0), h32(0x0000_FF00)])),
-        wrec(0x012D, &h16(0)),
-        wrec(0x0325, &cat(vec![h16(3), h16(0), h16(0), h16(50), h16(0), h16(50), h16(40)])),
-    ];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    assert_eq!((p.width, p.height), (50.0, 40.0));
-    let (segs, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(50.0, 0.0), Seg::Line(50.0, 40.0)]);
-    assert_eq!(fill, None);
-    assert_eq!(stroke, Some(([0, 255, 0, 255], 4.0)));
-}
-
-#[test]
-fn wmf_polygon_fill_rule_follows_polyfillmode() {
-    let square = cat(vec![h16(4), h16(0), h16(0), h16(10), h16(0), h16(10), h16(10), h16(0), h16(10)]);
-    let winding = [wrec(0x0106, &h16(2)), wrec(0x0324, &square)];
-    let p = parse(&wmf(&winding, None)).unwrap();
-    assert!(!path_segs(&p.items[0]).3, "WINDING fills use the nonzero rule");
-    let alternate = [wrec(0x0324, &square)];
-    let p = parse(&wmf(&alternate, None)).unwrap();
-    let (segs, fill, _, even_odd) = path_segs(&p.items[0]);
-    assert!(even_odd, "default ALTERNATE is even-odd");
-    assert_eq!(fill, Some([255, 255, 255, 255]));
-    assert_eq!(segs.last(), Some(&Seg::Close));
-}
-
-#[test]
-fn wmf_stretchdib_flips_bottom_up_rows() {
-    let params = cat(vec![h32(0x00CC_0020), h16(0), h16(2), h16(2), h16(0), h16(0), h16(10), h16(20), h16(0), h16(0), dib24_bottom_up()]);
-    let p = parse(&wmf(&[wrec(0x0F43, &params)], None)).unwrap();
-    assert_eq!((p.width, p.height), (20.0, 10.0));
-    let Item::Bitmap { rect, width, height, rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rect, &[0.0, 0.0, 20.0, 10.0]);
-    assert_eq!((*width, *height), (2, 2));
-    assert_eq!(rgba.as_slice(), DIB24_RGBA);
-}
-
-#[test]
-fn wmf_mapping_window_and_viewport() {
-    let recs = [
-        wrec(0x0103, &h16(8)),
-        wrec(0x020B, &cat(vec![h16(100), h16(100)])),
-        wrec(0x020C, &cat(vec![h16(50), h16(50)])),
-        wrec(0x020E, &cat(vec![h16(100), h16(100)])),
-        wrec(0x0214, &cat(vec![h16(100), h16(100)])),
-        wrec(0x0213, &cat(vec![h16(150), h16(150)])),
-    ];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    assert_eq!((p.width, p.height), (100.0, 100.0));
-    let (segs, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(100.0, 100.0)]);
-    assert_eq!(fill, None);
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
-}
-
-#[test]
-fn wmf_placeable_header_sets_frame_in_points() {
-    let p = parse(&wmf(&[wrec(0x041B, &cat(vec![h16(1440), h16(2880), h16(0), h16(0)]))], Some([0, 0, 2880, 1440]))).unwrap();
-    assert_eq!((p.width, p.height), (144.0, 72.0));
-}
-
-#[test]
-fn emf_stretchdibits_flips_and_fits_frame() {
-    let mut payload = vec![0u8; 16];
-    payload.extend(cat(vec![
-        e32(0),
-        e32(0),
-        e32(0),
-        e32(0),
-        e32(2),
-        e32(2),
-        e32(80),
-        e32(40),
-        e32(120),
-        e32(16),
-        e32(0),
-        e32(0x00CC_0020),
-        e32(100),
-        e32(50),
-    ]));
-    payload.extend(info_header(2, 2, 24, 16));
-    payload.extend(dib24_bottom_up().get(40..).unwrap_or_default());
-    let rec = erec(81, &payload);
-    // A 25 x 12.5 mm frame is 70.87 x 35.43 points; the bitmap fills the whole frame.
-    let file = emf(&[rec], [0, 0, 100, 50], [0, 0, 2500, 1250]);
-    let p = parse(&file).unwrap();
-    let (w, h) = (2500.0 * 72.0 / 2540.0, 1250.0 * 72.0 / 2540.0);
-    assert!(close(p.width, w as f32) && close(p.height, h as f32));
-    let Item::Bitmap { rect, width, height, rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert!(rect.iter().zip([0.0, 0.0, w, h]).all(|(a, b)| close(*a, b as f32)));
-    assert_eq!((*width, *height), (2, 2));
-    assert_eq!(rgba.as_slice(), DIB24_RGBA);
-}
-
-#[test]
-fn emf_world_transform_scales_geometry() {
-    let xf = cat([2.0f32, 0.0, 0.0, 2.0, 0.0, 0.0].iter().map(|v| v.to_le_bytes().to_vec()).collect());
-    let recs = [erec(35, &xf), erec(27, &cat(vec![e32(0), e32(0)])), erec(54, &cat(vec![e32(10), e32(5)]))];
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    assert_eq!((p.width, p.height), (20.0, 10.0));
-    let (segs, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(20.0, 10.0)]);
-    assert_eq!(fill, None);
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
-}
-
-#[test]
-fn emf_ellipse_is_four_cubics_back_to_start() {
-    let rect = cat(vec![e32(0), e32(0), e32(40), e32(20)]);
-    let p = parse(&emf(&[erec(42, &rect)], [0; 4], [0; 4])).unwrap();
-    let (segs, fill, _, _) = path_segs(&p.items[0]);
-    assert_eq!(segs.len(), 6);
-    assert_eq!(segs[0], Seg::Move(40.0, 10.0));
-    assert!(matches!(segs[4], Seg::Cubic(_, _, _, _, x, y) if close(x, 40.0) && close(y, 10.0)));
-    assert_eq!(segs[5], Seg::Close);
-    assert_eq!(fill, Some([255, 255, 255, 255]));
-}
-
-#[test]
-fn emf_path_bracket_strokeandfill_uses_stock_black_brush() {
-    let bounds = vec![0u8; 16];
-    let recs = [
-        erec(59, &[]),
-        erec(27, &cat(vec![e32(0), e32(0)])),
-        erec(54, &cat(vec![e32(10), e32(0)])),
-        erec(54, &cat(vec![e32(10), e32(10)])),
-        erec(61, &[]),
-        erec(60, &[]),
-        erec(37, &h32(0x8000_0004)),
-        erec(63, &bounds),
-    ];
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    assert_eq!(p.items.len(), 1);
-    let (segs, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(10.0, 0.0), Seg::Line(10.0, 10.0), Seg::Close]);
-    assert_eq!(fill, Some([0, 0, 0, 255]));
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
-}
-
-#[test]
-fn item_cap_stops_the_parse_and_keeps_the_rest() {
-    let rect = wrec(0x041B, &cat(vec![h16(10), h16(10), h16(0), h16(0)]));
-    let recs: Vec<Vec<u8>> = (0..MAX_ITEMS + 10).map(|_| rect.clone()).collect();
-    let p = parse(&wmf(&recs, None)).unwrap();
-    assert_eq!(p.items.len(), MAX_ITEMS);
-    assert!(p.truncated);
-    let p = parse(&wmf(&recs[..MAX_ITEMS], None)).unwrap();
-    assert_eq!((p.items.len(), p.truncated), (MAX_ITEMS, false), "exactly the cap is not past it");
-}
-
-#[test]
-fn detection_and_garbage() {
-    let w = wmf(&[wrec(0x041B, &cat(vec![h16(1), h16(1), h16(0), h16(0)]))], None);
-    let e = emf(&[erec(42, &cat(vec![e32(0), e32(0), e32(4), e32(4)]))], [0; 4], [0; 4]);
-    assert!(is_metafile(&w));
-    assert!(is_metafile(&e));
-    assert!(!is_metafile(b"hello world, not a metafile"));
-    assert_eq!(parse(b"hello world, not a metafile").unwrap_err(), Error::NotMetafile);
-    assert!(parse(&[]).is_err());
-}
-
 /// Fixed-seed LCG (Knuth's constants): the fuzz inputs are reproducible.
 struct Lcg(u64);
 
@@ -357,7 +181,8 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         [0, 0, 20, 10],
         [0, 0, 2540, 1270],
     );
-    for file in [&wfile, &efile] {
+    let wmfc_file = wmf(&wmfc_chunks(&efile, &[efile.len() / 2, efile.len() - efile.len() / 2]), None);
+    for file in [&wfile, &efile, &wmfc_file] {
         for n in 0..=file.len() {
             let prefix = &file[..n];
             let _ = parse(prefix);
@@ -371,7 +196,11 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         let _ = parse(&buf);
     }
     for i in 0..1500usize {
-        let mut buf = if i.is_multiple_of(2) { efile.clone() } else { wfile.clone() };
+        let mut buf = match i % 3 {
+            0 => efile.clone(),
+            1 => wfile.clone(),
+            _ => wmfc_file.clone(),
+        };
         for _ in 0..8 {
             let at = rng.rnd() as usize % buf.len();
             buf[at] = rng.rnd() as u8;
@@ -379,21 +208,15 @@ fn truncated_random_and_mutated_inputs_never_panic() {
         let _ = parse(&buf);
     }
     for i in 0..500usize {
-        let mut buf = if i.is_multiple_of(2) { efile.clone() } else { wfile.clone() };
+        let mut buf = match i % 3 {
+            0 => efile.clone(),
+            1 => wfile.clone(),
+            _ => wmfc_file.clone(),
+        };
         let at = rng.rnd() as usize % buf.len();
         buf[at..].iter_mut().for_each(|b| *b = 0xFF);
         let _ = parse(&buf);
     }
-}
-
-#[test]
-fn wmf_stock_null_brush_by_16_bit_handle_has_no_fill() {
-    // SELECTOBJECT with 0x8005 is the NULL_BRUSH stock object (0x8000 | 5), so the rectangle is outline only.
-    let recs = [wrec(0x012D, &h16(0x8005u16 as i32)), wrec(0x041B, &cat(vec![h16(70), h16(110), h16(20), h16(10)]))];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    let (_, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(fill, None);
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
 }
 
 #[test]
@@ -406,13 +229,6 @@ fn emf_frame_comes_from_rclframe_not_device_bounds() {
     assert!(close(p.width, w as f32) && close(p.height, (1250.0 * 72.0 / 2540.0) as f32));
     let (segs, ..) = path_segs(&p.items[0]);
     assert!(matches!(segs[1], Seg::Line(x, _) if close(x, (w / 2.0) as f32)), "{segs:?}");
-}
-
-#[test]
-fn emf_bounds_stand_in_when_the_frame_is_empty() {
-    let rec = erec(43, &cat(vec![e32(0), e32(0), e32(50), e32(25)]));
-    let p = parse(&emf(&[rec], [0, 0, 50, 25], [0; 4])).unwrap();
-    assert_eq!((p.width, p.height), (50.0, 25.0));
 }
 
 #[test]
@@ -455,25 +271,6 @@ fn wmf_negative_destination_width_mirrors_the_bitmap() {
 }
 
 #[test]
-fn emf_blackness_bitblt_fills_black_without_a_source() {
-    let mut payload = vec![0u8; 16];
-    payload.extend(cat(vec![e32(10), e32(20), e32(30), e32(40), e32(0x0000_0042)]));
-    let p = parse(&emf(&[erec(76, &payload)], [0; 4], [0; 4])).unwrap();
-    let (segs, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(fill, Some([0, 0, 0, 255]));
-    assert_eq!(stroke, None);
-    assert_eq!(segs.len(), 5);
-}
-
-#[test]
-fn emf_savedc_past_the_stack_cap_stops_the_parse() {
-    let mut recs: Vec<Vec<u8>> = (0..=crate::MAX_STACK).map(|_| erec(33, &[])).collect();
-    recs.push(erec(43, &cat(vec![e32(0), e32(0), e32(10), e32(10)])));
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    assert!(p.items.is_empty(), "records after the cap must not be drawn");
-}
-
-#[test]
 fn canvas_stops_at_the_byte_budget() {
     // Two 128 MB bitmaps fit the budget; the third would exceed it and stops the canvas.
     let mut cv = Canvas::new();
@@ -489,7 +286,7 @@ fn canvas_stops_at_the_byte_budget() {
 #[test]
 fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     let img = || Rgba { w: 4, h: 4, px: vec![0u8; 64] };
-    let diamond = || Some(vec![(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)]);
+    let diamond = || Some([(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)].into());
     let mut cv = Canvas::new();
     cv.set_clip(diamond());
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
@@ -504,7 +301,7 @@ fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     // A clip that leaves none of the bitmap refuses nothing.
     let mut cv = Canvas::new();
     cv.hold(MAX_BYTES - 1);
-    cv.set_clip(Some(vec![(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)]));
+    cv.set_clip(Some([(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)].into()));
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
     assert!(!cv.full() && cv.dropped_images == 0);
     // A bitmap drawn with a raster operation is counted the same way.
@@ -548,12 +345,6 @@ fn dib_rec(typ: u32, fields: &[(usize, u32)], blobs: &[(usize, &[u8])], info: &[
     let mut b: Vec<(usize, &[u8])> = blobs.to_vec();
     b.extend([(at, info), (bits_at, bits)]);
     erec_at(typ, bits_at + bits.len(), &f, &b)
-}
-
-/// BITBLT (76) with destination `dst` = [x, y, w, h] and a 40-byte header DIB.
-fn bitblt_rec(rop: u32, dst: [u32; 4], info: &[u8], bits: &[u8]) -> Vec<u8> {
-    let fields = [(24, dst[0]), (28, dst[1]), (32, dst[2]), (36, dst[3]), (40, rop)];
-    dib_rec(76, &fields, &[], info, bits)
 }
 
 #[test]
@@ -605,34 +396,6 @@ fn emf_polybezier_starts_its_own_figure_and_keeps_the_current_point() {
 }
 
 #[test]
-fn hairline_pen_stays_zero_under_an_anisotropic_window() {
-    // Window 2000 x 2000 onto a 1 x 1 viewport: a cosmetic pen must not become one device unit wide.
-    let recs = [
-        wrec(0x0103, &h16(8)),
-        wrec(0x020C, &cat(vec![h16(2000), h16(2000)])),
-        wrec(0x020E, &cat(vec![h16(1), h16(1)])),
-        wrec(0x0214, &cat(vec![h16(0), h16(0)])),
-        wrec(0x0213, &cat(vec![h16(2000), h16(2000)])),
-    ];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    assert_eq!((p.width, p.height), (1.0, 1.0));
-    let (segs, _, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(segs.last(), Some(&Seg::Line(1.0, 1.0)));
-    assert_eq!(stroke, Some(([0, 0, 0, 255], 0.0)));
-}
-
-#[test]
-fn null_pen_is_recognised_under_extra_style_bits() {
-    // Pen style 0x105: PS_NULL (5) with a flag above the style nibble still draws no outline.
-    let pen = erec_at(38, 28, &[(8, 0), (12, 0x105), (16, 1), (24, 0)], &[]);
-    let recs = [pen, erec(37, &h32(0)), erec(43, &cat(vec![e32(0), e32(0), e32(10), e32(10)]))];
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    let (_, fill, stroke, _) = path_segs(&p.items[0]);
-    assert_eq!(fill, Some([255, 255, 255, 255]));
-    assert_eq!(stroke, None);
-}
-
-#[test]
 fn metric_map_mode_flips_y_and_scales_to_device_pixels_emf() {
     // LOMETRIC is 0.1 mm per unit; the header maps 4 device pixels to 1 mm. Points go y-up, so the
     // drawing lies below its origin and the picture frame moves up to its top.
@@ -640,16 +403,6 @@ fn metric_map_mode_flips_y_and_scales_to_device_pixels_emf() {
     let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
     let (segs, ..) = path_segs(&p.items[0]);
     assert!(close_seg(&segs[0], Seg::Move(0.0, 20.0)) && close_seg(&segs[1], Seg::Line(40.0, 0.0)), "{segs:?}");
-}
-
-#[test]
-fn metric_map_mode_uses_96_dpi_for_wmf() {
-    let recs = [wrec(0x0103, &h16(2)), wrec(0x0214, &cat(vec![h16(0), h16(0)])), wrec(0x0213, &cat(vec![h16(50), h16(100)]))];
-    let p = parse(&wmf(&recs, None)).unwrap();
-    let px_mm = 96.0 / 25.4;
-    let (segs, ..) = path_segs(&p.items[0]);
-    let (x, y) = (100.0 * 0.1 * px_mm, 50.0 * 0.1 * px_mm);
-    assert!(close_seg(&segs[0], Seg::Move(0.0, y as f32)) && close_seg(&segs[1], Seg::Line(x as f32, 0.0)), "{segs:?}");
 }
 
 /// Segment equality within [`close`] tolerance.
@@ -673,38 +426,6 @@ fn isotropic_mode_uses_one_scale_and_keeps_axis_signs() {
     let p = parse(&wmf(&recs, None)).unwrap();
     let (segs, ..) = path_segs(&p.items[0]);
     assert!(close_seg(&segs[0], Seg::Move(0.0, 100.0)) && close_seg(&segs[1], Seg::Line(100.0, 50.0)), "{segs:?}");
-}
-
-#[test]
-fn modify_world_with_an_unknown_mode_keeps_the_transform() {
-    let scale2 = cat([2.0f32, 0.0, 0.0, 2.0, 0.0, 0.0].iter().map(|v| v.to_le_bytes().to_vec()).collect());
-    let identity = cat([1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0].iter().map(|v| v.to_le_bytes().to_vec()).collect());
-    let recs =
-        [erec(35, &scale2), erec(36, &cat(vec![identity, h32(99)])), erec(27, &cat(vec![e32(0), e32(0)])), erec(54, &cat(vec![e32(10), e32(5)]))];
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    let (segs, ..) = path_segs(&p.items[0]);
-    assert_eq!(segs, &vec![Seg::Move(0.0, 0.0), Seg::Line(20.0, 10.0)]);
-}
-
-#[test]
-fn round_rect_accepts_reversed_corners() {
-    let normal = crate::geom::round_rect(0.0, 0.0, 10.0, 20.0, 4.0, 4.0);
-    assert_eq!(crate::geom::round_rect(10.0, 20.0, 0.0, 0.0, 4.0, 4.0), normal);
-    assert_eq!(crate::geom::round_rect(10.0, 0.0, 0.0, 20.0, 4.0, 4.0), normal);
-}
-
-#[test]
-fn stroke_width_is_clamped_to_the_picture_diagonal() {
-    // A 1440-unit placeable picture is 72 points square (diagonal 101.8); a 5000-unit pen would be 250.
-    let recs = [
-        wrec(0x02FA, &cat(vec![h16(0), h16(5000), h16(0), h32(0)])),
-        wrec(0x012D, &h16(0)),
-        wrec(0x041B, &cat(vec![h16(1440), h16(1440), h16(0), h16(0)])),
-    ];
-    let p = parse(&wmf(&recs, Some([0, 0, 1440, 1440]))).unwrap();
-    assert_eq!((p.width, p.height), (72.0, 72.0));
-    let (_, _, stroke, _) = path_segs(&p.items[0]);
-    assert!(close(stroke.unwrap_or(([0; 4], 0.0)).1, 72.0 * 2.0f32.sqrt()), "{stroke:?}");
 }
 
 /// A WMF rectangle from (0, 0) to (1, 1), so a picture's frame starts at the origin.
@@ -744,16 +465,6 @@ fn wmf_dibstretchblt_stretches_the_dib_into_its_destination() {
 }
 
 #[test]
-fn wmf_negative_destination_height_mirrors_the_rows() {
-    let params = cat(vec![h32(0x00CC_0020), h16(0), h16(2), h16(2), h16(0), h16(0), h16(-10), h16(20), h16(0), h16(0), dib24_bottom_up()]);
-    let p = parse(&wmf(&[wrec(0x0F43, &params)], None)).unwrap();
-    let Item::Bitmap { rect, rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rect, &[0.0, 0.0, 20.0, 10.0]);
-    // Blue, green on top; red, white below.
-    assert_eq!(rgba.as_slice(), [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]);
-}
-
-#[test]
 fn wmf_dibbitblt_copies_the_dib_at_its_destination() {
     // The rectangle fixes the picture origin at (0, 0); the DIB lands at x = 5, y = 6.
     let mut params = cat(vec![h32(0x00CC_0020), h16(0), h16(0), h16(2), h16(2), h16(6), h16(5)]);
@@ -763,20 +474,6 @@ fn wmf_dibbitblt_copies_the_dib_at_its_destination() {
     let Item::Bitmap { rect, width, height, rgba, .. } = &p.items[1] else { panic!("expected a bitmap") };
     assert_eq!(rect, &[5.0, 6.0, 2.0, 2.0]);
     assert_eq!((*width, *height), (2, 2));
-    assert_eq!(rgba.as_slice(), DIB24_RGBA);
-}
-
-#[test]
-fn emf_setdibitstodevice_draws_the_image_at_its_own_size() {
-    let dib = dib24_bottom_up();
-    let (info, bits) = (&dib[..40], &dib[40..]);
-    // Destination x/y at 24, src x/y at 32, size at 40, bmi at 48 (offset, length), bits at 56, scan start
-    // 68 and scan count 72.
-    let fields = [(24, 10), (28, 20), (40, 2), (44, 2), (48, 112), (52, 40), (56, 152), (60, 16), (72, 2)];
-    let rec = erec_at(80, 168, &fields, &[(112, info), (152, bits)]);
-    let p = parse(&emf(&[rec], [0; 4], [0; 4])).unwrap();
-    let Item::Bitmap { rect, rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rect, &[0.0, 0.0, 2.0, 2.0]);
     assert_eq!(rgba.as_slice(), DIB24_RGBA);
 }
 
@@ -821,29 +518,6 @@ fn emf_alphablend_uses_constant_and_per_pixel_alpha() {
 }
 
 #[test]
-fn emf_srcand_mask_draws_all_but_its_white_pixels() {
-    // SRCAND over white paper is the source itself; white keeps the destination, so it is transparent.
-    let dib = dib24_bottom_up();
-    let rec = bitblt_rec(0x0088_00C6, [0, 0, 2, 2], &dib[..40], &dib[40..]);
-    let p = parse(&emf(&[rec], [0; 4], [0; 4])).unwrap();
-    let Item::Bitmap { rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rgba.as_slice(), [255, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 255, 0, 255]);
-}
-
-#[test]
-fn emf_srcpaint_makes_black_pixels_transparent() {
-    // A 2 x 1 DIB: black, then red. SRCPAINT leaves black transparent; SRCCOPY keeps it opaque.
-    let info = info_header(2, 1, 24, 8);
-    let bits = [0u8, 0, 0, 0, 0, 255, 0, 0];
-    let p = parse(&emf(&[bitblt_rec(0x00EE_0086, [0, 0, 2, 1], &info, &bits)], [0; 4], [0; 4])).unwrap();
-    let Item::Bitmap { rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rgba.as_slice(), [0, 0, 0, 0, 255, 0, 0, 255]);
-    let p = parse(&emf(&[bitblt_rec(0x00CC_0020, [0, 0, 2, 1], &info, &bits)], [0; 4], [0; 4])).unwrap();
-    let Item::Bitmap { rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
-    assert_eq!(rgba.as_slice(), [0, 0, 0, 255, 255, 0, 0, 255]);
-}
-
-#[test]
 fn wmf_dib_palette_entries_are_skipped_before_the_bits() {
     // A 24-bit DIB with biClrUsed = 2 carries two RGBQUADs (8 bytes) before its pixel bits.
     let mut info = info_header(2, 2, 24, 16);
@@ -855,17 +529,6 @@ fn wmf_dib_palette_entries_are_skipped_before_the_bits() {
     let p = parse(&wmf(&[wrec(0x0F43, &params)], None)).unwrap();
     let Item::Bitmap { rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
     assert_eq!(rgba.as_slice(), DIB24_RGBA);
-}
-
-#[test]
-fn emf_point_counts_past_the_budget_are_rejected() {
-    // A count of 4 billion points in a record that cannot hold them: nothing is drawn and nothing is allocated.
-    let mut poly = vec![0u8; 16];
-    poly.extend(cat(vec![h32(u32::MAX), h32(0), h32(0)]));
-    let mut groups = vec![0u8; 16];
-    groups.extend(cat(vec![h32(u32::MAX), h32(u32::MAX), h32(1)]));
-    let p = parse(&emf(&[erec(4, &poly), erec(7, &groups)], [0; 4], [0; 4])).unwrap();
-    assert!(p.items.is_empty());
 }
 
 #[test]
@@ -881,35 +544,6 @@ fn emf_polypolygon_counts_must_fit_the_record() {
     assert_eq!(p.items.len(), 1);
     let (segs, ..) = path_segs(&p.items[0]);
     assert_eq!(segs.iter().filter(|s| matches!(s, Seg::Move(..))).count(), 2, "{segs:?}");
-}
-
-/// EMR_EXTCREATEPEN into slot 1 with LogPenEx style, width and brush style, then a selected rectangle.
-fn ext_pen_rect(style: u32, width: u32, brush: u32) -> Option<([u8; 4], f32)> {
-    let pen = erec_at(95, 52, &[(8, 1), (28, style), (32, width), (36, brush), (40, 0x0000_FF00)], &[]);
-    let recs = [pen, erec(37, &h32(1)), erec(43, &cat(vec![e32(0), e32(0), e32(10), e32(10)]))];
-    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
-    path_segs(&p.items[0]).2
-}
-
-#[test]
-fn emf_ext_pen_cosmetic_is_a_hairline_and_null_brush_draws_nothing() {
-    // PS_COSMETIC widths are device pixels: a hairline, not one logical unit.
-    assert_eq!(ext_pen_rect(0, 1, 0), Some(([0, 255, 0, 255], 0.0)));
-    // PS_GEOMETRIC (0x10000) keeps its logical width.
-    assert_eq!(ext_pen_rect(0x0001_0000, 4, 0), Some(([0, 255, 0, 255], 4.0)));
-    // A BS_NULL brush draws no line.
-    assert_eq!(ext_pen_rect(0x0001_0000, 4, 1), None);
-}
-
-#[test]
-fn flip_tolerates_a_short_pixel_buffer() {
-    let mut img = Rgba { w: 2, h: 2, px: vec![1u8; 7] };
-    crate::dib::flip(&mut img, true, true);
-    assert_eq!(img.px.len(), 7);
-    // Three rows held of four: only the rows present swap (0 with 2).
-    let mut img = Rgba { w: 1, h: 4, px: (0u8..12).collect() };
-    crate::dib::flip(&mut img, false, true);
-    assert_eq!(img.px, [8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3]);
 }
 
 #[test]
@@ -1113,28 +747,6 @@ fn place_expands_a_clip_region_once_for_the_items_that_share_it() {
         .collect();
     assert!(regions.len() == 2000 && regions.iter().all(|r| *r == regions[0]));
 }
-
-#[test]
-fn place_keeps_only_finite_bounded_bitmaps_with_area() {
-    let bitmap = |rect: [f32; 4]| Item::Bitmap { rect, transform: [0.0; 6], width: 1, height: 1, rgba: vec![0; 4], region: None, clips: Vec::new() };
-    let pic = crate::Picture {
-        width: 100.0,
-        height: 50.0,
-        items: vec![
-            bitmap([f32::NAN, 0.0, 10.0, 10.0]),
-            bitmap([0.0, 0.0, 0.0, 10.0]),
-            bitmap([0.0, 0.0, 2e6, 10.0]),
-            bitmap([0.0, 0.0, f32::INFINITY, 10.0]),
-            bitmap([10.0, 5.0, 10.0, 10.0]),
-        ],
-        ..Default::default()
-    };
-    let placed = pic.place(kurbo::Rect::new(0.0, 0.0, 200.0, 100.0), [0.0; 4]);
-    assert_eq!(placed.len(), 1);
-    let crate::PlacedItem::Bitmap { index, rect, .. } = &placed[0] else { panic!("expected a bitmap") };
-    assert_eq!((*index, *rect), (4, kurbo::Rect::new(20.0, 10.0, 40.0, 30.0)));
-}
-
 /// `size` against the full parse: same numbers or same error, and whether the header decided it.
 fn assert_size_matches_parse(file: &[u8], from_header: bool, what: &str) {
     let full = parse(file).map(|p| (p.width, p.height));
@@ -1213,78 +825,6 @@ fn size_of_a_truncated_or_mutated_file_equals_the_full_parse() {
     }
 }
 
-/// Time of the full parse against the header-only size for an EMF with one 8000 x 5000, 1 bpp bitmap
-/// (5 MB, decodes to 160 MB): `cargo test -p craft-metafile --release -- --ignored --nocapture size_speed`.
-#[test]
-#[ignore = "timing only"]
-fn size_speed() {
-    let (w, h) = (8000i32, 5000i32);
-    let mut payload = vec![0u8; 16];
-    payload.extend(cat(vec![
-        e32(0),
-        e32(0),
-        e32(0),
-        e32(0),
-        e32(w),
-        e32(h),
-        e32(80),
-        e32(48),
-        e32(128),
-        h32((w / 8 * h) as u32),
-        e32(0),
-        e32(0x00CC_0020),
-        e32(100),
-        e32(50),
-    ]));
-    payload.extend(info_header(w, h, 1, 0));
-    payload.extend([0, 0, 0, 0, 255, 255, 255, 0]);
-    payload.extend((0..(w / 8 * h) as usize).map(|i| (i * 31) as u8));
-    let file = emf(&[erec(81, &payload)], [0, 0, 100, 50], [0, 0, 2500, 1250]);
-    for round in 0..4 {
-        let t = std::time::Instant::now();
-        let full = parse(&file).map(|p| (p.width, p.height));
-        let full_ms = t.elapsed().as_secs_f64() * 1e3;
-        let t = std::time::Instant::now();
-        let fast = crate::size(&file);
-        let fast_ms = t.elapsed().as_secs_f64() * 1e6;
-        assert_eq!(full, fast);
-        eprintln!("round {round}: parse {full_ms:.1} ms, size {fast_ms:.1} us");
-    }
-}
-
-#[test]
-fn take_pixels_returns_only_drawable_bitmaps() {
-    let mut ok = Item::Bitmap { rect: [0.0; 4], transform: [0.0; 6], width: 2, height: 1, rgba: vec![7; 8], region: None, clips: Vec::new() };
-    assert_eq!(ok.take_pixels(), Some((2, 1, vec![7; 8])));
-    assert!(matches!(&ok, Item::Bitmap { rgba, .. } if rgba.is_empty()), "the pixels move out");
-    let mut short = Item::Bitmap { rect: [0.0; 4], transform: [0.0; 6], width: 2, height: 2, rgba: vec![0; 8], region: None, clips: Vec::new() };
-    assert_eq!(short.take_pixels(), None);
-    let side = crate::MAX_BITMAP_SIDE + 1;
-    let mut wide = Item::Bitmap {
-        rect: [0.0; 4],
-        transform: [0.0; 6],
-        width: side,
-        height: 1,
-        rgba: vec![0; side as usize * 4],
-        region: None,
-        clips: Vec::new(),
-    };
-    assert_eq!(wide.take_pixels(), None);
-    let mut path = Item::Path {
-        segs: Vec::new(),
-        fill: None,
-        stroke: None,
-        even_odd: false,
-        line: crate::LineStyle::default(),
-        region: None,
-        clips: Vec::new(),
-    };
-    assert_eq!(path.take_pixels(), None);
-    let pic = |width: f32, height: f32| crate::Picture { width, height, items: Vec::new(), ..Default::default() };
-    assert!(pic(1.0, 2.0).has_size());
-    assert!(!pic(0.0, 2.0).has_size() && !pic(f32::NAN, 2.0).has_size() && !pic(1.0, f32::INFINITY).has_size());
-}
-
 /// The rectangle a WMF RECTANGLE record covers, from its path's corners.
 fn rect_extent(item: &Item) -> (f32, f32, f32, f32) {
     let (segs, ..) = path_segs(item);
@@ -1342,19 +882,6 @@ fn placeable_wmf_keeps_its_target_when_the_window_changes_shape() {
     assert_eq!((p.width, p.height), (30.0, 15.0));
     let (x0, y0, x1, y1) = rect_extent(&p.items[0]);
     assert!(close(x0, 0.0) && close(y0, 0.0) && close(x1, 30.0) && close(y1, 15.0), "{x0} {y0} {x1} {y1}");
-}
-
-#[test]
-fn rop2_nop_draws_nothing_until_the_mode_changes() {
-    // A coat of arms that first draws its bounding rectangle with the R2_NOP mix mode (no output),
-    // then its shapes with R2_COPYPEN. Restoring a saved state brings R2_NOP back.
-    let rect = |n: i32| wrec(0x041B, &cat(vec![h16(n), h16(n), h16(0), h16(0)]));
-    let recs = [wrec(0x0104, &h16(11)), rect(100), wrec(0x001E, &[]), wrec(0x0104, &h16(13)), rect(50), wrec(0x0127, &h16(-1)), rect(20)];
-    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
-    assert_eq!(p.items.len(), 1, "{:?}", p.items);
-    let (_, _, x1, y1) = rect_extent(&p.items[0]);
-    // 50 of 100 units in a 5-point picture.
-    assert!(close(x1, 2.5) && close(y1, 2.5), "{x1} {y1}");
 }
 
 #[test]
@@ -1449,25 +976,6 @@ fn wmf_text_reads_the_font_string_dx_colour_and_alignment() {
     assert_eq!((t.h_align, t.v_align), (HAlign::Center, VAlign::Baseline));
     assert!(close6(t.transform, [1.0, 0.0, 0.0, 1.0, 50.0, 60.0]), "{:?}", t.transform);
     assert_eq!(t.clip, None);
-}
-
-#[test]
-fn font_height_sign_and_default_state_are_kept() {
-    // A positive height is the cell height; it stays positive for the renderer to resolve. Without
-    // SETTEXTALIGN the reference point is the top left; without SETBKMODE the cell is filled white.
-    let recs = [wfont(30, 400, [0, 0, 0], 0, 0, b"Times New Roman"), wrec(0x012D, &h16(0)), wtext(5, 5, b"x", 0, None, &[])];
-    let p = wmf200(&recs);
-    let t = texts(&p)[0];
-    assert_eq!(t.font.height, 30.0);
-    assert_eq!(t.font.family, "Times New Roman");
-    assert_eq!((t.h_align, t.v_align), (HAlign::Left, VAlign::Top));
-    assert_eq!(t.background, Some([255, 255, 255, 255]));
-    assert!(t.dx.is_empty(), "no dx array in the record");
-    // Right and bottom.
-    let p = wmf200(&[wrec(0x012E, &h16(2 | 8)), wtext(5, 5, b"x", 0, None, &[])]);
-    let t = texts(&p)[0];
-    assert_eq!((t.h_align, t.v_align), (HAlign::Right, VAlign::Bottom));
-    assert_eq!(t.font, crate::Font::default(), "no font selected");
 }
 
 #[test]
@@ -1611,24 +1119,6 @@ fn wmf_textout_reads_its_string_and_position() {
     assert!(close6(t.transform, [1.0, 0.0, 0.0, 1.0, 30.0, 40.0]), "{:?}", t.transform);
 }
 
-#[test]
-fn savedc_restores_text_colour_and_font() {
-    let recs = [
-        wfont(-10, 400, [0, 0, 0], 0, 0, b"One"),
-        wrec(0x012D, &h16(0)),
-        wrec(0x0209, &h32(0x0000_00FF)),
-        wrec(0x001E, &[]),
-        wfont(-10, 400, [0, 0, 0], 0, 0, b"Two"),
-        wrec(0x012D, &h16(1)),
-        wrec(0x0209, &h32(0x00FF_0000)),
-        wrec(0x0127, &h16(-1)),
-        wtext(0, 0, b"x", 0, None, &[]),
-    ];
-    let p = wmf200(&recs);
-    let t = texts(&p)[0];
-    assert_eq!((t.font.family.as_str(), t.color), ("One", [255, 0, 0, 255]));
-}
-
 /// EMR_EXTCREATEFONTINDIRECTW in slot 1: LogFont at 12, face at 40.
 fn efont(height: i32, esc: i32, weight: i32, italic: u8, charset: u8, face: &str) -> Vec<u8> {
     let mut v = cat(vec![h32(1), e32(height), e32(0), e32(esc), e32(esc), e32(weight)]);
@@ -1755,26 +1245,6 @@ fn wmf_dib_pattern_brush_paints_its_rows_top_down() {
     // 96-dpi pixels of a picture in points, laid from the picture's corner.
     assert!(close(t.cell[0], 0.75) && close(t.cell[1], 0.75) && t.origin == [0.0, 0.0], "{:?} {:?}", t.cell, t.origin);
     assert_eq!(path_segs(&p.items[1]).2.map(|s| s.0), Some([255, 0, 0, 255]));
-}
-
-#[test]
-fn hatch_brushes_draw_lines_over_the_background_mode() {
-    let hatch = |style: i32| wrec(0x02FC, &cat(vec![h16(2), h32(0x00FF_0000), h16(style)]));
-    let rect = wrec(0x041B, &cat(vec![h16(50), h16(50), h16(0), h16(0)]));
-    // HS_CROSS over a transparent background.
-    let p = wmf200(&[hatch(4), wrec(0x012D, &h16(0)), wrec(0x0102, &h16(1)), rect.clone()]);
-    let t = pattern_of(&p.items[0]);
-    let blue = [0, 0, 255, 255];
-    assert_eq!((tile_px(t, 3, 7), tile_px(t, 7, 3)), (blue, blue));
-    assert_eq!(tile_px(t, 3, 3)[3], 0, "gaps are transparent");
-    // HS_BDIAGONAL over the opaque white background.
-    let p = wmf200(&[hatch(3), wrec(0x012D, &h16(0)), rect.clone()]);
-    let t = pattern_of(&p.items[0]);
-    assert_eq!((tile_px(t, 0, 7), tile_px(t, 7, 0)), (blue, blue));
-    assert_eq!(tile_px(t, 0, 0), [255, 255, 255, 255]);
-    // An unknown hatch style draws no fill.
-    let p = wmf200(&[hatch(9), wrec(0x012D, &h16(0)), rect]);
-    assert!(p.items.iter().all(|i| !matches!(i, Item::Pattern { .. })), "{:?}", p.items);
 }
 
 #[test]
@@ -1920,14 +1390,6 @@ fn hostile_text_and_brush_records_never_panic() {
 }
 
 #[test]
-fn text_items_are_capped_like_any_other() {
-    let t = wtext(0, 0, b"x", 0, None, &[]);
-    let recs: Vec<Vec<u8>> = (0..MAX_ITEMS + 5).map(|_| t.clone()).collect();
-    let p = wmf200(&recs);
-    assert_eq!(p.items.len(), MAX_ITEMS);
-}
-
-#[test]
 fn pattern_brush_pixels_count_against_the_byte_budget() {
     // 256 × 256 one-bit pattern brushes (256 KiB of RGBA each): far fewer than the object table
     // holds fit the budget, and the parse stops there.
@@ -1947,16 +1409,6 @@ fn item_region(item: &Item) -> Option<&[[f32; 4]]> {
         Item::Path { region, .. } | Item::Bitmap { region, .. } | Item::Pattern { region, .. } => region.as_deref(),
         Item::Text(t) => t.region.as_deref(),
     }
-}
-
-#[test]
-fn emf_intersect_clip_rect_limits_later_records_only() {
-    let full = cat(vec![e32(0), e32(0), e32(80), e32(40)]);
-    let clip = cat(vec![e32(10), e32(5), e32(40), e32(30)]);
-    let p = parse(&emf(&[erec(43, &full), erec(30, &clip), erec(43, &full)], [0, 0, 80, 40], [0; 4])).unwrap();
-    assert_eq!(p.items.len(), 2);
-    assert_eq!(item_region(&p.items[0]), None);
-    assert_eq!(item_region(&p.items[1]), Some(&[[10.0, 5.0, 40.0, 30.0]][..]));
 }
 
 #[test]
@@ -2196,17 +1648,6 @@ fn emfplus_object_split_across_records_is_joined() {
     assert!(matches!(&p.items[0], Item::Bitmap { width: 2, height: 2, .. }));
 }
 
-#[test]
-fn emfplus_compressed_png_image_decodes() {
-    let mut png = Vec::new();
-    let img = image::RgbaImage::from_pixel(3, 1, image::Rgba([1, 2, 3, 255]));
-    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-    let obj = cat(vec![h32(0xDBC0_1002), h32(1), h32(0), h32(0), h32(0), h32(0), h32(1), png]);
-    let draw = prec(0x401A, 2, &cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 3.0, 1.0]), f32s(&[0.0, 0.0, 3.0, 1.0])]));
-    let p = plus_pic(vec![prec(0x4008, 0x0500 | 2, &obj), draw]);
-    assert!(matches!(&p.items[0], Item::Bitmap { width: 3, height: 1, rgba, .. } if rgba[..4] == [1, 2, 3, 255]));
-}
-
 fn font_obj(family: &str, em: f32, unit: u32, style: u32) -> Vec<u8> {
     cat(vec![h32(0xDBC0_1002), f32s(&[em]), h32(unit), h32(style), h32(0), h32(family.encode_utf16().count() as u32), u16s(family)])
 }
@@ -2244,16 +1685,6 @@ fn emfplus_driver_string_uses_character_codes_and_positions() {
 }
 
 #[test]
-fn emfplus_glyph_index_driver_strings_map_back_in_core_fonts_only() {
-    // Glyph indices (no CmapLookup): 36, 69 are "Ab" in Arial's standard glyph order.
-    let gi = || prec(0x4036, 0x8000, &cat(vec![h32(0xFF00_0000), h32(0), h32(0), h32(2), h16(36), h16(69), f32s(&[0.0, 0.0, 6.0, 0.0])]));
-    let p = plus_pic(vec![prec(0x4008, 0x0600, &font_obj("Arial", 10.0, 0, 0)), gi()]);
-    assert!(matches!(&p.items[0], Item::Text(t) if t.text == "Ab"), "{:?}", p.items);
-    // An unknown font's glyph indices cannot be mapped: nothing is drawn.
-    assert!(plus_pic(vec![prec(0x4008, 0x0600, &font_obj("Calibri", 10.0, 0, 0)), gi()]).items.is_empty());
-}
-
-#[test]
 fn emfplus_linear_gradient_fills_with_a_shaded_tile() {
     // Red to blue across x = 0..100.
     let brush =
@@ -2265,18 +1696,6 @@ fn emfplus_linear_gradient_fills_with_a_shaded_tile() {
     assert!(px(0)[0] > 240 && px(0)[2] < 15, "left is red: {:?}", px(0));
     let right = (tile.width as usize - 2).min(127);
     assert!(px(right)[2] > 230 && px(right)[0] < 25, "right is blue: {:?}", px(right));
-}
-
-#[test]
-fn emfplus_hatch_brush_fills_with_an_8x8_tile() {
-    // GDI+ HatchStyle.Percent50 (12), as used by System.Drawing's HatchBrush.
-    let brush = cat(vec![h32(0xDBC0_1002), h32(1), h32(12), h32(0xFF00_0000), h32(0xFFFF_FFFF)]);
-    let fill = prec(0x400A, 0, &cat(vec![h32(0), h32(1), f32s(&[0.0, 0.0, 16.0, 16.0])]));
-    let p = plus_pic(vec![prec(0x4008, 0x0100, &brush), fill]);
-    let tile = pattern_of(&p.items[0]);
-    assert_eq!((tile.width, tile.height), (8, 8));
-    let foreground = tile.rgba.as_chunks::<4>().0.iter().filter(|px| **px == [0, 0, 0, 255]).count();
-    assert_eq!(foreground, 32, "Percent50 uses equal foreground and background coverage");
 }
 
 #[test]
@@ -2293,11 +1712,98 @@ fn gdi_plus_percentage_hatch_styles_keep_the_documented_coverage() {
             assert_eq!(foreground, (percent * 64 + 50) / 100, "percentage style {style}");
         }
     }
-    for style in 18..=52 {
+    for style in (30..=47).chain([52]) {
         assert!(crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).is_none(), "style {style} has no confirmed tile mapping");
     }
     assert!(crate::canvas::emfplus_hatch_tile(53, fg, Some(bg)).is_none(), "out-of-range values stay unsupported");
     assert!(crate::canvas::hatch_tile(9, fg, Some(bg)).is_none(), "GDI's six-style range is unchanged");
+}
+
+/// The first rows of the tiles of the GDI+ styles made of lines and squares, `#` for the foreground.
+#[test]
+fn gdi_plus_line_hatch_styles_have_the_documented_spacing_and_width() {
+    let (fg, bg) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    let rows = |style| {
+        let tile = crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).expect("a tile");
+        assert_eq!(tile.len(), 8 * 8 * 4);
+        let marks: String = tile.as_chunks::<4>().0.iter().map(|px| if *px == fg { '#' } else { '.' }).collect();
+        [0, 1, 2, 3, 4].map(|y| marks[y * 8..y * 8 + 8].to_string())
+    };
+    let (none, all) = ("........", "########");
+    for (style, want) in [
+        (18, ["#...#...", ".#...#..", "..#...#.", "...#...#", "#...#..."]),
+        (19, ["...#...#", "..#...#.", ".#...#..", "#...#...", "...#...#"]),
+        (20, ["##..##..", ".##..##.", "..##..##", "#..##..#", "##..##.."]),
+        (21, ["..##..##", ".##..##.", "##..##..", "#..##..#", "..##..##"]),
+        (22, ["##.....#", "###.....", ".###....", "..###...", "...###.."]),
+        (23, ["#.....##", ".....###", "....###.", "...###..", "..###..."]),
+        (24, ["...#...#"; 5]),
+        (25, [none, none, none, all, none]),
+        (26, [".#.#.#.#"; 5]),
+        (27, [none, all, none, all, none]),
+        (28, ["..##..##"; 5]),
+        (29, [none, none, all, all, none]),
+        (48, ["...#...#", "...#...#", "...#...#", all, "...#...#"]),
+        (49, ["##..##..", "##..##..", "..##..##", "..##..##", "##..##.."]),
+        (50, ["####....", "####....", "####....", "####....", "....####"]),
+        (51, ["#......#", ".#....#.", "..#..#..", "...##...", "...##..."]),
+    ] {
+        assert_eq!(rows(style), want, "style {style}");
+    }
+}
+
+/// A turned image that crosses the clip keeps its pixels and gets the clip as a path. One inside the
+/// clip has no path, and one outside it is left out.
+#[test]
+fn emfplus_clips_turned_images_to_their_polygon() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    // The world is turned about the origin, so the images lie along the diagonal of the clip.
+    let images = [[20.0, -5.0, 10.0, 10.0], [60.0, -10.0, 20.0, 20.0], [200.0, -5.0, 10.0, 10.0]].map(|at| draw_image(2, at));
+    let p = plus_pic([vec![clip, turn, img], images.to_vec()].concat());
+    let clips: Vec<usize> = p
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Bitmap { width: 2, height: 2, clips, .. } => clips.len(),
+            _ => panic!("a whole bitmap: {item:?}"),
+        })
+        .collect();
+    assert_eq!((clips, p.dropped_images), (vec![0, 1], 0));
+    // The file gives no frame, so the picture is as large as what shows: from the corner (20, 5) of the image inside the
+    // clip, which the turn puts at x = 15 / √2, to the edge of the clip at 50.
+    let left = 15.0 / 2.0_f32.sqrt();
+    assert!((p.width - (50.0 - left)).abs() < 0.001, "{}", p.width);
+}
+
+/// Turned images that cross the same clip share its path.
+#[test]
+fn emfplus_turned_images_share_the_path_of_their_clip() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    let at = draw_image(2, [60.0, -10.0, 20.0, 20.0]);
+    let p = plus_pic(vec![clip, turn, img, at.clone(), at]);
+    let paths: Vec<_> = p.items.iter().flat_map(|item| if let Item::Bitmap { clips, .. } = item { clips.as_slice() } else { &[] }).collect();
+    let [first, second] = paths.as_slice() else { panic!("a path for each image: {paths:?}") };
+    assert!(std::sync::Arc::ptr_eq(first, second));
+}
+
+/// Nested saves are restored by the id of the save, and a file with more of them than are kept stops there.
+#[test]
+fn emfplus_saves_past_the_limit_stop_the_parse() {
+    let square = || prec(0x400A, 0x8000, &cat(vec![h32(0xFF00_0000), h32(1), f32s(&[0.0, 0.0, 10.0, 10.0])]));
+    let nested = |saves: u32| {
+        let mut recs = vec![square()];
+        recs.extend((0..saves).map(|id| prec(0x4025, 0, &h32(id))));
+        // Moved after the last save, and back.
+        recs.extend([prec(0x402D, 0, &f32s(&[100.0, 0.0])), prec(0x4026, 0, &h32(saves - 1)), square()]);
+        let p = plus_pic(recs);
+        (p.items.len(), p.truncated, p.width)
+    };
+    let most = u32::try_from(crate::MAX_STACK).unwrap();
+    assert_eq!([nested(100), nested(most), nested(most + 1)], [(2, false, 10.0), (2, false, 10.0), (1, true, 10.0)]);
 }
 
 #[test]
@@ -2319,17 +1825,6 @@ fn emfplus_clip_rect_cuts_fills_strokes_and_images() {
     let Item::Bitmap { rect, width, .. } = &p.items[2] else { panic!() };
     assert_eq!(*width, 1);
     assert!(close(rect[2], 10.0));
-}
-
-#[test]
-fn emfplus_reset_clip_and_restore_bring_drawing_back() {
-    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 1.0, 1.0]));
-    let fill = || prec(0x400A, 0x8000, &cat(vec![h32(0xFF00_0000), h32(1), f32s(&[10.0, 10.0, 5.0, 5.0])]));
-    let p = plus_pic(vec![prec(0x4025, 0, &h32(1)), clip, fill(), prec(0x4026, 0, &h32(1)), fill()]);
-    assert_eq!(p.items.len(), 1);
-    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 1.0, 1.0]));
-    let p = plus_pic(vec![clip, fill(), prec(0x4031, 0, &[]), fill()]);
-    assert_eq!(p.items.len(), 1);
 }
 
 #[test]
@@ -2429,6 +1924,36 @@ fn emfplus_nested_metafile_image_draws_its_items_into_the_destination() {
     assert!(segs.contains(&Seg::Line(40.0, 20.0)), "{segs:?}");
 }
 
+#[test]
+fn emfplus_nested_turned_bitmap_sizes_a_frameless_picture_by_what_shows() {
+    let inner = emf(
+        &[plus_comment(&[
+            plus_header(false),
+            prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0])),
+            prec(0x402F, 0, &f32s(&[45.0])),
+            prec(0x4008, 0x0500 | 2, &bitmap_2x2()),
+            draw_image(2, [60.0, -10.0, 20.0, 20.0]),
+        ])],
+        [0; 4],
+        [0; 4],
+    );
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    let replay = |mut recs: Vec<Vec<u8>>| {
+        recs.extend([prec(0x4008, 0x0500 | 3, &obj), draw_image(3, [0.0, 0.0, 20.0, 20.0])]);
+        plus_pic(recs)
+    };
+    let p = replay(vec![]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 1);
+    assert!(close(p.width, 20.0) && close(p.height, 20.0), "{} x {}", p.width, p.height);
+
+    // The outer clip cuts the visible bitmap in half across its width.
+    let p = replay(vec![prec(0x4032, 0, &f32s(&[-1.0, -100.0, 11.0, 200.0]))]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 2);
+    assert!(close(p.width, 10.0), "{}", p.width);
+}
+
 /// Curves and a region fill, as an EMF+ only file (also written to `$CRAFT_METAFILE_EMF_OUT` to look at).
 fn curves_file() -> Vec<u8> {
     let pen = prec(0x4008, 0x0200 | 1, &solid_pen(0xFF20_60C0, 3.0));
@@ -2519,22 +2044,6 @@ fn emfplus_clear_paints_the_whole_frame_and_transparent_clears_nothing() {
 }
 
 #[test]
-fn emfplus_wrap_line_linear_performance() {
-    let font = prec(0x4008, 0x0600, &font_obj("Arial", 10.0, 0, 0));
-    // Repeated words that wrap across lines
-    let text = "word ".repeat(500);
-    let s = prec(
-        0x401C,
-        0x8000,
-        &cat(vec![h32(0xFF00_0000), h32(9), h32(text.encode_utf16().count() as u32), f32s(&[0.0, 0.0, 100.0, 1000.0]), u16s(&text)]),
-    );
-    let fill = prec(0x400A, 0x8000, &cat(vec![h32(0xFFFF_FFFF), h32(1), f32s(&[0.0, 0.0, 100.0, 1000.0])]));
-    let p = plus_pic(vec![fill, font, s]);
-    let text_items = p.items.iter().filter(|i| matches!(i, Item::Text(_))).count();
-    assert!(text_items > 10, "wrapped into multiple lines: {text_items}");
-}
-
-#[test]
 fn clip_polygon_work_bound() {
     let poly: Vec<(f64, f64)> = (0..2000).map(|i| (i as f64, i as f64)).collect();
     let clip: Vec<(f64, f64)> = (0..2000).map(|i| (i as f64, i as f64)).collect();
@@ -2620,35 +2129,6 @@ fn growing_fill_clips_share_one_budget() {
     // 400 of them pass the estimate (400 x 4 x 512 is under a million) but cost about 52 million.
     assert!(crate::cliprect::clip_raw(raw(400), &clip).is_empty(), "the growing work is charged");
     assert_eq!(crate::cliprect::clip_raw(raw(2), &clip).len(), 1, "a couple of them are still clipped");
-}
-
-#[test]
-fn stroke_work_is_charged_and_outside_items_are_cheap() {
-    use crate::canvas::Raw;
-    use crate::geom::Op;
-    let clip: Vec<(f64, f64)> =
-        (0..512).map(|i| (i as f64 / 512.0 * std::f64::consts::TAU).sin_cos()).map(|(s, c)| (100.0 + 100.0 * c, 100.0 + 100.0 * s)).collect();
-    // A stroke-only zigzag of 4,000 segments across the edge: 4,000 x 512 tests, over the allowance.
-    let mut ops = vec![Op::M((0.0, 95.0))];
-    ops.extend((1..4000).map(|i| Op::L((i as f64 * 0.05, if i % 2 == 0 { 95.0 } else { 300.0 }))));
-    let raw = Raw::Path {
-        ops,
-        fill: None,
-        stroke: Some(([0, 0, 0, 255], 1.0)),
-        even_odd: false,
-        line: crate::LineStyle::default(),
-        region: crate::canvas::RawClip::default(),
-    };
-    assert!(crate::cliprect::clip_raw(raw, &clip).is_empty(), "stroke work is bounded");
-}
-
-#[test]
-fn region_intersection_over_budget_keeps_the_previous_area() {
-    let gon = |cx: f64| -> Vec<(f64, f64)> {
-        (0..1000).map(|i| (i as f64 / 1000.0 * std::f64::consts::TAU).sin_cos()).map(|(s, c)| (cx + 100.0 * c, 100.0 * s)).collect()
-    };
-    assert!(crate::cliprect::clip_polygon_within(&gon(0.0), &gon(30.0), &mut 10).is_none());
-    assert!(crate::cliprect::clip_polygon_within(&gon(0.0), &gon(30.0), &mut crate::cliprect::MAX_AREA_CLIP_WORK.clone()).is_some());
 }
 
 /// A poly-polygon's group counts are file data: a long list of empty groups adds no ops, so it
@@ -2789,4 +2269,526 @@ fn wmf_viewport_scaling_before_first_window_is_retained() {
     assert_eq!((p.width, p.height), (100.0, 100.0));
     assert_eq!(p.skipped_records, 0);
     assert_eq!(rect_extent(&p.items[0]), (0.0, 0.0, 50.0, 100.0));
+}
+
+struct WmfcChunk<'a> {
+    escape_fn: u16,
+    identifier: u32,
+    comment_type: u32,
+    version: u32,
+    flags: u32,
+    record_count: u32,
+    current_size: u32,
+    remaining: u32,
+    total_size: u32,
+    data: &'a [u8],
+}
+
+impl<'a> WmfcChunk<'a> {
+    fn single(data: &'a [u8]) -> Self {
+        let n = data.len() as u32;
+        Self {
+            escape_fn: 0x000F,
+            identifier: 0x4346_4D57,
+            comment_type: 1,
+            version: 0x0001_0000,
+            flags: 0,
+            record_count: 1,
+            current_size: n,
+            remaining: 0,
+            total_size: n,
+            data,
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let byte_count = (34 + self.data.len()) as u16;
+        let mut p = Vec::with_capacity(4 + 34 + self.data.len());
+        p.extend(self.escape_fn.to_le_bytes());
+        p.extend(byte_count.to_le_bytes());
+        p.extend(self.identifier.to_le_bytes());
+        p.extend(self.comment_type.to_le_bytes());
+        p.extend(self.version.to_le_bytes());
+        p.extend(0u16.to_le_bytes()); // checksum
+        p.extend(self.flags.to_le_bytes());
+        p.extend(self.record_count.to_le_bytes());
+        p.extend(self.current_size.to_le_bytes());
+        p.extend(self.remaining.to_le_bytes());
+        p.extend(self.total_size.to_le_bytes());
+        p.extend(self.data);
+        wrec(0x0626, &p)
+    }
+}
+
+fn wmfc_chunks(emf_bytes: &[u8], chunk_sizes: &[usize]) -> Vec<Vec<u8>> {
+    let total = emf_bytes.len() as u32;
+    let count = chunk_sizes.len() as u32;
+    let mut off = 0usize;
+    let mut out = Vec::with_capacity(chunk_sizes.len());
+    for &sz in chunk_sizes {
+        let end = off + sz;
+        let rem = (emf_bytes.len() - end) as u32;
+        out.push(
+            WmfcChunk { record_count: count, current_size: sz as u32, remaining: rem, total_size: total, ..WmfcChunk::single(&emf_bytes[off..end]) }
+                .encode(),
+        );
+        off = end;
+    }
+    assert_eq!(off, emf_bytes.len());
+    out
+}
+
+fn sample_ole_emf() -> Vec<u8> {
+    let mut stretch = cat(vec![
+        e32(0),
+        e32(0),
+        e32(100),
+        e32(50),
+        e32(0),
+        e32(0),
+        e32(0),
+        e32(0),
+        e32(2),
+        e32(2),
+        e32(80),
+        e32(40),
+        e32(120),
+        e32(16),
+        e32(0),
+        e32(0x00CC_0020),
+        e32(100),
+        e32(50),
+    ]);
+    stretch.extend(info_header(2, 2, 24, 16));
+    stretch.extend(dib24_bottom_up().get(40..).unwrap_or_default());
+    // EMR_STRETCHDIBITS + stock HOLLOW_BRUSH (0x8000_0005) + Rectangle, with rclBounds = (0, 0, -1, -1).
+    emf(
+        &[erec(81, &stretch), erec(37, &h32(0x8000_0005)), erec(43, &cat(vec![e32(10), e32(10), e32(90), e32(40)]))],
+        [0, 0, -1, -1],
+        [0, 0, 2500, 1250],
+    )
+}
+
+#[test]
+fn wmf_meta_escape_enhanced_metafile_single_and_multi_chunk() {
+    let inner = sample_ole_emf();
+    let direct = parse(&inner).unwrap();
+    assert_eq!(direct.items.len(), 2);
+    assert!(matches!(direct.items[0], Item::Bitmap { width: 2, height: 2, .. }));
+    assert!(matches!(direct.items[1], Item::Path { fill: None, stroke: Some(_), .. }));
+
+    // Single-chunk WMFC inside a placeable WMF with no native drawing records.
+    let single = wmf(&wmfc_chunks(&inner, &[inner.len()]), Some([0, 0, 1000, 500]));
+    let p1 = parse(&single).unwrap();
+    assert_eq!(p1.items, direct.items);
+    assert!((p1.width - direct.width).abs() < 1e-3 && (p1.height - direct.height).abs() < 1e-3);
+    assert_eq!(crate::size(&single).unwrap(), (p1.width, p1.height));
+
+    // Multi-chunk WMFC including an odd-sized chunk padded to a 16-bit WMF word boundary.
+    let c0 = 33usize;
+    let c1 = 75usize;
+    let c2 = inner.len() - c0 - c1;
+    let multi = wmf(&wmfc_chunks(&inner, &[c0, c1, c2]), None);
+    let p2 = parse(&multi).unwrap();
+    assert_eq!(p2.items, direct.items);
+    assert_eq!(crate::size(&multi).unwrap(), (p2.width, p2.height));
+}
+
+#[test]
+fn wmf_with_native_records_ignores_embedded_emf_escape() {
+    let inner = sample_ole_emf();
+    let mut recs = wmfc_chunks(&inner, &[inner.len()]);
+    recs.push(wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)])));
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert_eq!(p.items.len(), 1);
+    assert!(matches!(p.items[0], Item::Path { .. }));
+    assert_eq!(p.skipped_records, 0);
+}
+
+/// EMR_ALPHABLEND of [`dib24_bottom_up`] at half opacity, 2 by 2 units at the origin. `info` is
+/// its bitmap header.
+fn blended_icon(info: &[u8]) -> Vec<u8> {
+    let size = [(32, 2), (36, 2), (100, 2), (104, 2)];
+    dib_rec(114, &size, &[(40, &[0u8, 0, 128, 0][..])], info, &dib24_bottom_up()[40..])
+}
+
+/// The caption beside [`blended_icon`]: a rectangle, as an EMF and as a WMF record.
+fn emf_caption() -> Vec<u8> {
+    erec(43, &cat(vec![e32(10), e32(10), e32(90), e32(40)]))
+}
+
+fn wmf_caption() -> Vec<u8> {
+    wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)]))
+}
+
+/// The records of a WMF that carries `inner`, in chunks that a WMF record can state the size of, and
+/// draws the caption itself.
+fn captioned(inner: &[u8]) -> Vec<Vec<u8>> {
+    let sizes: Vec<usize> = inner.chunks(32_000).map(<[u8]>::len).collect();
+    let mut recs = wmfc_chunks(inner, &sizes);
+    recs.push(wmf_caption());
+    recs
+}
+
+fn has_bitmap(p: &Picture) -> bool {
+    p.items.iter().any(|item| matches!(item, Item::Bitmap { .. }))
+}
+
+/// The picture a word processor keeps for a file embedded as an icon: the EMF has the icon and the
+/// caption, the WMF made from it only the caption.
+#[test]
+fn wmf_that_lost_a_blended_picture_plays_its_emf() {
+    let inner = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let direct = parse(&inner).unwrap();
+    assert!(matches!(direct.items[..], [Item::Bitmap { .. }, Item::Path { .. }]));
+
+    let mut recs = captioned(&inner);
+    let file = wmf(&recs, Some([0, 0, 100, 100]));
+    let p = parse(&file).unwrap();
+    assert_eq!(p, direct);
+    assert_eq!(crate::size(&file).unwrap(), (p.width, p.height));
+    assert_eq!(PartReader::new(std::io::Cursor::new(&file)).unwrap().parse().unwrap(), Ok(p));
+
+    // What the WMF left out is not reported for the EMF that is shown in its place.
+    let unknown = wrec(0x0999, &[0; 4]);
+    assert_eq!(parse(&wmf(&[&recs[..], &[unknown]].concat(), Some([0, 0, 100, 100]))).unwrap(), direct);
+
+    // A WMF that has a picture of its own is played as it is, also when that picture is not readable.
+    let stretch = |dib: &[u8]| {
+        let fields = [h32(0x00CC_0020), h16(0), h16(2), h16(2), h16(0), h16(0), h16(20), h16(20), h16(0), h16(0)];
+        wrec(0x0F43, &[fields.concat(), dib.to_vec()].concat())
+    };
+    recs.push(stretch(&dib24_bottom_up()));
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert!(matches!(p.items[..], [Item::Path { .. }, Item::Bitmap { .. }]), "{:?}", p.items);
+    *recs.last_mut().unwrap() = stretch(&[0; 40]);
+    let p = parse(&wmf(&recs, Some([0, 0, 100, 100]))).unwrap();
+    assert!(matches!(p.items[..], [Item::Path { .. }]) && p.dropped_images == 1, "{:?}", p.items);
+}
+
+/// The WMF's own drawing stays when its EMF cannot give back the picture that was lost.
+#[test]
+fn wmf_with_drawing_is_not_replaced_by_an_emf_that_is_not_whole() {
+    let icon = blended_icon(&dib24_bottom_up()[..40]);
+    let file = |inner: &[u8]| parse(&wmf(&captioned(inner), Some([0, 0, 100, 100]))).unwrap();
+    let play = |recs: &[Vec<u8>]| file(&emf(recs, [0; 4], [0, 0, 2500, 1250]));
+    let own = parse(&wmf(&[wmf_caption()], Some([0, 0, 100, 100]))).unwrap();
+    assert_eq!(own.items.len(), 1);
+    assert!(has_bitmap(&play(&[icon.clone(), emf_caption()])));
+
+    // The EMF stops after the icon, before its end record or inside the caption.
+    let whole = emf(&[icon.clone(), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let end = whole.len() - 20;
+    for cut in [end, end - 4, end - emf_caption().len()] {
+        assert_eq!(file(&whole[..cut]), own, "{cut} of {} bytes", whole.len());
+    }
+    // It is read only up to the limit on saved states, between two icons.
+    let saves = vec![erec(33, &[]); crate::MAX_STACK + 1];
+    let icon = [icon];
+    assert_eq!(play(&[&icon[..], &saves, &icon].concat()), own);
+    // One of its records is not one the reader knows.
+    assert_eq!(play(&[&icon[..], &[emf_caption(), erec(200, &[0; 4])]].concat()), own);
+    // The EMF has an unplayed raster operation that the WMF does not have.
+    let invert = erec_at(76, 100, &[(32, 10), (36, 10), (40, 0x0055_0009)], &[]);
+    assert_eq!(play(&[&icon[..], &[emf_caption(), invert]].concat()), own);
+    // It has a clip region that is not readable.
+    assert_eq!(play(&[&icon[..], &[erec(75, &[]), emf_caption()]].concat()), own);
+    // One of its icons is not readable, or the only one comes after the end record.
+    assert_eq!(play(&[&icon[..], &[blended_icon(&[0; 40]), emf_caption()]].concat()), own);
+    assert_eq!(play(&[emf_caption(), erec(14, &[0; 12]), blended_icon(&dib24_bottom_up()[..40])]), own);
+}
+
+/// `n` EMF+ points of two 16-bit integers.
+fn plus_points(n: usize) -> Vec<u8> {
+    (0..n).flat_map(|i| [h16((i % 9) as i32), h16((i % 7) as i32)].concat()).collect()
+}
+
+/// An EMF+ object of type `kind` in slot 0.
+fn plus_object(kind: u16, data: &[u8]) -> Vec<u8> {
+    prec(0x4008, kind << 8, data)
+}
+
+/// An EMF+ path of `n` points: a start, then lines.
+fn plus_path(n: usize) -> Vec<u8> {
+    let types = (0..n).map(|i| u8::from(i > 0)).collect();
+    plus_object(3, &cat(vec![h32(0xDBC0_1002), h32(n as u32), h32(0x4000), plus_points(n), types]))
+}
+
+/// An EMF+ linear gradient brush of `n` stops: colors with `flags` 4, blend factors with 8.
+fn plus_linear(flags: u32, n: usize) -> Vec<u8> {
+    let positions: Vec<f32> = (0..n).map(|i| i as f32 / 1000.0).collect();
+    let value = |i: usize| if flags == 4 { h32(0xFF00_0000 | (i as u32 * 977)) } else { f32s(&[(i % 5) as f32 / 4.0]) };
+    let head = cat(vec![h32(0xDBC0_1002), h32(4), h32(flags), h32(0), f32s(&[0.0, 0.0, 9.0, 9.0]), h32(0xFFFF_0000), h32(0xFF00_00FF)]);
+    plus_object(1, &cat(vec![head, vec![0; 8], h32(n as u32), f32s(&positions), (0..n).flat_map(value).collect()]))
+}
+
+/// An EMF+ path gradient brush with `colors` colors around a boundary of `n` points, and a transform.
+fn plus_radial(colors: usize, n: usize) -> Vec<u8> {
+    let around = (0..colors).flat_map(|i| h32(0xFF00_00FF | (i as u32) << 8)).collect();
+    let boundary: Vec<f32> = (0..n).flat_map(|i| [(i % 9) as f32, (i % 7) as f32]).collect();
+    let head = cat(vec![h32(0xDBC0_1002), h32(3), h32(2), h32(0), h32(0xFFFF_0000), f32s(&[4.0, 3.0]), h32(colors as u32)]);
+    plus_object(1, &cat(vec![head, around, h32(n as u32), f32s(&boundary), f32s(&[1.0, 0.0, 0.0, 1.0, 2.0, 1.0])]))
+}
+
+/// A list longer than its limit is cut there, and what comes after it is still found: the picture is
+/// the one of a list that ends at the limit.
+#[test]
+fn an_emfplus_list_past_its_limit_does_not_move_the_fields_after_it() {
+    use crate::emfplus::{MAX_POINTS, MAX_STOPS};
+    let rect = f32s(&[0.0, 0.0, 9.0, 9.0]);
+    let filled = |brush: Vec<u8>| vec![brush, prec(0x400A, 0, &cat(vec![h32(0), h32(1), rect.clone()]))];
+    // A pen with one optional field: `flag` says which, `size` is its length in bytes.
+    let stroked = |flag: u32, count: usize, size: usize| {
+        let head = cat(vec![h32(0xDBC0_1002), h32(0), h32(flag), h32(0), f32s(&[2.0]), h32(count as u32), vec![0; size]]);
+        let pen = plus_object(2, &cat(vec![head, h32(0xDBC0_1002), h32(0), h32(0xFF12_3456)]));
+        vec![pen, prec(0x400B, 0, &cat(vec![h32(1), rect.clone()]))]
+    };
+    // An 8-bit bitmap of 2 by 2 pixels with `n` palette entries.
+    let indexed = |n: usize| {
+        let head = cat(vec![h32(0xDBC0_1002), h32(1), h32(2), h32(2), h32(4), h32(0x0003_0803), h32(0), h32(0), h32(n as u32)]);
+        let palette = (0..n).flat_map(|i| h32(0xFF00_0000 | (i as u32 * 977))).collect();
+        vec![plus_object(5, &cat(vec![head, palette, vec![1, 255, 0, 0, 2, 3, 0, 0]])), draw_image(0, [0.0, 0.0, 4.0, 4.0])]
+    };
+    let path = |n: usize| vec![plus_path(n), prec(0x4014, 0x8000, &h32(0xFF12_3456))];
+    let cases = [
+        ("path points", path(MAX_POINTS), path(MAX_POINTS + 1)),
+        ("gradient colors", filled(plus_linear(4, MAX_STOPS)), filled(plus_linear(4, MAX_STOPS + 1))),
+        ("blend factors", filled(plus_linear(8, MAX_STOPS)), filled(plus_linear(8, MAX_STOPS + 1))),
+        ("surrounding colors", filled(plus_radial(MAX_STOPS, 9)), filled(plus_radial(MAX_STOPS + 1, 9))),
+        ("boundary points", filled(plus_radial(1, MAX_POINTS)), filled(plus_radial(1, MAX_POINTS + 1))),
+        ("pen dashes", stroked(0x100, 1, 4), stroked(0x100, MAX_POINTS + 1, (MAX_POINTS + 1) * 4)),
+        ("pen cap", stroked(0x800, 4, 4), stroked(0x800, (1 << 20) + 4, (1 << 20) + 4)),
+        ("palette entries", indexed(256), indexed(257)),
+    ];
+    for (what, at_limit, past_limit) in cases {
+        let expected = plus_pic(at_limit);
+        assert_eq!((expected.items.len(), expected.dropped_images), (1, 0), "{what}");
+        assert!(plus_pic(past_limit) == expected, "{what}");
+    }
+}
+
+/// An EMF record of a known type that is not read in full may be the caption the WMF still has, so
+/// the WMF's own drawing stays. A record that is read, and one that draws nothing, changes nothing.
+#[test]
+fn wmf_with_drawing_is_not_replaced_by_an_emf_with_a_record_not_read_in_full() {
+    let icon = blended_icon(&dib24_bottom_up()[..40]);
+    let play = |recs: &[Vec<u8>]| {
+        let inner = emf(&[&[icon.clone()][..], recs].concat(), [0; 4], [0, 0, 2500, 1250]);
+        parse(&wmf(&captioned(&inner), Some([0, 0, 100, 100]))).unwrap()
+    };
+    let own = parse(&wmf(&[wmf_caption()], Some([0, 0, 100, 100]))).unwrap();
+    // EMR_EXTTEXTOUTW of `count` characters, with room for two of them.
+    let text = |count: u32, options: u32| erec_at(84, 80, &[(44, count), (48, 76), (52, options)], &[(76, b"a\0b\0")]);
+    let plus = |recs: &[Vec<u8>]| plus_comment(&[&[plus_header(false)][..], recs].concat());
+    // An EMF+ image of the metafile `file`, whose metafile type is `kind`, that states `size` bytes.
+    let sized_image = |kind: u32, size: usize, file: &[u8]| {
+        let object = cat(vec![h32(0xDBC0_1002), h32(2), h32(kind), h32(size as u32), file.to_vec()]);
+        let draw = cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 9.0, 9.0])]);
+        plus(&[prec(0x4008, 0x0500, &object), prec(0x401A, 0, &draw)])
+    };
+    let image = |kind: u32, file: &[u8]| sized_image(kind, file.len(), file);
+    let inner_emf = |rec: Vec<u8>| emf(&[emf_caption(), rec], [0; 4], [0, 0, 2500, 1250]);
+    let inner_wmf = |rec: Vec<u8>| wmf(&[wmf_caption(), rec], Some([0, 0, 100, 100]));
+    let nested = |rec: Vec<u8>| image(3, &inner_emf(rec));
+    let nested_wmf = |rec: Vec<u8>| image(2, &inner_wmf(rec));
+    // Without the end record, of 20 and of 6 bytes.
+    let endless = inner_emf(emf_caption());
+    let endless = image(3, &endless[..endless.len() - 20]);
+    let endless_wmf = inner_wmf(wmf_caption());
+    let endless_wmf = image(2, &endless_wmf[..endless_wmf.len() - 6]);
+    // EMR_EXTSELECTCLIPRGN of a region that counts `count` rectangles and holds one.
+    let clip = |count: u32| {
+        let region = [32, 1, count, 16, 0, 0, 100, 100, 0, 0, 100, 100].map(u32::to_le_bytes).concat();
+        erec(75, &cat(vec![h32(48), h32(5), region]))
+    };
+    let mut cut_plus = plus(&[prec(0x4003, 0, &[0; 8])]);
+    let size_at = cut_plus.len() - 16;
+    cut_plus[size_at..size_at + 4].copy_from_slice(&400u32.to_le_bytes());
+    // A comment that states `more` bytes than its record holds.
+    let comment = |more: i32| {
+        let mut rec = plus(&[prec(0x4003, 0, &[0; 8])]);
+        let stated = rec.len() as i32 - 12 + more;
+        rec[8..12].copy_from_slice(&stated.to_le_bytes());
+        rec
+    };
+    // A text of one character with an x and a y advance, in a record of `len` bytes. The advances end at 88.
+    let pair = |len: usize| erec_at(84, len, &[(44, 1), (48, 76), (52, 0x2000), (72, 80)], &[(76, b"a\0")]);
+    let polygon = |n: usize| plus(&[prec(0x400C, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n)]))]);
+    let rects = |n: usize| plus(&[prec(0x400A, 0xC000, &cat(vec![h32(0xFF00_0000), h32(n as u32), plus_points(n * 2)]))]);
+    // A solid brush, and a piece of an object of `total` bytes.
+    let brush = cat(vec![h32(0xDBC0_1002), h32(0), h32(0xFF00_0000)]);
+    let piece = |total: u32, data: &[u8]| prec(0x4008, 0x8100, &cat(vec![h32(total), data.to_vec()]));
+    let whole_emf = inner_emf(emf_caption());
+    let (most_points, most_stops) = (crate::emfplus::MAX_POINTS, crate::emfplus::MAX_STOPS);
+
+    let not_read = [
+        ("a rectangle without its fields", erec(43, &[])),
+        ("a rounded rectangle without its corners", erec(44, &[0; 16])),
+        ("a polygon of more points than it holds", erec(3, &cat(vec![e32(0), e32(0), e32(0), e32(0), e32(9)]))),
+        ("a polygon of a huge number of points", erec(3, &cat(vec![e32(0), e32(0), e32(0), e32(0), h32(u32::MAX)]))),
+        ("a text without its fields", erec(84, &[])),
+        ("a text past its record", text(3, 0)),
+        ("a text of a huge length", text(u32::MAX, 0)),
+        ("a text by glyph number", text(2, 0x10)),
+        ("a small text without its fields", erec(108, &[])),
+        ("a text with advances past its record", erec_at(84, 80, &[(44, 2), (48, 76), (72, 76)], &[(76, b"a\0b\0")])),
+        ("a pen without its fields", erec(38, &[0; 4])),
+        ("a dashed pen with fewer dashes than it counts", erec_at(95, 56, &[(48, 2)], &[])),
+        ("a brush without its hatch", erec(39, &[0; 12])),
+        ("a font without its name", erec(82, &[0; 32])),
+        ("a clip region of more rectangles than it holds", clip(2)),
+        ("a bitmap without its fields", erec(81, &[0; 64])),
+        ("an EMF+ rectangle without its fields", plus(&[prec(0x400A, 0x8000, &[])])),
+        ("an EMF+ text in a font that is not there", plus(&[prec(0x401C, 0x8000, &[0; 28])])),
+        ("an EMF+ image that is not there", plus(&[prec(0x401A, 0, &[0; 40])])),
+        ("an EMF+ record past its comment", cut_plus),
+        ("a rectangle without its fields in an EMF+ image", nested(erec(43, &[]))),
+        ("a rectangle without its fields in a WMF in an EMF+ image", nested_wmf(wrec(0x041B, &[]))),
+        ("a pattern fill without its fields in a WMF in an EMF+ image", nested_wmf(wrec(0x061D, &[0; 6]))),
+        ("a brush without its hatch in a WMF in an EMF+ image", nested_wmf(wrec(0x02FC, &[0; 6]))),
+        ("a font without its name in a WMF in an EMF+ image", nested_wmf(wrec(0x02FB, &[0; 10]))),
+        ("a text past its record in a WMF in an EMF+ image", nested_wmf(wrec(0x0A32, &cat(vec![h16(0), h16(0), h16(9), h16(0)])))),
+        ("an EMF without its end in an EMF+ image", endless),
+        ("a WMF without its end in an EMF+ image", endless_wmf),
+        ("an EMF of fewer bytes than its EMF+ image states", sized_image(3, whole_emf.len() + 4, &whole_emf)),
+        ("an EMF+ header without its fields", plus_comment(&[prec(0x4001, 1, &[])])),
+        ("an EMF+ header without its second resolution", plus_comment(&[prec(0x4001, 1, &[0; 12])])),
+        ("an EMF+ comment past its record", comment(4)),
+        ("an EMF+ comment that ends inside its last record", comment(-4)),
+        ("an EMF+ comment that ends a byte before its last record does", comment(-1)),
+        ("an EMF+ comment that ends three bytes before its last record does", comment(-3)),
+        ("a text without its last y advance", pair(84)),
+        ("an EMF+ polygon of too many points", polygon(most_points + 1)),
+        ("too many EMF+ rectangles", rects(most_points / 2 + 1)),
+        ("an EMF+ path of too many points", plus(&[plus_path(most_points + 1)])),
+        ("an EMF+ gradient of too many colors", plus(&[plus_linear(4, most_stops + 1)])),
+        ("an EMF+ gradient of too many blend factors", plus(&[plus_linear(8, most_stops + 1)])),
+        ("an EMF+ gradient in a boundary of too many points", plus(&[plus_radial(1, most_points + 1)])),
+        ("an EMF+ font with too long a name", plus(&[prec(0x4008, 0x0600, &font_obj(&"a".repeat(65), 9.0, 0, 0))])),
+        ("an EMF+ string format without its alignments", plus(&[plus_object(7, &[0; 8])])),
+        ("an EMF+ object without its last piece", plus(&[piece(12, &brush[..8])])),
+        ("an EMF+ object with too short a last piece", plus(&[piece(16, &brush[..8]), plus_object(1, &brush[8..])])),
+        ("an EMF+ object that another one interrupts", plus(&[piece(12, &brush[..8]), plus_object(2, &solid_pen(0xFF00_0000, 1.0))])),
+        ("an EMF+ object that the pieces of another interrupt", plus(&[piece(16, &brush[..8]), piece(12, &brush)])),
+    ];
+    for (what, rec) in not_read {
+        assert_eq!(play(&[emf_caption(), rec]), own, "{what}");
+    }
+
+    let read_in_full = [
+        ("a polygon without points", erec(3, &[0; 20])),
+        ("a curve without points", erec(2, &[0; 20])),
+        ("a text without characters", text(0, 0)),
+        ("a text by glyph number without characters", text(0, 0x10)),
+        ("a clip region that holds its rectangle", clip(1)),
+        ("a bitmap without pixels", erec_at(81, 80, &[(68, 0x00CC_0020)], &[])),
+        ("an EMF+ comment and a rendering hint", plus(&[prec(0x4003, 0, &[0; 8]), prec(0x401E, 0, &[])])),
+        ("a rectangle in an EMF+ image", nested(emf_caption())),
+        ("a rectangle in a WMF in an EMF+ image", nested_wmf(wmf_caption())),
+        ("an EMF+ comment of as many bytes as it states", comment(0)),
+        ("a text with an x and a y advance", pair(88)),
+        ("an EMF+ polygon of as many points as are read", polygon(most_points)),
+        ("as many EMF+ rectangles as are read", rects(most_points / 2)),
+        ("an EMF+ path of as many points as are read", plus(&[plus_path(most_points)])),
+        ("an EMF+ gradient of as many colors as are read", plus(&[plus_linear(4, most_stops)])),
+        ("an EMF+ font with the longest name that is read", plus(&[prec(0x4008, 0x0600, &font_obj(&"a".repeat(64), 9.0, 0, 0))])),
+        ("an EMF+ object in two pieces", plus(&[piece(12, &brush[..8]), plus_object(1, &brush[8..])])),
+    ];
+    for (what, rec) in read_in_full {
+        assert!(has_bitmap(&play(&[emf_caption(), rec])), "{what}");
+    }
+}
+
+/// The picture of a WMF without a placeable header is in logical units, as its unit facts say,
+/// whichever of the two drawings it shows.
+#[test]
+fn an_emf_in_a_wmf_without_a_placeable_header_fills_the_window() {
+    let inner = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let direct = parse(&inner).unwrap();
+    let window = [wrec(0x020C, &cat(vec![h16(720), h16(1440)]))];
+    // The part of the picture's width that the icon takes.
+    let share = |p: &Picture| {
+        let width = p.items.iter().find_map(|item| if let Item::Bitmap { rect, .. } = item { Some(rect[2]) } else { None });
+        width.unwrap() / p.width
+    };
+    for recs in [captioned(&inner), wmfc_chunks(&inner, &[inner.len()])] {
+        let file = wmf(&[&window[..], &recs].concat(), None);
+        let p = parse(&file).unwrap();
+        assert_eq!((p.width, p.height), (1440.0, 720.0));
+        assert_eq!(crate::size(&file).unwrap(), (p.width, p.height));
+        assert!((share(&p) - share(&direct)).abs() < 1e-6);
+    }
+    // Without a window nothing says how large the EMF is in logical units, so the WMF's drawing stays.
+    let p = parse(&wmf(&captioned(&inner), None)).unwrap();
+    assert!(!has_bitmap(&p) && p.items.len() == 1, "{:?}", p.items);
+    // A placeable WMF is in points. An EMF that states only its bounds in pixels fills it.
+    let unsized_emf = emf(&[blended_icon(&dib24_bottom_up()[..40]), emf_caption()], [0, 0, 100, 50], [0; 4]);
+    let p = parse(&wmf(&captioned(&unsized_emf), Some([0, 0, 2880, 1440]))).unwrap();
+    assert!(has_bitmap(&p));
+    assert_eq!((p.width, p.height), (144.0, 72.0));
+}
+
+#[test]
+fn wmf_malformed_or_oversized_wmfc_is_rejected_without_panic() {
+    let inner = sample_ole_emf();
+
+    // 1. Truncated stream (RemainingBytes > 0 with no following chunk).
+    let truncated = wmf(
+        &[WmfcChunk { record_count: 2, remaining: (inner.len() - 10) as u32, total_size: inner.len() as u32, ..WmfcChunk::single(&inner[..10]) }
+            .encode()],
+        None,
+    );
+    let p = parse(&truncated).unwrap();
+    assert!(p.items.is_empty());
+
+    // 2. Mismatched RemainingBytes on the second chunk.
+    let half = inner.len() / 2;
+    let bad_rem = wmf(
+        &[
+            WmfcChunk {
+                record_count: 2,
+                remaining: (inner.len() - half) as u32,
+                total_size: inner.len() as u32,
+                ..WmfcChunk::single(&inner[..half])
+            }
+            .encode(),
+            WmfcChunk { record_count: 2, remaining: 1, total_size: inner.len() as u32, ..WmfcChunk::single(&inner[half..]) }.encode(),
+        ],
+        None,
+    );
+    assert!(parse(&bad_rem).unwrap().items.is_empty());
+
+    // 3. Mismatched EnhancedMetafileDataSize across chunks.
+    let bad_total = wmf(
+        &[
+            WmfcChunk {
+                record_count: 2,
+                remaining: (inner.len() - half) as u32,
+                total_size: inner.len() as u32,
+                ..WmfcChunk::single(&inner[..half])
+            }
+            .encode(),
+            WmfcChunk { record_count: 2, total_size: (inner.len() + 4) as u32, ..WmfcChunk::single(&inner[half..]) }.encode(),
+        ],
+        None,
+    );
+    assert!(parse(&bad_total).unwrap().items.is_empty());
+
+    // 4. Invalid Version and non-zero Flags.
+    let bad_ver = wmf(&[WmfcChunk { version: 0x0002_0000, ..WmfcChunk::single(&inner) }.encode()], None);
+    assert!(parse(&bad_ver).unwrap().items.is_empty());
+    let bad_flags = wmf(&[WmfcChunk { flags: 1, ..WmfcChunk::single(&inner) }.encode()], None);
+    assert!(parse(&bad_flags).unwrap().items.is_empty());
+
+    // 5. Oversized EnhancedMetafileDataSize (> MAX_EMBEDDED_EMF_BYTES) with a tiny payload.
+    let over = (crate::wmf::MAX_EMBEDDED_EMF_BYTES + 1) as u32;
+    let oversized = wmf(&[WmfcChunk { remaining: over - 8, total_size: over, ..WmfcChunk::single(&[0u8; 8]) }.encode()], None);
+    let p_over = parse(&oversized).unwrap();
+    assert!(p_over.items.is_empty());
+    assert!(p_over.truncated);
+
+    // 6. Non-EMF bytes (e.g. a WMF) inside valid WMFC chunks are ignored safely.
+    let fake_wmf = wmf(&[wrec(0x041B, &cat(vec![h16(10), h16(10), h16(0), h16(0)]))], None);
+    let wrapped_wmf = wmf(&wmfc_chunks(&fake_wmf, &[fake_wmf.len()]), None);
+    assert!(parse(&wrapped_wmf).unwrap().items.is_empty());
 }

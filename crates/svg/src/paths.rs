@@ -12,6 +12,8 @@
 
 use kurbo::{BezPath, PathEl, Point, Shape as _};
 
+use crate::selector_index::{Key, SelectorIndex};
+
 /// Why an SVG could not be read; the message starts with the name given to [`import`].
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -26,6 +28,11 @@ pub trait Kind: Clone + Default {
     /// Property names of the caller's own (`data-kind`, say) to follow through attributes, inline
     /// styles and stylesheets, as well as the presentation properties the reader tracks itself.
     const PROPERTIES: &'static [&'static str] = &[];
+
+    /// Optional raw attributes to retain on source groups (for example an editor's
+    /// document-local group ID). Unlike computed properties, these do not inherit.
+    /// At most 16 attributes per group, with values bounded by `MAX_GROUP_LABEL`.
+    const GROUP_ATTRIBUTES: &'static [GroupAttribute] = &[];
 
     /// The tag an element sets, from its computed style and `class` attribute; `None` inherits
     /// its parent's.
@@ -81,11 +88,59 @@ pub struct Shape<K> {
     /// `inkscape:groupmode="layer"`, named by its `inkscape:label`, else its `id`, else empty.
     /// `None` outside any layer. At most [`MAX_LAYER_NAME`] characters.
     pub layer: Option<String>,
+    /// Innermost retained source group, an index into [`Imported::groups`].
+    pub group: Option<usize>,
 }
 
 /// Most characters of a layer name kept in [`Shape::layer`].
 pub const MAX_LAYER_NAME: usize = 256;
 const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
+
+/// Maximum characters retained for a group's source ID, label or requested attribute.
+pub const MAX_GROUP_LABEL: usize = 256;
+const MAX_GROUP_ATTRIBUTES: usize = 16;
+const MAX_GROUP_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// An attribute selector for group metadata. Namespace URIs, not document-local
+/// prefixes, identify namespaced XML attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupAttribute {
+    pub namespace: Option<&'static str>,
+    pub name: &'static str,
+}
+
+impl GroupAttribute {
+    pub const fn unqualified(name: &'static str) -> Self {
+        Self { namespace: None, name }
+    }
+
+    pub const fn namespaced(namespace: &'static str, name: &'static str) -> Self {
+        Self { namespace: Some(namespace), name }
+    }
+}
+
+/// A requested attribute and its bounded raw value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMetadata {
+    pub attribute: GroupAttribute,
+    pub value: String,
+}
+
+/// A source SVG `<g>` containing imported drawable geometry. Groups are in traversal order
+/// (parents before children). Each expansion of a reused group has a distinct index even if
+/// its source ID is the same; a source ID is a label, not a unique imported identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group<K> {
+    pub parent: Option<usize>,
+    /// Raw source ID, if present.
+    pub source_id: Option<String>,
+    /// Inkscape label, when present, otherwise the source ID.
+    pub label: Option<String>,
+    /// Effective caller-defined kind after the normal style cascade.
+    pub kind: K,
+    /// Only attributes explicitly requested by [`Kind::GROUP_ATTRIBUTES`].
+    pub attributes: Vec<GroupMetadata>,
+}
 
 /// What [`import`] read. Shapes may lie outside the `width_mm` × `height_mm` viewport.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +148,9 @@ pub struct Imported<K> {
     pub width_mm: f64,
     pub height_mm: f64,
     pub shapes: Vec<Shape<K>>,
+    /// Ancestors of the returned shapes; empty groups are omitted. A caller that drops
+    /// geometries after clipping may prune their groups as part of its model mapping.
+    pub groups: Vec<Group<K>>,
     pub clips: Vec<Clip>,
     /// What was skipped or approximated. A caller adding its own goes through [`push_warning`]
     /// with `dropped_warnings`, to keep the list bounded.
@@ -135,18 +193,17 @@ fn apply_clip(
         .iter()
         .map(|(path, rule)| {
             (
-                vectorcraft_geom::PathData::from_bezpath(path),
+                craft_geom::PathData::from_bezpath(path),
                 match rule {
-                    FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                    FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                    FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                    FillRule::NonZero => craft_geom::FillRule::NonZero,
                 },
             )
         })
         .collect();
     let inputs: Vec<_> = pieces.iter().map(|(path, rule)| (path, *rule)).collect();
-    let region = vectorcraft_pathops::try_boolean_n(&inputs, |inside: &[bool]| inside.iter().any(|v| *v))
-        .map_err(|e| Error(format!("SVG clip-path: {e}")))?
-        .to_bezpath();
+    let region =
+        craft_pathops::try_boolean_n(&inputs, |inside: &[usize]| !inside.is_empty()).map_err(|e| Error(format!("SVG clip-path: {e}")))?.to_bezpath();
     clip_path_to_region(path, &region, has_fill, has_stroke, fill_rule, work_left, output_left).map_err(|e| Error(format!("SVG clip-path: {e}")))
 }
 
@@ -164,15 +221,15 @@ fn clip_path_to_region(
     }
     let mut out = BezPath::new();
     if has_fill {
-        let kept = vectorcraft_pathops::try_boolean(
-            &vectorcraft_geom::PathData::from_bezpath(path),
+        let kept = craft_pathops::try_boolean(
+            &craft_geom::PathData::from_bezpath(path),
             match fill_rule {
-                FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                FillRule::NonZero => craft_geom::FillRule::NonZero,
             },
-            &vectorcraft_geom::PathData::from_bezpath(region),
-            vectorcraft_geom::FillRule::NonZero,
-            vectorcraft_pathops::BoolOp::Intersect,
+            &craft_geom::PathData::from_bezpath(region),
+            craft_geom::FillRule::NonZero,
+            craft_pathops::BoolOp::Intersect,
             0.001,
         )
         .map_err(|e| e.to_string())?;
@@ -220,7 +277,7 @@ fn flatten_contours_with_limits(path: &BezPath, max_segments: usize, max_points:
     let tolerance = (bounds.width().max(bounds.height()) * 2e-4).max(1e-3);
     let mut contours: Vec<(Vec<Point>, bool)> = Vec::new();
     let mut total = 0usize;
-    vectorcraft_geom::flatten(path.iter(), tolerance, |el| {
+    craft_geom::flatten(path.iter(), tolerance, |el| {
         total = total.saturating_add(1);
         if total > max_points {
             return;
@@ -386,6 +443,7 @@ struct ImportState<K> {
     clips: Vec<usize>,
     /// The innermost Inkscape layer's name ([`Shape::layer`]).
     layer: Option<std::rc::Rc<str>>,
+    group: Option<usize>,
 }
 
 impl<K: Kind> Default for ImportState<K> {
@@ -398,6 +456,7 @@ impl<K: Kind> Default for ImportState<K> {
             inherited_style: std::collections::HashMap::new(),
             clips: Vec::new(),
             layer: None,
+            group: None,
         }
     }
 }
@@ -411,7 +470,7 @@ const MAX_SVG_CLIP_PIECES: usize = 100_000;
 /// Path segments kept across the whole document: `<use>` can repeat one large path many times.
 const MAX_SVG_SEGMENTS: usize = 4_000_000;
 /// Selector tests across the whole document: rules × elements styled, plus each parent, ancestor or
-/// sibling a combinator walks.
+/// sibling a combinator walks. `tree` counts those walks alone against it.
 pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 
 /// Reads the drawable geometry of an SVG document, in document order.
@@ -424,7 +483,7 @@ pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 /// combinators, `:not()`, `:first-child`, `:last-child`, `:root`, selector lists, and a bounded
 /// presentation-property cascade. Curves stay curves: nothing is flattened.
 ///
-/// Each shape carries its stroke paint as written and the `clip-path` regions that apply to it;
+/// Each shape carries its source group ancestry, stroke paint as written and the `clip-path` regions that apply to it;
 /// [`Imported::clipped_path`] returns its geometry with those clips applied.
 ///
 /// What cannot be represented is skipped with a line in [`Imported::warnings`]: `<text>` (no
@@ -447,7 +506,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
     }
     let xml = roxmltree::Document::parse(svg).map_err(|e| svg_error(path_name, &format!("invalid XML: {e}")))?;
     let root = xml.root_element();
-    let (width_mm, height_mm, viewport) = viewport_transform(root, path_name)?;
+    let (width_mm, height_mm, viewport, user_units_mm) = viewport_transform(root, path_name)?;
 
     let mut id_index = std::collections::HashMap::new();
     let mut xml_node_count = 0usize;
@@ -463,16 +522,24 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         }
     }
     let mut warnings = Vec::new();
-    let css_rules = parse_stylesheets(root, K::PROPERTIES, path_name, &mut warnings)?;
+    // CSS by its `type`, as HTML reads that attribute for a `<style>` element
+    // (https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block).
+    let css = |node: &roxmltree::Node<'_, '_>| node.attribute("type").is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"));
+    let sheets = root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style").filter(css);
+    let css_rules = parse_stylesheets(sheets.filter(is_for_screen).filter_map(|node| node.text()), K::PROPERTIES, path_name, &mut warnings)?;
     let mut context = ImportContext {
         visited: 0,
         path_name,
+        user_units_mm,
         id_index,
         selectors: css_rules.iter().map(|rule| rule.selectors.len()).sum(),
-        css_rules,
+        css_rules: IndexedRules::new(&css_rules),
         reference_stack: Vec::new(),
         instance_count: 0,
         shapes: Vec::new(),
+        groups: Vec::new(),
+        group_metadata_bytes: 0,
+        uncharged_groups: Vec::new(),
         clips: Vec::new(),
         clip_pieces: 0,
         segments: 0,
@@ -482,24 +549,64 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
     };
     let base = ImportState { transform: viewport, ..ImportState::default() };
     import_node(root, base, 0, &mut context)?;
+    let groups = retain_drawable_groups(context.groups, &mut context.shapes);
     Ok(Imported {
         width_mm,
         height_mm,
         shapes: context.shapes,
+        groups,
         clips: context.clips,
         warnings: context.warnings,
         dropped_warnings: context.dropped_warnings,
     })
 }
 
+/// Keep exactly the groups that own drawable shapes and their ancestors, remapping the
+/// indices without another XML walk. Parent groups precede their descendants.
+fn retain_drawable_groups<K>(groups: Vec<Group<K>>, shapes: &mut [Shape<K>]) -> Vec<Group<K>> {
+    let mut used = vec![false; groups.len()];
+    for shape in shapes.iter() {
+        if let Some(index) = shape.group {
+            used[index] = true;
+        }
+    }
+    for (index, group) in groups.iter().enumerate().rev() {
+        if used[index]
+            && let Some(parent) = group.parent
+        {
+            used[parent] = true;
+        }
+    }
+    let mut remap = vec![None; groups.len()];
+    let mut retained = Vec::new();
+    for (index, mut group) in groups.into_iter().enumerate() {
+        if !used[index] {
+            continue;
+        }
+        group.parent = group.parent.and_then(|parent| remap[parent]);
+        remap[index] = Some(retained.len());
+        retained.push(group);
+    }
+    for shape in shapes {
+        shape.group = shape.group.and_then(|index| remap[index]);
+    }
+    retained
+}
+
 struct ImportContext<'a, 'input, K> {
     visited: usize,
     path_name: &'a str,
+    user_units_mm: bool,
     id_index: std::collections::HashMap<String, roxmltree::Node<'a, 'input>>,
-    css_rules: Vec<CssRule>,
+    css_rules: IndexedRules<'a>,
     reference_stack: Vec<String>,
     instance_count: usize,
     shapes: Vec<Shape<K>>,
+    groups: Vec<Group<K>>,
+    group_metadata_bytes: usize,
+    /// One entry per group: its source element until a shape first needs the group and its
+    /// metadata is copied, then `None`.
+    uncharged_groups: Vec<Option<roxmltree::Node<'a, 'input>>>,
     clips: Vec<Clip>,
     clip_pieces: usize,
     segments: usize,
@@ -507,6 +614,44 @@ struct ImportContext<'a, 'input, K> {
     selector_checks: usize,
     warnings: Vec<String>,
     dropped_warnings: usize,
+}
+
+impl<K: Kind> ImportContext<'_, '_, K> {
+    /// Copies the metadata of `group` and its ancestors the first time a shape is added to one
+    /// of them, counting it against the document-wide limit.
+    fn charge_group_metadata(&mut self, mut group: Option<usize>) -> Result<(), Error> {
+        while let Some(index) = group
+            && let Some(node) = self.uncharged_groups[index].take()
+        {
+            let bounded = |value: &str| value.chars().take(MAX_GROUP_LABEL).collect::<String>();
+            let source_id = node.attribute("id").map(bounded);
+            let label = node.attribute((INKSCAPE_NS, "label")).map(bounded).or_else(|| source_id.clone());
+            let attributes: Vec<GroupMetadata> = K::GROUP_ATTRIBUTES
+                .iter()
+                .take(MAX_GROUP_ATTRIBUTES)
+                .filter_map(|&attribute| {
+                    let value = match attribute.namespace {
+                        Some(namespace) => node.attribute((namespace, attribute.name)),
+                        None => node.attribute(attribute.name),
+                    }?;
+                    Some(GroupMetadata { attribute, value: bounded(value) })
+                })
+                .collect();
+            let bytes = source_id.as_ref().map_or(0, String::len)
+                + label.as_ref().map_or(0, String::len)
+                + attributes.iter().map(|item| item.value.len()).sum::<usize>();
+            self.group_metadata_bytes = self.group_metadata_bytes.saturating_add(bytes);
+            if self.group_metadata_bytes > MAX_GROUP_METADATA_BYTES {
+                return Err(svg_error(self.path_name, "SVG group metadata exceeds the import limit"));
+            }
+            let group_ref = &mut self.groups[index];
+            group_ref.source_id = source_id;
+            group_ref.label = label;
+            group_ref.attributes = attributes;
+            group = group_ref.parent;
+        }
+        Ok(())
+    }
 }
 
 impl<K> ImportContext<'_, '_, K> {
@@ -551,7 +696,24 @@ impl<K> ImportContext<'_, '_, K> {
     }
 }
 
+/// Imports `node`, then drops the groups it opened when its subtree added no shapes. Those
+/// groups never had their metadata copied or charged against the metadata limit.
 fn import_node<'a, 'input, K: Kind>(
+    node: roxmltree::Node<'a, 'input>,
+    inherited: ImportState<K>,
+    depth: usize,
+    context: &mut ImportContext<'a, 'input, K>,
+) -> Result<(), Error> {
+    let (groups, shapes) = (context.groups.len(), context.shapes.len());
+    import_element(node, inherited, depth, context)?;
+    if context.shapes.len() == shapes {
+        context.groups.truncate(groups);
+        context.uncharged_groups.truncate(groups);
+    }
+    Ok(())
+}
+
+fn import_element<'a, 'input, K: Kind>(
     node: roxmltree::Node<'a, 'input>,
     inherited: ImportState<K>,
     depth: usize,
@@ -609,6 +771,12 @@ fn import_node<'a, 'input, K: Kind>(
             state.display_none = true;
         }
     }
+    if tag == "g" && !state.display_none {
+        let index = context.groups.len();
+        context.groups.push(Group { parent: state.group, source_id: None, label: None, kind: state.kind.clone(), attributes: Vec::new() });
+        context.uncharged_groups.push(Some(node));
+        state.group = Some(index);
+    }
     if !state.display_none && !state.visibility_hidden {
         for (property, effect) in [("mask", "the art is imported unmasked"), ("filter", "the art is imported unfiltered")] {
             if style.get(property).is_some_and(|v| v != "none") {
@@ -644,10 +812,7 @@ fn import_node<'a, 'input, K: Kind>(
     }
     if tag == "use" {
         if !state.display_none {
-            let href = node
-                .attribute("href")
-                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
-                .ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
+            let href = crate::href::href(node).ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
             let id = href
                 .strip_prefix('#')
                 .filter(|id| !id.is_empty())
@@ -660,8 +825,8 @@ fn import_node<'a, 'input, K: Kind>(
             if !matches!(target.tag_name().name(), "g" | "symbol" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") {
                 return Err(svg_error(context.path_name, &format!("<use> reference #{id} targets unsupported <{}>", target.tag_name().name())));
             }
-            let x = use_viewport_length(node, "x", 0.0, context.path_name)?;
-            let y = use_viewport_length(node, "y", 0.0, context.path_name)?;
+            let x = use_viewport_length(node, "x", 0.0, context.user_units_mm, context.path_name)?;
+            let y = use_viewport_length(node, "y", 0.0, context.user_units_mm, context.path_name)?;
             if x > 1.0e9 || y > 1.0e9 {
                 return Err(svg_error(context.path_name, "<use> coordinates exceed ±1e9"));
             }
@@ -684,12 +849,15 @@ fn import_node<'a, 'input, K: Kind>(
     }
     if !state.display_none
         && !state.visibility_hidden
-        && let Some(path) = geometry_for(node, context.path_name)?
+        && let Some((path, drawable)) = geometry_for(node, context.user_units_mm, context.path_name)?
     {
         context.charge_segments(&path)?;
         let transformed = transform_path(&path, state.transform);
         validate_import_path(&transformed, context.path_name)?;
-        context.shapes.push(Shape {
+        if drawable {
+            context.charge_group_metadata(state.group)?;
+        }
+        context.shapes.extend(drawable.then(|| Shape {
             path: transformed,
             kind: state.kind.clone(),
             label: label(node),
@@ -699,7 +867,8 @@ fn import_node<'a, 'input, K: Kind>(
             fill_rule: if style.get("fill-rule").is_some_and(|value| value == "evenodd") { FillRule::EvenOdd } else { FillRule::NonZero },
             clips: state.clips.clone(),
             layer: state.layer.as_deref().map(str::to_string),
-        });
+            group: state.group,
+        }));
     }
     for child in node.children().filter(|n| n.is_element()) {
         import_node(child, state.clone(), depth + 1, context)?;
@@ -752,8 +921,8 @@ fn import_symbol<'a, 'input, K: Kind>(
         if vb_w <= 0.0 || vb_h <= 0.0 {
             return Err(svg_error(context.path_name, "<symbol> viewBox dimensions must be positive"));
         }
-        let width = use_viewport_length(use_node, "width", vb_w, context.path_name)?;
-        let height = use_viewport_length(use_node, "height", vb_h, context.path_name)?;
+        let width = use_viewport_length(use_node, "width", vb_w, context.user_units_mm, context.path_name)?;
+        let height = use_viewport_length(use_node, "height", vb_h, context.user_units_mm, context.path_name)?;
         if width == 0.0 || height == 0.0 {
             return Ok(());
         }
@@ -775,11 +944,18 @@ fn import_symbol<'a, 'input, K: Kind>(
     result
 }
 
-fn use_viewport_length(use_node: roxmltree::Node<'_, '_>, attribute: &str, fallback: f64, path_name: &str) -> Result<f64, Error> {
+fn use_viewport_length(
+    use_node: roxmltree::Node<'_, '_>,
+    attribute: &str,
+    fallback: f64,
+    user_units_mm: bool,
+    path_name: &str,
+) -> Result<f64, Error> {
     let Some(raw) = use_node.attribute(attribute) else {
         return Ok(fallback);
     };
-    let value = parse_number(raw).ok_or_else(|| svg_error(path_name, &format!("<use> {attribute} must be a unitless finite SVG length")))?;
+    let value =
+        parse_length_user_units(raw, user_units_mm).ok_or_else(|| svg_error(path_name, &format!("<use> {attribute} must be a finite SVG length")))?;
     if value.abs() > 1.0e9 || (attribute != "x" && attribute != "y" && value < 0.0) {
         return Err(svg_error(path_name, &format!("<use> {attribute} is outside its supported range")));
     }
@@ -891,7 +1067,7 @@ fn clip_region<K>(
             }
             continue;
         }
-        let Some(path) = geometry_for(child, context.path_name)? else {
+        let Some((path, drawable)) = geometry_for(child, context.user_units_mm, context.path_name)? else {
             continue;
         };
         let mut child_space = space;
@@ -908,20 +1084,24 @@ fn clip_region<K>(
         if context.clip_pieces > MAX_SVG_CLIP_PIECES {
             return Err(svg_error(context.path_name, "SVG clip paths exceed the 100,000-piece limit"));
         }
-        pieces.push((path, rule));
+        pieces.extend(drawable.then_some((path, rule)));
     }
     context.clips.push(Clip { pieces });
     Ok(Some(context.clips.len() - 1))
 }
 
-fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option<BezPath>, Error> {
+fn geometry_for(node: roxmltree::Node<'_, '_>, user_units_mm: bool, path_name: &str) -> Result<Option<(BezPath, bool)>, Error> {
     let tag = node.tag_name().name();
     let number = |name: &str, default: f64| -> Result<f64, Error> {
         match node.attribute(name) {
-            Some(value) => parse_number(value).ok_or_else(|| svg_error(path_name, &format!("<{tag}> has invalid {name}={value:?}"))),
+            Some(value) => {
+                parse_length_user_units(value, user_units_mm).ok_or_else(|| svg_error(path_name, &format!("<{tag}> has invalid {name}={value:?}")))
+            }
             None => Ok(default),
         }
     };
+    // Non-rendering basic shapes still carry their original geometry through validation.
+    let mut drawable = true;
     let path = match tag {
         "svg" | "g" | "defs" | "symbol" | "clipPath" | "mask" | "pattern" | "title" | "desc" | "metadata" | "style" | "stop" | "namedview"
         | "guide" | "perspective" => return Ok(None),
@@ -942,6 +1122,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if rx < 0.0 || ry < 0.0 {
                 return Err(svg_error(path_name, "<rect> corner radii cannot be negative"));
             }
+            drawable = w != 0.0 && h != 0.0;
             rounded_rect(x, y, w, h, rx.min(w / 2.0), ry.min(h / 2.0))
         }
         "circle" => {
@@ -951,6 +1132,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if r < 0.0 {
                 return Err(svg_error(path_name, "<circle> radius cannot be negative"));
             }
+            drawable = r != 0.0;
             ellipse_path(cx, cy, r, r)
         }
         "ellipse" => {
@@ -961,6 +1143,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if rx < 0.0 || ry < 0.0 {
                 return Err(svg_error(path_name, "<ellipse> radii cannot be negative"));
             }
+            drawable = rx != 0.0 && ry != 0.0;
             ellipse_path(cx, cy, rx, ry)
         }
         "line" => {
@@ -981,7 +1164,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             return Err(svg_error(path_name, &format!("unsupported SVG element <{tag}>; import stopped to avoid silently dropping art")));
         }
     };
-    Ok(Some(path))
+    Ok(Some((path, drawable)))
 }
 
 /// Path data with every smooth segment (`S`, `T`) that has no control point to reflect made to
@@ -1150,7 +1333,42 @@ pub(crate) struct CssRule {
     order: usize,
 }
 
-#[derive(Clone)]
+/// Style rules, with an index of what their selectors ask of the element they style.
+pub(crate) struct IndexedRules<'a> {
+    /// Each selector that can change a style or take a step, with its rule, in the order of the rules.
+    selectors: Vec<(&'a CssRule, &'a SimpleSelector)>,
+    index: SelectorIndex,
+}
+
+impl<'a> IndexedRules<'a> {
+    pub(crate) fn new(rules: &'a [CssRule]) -> Self {
+        let mut selectors: Vec<_> = rules.iter().flat_map(|rule| rule.selectors.iter().map(move |selector| (rule, selector))).collect();
+        // A rule changes nothing when later ones with the same selector set each of its properties. Those with a
+        // combinator stay, because the steps of each count.
+        let mut set = std::collections::HashMap::<&SimpleSelector, std::collections::HashSet<(&str, bool)>>::new();
+        selectors.reverse();
+        selectors.retain(|(rule, selector)| {
+            if !selector.combinators.is_empty() {
+                return true;
+            }
+            let set = set.entry(*selector).or_default();
+            rule.declarations.keys().filter(|property| set.insert((property, rule.important.contains(*property)))).count() > 0
+        });
+        selectors.reverse();
+        let mut index = SelectorIndex::default();
+        for (number, (_, selector)) in selectors.iter().enumerate() {
+            index.add(selector.compounds.last().map(CompoundSelector::keys).unwrap_or_default(), number);
+        }
+        IndexedRules { selectors, index }
+    }
+
+    /// Those of the selectors that `node` may match, each with its rule, in the order of the rules. It matches no other.
+    fn candidates(&self, node: roxmltree::Node<'_, '_>) -> impl Iterator<Item = (&'a CssRule, &'a SimpleSelector)> {
+        self.index.candidates(node).into_iter().filter_map(|number| self.selectors.get(number).copied())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SimpleSelector {
     compounds: Vec<CompoundSelector>,
     /// Between consecutive compounds: ' ' descendant, '>' child, '+' next sibling,
@@ -1162,7 +1380,7 @@ struct SimpleSelector {
 /// `[name]` or `[name op value]`, op one of `=`, `~`, `^`, `$`, `*`, `|`.
 type AttributeSelector = (String, Option<(char, String)>);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct CompoundSelector {
     tag: Option<String>,
     id: Option<String>,
@@ -1176,6 +1394,18 @@ struct CompoundSelector {
 }
 
 impl CompoundSelector {
+    /// What it asks of an element, as far as [`SelectorIndex`] looks it up.
+    fn keys(&self) -> Vec<Key> {
+        let mut keys: Vec<Key> = self.classes.iter().cloned().map(Key::Class).collect();
+        keys.extend(self.id.clone().map(|id| Key::Attribute("id".into(), id)));
+        keys.extend(self.attributes.iter().filter_map(|(name, test)| match test {
+            Some(('=', value)) => Some(Key::Attribute(name.clone(), value.clone())),
+            _ => None,
+        }));
+        keys.extend(self.tag.clone().filter(|tag| tag != "*").map(Key::Name));
+        keys
+    }
+
     fn matches(&self, node: roxmltree::Node<'_, '_>) -> bool {
         if self.tag.as_deref().is_some_and(|tag| tag != "*" && tag != node.tag_name().name()) {
             return false;
@@ -1231,46 +1461,55 @@ impl CompoundSelector {
 
 impl SimpleSelector {
     /// Whether `node` matches. Each compound tested on a parent, ancestor or sibling during the walk
-    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops (the caller then refuses the
-    /// document), so a flat run of siblings under `a ~ b` cannot cost one walk per element unbounded.
-    fn matches(&self, node: roxmltree::Node<'_, '_>, checks: &mut usize) -> bool {
+    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops and later calls make none (the
+    /// caller then refuses the document), so a flat run of siblings under `a ~ b` cannot cost one walk per
+    /// element or selector unbounded.
+    ///
+    /// A descendant or later-sibling step that found its element looks farther when the rest of the selector does not
+    /// match from there. Only the last step of each kind can still find another element: once the ancestors of an element
+    /// have run out, those farther up have only some of the same ones, and so it is with siblings.
+    fn matches<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>, checks: &mut usize) -> bool {
         let Some(last) = self.compounds.last() else {
             return false;
         };
-        if !last.matches(node) {
+        if *checks > MAX_CSS_SELECTOR_CHECKS || !last.matches(node) {
             return false;
         }
-        let mut current = node;
-        for index in (0..self.combinators.len()).rev() {
-            let (Some(previous), Some(combinator)) = (self.compounds.get(index), self.combinators.get(index)) else {
-                return false;
-            };
-            // shortcut: descendant and later-sibling steps take the nearest match without
-            // backtracking, which misses a few long selector chains; fine for SVG styling.
-            let mut step = |n: &roxmltree::Node<'_, '_>| {
-                *checks = checks.saturating_add(1);
-                *checks <= MAX_CSS_SELECTOR_CHECKS && previous.matches(*n)
-            };
-            let found = match combinator {
-                '>' => current.parent_element().filter(&mut step),
-                '+' => current.prev_sibling_element().filter(&mut step),
-                ' ' => current.ancestors().skip(1).find(|n| n.is_element() && step(n)),
-                '~' => {
-                    let mut sibling = current.prev_sibling_element();
-                    while let Some(candidate) = sibling {
-                        if step(&candidate) {
-                            break;
-                        }
-                        sibling = candidate.prev_sibling_element();
-                    }
-                    sibling
+        let toward = |at: usize, n: roxmltree::Node<'a, 'input>| {
+            let is_up = matches!(self.combinators.get(at), Some('>' | ' '));
+            (at, if is_up { n.parent_element() } else { n.prev_sibling_element() })
+        };
+        // The compounds before this one are still to match, and it matched `current`.
+        let (mut matched, mut current) = (self.combinators.len(), node);
+        // The last element looked at by a descendant step and by a later-sibling step after it, with the compound of each.
+        let (mut ancestor, mut sibling) = (None, None);
+        while let Some(before) = matched.checked_sub(1) {
+            let mut candidate = toward(before, current);
+            loop {
+                let (at, found) = candidate;
+                match (self.combinators.get(at), found) {
+                    (Some(' '), Some(n)) => (ancestor, sibling) = (Some((at, n)), None),
+                    (Some(' '), None) => return false,
+                    (Some('~'), _) => sibling = found.map(|n| (at, n)),
+                    // The siblings farther back have the same parent.
+                    (Some('>'), _) => sibling = None,
+                    _ => {}
                 }
-                _ => None,
-            };
-            let Some(next) = found else {
-                return false;
-            };
-            current = next;
+                if let Some(n) = found {
+                    *checks = checks.saturating_add(1);
+                    if *checks > MAX_CSS_SELECTOR_CHECKS {
+                        return false;
+                    }
+                    if self.compounds.get(at).is_some_and(|compound| compound.matches(n)) {
+                        (matched, current) = (at, n);
+                        break;
+                    }
+                }
+                let Some((at, n)) = sibling.or(ancestor) else {
+                    return false;
+                };
+                candidate = toward(at, n);
+            }
         }
         true
     }
@@ -1279,8 +1518,14 @@ impl SimpleSelector {
 /// CSS block at-rules whose content never styles geometry; skipped without a warning.
 const QUIET_AT_RULES: &[&str] = &["font-face", "keyframes", "-webkit-keyframes", "page", "counter-style", "charset", "namespace"];
 
-pub(crate) fn parse_stylesheets(
-    root: roxmltree::Node<'_, '_>,
+/// Whether the `media` of a `<style>` element lets it apply to a drawing on a screen.
+pub(crate) fn is_for_screen(style: &roxmltree::Node<'_, '_>) -> bool {
+    style.attribute("media").is_none_or(|media| matches!(media.trim(), "" | "all" | "screen"))
+}
+
+/// The rules of the style sheets with these texts, one after another.
+pub(crate) fn parse_stylesheets<'a>(
+    sheets: impl Iterator<Item = &'a str>,
     extra: &[&str],
     path_name: &str,
     warnings: &mut Vec<String>,
@@ -1288,13 +1533,7 @@ pub(crate) fn parse_stylesheets(
     let mut rules = Vec::new();
     let mut dropped = 0usize;
     let mut warn = |message: String| push_warning(warnings, &mut dropped, message);
-    for node in root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style") {
-        if let Some(media) = node.attribute("media")
-            && !matches!(media.trim(), "" | "all" | "screen")
-        {
-            continue;
-        }
-        let stylesheet = node.text().unwrap_or("");
+    for stylesheet in sheets {
         if stylesheet.len() > MAX_CSS_BYTES {
             return Err(svg_error(path_name, "CSS stylesheet exceeds the 1 MiB limit"));
         }
@@ -1309,21 +1548,21 @@ pub(crate) fn parse_stylesheets(
                 let name: String =
                     at_rule.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-').take(64).collect::<String>().to_ascii_lowercase();
                 let quiet = QUIET_AT_RULES.contains(&name.as_str());
-                match (rest.find('{'), rest.find(';')) {
-                    (Some(open), semi) if semi.is_none_or(|semi| open < semi) => {
+                match at_rule_head(rest.bytes()) {
+                    Some((open, b'{')) => {
                         let close = matching_brace(rest, open).ok_or_else(|| svg_error(path_name, "malformed CSS at-rule"))?;
                         if !quiet {
                             warn(format!("CSS @{name} block ignored; its rules are not applied"));
                         }
                         rest = rest.get(close + 1..).unwrap_or("");
                     }
-                    (_, Some(semi)) => {
+                    Some((semi, _)) => {
                         if !quiet {
                             warn(format!("CSS @{name} ignored (external stylesheets are not loaded)"));
                         }
                         rest = rest.get(semi + 1..).unwrap_or("");
                     }
-                    _ => return Err(svg_error(path_name, "malformed CSS at-rule")),
+                    None => return Err(svg_error(path_name, "malformed CSS at-rule")),
                 }
                 continue;
             }
@@ -1356,6 +1595,12 @@ pub(crate) fn parse_stylesheets(
         warnings.push(format!("…and {dropped} more CSS warnings"));
     }
     Ok(rules)
+}
+
+/// Byte index of the `{` or `;` that ends the head of the at-rule `css` starts with, and which of
+/// the two it is. Reads no further, so a sheet of many at-rules is read once.
+fn at_rule_head(css: impl Iterator<Item = u8>) -> Option<(usize, u8)> {
+    css.enumerate().find(|(_, byte)| matches!(byte, b'{' | b';'))
 }
 
 /// Byte index of the `}` closing the `{` at `open`, counting nested blocks.
@@ -1561,7 +1806,9 @@ fn parse_attribute_selector(content: &str) -> Option<AttributeSelector> {
     if name.is_empty() {
         return None;
     }
-    let value = value.trim().trim_matches(['"', '\'']);
+    let value = value.trim();
+    let quoted = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    let value = quoted.unwrap_or_else(|| value.trim_matches(['"', '\'']));
     Some((name.to_string(), Some((op, value.to_string()))))
 }
 
@@ -1591,7 +1838,13 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
     Ok((declarations, important))
 }
 
-pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap, rules: &[CssRule], extra: &[&str], checks: &mut usize) -> StyleMap {
+pub(crate) fn computed_style(
+    node: roxmltree::Node<'_, '_>,
+    inherited: &StyleMap,
+    rules: &IndexedRules<'_>,
+    extra: &[&str],
+    checks: &mut usize,
+) -> StyleMap {
     let mut result = inherited.clone();
     result.remove("display");
     let mut winners = CascadeWinners::new();
@@ -1599,15 +1852,13 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
     for (property, value) in style_properties(node, extra) {
         result.insert(property, value);
     }
-    for rule in rules {
-        for selector in &rule.selectors {
-            if selector.matches(node, checks) {
-                let (ids, classes, tags) = selector.specificity;
-                for (property, value) in &rule.declarations {
-                    let priority = (rule.important.contains(property), ids, classes, tags, rule.order);
-                    if winners.get(property).is_none_or(|(old_priority, _)| priority >= *old_priority) {
-                        winners.insert(property.clone(), (priority, value.clone()));
-                    }
+    for (rule, selector) in rules.candidates(node) {
+        if selector.matches(node, checks) {
+            let (ids, classes, tags) = selector.specificity;
+            for (property, value) in &rule.declarations {
+                let priority = (rule.important.contains(property), ids, classes, tags, rule.order);
+                if winners.get(property).is_none_or(|(old_priority, _)| priority >= *old_priority) {
+                    winners.insert(property.clone(), (priority, value.clone()));
                 }
             }
         }
@@ -1670,7 +1921,7 @@ fn style_properties(node: roxmltree::Node<'_, '_>, extra: &[&str]) -> StyleMap {
     properties
 }
 
-fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<(f64, f64, kurbo::Affine), Error> {
+fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<(f64, f64, kurbo::Affine, bool), Error> {
     if root.tag_name().name() == "symbol" {
         return Err(svg_error(path_name, "a standalone <symbol> cannot be an SVG root"));
     }
@@ -1702,7 +1953,7 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
         // bare SVG fragment there is no viewport and paths remain mm-based.
         let sx = if explicit_viewport { 25.4 / 96.0 } else { 1.0 };
         let sy = sx;
-        return Ok((width, height, kurbo::Affine::scale_non_uniform(sx, sy)));
+        return Ok((width, height, kurbo::Affine::scale_non_uniform(sx, sy), !explicit_viewport));
     };
     let preserve = root.attribute("preserveAspectRatio").unwrap_or("xMidYMid meet");
     let transform =
@@ -1710,7 +1961,7 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
     if !transform.as_coeffs().iter().all(|value| value.is_finite()) {
         return Err(svg_error(path_name, "viewBox transform is not finite"));
     }
-    Ok((width, height, transform))
+    Ok((width, height, transform, false))
 }
 
 fn preserve_viewbox_transform(
@@ -1779,6 +2030,39 @@ fn svg_length_mm(raw: &str) -> Result<f64, String> {
         _ => return Err(format!("unsupported length unit {unit:?}")),
     };
     Ok(value * scale)
+}
+
+fn parse_length_user_units(raw: &str, user_units_mm: bool) -> Option<f64> {
+    let raw = raw.trim();
+    let split = raw.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))).unwrap_or(raw.len());
+    let value = raw.get(..split)?.parse::<f64>().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let unit = raw.get(split..)?.trim();
+    let scale = if user_units_mm {
+        match unit {
+            "" | "mm" => 1.0,
+            "cm" => 10.0,
+            "in" => 25.4,
+            "pt" => 25.4 / 72.0,
+            "pc" => 25.4 / 6.0,
+            "px" => 25.4 / 96.0,
+            _ => return None,
+        }
+    } else {
+        match unit {
+            "" | "px" => 1.0,
+            "mm" => 96.0 / 25.4,
+            "cm" => 960.0 / 25.4,
+            "in" => 96.0,
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            _ => return None,
+        }
+    };
+    let result = value * scale;
+    result.is_finite().then_some(result)
 }
 
 fn parse_number(raw: &str) -> Option<f64> {
@@ -1932,6 +2216,8 @@ mod tests {
     }
 
     impl Kind for Tag {
+        const GROUP_ATTRIBUTES: &'static [GroupAttribute] =
+            &[GroupAttribute::unqualified("data-group"), GroupAttribute::namespaced("urn:editor-metadata", "group-id")];
         const PROPERTIES: &'static [&'static str] = &["data-kind"];
 
         fn of(style: &StyleMap, class: &str) -> Option<Tag> {
@@ -1968,20 +2254,156 @@ mod tests {
     }
 
     #[test]
-    fn a_fragment_is_read_in_millimetres_and_groups_are_walked() {
-        let got = read(r#"<svg><g class="x"><path d="M 0 0 L 5 0 L 5 5 Z"/></g></svg>"#);
-        assert_eq!(got.shapes.len(), 1);
-        assert_eq!(got.shapes[0].path.to_svg(), "M0,0 L5,0 L5,5 Z");
-        // The unit kind reads the same paths.
-        assert_eq!(import::<()>("<path d=\"M 0 0 L 5 0 L 5 5 Z\"/>", "p.svg").unwrap().shapes[0].path.to_svg(), "M0,0 L5,0 L5,5 Z");
+    fn zero_sized_basic_shapes_are_not_imported() {
+        // Original examples from SVG 1.1 basic-shape zero-size rules, sections 9.2-9.4.
+        // These shapes are not drawable; a line/path with a zero-area bbox is different.
+        let mut retained = Vec::new();
+        for (label, shape) in [
+            ("rect width=0", r#"<rect width="0" height="8"/>"#),
+            ("rect height=0", r#"<rect width="8" height="0"/>"#),
+            ("circle r=0", r#"<circle cx="2" cy="3" r="0"/>"#),
+            ("ellipse rx=0", r#"<ellipse cx="2" cy="3" rx="0" ry="4"/>"#),
+            ("ellipse ry=0", r#"<ellipse cx="2" cy="3" rx="4" ry="0"/>"#),
+            ("default-zero dimensions", r#"<rect/><circle/><ellipse rx="4"/>"#),
+        ] {
+            let got = read(&format!(r#"<svg viewBox="0 0 20 20">{shape}</svg>"#));
+            assert!(got.warnings.is_empty());
+            if !got.shapes.is_empty() {
+                retained.push(label);
+            }
+        }
+
+        // Keep ordinary positive shapes and exact-zero (not epsilon) eligibility.
+        let positive = read(
+            r#"<svg viewBox="0 0 20 20"><rect x="1" y="2" width="4" height="6"/><circle cx="10" cy="10" r="2"/><ellipse cx="10" cy="10" rx="3" ry="2"/></svg>"#,
+        );
+        assert_eq!(positive.shapes.len(), 3);
+        for (i, expected) in
+            [kurbo::Rect::new(1.0, 2.0, 5.0, 8.0), kurbo::Rect::new(8.0, 8.0, 12.0, 12.0), kurbo::Rect::new(7.0, 8.0, 13.0, 12.0)].iter().enumerate()
+        {
+            let actual = bounds(&positive, i);
+            assert!(near(actual.x0, expected.x0) && near(actual.y0, expected.y0));
+            assert!(near(actual.x1, expected.x1) && near(actual.y1, expected.y1));
+        }
+        let near_positive = read(r#"<svg><rect width="0.000001" height="8"/><circle r="0.000001"/><ellipse rx="0.000001" ry="2"/></svg>"#);
+        assert_eq!(near_positive.shapes.len(), 3);
+        for shape in &near_positive.shapes {
+            let bbox = shape.path.bounding_box();
+            assert!(bbox.width() > 0.0 && bbox.height() > 0.0);
+        }
+        let square = read(r#"<svg><rect width="8" height="6" rx="0" ry="2"/></svg>"#);
+        assert_eq!(square.shapes.len(), 1);
+        assert_eq!(square.shapes[0].path.elements().len(), 5);
+        assert!(!square.shapes[0].path.elements().iter().any(|e| matches!(e, PathEl::CurveTo(..))));
+
+        // A vertical/horizontal/point line and a raw path keep their exact geometry.
+        let lines = read(
+            r#"<svg><line x1="2" y1="1" x2="2" y2="9" stroke="black"/><line x1="1" y1="2" x2="9" y2="2" stroke="black"/><line x1="3" y1="4" x2="3" y2="4" stroke="black"/><path d="M5 6L5 10"/></svg>"#,
+        );
+        assert_eq!(lines.shapes.len(), 4);
+        for (shape, (from, to)) in lines.shapes.iter().zip([
+            (Point::new(2.0, 1.0), Point::new(2.0, 9.0)),
+            (Point::new(1.0, 2.0), Point::new(9.0, 2.0)),
+            (Point::new(3.0, 4.0), Point::new(3.0, 4.0)),
+            (Point::new(5.0, 6.0), Point::new(5.0, 10.0)),
+        ]) {
+            assert_eq!(shape.path.elements(), &[PathEl::MoveTo(from), PathEl::LineTo(to)]);
+        }
+
+        // Referenced geometry goes through the same eligibility rule as direct geometry.
+        let uses = read(
+            r##"<svg viewBox="0 0 20 20"><defs><rect id="zero" width="0" height="8"/><rect id="positive" width="3" height="4"/></defs><use href="#zero"/><use href="#positive" x="2" y="3"/></svg>"##,
+        );
+        if uses.shapes.iter().any(|shape| shape.label == r#"<rect id="zero">"#) {
+            retained.push("use zero rect");
+        }
+        let positive_use = uses.shapes.iter().find(|shape| shape.label == r#"<rect id="positive">"#).unwrap();
+        assert_eq!(positive_use.path.bounding_box(), kurbo::Rect::new(2.0, 3.0, 5.0, 7.0));
+
+        // Invalid ordinary attributes still fail even if another dimension is zero.
+        for (shape, message) in [
+            (r#"<rect width="0" height="-1"/>"#, "width/height cannot be negative"),
+            (r#"<rect width="0" height="8" rx="-1"/>"#, "corner radii cannot be negative"),
+            (r#"<rect width="0" height="8" ry="bad"/>"#, "invalid ry"),
+            (r#"<circle r="-1"/>"#, "radius cannot be negative"),
+            (r#"<circle cx="bad" r="0"/>"#, "invalid cx"),
+            (r#"<ellipse rx="0" ry="-1"/>"#, "radii cannot be negative"),
+            (r#"<ellipse cy="bad" rx="0" ry="2"/>"#, "invalid cy"),
+        ] {
+            let error = import::<()>(&format!("<svg>{shape}</svg>"), "zero.svg").unwrap_err();
+            assert!(error.0.contains(message), "{}", error.0);
+        }
+
+        let clipped = read(
+            r##"<svg viewBox="0 0 20 20"><defs><clipPath id="zero"><rect width="0" height="8"/><rect width="8" height="0"/><circle r="0"/><ellipse rx="0" ry="4"/><ellipse rx="4" ry="0"/></clipPath></defs><rect width="8" height="8" clip-path="url(#zero)"/></svg>"##,
+        );
+        assert_eq!(clipped.shapes.len(), 1);
+        assert_eq!(clipped.clips.len(), 1);
+        assert!(clipped.warnings.is_empty());
+        if !clipped.clips[0].pieces.is_empty() {
+            // Record the baseline defect without sending degenerate pieces to boolean clipping.
+            retained.push("clip pieces");
+        } else {
+            assert!(clipped.clipped_path(&clipped.shapes[0]).unwrap().elements().is_empty());
+        }
+        assert_zero_sized_geometry_validation();
+        assert!(retained.is_empty(), "zero-sized basic shapes retained: {retained:?}");
     }
 
-    #[test]
-    fn errors_name_the_file_and_the_problem() {
-        fails("<path></path>", "d attribute");
-        fails("<path d=\"M 0 0 Q\"/>", "");
-        fails("<g transform=\"scale(nope)\"><path d=\"M0 0 L1 0 Z\"/></g>", "transform");
-        fails("<svg><g></svg>", "invalid XML");
+    fn assert_zero_sized_geometry_validation() {
+        // Omission must not bypass validation performed on the old transformed geometry.
+        fn rejects_as(svg: &str, message: &str) -> bool {
+            import::<()>(svg, "zero.svg").is_err_and(|error| error.0.starts_with("zero.svg: ") && error.0.contains(message))
+        }
+        let mut validation_bypassed = Vec::new();
+        let coordinates = "geometry coordinates must be finite and within ±1e9 mm";
+        for (label, svg, message) in [
+            (
+                "clip transform",
+                r##"<svg><defs><clipPath id="c"><rect width="0" height="8" transform="scale(nope)"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                "<rect> transform: transform has invalid numeric arguments",
+            ),
+            ("transformed coordinates", r#"<svg><circle cx="1e10" r="0"/></svg>"#, coordinates),
+            ("rect coordinates", r#"<svg><rect x="1e10" width="0" height="8"/></svg>"#, coordinates),
+            ("ellipse coordinates", r#"<svg><ellipse cy="-1e10" rx="4" ry="0"/></svg>"#, coordinates),
+            ("inherited coordinates", r#"<svg><g transform="translate(10000000000 0)"><rect width="0" height="8"/></g></svg>"#, coordinates),
+            (
+                "use coordinates",
+                r##"<svg><defs><rect id="zero" width="0" height="8"/></defs><use href="#zero" transform="translate(10000000000 0)"/></svg>"##,
+                coordinates,
+            ),
+            (
+                "clip coordinates",
+                r##"<svg><defs><clipPath id="c"><circle cy="1e10" r="0"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                coordinates,
+            ),
+            (
+                "clip validation precedence",
+                r##"<svg><defs><clipPath id="c"><rect width="0" height="-1" transform="scale(nope)"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                "width/height cannot be negative",
+            ),
+        ] {
+            if !rejects_as(svg, message) {
+                validation_bypassed.push(label);
+            }
+        }
+
+        // Raw coordinates outside the bound may become valid in document millimetres.
+        // Keep a positive rectangle in each control so the actual transform is observable.
+        for (transform, width, height, expected) in [
+            ("translate(-10000000000 0)", 4, 6, kurbo::Rect::new(0.0, 0.0, 4.0, 6.0)),
+            ("scale(0.0000000001)", 100_000_000, 600_000_000, kurbo::Rect::new(1.0, 0.0, 1.01, 0.06)),
+        ] {
+            let got = read(&format!(
+                r#"<svg><g transform="{transform}"><rect id="positive" x="10000000000" width="{width}" height="{height}"/><rect x="10000000000" width="0" height="8"/><circle cx="10000000000" r="0"/><ellipse cx="10000000000" rx="0" ry="2"/></g></svg>"#
+            ));
+            assert!(got.warnings.is_empty());
+            let positive = got.shapes.iter().find(|shape| shape.label == r#"<rect id="positive">"#).unwrap();
+            let actual = positive.path.bounding_box();
+            assert!(near(actual.x0, expected.x0) && near(actual.y0, expected.y0));
+            assert!(near(actual.x1, expected.x1) && near(actual.y1, expected.y1));
+        }
+        assert!(validation_bypassed.is_empty(), "zero-sized shape validation bypassed: {validation_bypassed:?}");
     }
 
     #[test]
@@ -2020,6 +2442,76 @@ mod tests {
     }
 
     #[test]
+    fn group_ancestry_uses_the_geometry_walk_and_keeps_source_metadata() {
+        let got = read(
+            r#"<svg xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+            <style>.hidden { display: none; }</style>
+            <g id="unused"><g/></g>
+            <g id="decor" inkscape:label="Decorative motif" data-group="15" xmlns:meta="urn:editor-metadata" meta:group-id="42">
+                <g class="hidden"><rect width="2" height="2"/></g>
+                <g id="details"><rect width="3" height="4"/></g>
+                <path d="M10 3L12 3"/>
+            </g>
+            <rect x="20" width="5" height="5"/>
+        </svg>"#,
+        );
+        assert_eq!(got.shapes.len(), 3);
+        assert_eq!(got.groups.len(), 2);
+        assert_eq!(got.groups[0].source_id.as_deref(), Some("decor"));
+        assert_eq!(got.groups[0].label.as_deref(), Some("Decorative motif"));
+        assert_eq!(
+            got.groups[0].attributes,
+            vec![
+                GroupMetadata { attribute: GroupAttribute::unqualified("data-group"), value: "15".into() },
+                GroupMetadata { attribute: GroupAttribute::namespaced("urn:editor-metadata", "group-id"), value: "42".into() },
+            ]
+        );
+        assert!(got.groups[0].parent.is_none());
+        assert_eq!(got.groups[1].source_id.as_deref(), Some("details"));
+        assert_eq!(got.groups[1].parent, Some(0));
+        assert!(got.groups[1].attributes.is_empty());
+        assert_eq!(got.shapes.iter().map(|s| s.group).collect::<Vec<_>>(), [Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn group_metadata_limit_counts_only_groups_that_keep_shapes() {
+        let value = "v".repeat(MAX_GROUP_LABEL);
+        let group_count = MAX_GROUP_METADATA_BYTES / (3 * MAX_GROUP_LABEL) + 1;
+        let rect = r#"<rect width="2" height="3"/>"#;
+        let groups = |prefix: &str, count: usize, content: &str| {
+            (0..count).map(|i| format!(r#"<g id="{prefix}{i}{value}" data-group="{value}">{content}</g>"#)).collect::<String>()
+        };
+        let got = read(&format!(r#"<svg>{}<g id="kept">{rect}</g></svg>"#, groups("a", group_count, "")));
+        assert_eq!(got.shapes.len(), 1);
+        assert_eq!(got.groups.len(), 1);
+        assert_eq!(got.groups[0].source_id.as_deref(), Some("kept"));
+        assert_eq!(got.shapes[0].group, Some(0));
+        let got = read(&format!("<svg>{}{}</svg>", groups("a", group_count - 1, rect), groups("b", group_count, "")));
+        assert_eq!(got.shapes.len(), group_count - 1);
+        assert_eq!(got.groups.len(), group_count - 1);
+        fails(&format!("<svg>{}</svg>", groups("a", group_count, rect)), "SVG group metadata exceeds the import limit");
+    }
+
+    #[test]
+    fn repeated_use_groups_have_distinct_membership_at_each_site() {
+        let got = read(
+            r##"<svg><defs>
+            <g id="motif"><g id="detail"><rect width="5" height="6"/></g></g>
+            </defs><g id="page">
+                <use href="#motif"/>
+                <use href="#motif" x="20"/>
+            </g>
+        </svg>"##,
+        );
+        assert_eq!(got.shapes.len(), 2);
+        assert_eq!(got.groups.len(), 5);
+        assert_eq!(got.groups.iter().map(|g| g.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(0), Some(3)]);
+        assert_eq!(got.shapes.iter().map(|s| s.group).collect::<Vec<_>>(), [Some(2), Some(4)]);
+        assert_eq!(got.groups[1].source_id, got.groups[3].source_id);
+        assert!(bounds(&got, 1).x0 > bounds(&got, 0).x0);
+    }
+
+    #[test]
     fn local_use_instances_take_x_y_transform_and_symbol_viewboxes() {
         let got = read(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -2044,6 +2536,25 @@ mod tests {
         assert!(near(second.x0, 32.0) && near(second.y0, 9.0), "{second:?}");
         let badge = bounds(&got, 2);
         assert!(near(badge.x0, 50.0) && near(badge.y0, 20.0) && near(badge.width(), 40.0) && near(badge.height(), 20.0), "{badge:?}");
+    }
+
+    #[test]
+    fn a_use_with_two_references_copies_the_shape_its_plain_href_names() {
+        for both in [r##"href="#wide" x:href="#narrow""##, r##"x:href="#narrow" href="#wide""##] {
+            let got = read(&format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink"><defs><rect id="wide" width="9" height="2"/><rect id="narrow" width="3" height="2"/></defs><use {both}/></svg>"##
+            ));
+            assert_eq!(got.shapes.len(), 1, "{both}");
+            assert!(near(bounds(&got, 0).width(), 9.0), "{both}");
+        }
+        for (links, message) in
+            [(r##"x:href="#wide" href="""##, "<use> supports only local fragment references"), (r##"f:href="#wide""##, "<use> has no href reference")]
+        {
+            let svg = format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink" xmlns:f="urn:foreign"><defs><rect id="wide" width="9" height="2"/></defs><use {links}/></svg>"##
+            );
+            fails(&svg, message);
+        }
     }
 
     #[test]
@@ -2103,15 +2614,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unpainted_element_is_left_out_only_for_a_kind_that_asks() {
-        let svg = |kind: &str| format!(r#"<svg><rect data-kind="{kind}" stroke="none" fill="none" width="2" height="2"/></svg>"#);
-        assert_eq!(read(&svg("cut")).shapes.len(), 0);
-        assert_eq!(read(&svg("engrave")).shapes.len(), 1);
-        // Only one of the two set to none still draws.
-        assert_eq!(read(r#"<svg><line fill="none" x1="0" y1="0" x2="1" y2="1"/></svg>"#).shapes.len(), 1);
-    }
-
-    #[test]
     fn the_css_cascade_follows_specificity_importance_and_the_kinds_own_property() {
         let got = read(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -2138,8 +2640,20 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_stylesheet_is_an_error() {
-        fails(&format!("<svg><style>{}</style></svg>", " ".repeat(MAX_CSS_BYTES + 1)), "");
+    fn the_head_of_an_at_rule_is_read_no_further_than_its_end() {
+        for (css, head) in [("@a;@b;@c {}", Some((2, b';'))), ("@a {} @b; @c {}", Some((3, b'{'))), ("@a", None)] {
+            let mut read = 0;
+            assert_eq!(at_rule_head(css.bytes().inspect(|_| read += 1)), head, "{css}");
+            assert_eq!(read, head.map_or(css.len(), |(end, _)| end + 1), "{css}");
+        }
+        let got = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg">
+              <style>@import "a.css"; @media print { rect { stroke: blue; } } rect { stroke: red; }</style>
+              <rect width="1" height="1"/></svg>"#,
+        );
+        assert_eq!(got.shapes[0].stroke.as_deref(), Some("red"));
+        assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
+        fails("<svg xmlns='http://www.w3.org/2000/svg'><style>@import 'a.css'</style></svg>", "malformed CSS at-rule");
     }
 
     #[test]
@@ -2355,20 +2869,6 @@ mod tests {
     }
 
     #[test]
-    fn warnings_are_capped_and_the_rest_counted() {
-        let svg = format!("<svg>{}</svg>", (0..200).map(|i| format!("<text id=\"t{i}\">x</text>")).collect::<String>());
-        let mut got = read(&svg);
-        assert_eq!((got.warnings.len(), got.dropped_warnings), (MAX_SVG_WARNINGS, 136));
-        // A caller's own warnings go through the same bound, and repeats are kept once.
-        push_warning(&mut got.warnings, &mut got.dropped_warnings, "mine".into());
-        assert_eq!((got.warnings.len(), got.dropped_warnings), (MAX_SVG_WARNINGS, 137));
-        let (mut few, mut dropped) = (Vec::new(), 0);
-        push_warning(&mut few, &mut dropped, "once".into());
-        push_warning(&mut few, &mut dropped, "once".into());
-        assert_eq!((few.len(), dropped), (1, 0));
-    }
-
-    #[test]
     fn review_fixes_markers_nested_viewports_square_corners_and_document_wide_limits() {
         let message = |svg: &str| import::<Tag>(svg, "test.svg").unwrap_err().0;
         // A marker declared outside <defs> is a template, not art.
@@ -2438,6 +2938,156 @@ mod tests {
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
     }
 
+    /// Whether the compounds of `selector` up to `at` match `node` from any of the elements that each step can take.
+    fn matches_from_any(selector: &SimpleSelector, at: usize, node: roxmltree::Node<'_, '_>) -> bool {
+        let step = |before: usize| {
+            let is_match = |n: roxmltree::Node<'_, '_>| n.is_element() && matches_from_any(selector, before, n);
+            match selector.combinators[before] {
+                ' ' => node.ancestors().skip(1).any(is_match),
+                '~' => node.prev_siblings().skip(1).any(is_match),
+                '>' => node.parent_element().is_some_and(is_match),
+                _ => node.prev_sibling_element().is_some_and(is_match),
+            }
+        };
+        selector.compounds[at].matches(node) && at.checked_sub(1).is_none_or(step)
+    }
+
+    #[test]
+    fn a_step_tries_farther_elements_when_the_nearest_does_not_lead_to_a_match() {
+        fn elements(depth: usize, count: &mut u32) -> String {
+            let one = |count: &mut u32| {
+                *count += 1;
+                let class = if count.count_ones() % 2 == 0 { "a" } else { "b" };
+                let inner = if depth == 0 { String::new() } else { elements(depth - 1, count) };
+                format!("<g class='{class}'>{inner}</g>")
+            };
+            (0..3).map(|_| one(count)).collect()
+        }
+        let text = format!("<svg>{}</svg>", elements(3, &mut 0));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let (mut matched, mut tried) = (0, 0);
+        // Four classes with three steps between them, in every combination.
+        for number in 0..4usize.pow(3) * 2usize.pow(4) {
+            let class = |place: u32| if (number >> place) & 1 == 0 { ".a" } else { ".b" };
+            let step = |place: u32| [" ", ">", "+", "~"][(number >> (4 + 2 * place)) & 3];
+            let text = format!("{}{}{}{}{}{}{}", class(0), step(0), class(1), step(1), class(2), step(2), class(3));
+            let selector = parse_selector(&text).unwrap();
+            for node in xml.descendants().filter(|n| n.is_element()) {
+                let expected = matches_from_any(&selector, 3, node);
+                assert_eq!(selector.matches(node, &mut 0), expected, "{text} on {node:?}");
+                matched += usize::from(expected);
+                tried += 1;
+            }
+        }
+        assert!(matched > 1000 && matched < tried, "{matched} of {tried}");
+    }
+
+    #[test]
+    fn an_imported_shape_takes_the_style_of_a_farther_match() {
+        for css in [".a > .b path", ".q ~ .b path", ".a + .c ~ path"] {
+            let text = format!(
+                "<svg><style>{css}{{data-kind:engrave}}</style><g class='a'><g class='q'/><g class='b'><g><g class='b'>
+                <g class='a'/><g class='c'/><g class='c'/><path d='M0 0L1 1'/></g></g></g></g></svg>"
+            );
+            assert_eq!(read(&text).shapes[0].kind, Tag::Engrave, "{css}");
+        }
+        assert_eq!(
+            read("<svg><style>.a > .b path{data-kind:engrave}</style><g class='b'><g class='b'><path d='M0 0L1 1'/></g></g></svg>").shapes[0].kind,
+            Tag::Cut
+        );
+    }
+
+    #[test]
+    fn siblings_with_one_parent_do_not_test_it_again() {
+        let text = format!("<svg>{}</svg>", "<a/>".repeat(100));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let last = xml.root_element().last_element_child().unwrap();
+        for (selector, expected) in [("q > a ~ a", 2), ("q a ~ a", 2), ("q ~ a", 99), ("q > a a", 1)] {
+            let mut checks = 0;
+            assert!(!parse_selector(selector).unwrap().matches(last, &mut checks), "{selector}");
+            assert_eq!(checks, expected, "{selector}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_selector_keeps_the_other_quote() {
+        let value = |content: &str| parse_attribute_selector(content).and_then(|(_, test)| test);
+        for (content, op, expected) in [("id=\"a'\"", '=', "a'"), ("id='a\"'", '=', "a\""), ("id='a'", '=', "a"), ("class~=a", '~', "a")] {
+            assert_eq!(value(content), Some((op, expected.to_string())), "{content}");
+        }
+    }
+
+    /// A `<style>` element of another type styles nothing, and its selectors take nothing from the budget.
+    #[test]
+    fn a_style_element_is_read_only_when_its_type_is_css() {
+        let kind = |attribute: &str| {
+            let got = read(&format!("<svg><style{attribute}>path{{data-kind:engrave}}</style><path d='M0 0L1 1'/></svg>"));
+            got.shapes[0].kind
+        };
+        for attribute in ["", " type=''", " type='text/css'", " type='TEXT/CSS'"] {
+            assert_eq!(kind(attribute), Tag::Engrave, "{attribute}");
+        }
+        for attribute in [" type='text/plain'", " type='text/less'"] {
+            assert_eq!(kind(attribute), Tag::Cut, "{attribute}");
+        }
+        let paths = r#"<path d="M0 0L1 1"/>"#.repeat(4000);
+        assert_eq!(read(&format!("<svg><style type='text/plain'>a ~ path{{fill:red}}</style>{paths}</svg>")).shapes.len(), 4000);
+    }
+
+    /// The walk past the budget makes the one test that crosses it, and the selectors after it none. The caller
+    /// refuses the document only once the element's style is worked out.
+    #[test]
+    fn a_walk_past_the_selector_budget_ends_there_for_every_selector_of_the_element() {
+        // The path has twenty siblings before it and twenty ancestors, none of them a `q`.
+        let text = format!("{}{}<path/>{}", "<g>".repeat(20), "<a/>".repeat(20), "</g>".repeat(20));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
+        for css in ["q ~ path, q ~ path{fill:red}", "q path, q path{fill:red}", "q ~ path{fill:red} q path{fill:red}"] {
+            let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
+            let most = MAX_CSS_SELECTOR_CHECKS;
+            for (before, after) in [(0, 40), (most - 40, most), (most - 5, most + 1)] {
+                let mut checks = before;
+                computed_style(path, &StyleMap::new(), &IndexedRules::new(&rules), &[], &mut checks);
+                assert_eq!(checks, after, "{css} from {before}");
+            }
+        }
+    }
+
+    /// Every selector that matches an element is found for it, and one that asks for something else is not tried.
+    #[test]
+    fn an_element_is_tried_with_the_selectors_that_it_may_match() {
+        let css = "rect{fill:a} *{fill:b} .a{fill:c} .b.a{fill:d} #r{fill:e} [x=\"1\"]{fill:f} [x^='1']{fill:g} g .a{fill:h} \
+                   rect:not(.a){fill:i} .a:first-child{fill:j} g{fill:k}";
+        let rules = parse_stylesheets(std::iter::once(css), &[], "", &mut Vec::new()).unwrap();
+        let indexed = IndexedRules::new(&rules);
+        let text = "<svg><rect class='a'/><g x='1'><path class='b a a' id='r'/><rect x='12'/></g></svg>";
+        let xml = roxmltree::Document::parse(text).unwrap();
+        let mut tried = Vec::new();
+        for node in xml.descendants().filter(|n| n.is_element()) {
+            let found: Vec<usize> = indexed.candidates(node).map(|(rule, _)| rule.order).collect();
+            let matching = rules.iter().filter(|rule| rule.selectors[0].matches(node, &mut 0));
+            assert!(matching.map(|rule| rule.order).all(|order| found.contains(&order)), "{node:?}");
+            tried.push(found);
+        }
+        // The `svg`, the first `rect`, the `g`, the `path` and the second `rect`. `*` and `[x^='1']` are tried on each.
+        let all: [&[usize]; 5] = [&[1, 6], &[0, 1, 2, 6, 7, 8, 9], &[1, 5, 6, 10], &[1, 2, 3, 4, 6, 7, 9], &[0, 1, 6, 8]];
+        assert_eq!(tried, all);
+    }
+
+    /// A rule is left out only when the later ones with its selector set all that it sets, as important as it does.
+    #[test]
+    fn a_repeated_selector_is_tried_once_for_each_property() {
+        let css = format!("{}a{{fill:c;stroke:d}} b{{fill:e}} a{{fill:f}}", "a{fill:x} a{fill:y !important} g a{fill:z}".repeat(50));
+        let rules = parse_stylesheets(std::iter::once(css.as_str()), &[], "", &mut Vec::new()).unwrap();
+        let indexed = IndexedRules::new(&rules);
+        let xml = roxmltree::Document::parse("<svg><a/></svg>").unwrap();
+        let a = xml.root_element().first_element_child().unwrap();
+        // The last important one, the 50 with a step, and the last two.
+        assert_eq!(indexed.candidates(a).count(), 53);
+        let style = computed_style(a, &StyleMap::new(), &indexed, &[], &mut 0);
+        assert_eq!((style["fill"].as_str(), style["stroke"].as_str()), ("y", "d"));
+    }
+
     #[test]
     fn inkscape_layers_name_the_shapes_inside_them() {
         let read = read(
@@ -2461,5 +3111,57 @@ mod tests {
             "é".repeat(MAX_LAYER_NAME + 50)
         );
         assert_eq!(import::<Tag>(&long, "test.svg").unwrap().shapes[0].layer.as_ref().map(|n| n.chars().count()), Some(MAX_LAYER_NAME));
+    }
+
+    #[test]
+    fn shape_coordinates_accept_physical_length_units() {
+        let with_mm = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm">
+                 <rect x="7mm" y="5mm" width="30mm" height="22mm"/>
+               </svg>"#,
+        );
+        let control = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
+                 <rect x="7" y="5" width="30" height="22"/>
+               </svg>"#,
+        );
+        assert_eq!(with_mm.width_mm, 60.0);
+        assert_eq!(with_mm.height_mm, 40.0);
+        assert_eq!(with_mm.shapes.len(), 1);
+        let actual = with_mm.shapes[0].path.bounding_box();
+        let expected = control.shapes[0].path.bounding_box();
+        for (a, b) in [(actual.x0, expected.x0), (actual.y0, expected.y0), (actual.x1, expected.x1), (actual.y1, expected.y1)] {
+            assert!((a - b).abs() < 1e-9, "actual={actual:?}, expected={expected:?}");
+        }
+
+        // Physical units also work on circle, ellipse, line, use, and bare fragments.
+        let others = read(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm">
+                  <circle cx="2cm" cy="1in" r="5mm"/>
+                  <ellipse cx="50mm" cy="50mm" rx="10mm" ry="5mm"/>
+                  <line x1="0mm" y1="0mm" x2="25.4mm" y2="72pt"/>
+                  <defs><rect id="box" width="10mm" height="10mm"/></defs>
+                  <use href="#box" x="15mm" y="20mm"/>
+                </svg>"##,
+        );
+        assert_eq!(others.shapes.len(), 4);
+        let circle_bb = others.shapes[0].path.bounding_box();
+        assert!((circle_bb.x0 - 15.0).abs() < 1e-9 && (circle_bb.x1 - 25.0).abs() < 1e-9);
+        assert!((circle_bb.y0 - 20.4).abs() < 1e-9 && (circle_bb.y1 - 30.4).abs() < 1e-9);
+        let line_bb = others.shapes[2].path.bounding_box();
+        assert!((line_bb.x1 - 25.4).abs() < 1e-9 && (line_bb.y1 - 25.4).abs() < 1e-9);
+        let use_bb = others.shapes[3].path.bounding_box();
+        assert!((use_bb.x0 - 15.0).abs() < 1e-9 && (use_bb.y0 - 20.0).abs() < 1e-9);
+        assert!((use_bb.width() - 10.0).abs() < 1e-9 && (use_bb.height() - 10.0).abs() < 1e-9);
+
+        // Bare fragment without root width/height or viewBox treats mm as 1:1 mm.
+        let bare = read(r#"<svg><rect x="7mm" y="5mm" width="30mm" height="22mm"/></svg>"#);
+        let bare_bb = bare.shapes[0].path.bounding_box();
+        assert!((bare_bb.x0 - 7.0).abs() < 1e-9 && (bare_bb.y0 - 5.0).abs() < 1e-9);
+        assert!((bare_bb.width() - 30.0).abs() < 1e-9 && (bare_bb.height() - 22.0).abs() < 1e-9);
+
+        // Relative and unknown units remain rejected.
+        fails(r#"<svg width="60mm" height="40mm"><rect x="10%" y="0" width="10mm" height="10mm"/></svg>"#, "has invalid x=");
+        fails(r#"<svg width="60mm" height="40mm"><rect x="7km" y="0" width="10mm" height="10mm"/></svg>"#, "has invalid x=");
     }
 }

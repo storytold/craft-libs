@@ -110,6 +110,24 @@ fn tokens(s: &str) -> Option<Vec<Tok>> {
     Some(out)
 }
 
+/// The common subset for standalone ODF and Word fields: finite numbers, the four arithmetic
+/// operators and parentheses. Cell addresses, names and functions belong to other field types.
+pub(super) fn numeric_expression(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let mut operand = true;
+    let mut depth = 0usize;
+    for tok in tokens(s)? {
+        match tok {
+            Tok::Num(n) if operand && n.parse::<f64>().is_ok_and(f64::is_finite) => operand = false,
+            Tok::Op('(') if operand => depth += 1,
+            Tok::Op(')') if !operand => depth = depth.checked_sub(1)?,
+            Tok::Op('+' | '-' | '*' | '/') if !operand => operand = true,
+            _ => return None,
+        }
+    }
+    (!operand && depth == 0).then_some(s)
+}
+
 /// Whether `toks`' brackets match.
 fn balanced(toks: &[Tok]) -> bool {
     let mut depth = 0usize;

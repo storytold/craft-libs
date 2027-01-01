@@ -90,6 +90,60 @@ fn fields_without_ff_data_write_none() {
 }
 
 #[test]
+fn compact_field_keeps_tracked_formatting_with_or_without_cached_text() {
+    use craft_wordmodel::{CharProps, Document, InlineObject, Path, Revision, RevisionKind, StoryRef, props::PropChange};
+
+    for result in ["", "value\twith a tab"] {
+        let mut d = Document::new();
+        d.revisions.push(Revision::new(RevisionKind::Format, "Reviewer", ""));
+        let props = CharProps {
+            bold: Some(true),
+            fmt_change: Some(Box::new(PropChange { rev: 0, old: CharProps { italic: Some(true), ..Default::default() } })),
+            ..Default::default()
+        };
+        d.para_mut(StoryRef::Body, &Path::top(0))
+            .unwrap()
+            .insert_object(
+                0,
+                InlineObject::Field { instr: "AUTHOR".into(), result: result.into(), locked: false, dirty: false, code: false, form: String::new() },
+                &props,
+            )
+            .unwrap();
+        let saved = write(&d).unwrap();
+        let xml = document_xml(&saved);
+        assert_eq!(xml.matches("<w:rPrChange ").count(), 1, "{xml}");
+        let loaded = read(&saved).unwrap();
+        let p = loaded.body[0].as_para().unwrap();
+        assert!(matches!(&p.objects[..], [InlineObject::Field { result: text, .. }] if text == result));
+        let ch = p.props_of_char(0).fmt_change.as_deref().unwrap();
+        assert_eq!(ch.old.italic, Some(true));
+        assert_eq!(p.props_of_char(0).bold, Some(true));
+        assert_eq!(loaded.revisions[ch.rev as usize].author, "Reviewer");
+    }
+}
+
+#[test]
+fn ranged_form_preserves_ff_data_and_independent_result_revisions() {
+    use craft_wordmodel::InlineObject;
+
+    let body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Input"/><w:textInput/></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="First"><w:rPr/></w:rPrChange></w:rPr><w:t>A</w:t></w:r><w:r><w:rPr><w:i/><w:rPrChange w:id="2" w:author="Second"><w:rPr/></w:rPrChange></w:rPr><w:t>B</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let mut bytes = package(body);
+    for _ in 0..2 {
+        let d = read(&bytes).unwrap();
+        let p = d.body[0].as_para().unwrap();
+        assert!(matches!(&p.objects[..], [InlineObject::FieldStart { form, .. }, InlineObject::FieldEnd] if form.contains("Input")));
+        let revisions: Vec<_> = p
+            .run_ranges()
+            .filter_map(|(range, props)| props.fmt_change.as_ref().map(|ch| (&p.text[range], d.revisions[ch.rev as usize].author.as_str())))
+            .collect();
+        assert_eq!(revisions, [("A", "First"), ("B", "Second")]);
+        bytes = write(&d).unwrap();
+        let xml = document_xml(&bytes);
+        assert!(xml.contains(r#"w:fldCharType="begin"><w:ffData><w:name w:val="Input"/>"#), "{xml}");
+    }
+}
+
+#[test]
 fn rows_keep_their_skipped_grid_columns() {
     let tc = |w: u32, span: u32, s: &str| {
         let gs = if span > 1 { format!(r#"<w:gridSpan w:val="{span}"/>"#) } else { String::new() };

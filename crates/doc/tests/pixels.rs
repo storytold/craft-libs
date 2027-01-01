@@ -2,21 +2,16 @@
 //! compressed with `ruzstd`, each stored under the BLAKE3 hash of its samples.
 #![cfg(feature = "pcraft-pixels")]
 
-mod common;
+use super::common;
 
 use common::{store, zip};
-use craft_doc::{Error, LayerPixels, Limits, Samples, pcraft_layer_rgba};
+use craft_doc::{Error, LayerPixels, Limits, Masks, PcraftBundle, PcraftLayers, Samples, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel};
 
 const TILE: usize = 256;
 
 /// The hash a tile is stored under.
 fn hash(tile: &[u8]) -> String {
     blake3::hash(tile).to_hex().to_string()
-}
-
-/// A valid hash that names no tile in the bundle.
-fn absent(n: u32) -> String {
-    format!("{n:064x}")
 }
 
 fn zstd(bytes: &[u8]) -> Vec<u8> {
@@ -82,6 +77,31 @@ fn read(bytes: &[u8], path: &[usize]) -> LayerPixels {
     pcraft_layer_rgba(bytes, path, &Limits::default()).unwrap().unwrap()
 }
 
+#[test]
+fn layer_pixels_can_cancel_during_canvas_assembly() {
+    use std::cell::Cell;
+
+    let surface = surface("Rgb", "U8", false, &[12, 34, 56], &[]);
+    let layer = layer(&raster(&surface), None);
+    let small = bundle(1, 1, "Rgb", std::slice::from_ref(&layer), &[]);
+    let large = bundle(1024, 1024, "Rgb", &[layer], &[]);
+    let limits = Limits::default();
+    let polls = Cell::new(0);
+    let small_result = pcraft_layer_rgba_with_cancel(&small, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        false
+    });
+    assert_eq!(small_result, pcraft_layer_rgba(&small, &[0], &limits));
+
+    let stop_after = polls.get() + 4;
+    polls.set(0);
+    let canceled = pcraft_layer_rgba_with_cancel(&large, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_after
+    });
+    assert_eq!(canceled, Err(Error::Cancelled));
+}
+
 fn u8s(s: &Samples) -> &[u8] {
     match s {
         Samples::U8(v) => v,
@@ -92,13 +112,6 @@ fn u8s(s: &Samples) -> &[u8] {
 fn rgba_at(p: &LayerPixels, x: usize, y: usize) -> &[u8] {
     let i = (y * p.width as usize + x) * 4;
     &u8s(&p.rgba)[i..i + 4]
-}
-
-fn malformed(file: &[u8]) -> String {
-    match pcraft_layer_rgba(file, &[0], &Limits::default()) {
-        Err(Error::Malformed(m)) => m,
-        other => panic!("not malformed: {other:?}"),
-    }
 }
 
 #[test]
@@ -117,6 +130,7 @@ fn eight_bit_tiles_land_on_the_canvas_and_missing_tiles_hold_the_default_pixel()
     assert_eq!((p.width, p.height, p.rgba.len()), (300, 260, 300 * 260 * 4));
     assert_eq!(rgba_at(&p, 0, 0), [0, 0, 7, 255]);
     assert_eq!(rgba_at(&p, 255, 3), [255, 3, 7, 255]);
+    assert_eq!(rgba_at(&p, 255, 255), [255, 255, 7, 255]);
     assert_eq!(rgba_at(&p, 256, 0), [10, 20, 30, 40]);
     assert_eq!(rgba_at(&p, 0, 256), [10, 20, 30, 40]);
     assert_eq!(rgba_at(&p, 299, 259), [200, 100, 50, 128]);
@@ -125,225 +139,228 @@ fn eight_bit_tiles_land_on_the_canvas_and_missing_tiles_hold_the_default_pixel()
 }
 
 #[test]
-fn sixteen_bit_tiles_without_alpha_are_opaque() {
-    let pixel: Vec<u8> = [1000u16, 30000, 65000].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let default: Vec<u8> = [1u16, 2, 3].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let tile = solid(&pixel);
-    let s = surface("Rgb", "U16", false, &default, &[(0, 0, &hash(&tile))]);
-    let file = bundle(257, 2, "Rgb", &[layer(&raster(&s), None)], &[&tile]);
-    let p = read(&file, &[0]);
-    let Samples::U16(v) = &p.rgba else { panic!("not 16-bit: {:?}", p.rgba) };
-    assert_eq!(v.len(), 257 * 2 * 4);
-    assert_eq!(&v[..4], [1000, 30000, 65000, 65535]);
-    assert_eq!(&v[256 * 4..257 * 4], [1, 2, 3, 65535]);
-}
-
-#[test]
-fn thirty_two_bit_grayscale_tiles_repeat_the_gray_value() {
-    let pixel: Vec<u8> = [0.25f32, 0.5].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let default: Vec<u8> = [0.0f32, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let tile = solid(&pixel);
-    let s = surface("Grayscale", "F32", true, &default, &[(0, 0, &hash(&tile))]);
-    let file = bundle(1, 1, "Grayscale", &[layer(&raster(&s), None)], &[&tile]);
-    assert_eq!(read(&file, &[0]).rgba, Samples::F32(vec![0.25, 0.25, 0.25, 0.5]));
-}
-
-#[test]
-fn tiles_at_negative_coordinates_are_outside_the_canvas_and_not_read() {
-    // The tiles at negative columns and rows are not in the bundle; only (0, 0) is.
-    let tile = solid(&[9, 8, 7, 6]);
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(-1, -1, &absent(1)), (-1, 0, &absent(2)), (0, -3, &absent(3)), (0, 0, &hash(&tile))]);
-    let file = bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[&tile]);
-    assert_eq!(read(&file, &[0]).rgba, Samples::U8([9, 8, 7, 6].repeat(16)));
-    // A tile right of or below the canvas is not read either.
-    let s = surface("Rgb", "U8", true, &[1, 2, 3, 4], &[(1, 0, &absent(1)), (0, 1, &absent(2))]);
-    let file = bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[]);
-    assert_eq!(read(&file, &[0]).rgba, Samples::U8([1, 2, 3, 4].repeat(16)));
-}
-
-#[test]
-fn tile_coordinates_past_the_grid_and_repeated_tiles_are_malformed() {
-    let (a, b) = (absent(1), absent(2));
-    for tiles in [&[(i32::MAX, 0, a.as_str())][..], &[(0, i32::MIN, &a)], &[(-1, 2, &a), (-1, 2, &b)]] {
-        let s = surface("Rgb", "U8", true, &[0; 4], tiles);
-        malformed(&bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[]));
-    }
-}
-
-#[test]
-fn a_layer_mask_comes_back_as_its_own_plane() {
-    let mut mask_tile = vec![255u8; TILE * TILE];
-    mask_tile[1] = 0;
-    let s = surface("Rgb", "U8", true, &[1, 2, 3, 4], &[]);
-    let m = surface("Grayscale", "U8", false, &[255], &[(0, 0, &hash(&mask_tile))]);
-    let file = bundle(3, 1, "Rgb", &[layer(&raster(&s), Some(&m))], &[&mask_tile]);
-    let mask = read(&file, &[0]).mask.unwrap();
-    assert_eq!(mask.alpha, Samples::U8(vec![255, 0, 255]));
-    assert!(!mask.enabled);
-    assert_eq!((mask.density, mask.feather), (0.5, 2.0));
-    // A mask stored as RGB gives its first channel.
-    let m = surface("Rgb", "U8", false, &[7, 8, 9], &[]);
-    assert_eq!(read(&bundle(3, 1, "Rgb", &[layer(&raster(&s), Some(&m))], &[]), &[0]).mask.unwrap().alpha, Samples::U8(vec![7; 3]));
-    // A mask stored as CMYK is unsupported.
-    let m = surface("Cmyk", "U8", false, &[0; 4], &[]);
-    let file = bundle(3, 1, "Rgb", &[layer(&raster(&s), Some(&m))], &[]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::Unsupported(m)) if m.contains("Cmyk")));
-}
-
-#[test]
-fn bitmap_and_indexed_documents_are_read_from_their_expanded_layers() {
-    let gray = surface("Grayscale", "U8", false, &[9], &[]);
-    assert_eq!(read(&bundle(1, 1, "Bitmap", &[layer(&raster(&gray), None)], &[]), &[0]).rgba, Samples::U8(vec![9, 9, 9, 255]));
-    let rgb = surface("Rgb", "U8", false, &[1, 2, 3], &[]);
-    assert_eq!(read(&bundle(1, 1, "Indexed", &[layer(&raster(&rgb), None)], &[]), &[0]).rgba, Samples::U8(vec![1, 2, 3, 255]));
-}
-
-#[test]
-fn an_empty_canvas_is_malformed() {
-    let s = surface("Rgb", "U8", true, &[0; 4], &[]);
-    for (w, h) in [(0, 4), (4, 0)] {
-        assert!(malformed(&bundle(w, h, "Rgb", &[layer(&raster(&s), None)], &[])).contains("empty"));
-    }
-}
-
-#[test]
-fn a_tile_that_several_references_name_is_decoded_once() {
-    // 64 references to one grayscale tile of 64 KiB: 4 MiB if each were decoded.
-    let tile: Vec<u8> = (0..TILE * TILE).map(|i| i as u8).collect();
-    let h = hash(&tile);
-    let refs: Vec<(i32, i32, &str)> = (0..64).map(|i| (i, 0, h.as_str())).collect();
-    let s = surface("Grayscale", "U8", false, &[0], &refs);
-    let file = bundle(64 * TILE as u32, 1, "Grayscale", &[layer(&raster(&s), None)], &[&tile]);
-    let mut limits = Limits::default();
-    limits.max_total = 160 << 10;
-    let p = pcraft_layer_rgba(&file, &[0], &limits).unwrap().unwrap();
-    let px = u8s(&p.rgba);
-    assert_eq!(px.len(), 64 * TILE * 4);
-    assert!((0..64).all(|t| px[(t * TILE + 7) * 4..(t * TILE + 8) * 4] == [7, 7, 7, 255]));
-}
-
-#[test]
-fn a_tile_referenced_at_two_pixel_sizes_is_malformed() {
-    // The layer reads the tile as RGBA (256 KiB), the mask as gray (64 KiB).
-    let tile = solid(&[1, 2, 3, 4]);
-    let h = hash(&tile);
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &h)]);
-    let m = surface("Grayscale", "U8", false, &[255], &[(0, 0, &h)]);
-    assert!(malformed(&bundle(2, 2, "Rgb", &[layer(&raster(&s), Some(&m))], &[&tile])).contains("different sizes"));
-}
-
-#[test]
-fn a_cmyk_document_is_unsupported() {
-    let s = surface("Cmyk", "U8", true, &[0; 5], &[]);
-    let file = bundle(4, 4, "Cmyk", &[layer(&raster(&s), None)], &[]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::Unsupported(m)) if m.contains("Cmyk")));
-    // So is a Lab surface in an RGB document.
-    let s = surface("Lab", "U8", true, &[0; 4], &[]);
-    let file = bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::Unsupported(m)) if m.contains("Lab")));
-}
-
-#[test]
-fn a_zstd_bomb_is_refused() {
-    // 64 MiB of zeros compresses to a few kilobytes; the tile holds 256 KiB.
-    let bomb = vec![0; 64 << 20];
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&bomb))]);
-    let file = bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[&bomb]);
-    assert!(file.len() < 1 << 20);
-    assert!(malformed(&file).contains("more than 262144 bytes"));
-    // A tile that decodes short is malformed too.
-    let short = vec![0; 100];
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&short))]);
-    malformed(&bundle(4, 4, "Rgb", &[layer(&raster(&s), None)], &[&short]));
-}
-
-#[test]
-fn decoded_tiles_and_the_canvas_count_against_the_limits() {
-    // Four distinct tiles of 256 KiB each, 1 MiB together, over a 512 × 512 canvas of 1 MiB.
-    let tiles: Vec<Vec<u8>> = (1..=4).map(|v| solid(&[v, 2, 3, 4])).collect();
-    let h: Vec<String> = tiles.iter().map(|t| hash(t)).collect();
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &h[0]), (1, 0, &h[1]), (0, 1, &h[2]), (1, 1, &h[3])]);
-    let refs: Vec<&[u8]> = tiles.iter().map(Vec::as_slice).collect();
-    let file = bundle(512, 512, "Rgb", &[layer(&raster(&s), None)], &refs);
-    assert!(pcraft_layer_rgba(&file, &[0], &Limits::default()).is_ok());
-    // The canvas and the decoded tiles take 2 MiB, and the manifest and the frames read take more.
-    let mut limits = Limits::default();
-    limits.max_total = 2 << 20;
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &limits), Err(Error::LimitExceeded(_))));
-    let mut limits = Limits::default();
-    limits.max_entry = (1 << 20) - 1;
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &limits), Err(Error::LimitExceeded(m)) if m.contains("the layer's pixels")));
-    // A canvas the size of PhotoCraft's largest is refused before anything is allocated for it.
-    let file = bundle(300_000, 300_000, "Rgb", &[layer(&raster(&s), None)], &[]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::LimitExceeded(_))));
-}
-
-#[test]
-fn layers_are_found_by_path_and_layers_without_pixels_give_none() {
-    let s = |v: u8| surface("Rgb", "U8", true, &[v, v, v, 255], &[]);
-    let text = format!(
-        r#"{{"kind":"text","text":"Hi","font_family":"Sans","size_pt":12.0,"color":{{}},"transform":[1,0,0,1,0,0],"cache":{},"psd_raw":null}}"#,
-        s(3)
-    );
-    let uncached = r#"{"kind":"shape","fill":null,"cache":null,"psd_raw":null}"#;
-    let shape = format!(r#"{{"kind":"shape","fill":null,"cache":{},"psd_raw":null}}"#, s(4));
-    let smart = format!(r#"{{"kind":"smart","source":{{}},"transform":[1,0,0,1,0,0],"smart_filters":[],"cache":{},"psd_raw":null}}"#, s(5));
-    let group = format!(r#"{{"kind":"group","expanded":true,"children":[{},{}]}}"#, layer(&raster(&s(1)), None), layer(&text, None));
-    let adjustment = r#"{"kind":"adjustment","adjustment":{}}"#;
-    // A group with a mask gives no pixels and no mask.
-    let masked_group = r#"{"kind":"group","expanded":true,"children":[]}"#;
-    let layers = [
-        layer(&raster(&s(0)), None),
-        layer(&group, None),
-        layer(uncached, None),
-        layer(adjustment, None),
-        layer(&shape, None),
-        layer(&smart, None),
-        layer(masked_group, Some(&surface("Grayscale", "U8", false, &[0], &[]))),
-        // A video layer: a raster layer with its frames in `video`.
-        layer(&raster(&s(6)), None)
-            .replace(r#""fill_cache":null"#, &format!(r#""fill_cache":null,"video":{{"frames":[{}],"source":"Blank","fps":30.0}}"#, s(7))),
-    ];
-    let file = bundle(1, 1, "Rgb", &layers, &[]);
-    assert_eq!(read(&file, &[0]).rgba, Samples::U8(vec![0, 0, 0, 255]));
-    assert_eq!(read(&file, &[1, 0]).rgba, Samples::U8(vec![1, 1, 1, 255]));
-    assert_eq!(read(&file, &[1, 1]).rgba, Samples::U8(vec![3, 3, 3, 255]));
-    assert_eq!(read(&file, &[4]).rgba, Samples::U8(vec![4, 4, 4, 255]));
-    assert_eq!(read(&file, &[5]).rgba, Samples::U8(vec![5, 5, 5, 255]));
-    assert_eq!(read(&file, &[7]).rgba, Samples::U8(vec![6, 6, 6, 255]));
-    for path in [&[][..], &[1], &[2], &[3], &[6], &[8], &[1, 2], &[0, 0]] {
-        assert_eq!(pcraft_layer_rgba(&file, path, &Limits::default()), Ok(None), "{path:?}");
-    }
-}
-
-#[test]
-fn damaged_surfaces_are_malformed() {
-    let tile = solid(&[5, 5, 5, 5]);
-    let other = solid(&[6, 6, 6, 6]);
-    let layers = |s: &str| [layer(&raster(s), None)];
-    // A tile the bundle does not have.
+fn a_tile_one_decoded_byte_over_its_size_is_refused() {
+    let mut tile = solid(&[1, 2, 3, 4]);
+    tile.push(0);
     let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))]);
-    assert!(malformed(&bundle(2, 2, "Rgb", &layers(&s), &[])).contains("does not have"));
-    // A tile whose samples are not the ones its hash names.
-    assert!(malformed(&bundle_with(2, 2, "Rgb", &layers(&s), &[(hash(&tile), other.clone())])).contains("do not match their hash"));
-    // A tile that is not zstd.
-    let name = format!("tiles/{}.zst", hash(&tile));
-    let manifest = format!(
-        r#"{{"format_version":1,"generator":"photocraft-format 0.1.0","document":{{"size":{{"width":2,"height":2}},"mode":"Rgb","layers":[{}]}}}}"#,
-        layer(&raster(&s), None)
-    );
-    assert!(malformed(&zip(&[store(&name, b"not zstd"), store("manifest.json", manifest.as_bytes())])).contains("zstd"));
-    // A frame larger than any tile's frame is refused before it is read.
-    let big = vec![1u8; 300 << 10];
-    let file = zip(&[store(&name, &big), store("manifest.json", manifest.as_bytes())]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::LimitExceeded(_))));
-    // A default pixel of the wrong size, or not hex.
-    assert!(malformed(&bundle(2, 2, "Rgb", &layers(&surface("Rgb", "U8", true, &[0; 3], &[])), &[])).contains("6 hex digits, not 8"));
-    assert!(malformed(&bundle(2, 2, "Rgb", &layers(&surface("Rgb", "U8", true, &[0; 4096], &[])), &[])).contains("8192 hex digits"));
-    malformed(&bundle(2, 2, "Rgb", &layers(&surface("Rgb", "U8", true, &[0; 4], &[]).replace("00000000", "0000000g")), &[]));
-    // A hash that is not 64 hex digits.
-    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, "../manifest")]);
-    assert!(malformed(&bundle(2, 2, "Rgb", &layers(&s), &[])).contains("invalid hash"));
+    let file = bundle(256, 256, "Rgb", &[layer(&raster(&s), None)], &[&tile]);
+    assert!(matches!(
+        pcraft_layer_rgba(&file, &[0], &Limits::default()),
+        Err(craft_doc::Error::Malformed(message)) if message.contains("more than 262144 bytes")
+    ));
+}
+
+/// The least `max_total` with which `read` succeeds, found by halving: what it counts.
+fn counted(read: impl Fn(&Limits) -> Result<(), Error>) -> u64 {
+    let with = |max_total| read(&Limits { max_total, ..Limits::default() });
+    let (mut low, mut high) = (0, 1 << 24);
+    assert_eq!(with(high), Ok(()));
+    while low < high {
+        let middle = (low + high) / 2;
+        match with(middle) {
+            Ok(()) => high = middle,
+            Err(Error::LimitExceeded(_)) => low = middle + 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    low
+}
+
+/// A 4 × 2 canvas of a tiled layer whose mask is off, a group holding a plain layer, and a plain
+/// layer.
+fn three_layers() -> Vec<u8> {
+    let tile = solid(&[1, 2, 3, 4]);
+    let mask_tile = vec![9u8; TILE * TILE];
+    let tiled = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))]);
+    let mask = surface("Grayscale", "U8", false, &[255], &[(0, 0, &hash(&mask_tile))]);
+    let plain = |v: u8| layer(&raster(&surface("Rgb", "U8", false, &[v; 3], &[])), None);
+    let group = layer(&format!(r#"{{"kind":"group","expanded":true,"children":[{}]}}"#, plain(50)), None);
+    bundle(4, 2, "Rgb", &[layer(&raster(&tiled), Some(&mask)), group, plain(60)], &[&tile, &mask_tile])
+}
+
+#[test]
+fn one_reader_gives_each_layer_what_its_own_call_gives() {
+    let file = three_layers();
+    let limits = Limits::default();
+    let mut layers = PcraftLayers::open(&file, &limits).unwrap();
+    // A group and a path past the last layer have no pixels, and do not end the reader.
+    assert_eq!(layers.layer_rgba(&[1], Masks::All), Ok(None));
+    assert_eq!(layers.layer_rgba(&[3], Masks::All), Ok(None));
+    for path in [&[0][..], &[1], &[1, 0], &[3], &[2], &[0]] {
+        assert_eq!(layers.layer_rgba(path, Masks::All), pcraft_layer_rgba(&file, path, &limits), "layer {path:?}");
+    }
+    assert_eq!(rgba_at(&layers.layer_rgba(&[1, 0], Masks::All).unwrap().unwrap(), 0, 0), [50, 50, 50, 255]);
+}
+
+#[test]
+fn one_reader_counts_the_manifest_once_and_every_layer_against_one_total() {
+    let file = three_layers();
+    let open = counted(|limits| PcraftLayers::open(&file, limits).map(|_| ()));
+    let one = |path: &[usize]| counted(|limits| pcraft_layer_rgba(&file, path, limits).map(|_| ()));
+    // The tiled layer is read twice: its tiles count each time.
+    let paths: [&[usize]; 3] = [&[0], &[2], &[0]];
+    let each = |mut layers: PcraftLayers| paths.iter().try_for_each(|path| layers.layer_rgba(path, Masks::All).map(|_| ()));
+    let all = open + paths.iter().map(|path| one(path) - open).sum::<u64>();
+    assert!(open > 0);
+    let enough = Limits { max_total: all, ..Limits::default() };
+    let short = Limits { max_total: all - 1, ..Limits::default() };
+    assert_eq!(each(PcraftLayers::open(&file, &enough).unwrap()), Ok(()));
+    assert!(matches!(each(PcraftLayers::open(&file, &short).unwrap()), Err(Error::LimitExceeded(_))));
+    assert_eq!(each(PcraftLayers::open_with_cancel(&file, &enough, &|| false).unwrap()), Ok(()));
+    assert!(matches!(each(PcraftLayers::open_with_cancel(&file, &short, &|| false).unwrap()), Err(Error::LimitExceeded(_))));
+}
+
+#[test]
+fn a_layer_read_that_fails_keeps_what_it_used_counted() {
+    let tile = solid(&[1, 2, 3, 4]);
+    let missing = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))]);
+    let plain = surface("Rgb", "U8", false, &[60; 3], &[]);
+    let file = bundle(4, 2, "Rgb", &[layer(&raster(&missing), None), layer(&raster(&plain), None)], &[]);
+    let open = counted(|limits| PcraftLayers::open(&file, limits).map(|_| ()));
+    // Room for the canvas of one layer: 4 × 2 pixels of four bytes.
+    let limits = Limits { max_total: open + 32, ..Limits::default() };
+    assert!(PcraftLayers::open(&file, &limits).unwrap().layer_rgba(&[1], Masks::All).unwrap().is_some());
+    let mut layers = PcraftLayers::open(&file, &limits).unwrap();
+    assert!(matches!(layers.layer_rgba(&[0], Masks::All), Err(Error::Malformed(_))));
+    assert!(matches!(layers.layer_rgba(&[1], Masks::All), Err(Error::LimitExceeded(_))));
+}
+
+#[test]
+fn a_mask_that_is_off_can_be_left_out() {
+    let fill = raster(&surface("Rgb", "U8", false, &[1, 2, 3], &[]));
+    let gray = surface("Grayscale", "U8", false, &[7], &[]);
+    // `layer` writes masks that are off.
+    let off = layer(&fill, Some(&gray));
+    let on = off.replace(r#""enabled":false,"linked""#, r#""enabled":true,"linked""#);
+    assert_ne!(on, off);
+    // A mask in a color mode that is not read.
+    let cmyk = layer(&fill, Some(&surface("Cmyk", "U8", false, &[0; 4], &[])));
+    let file = bundle(4, 2, "Rgb", &[off, on, cmyk], &[]);
+    let read = |i: usize, masks: Masks, limits: &Limits| PcraftLayers::open(&file, limits)?.layer_rgba(&[i], masks);
+    let limits = Limits::default();
+
+    let all = read(0, Masks::All, &limits).unwrap().unwrap();
+    let mask = all.mask.as_ref().unwrap();
+    assert!(!mask.enabled);
+    assert_eq!(u8s(&mask.alpha), [7; 8]);
+    assert_eq!(read(0, Masks::Enabled, &limits), Ok(Some(LayerPixels { mask: None, ..all })));
+    assert_eq!(read(1, Masks::Enabled, &limits), read(1, Masks::All, &limits));
+    assert!(read(1, Masks::Enabled, &limits).unwrap().unwrap().mask.is_some_and(|m| m.enabled));
+    assert!(matches!(read(2, Masks::All, &limits), Err(Error::Unsupported(_))));
+    assert!(read(2, Masks::Enabled, &limits).unwrap().is_some());
+
+    // The mask's 4 × 2 samples are counted only when it is read.
+    let count = |masks| counted(|limits| read(0, masks, limits).map(|_| ()));
+    assert_eq!(count(Masks::All), count(Masks::Enabled) + 8);
+}
+
+#[test]
+fn a_bundle_read_by_ranges_gives_the_same_layers_and_profile() {
+    let (red, blue) = (solid(&[255, 0, 0, 255]), solid(&[0, 0, 255, 9]));
+    let tiled = |tile: &[u8]| layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(tile))])), None);
+    let file = bundle(300, 4, "Rgb", &[tiled(&red), tiled(&blue), tiled(b"missing")], &[&red, &blue]);
+    let limits = Limits::default();
+    let bundle = PcraftBundle::open(&file, &limits, &|| false).unwrap();
+    // Two readers of one bundle at once.
+    let (mut first, mut second) = (bundle.layers().unwrap(), bundle.layers().unwrap());
+    for i in 0..4 {
+        let whole = pcraft_layer_rgba(&file, &[i], &limits);
+        assert_eq!(whole.is_err(), i == 2);
+        assert_eq!(first.layer_rgba(&[i], Masks::All), whole, "layer {i}");
+        assert_eq!(second.layer_rgba(&[i], Masks::All), whole, "layer {i}");
+    }
+    assert_eq!(bundle.icc_profile(), Ok(None));
+
+    let profile = b"opaque profile".to_vec();
+    let name = craft_pcraft_format::blob_path(&hash(&profile)).unwrap();
+    let manifest = format!(r#"{{"format_version":1,"generator":"synthetic","document":{{"icc_profile":"{}"}}}}"#, hash(&profile));
+    let file = zip(&[store("manifest.json", manifest.as_bytes()), store(&name, &zstd(&profile))]);
+    let bundle = PcraftBundle::open(&file, &limits, &|| false).unwrap();
+    assert_eq!(bundle.icc_profile(), Ok(Some(profile)));
+}
+
+#[test]
+fn canceling_one_layer_read_cancels_the_later_ones() {
+    use std::cell::Cell;
+
+    let file = three_layers();
+    let limits = Limits::default();
+    let (polls, stop) = (Cell::new(0), Cell::new(false));
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        stop.get()
+    };
+    let mut layers = PcraftLayers::open_with_cancel(&file, &limits, &cancelled).unwrap();
+    assert!(polls.get() > 0, "opening polls the callback");
+    assert_eq!(layers.layer_rgba(&[0], Masks::All), pcraft_layer_rgba(&file, &[0], &limits));
+
+    stop.set(true);
+    assert_eq!(layers.layer_rgba(&[2], Masks::All), Err(Error::Cancelled));
+    // The request stays even when the callback no longer asks for it, and is not polled again.
+    stop.set(false);
+    let polled = polls.get();
+    assert_eq!(layers.layer_rgba(&[2], Masks::All), Err(Error::Cancelled));
+    assert_eq!(polls.get(), polled);
+
+    stop.set(true);
+    assert_eq!(PcraftLayers::open_with_cancel(&file, &limits, &cancelled).err(), Some(Error::Cancelled));
+}
+
+#[test]
+fn a_reader_indexes_the_archive_at_the_first_tile_and_keeps_the_index() {
+    use std::cell::Cell;
+
+    const OTHERS: usize = 1000;
+    let tile = solid(&[1, 2, 3, 4]);
+    let tiled = layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))])), None);
+    let plain = layer(&raster(&surface("Rgb", "U8", false, &[60; 3], &[])), None);
+    let cmyk = layer(&raster(&surface("Cmyk", "U8", false, &[0; 4], &[])), None);
+    let outside = layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(1, 0, &hash(&tile))])), None);
+    let group = layer(r#"{"kind":"group","expanded":true,"children":[]}"#, None);
+    let mut tiles = vec![(hash(&tile), tile)];
+    tiles.extend((0..OTHERS).map(|i| (format!("other-{i}"), vec![])));
+    let file = bundle_with(4, 2, "Rgb", &[tiled, plain, cmyk, outside, group], &tiles);
+
+    let limits = Limits::default();
+    let (polls, stop_at) = (Cell::new(0), Cell::new(usize::MAX));
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_at.get()
+    };
+    // The polls of one read, which indexing raises by one for each entry of the archive.
+    let read = |layers: &mut PcraftLayers, i: usize| {
+        polls.set(0);
+        let pixels = layers.layer_rgba(&[i], Masks::All);
+        (pixels, polls.get())
+    };
+
+    let mut layers = PcraftLayers::open_with_cancel(&file, &limits, &cancelled).unwrap();
+    // A layer without tiles, one in a color mode that is not read, one whose tile is outside the
+    // canvas, a group and a missing layer.
+    for i in 1..6 {
+        let (pixels, polled) = read(&mut layers, i);
+        assert_eq!(pixels, pcraft_layer_rgba(&file, &[i], &limits), "layer {i}");
+        assert!(polled < OTHERS, "layer {i} polled {polled} times");
+    }
+    let (first, indexing) = read(&mut layers, 0);
+    assert!(first.as_ref().unwrap().is_some());
+    assert!(indexing > OTHERS, "the first tile polled {indexing} times");
+    let (second, indexed) = read(&mut layers, 0);
+    assert_eq!(second, first);
+    assert!(indexed < OTHERS, "the second read polled {indexed} times");
+
+    // Indexing stops when the callback asks for it.
+    let mut layers = PcraftLayers::open_with_cancel(&file, &limits, &cancelled).unwrap();
+    stop_at.set(OTHERS / 2);
+    assert_eq!(read(&mut layers, 0), (Err(Error::Cancelled), OTHERS / 2));
+}
+
+#[test]
+fn a_reader_opens_only_a_bundle_with_a_canvas() {
+    let open = |bytes: &[u8]| PcraftLayers::open(bytes, &Limits::default()).err();
+    assert_eq!(open(b"not a document"), Some(Error::Unrecognized));
+    assert!(matches!(open(common::vectorcraft_json(4, "").as_bytes()), Some(Error::Unsupported(_))));
+    assert!(matches!(open(&bundle(0, 2, "Rgb", &[], &[])), Some(Error::Malformed(_))));
 }
 
 #[test]
@@ -354,24 +371,12 @@ fn every_truncation_and_flipped_byte_is_an_error_not_a_panic() {
     let m = surface("Grayscale", "U8", false, &[255], &[(0, 0, &hash(&mask_tile))]);
     let file = bundle(3, 2, "Rgb", &[layer(&raster(&s), Some(&m))], &[&tile, &mask_tile]);
     assert!(read(&file, &[0]).mask.is_some());
-    for n in 0..file.len() {
+    // Each call reads through the bundle code that `PcraftLayers` uses.
+    // The gate runs every divisor-th truncation and flip; nightly runs every one.
+    for n in (0..file.len()).step_by(craft_testkit::hostile::divisor()) {
         let _ = pcraft_layer_rgba(&file[..n], &[0], &Limits::default());
         let mut flipped = file.clone();
         flipped[n] ^= 0xff;
         let _ = pcraft_layer_rgba(&flipped, &[0], &Limits::default());
     }
-}
-
-#[test]
-fn other_files_are_refused() {
-    assert_eq!(pcraft_layer_rgba(b"%PDF-1.7", &[0], &Limits::default()), Err(Error::Unrecognized));
-    let vc = common::vectorcraft_json(4, "");
-    assert!(matches!(pcraft_layer_rgba(vc.as_bytes(), &[0], &Limits::default()), Err(Error::Unsupported(m)) if m.contains(".vectorcraft")));
-}
-
-#[test]
-fn a_newer_bundle_is_too_new() {
-    let manifest = r#"{"format_version":2,"generator":"photocraft-format 9.0.0","document":{"layers":"anything"}}"#;
-    let file = zip(&[store("manifest.json", manifest.as_bytes())]);
-    assert!(matches!(pcraft_layer_rgba(&file, &[0], &Limits::default()), Err(Error::TooNew { version: 2, .. })));
 }

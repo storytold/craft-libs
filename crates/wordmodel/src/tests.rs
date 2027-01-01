@@ -143,18 +143,35 @@ fn parts_and_media() {
     assert_ne!(k1, k3);
 }
 
+/// `big` is the steps (`crate::work`) of a run on 8x the input of `small`'s: about 8x when the work
+/// is linear, about 64x when each element rescans the ones before it.
+fn assert_linear(what: &str, small: u64, big: u64) {
+    let ratio = big as f64 / small.max(1) as f64;
+    eprintln!("{what}: {small} -> {big} steps, {ratio:.1}x for 8x the input");
+    assert!(small > 0, "{what}: no steps counted, so the walk this test watches no longer counts them (crate::work)");
+    assert!(ratio <= 12.0, "{what}: 8x the input cost {ratio:.1}x the steps ({small} -> {big})");
+}
+
 #[test]
 fn many_distinct_media_add_in_linear_time() {
     // An import with tens of thousands of small distinct images (same length, differing only at
     // the end) used to compare each against every earlier one.
-    let mut d = Document::new();
-    let t = std::time::Instant::now();
+    let add = |d: &mut Document, n: u32| {
+        for i in 0..n {
+            let mut bytes = vec![7u8; 256];
+            bytes.extend(i.to_le_bytes());
+            d.add_media(bytes, "png");
+        }
+    };
     let n = 40_000u32;
-    for i in 0..n {
-        let mut bytes = vec![7u8; 256];
-        bytes.extend(i.to_le_bytes());
-        d.add_media(bytes, "png");
-    }
+    let mut small = Document::new();
+    let s1 = crate::work::count(|| add(&mut small, n / 8));
+    let mut d = Document::new();
+    let s8 = crate::work::count(|| add(&mut d, n));
+    // The index lookups, index rebuilds and taken-name probes (`crate::work`): an index rebuilt
+    // or a scan of the earlier media for every add costs about 64x.
+    assert_linear("adding distinct media", s1, s8);
+    assert_eq!(small.media.len(), (n / 8) as usize);
     assert_eq!(d.media.len(), n as usize);
     // Duplicates still find their first copy, including media inserted directly.
     let mut first = vec![7u8; 256];
@@ -162,8 +179,6 @@ fn many_distinct_media_add_in_linear_time() {
     assert_eq!(d.add_media(first, "png"), "image1.png");
     d.media.insert("direct.png".into(), Arc::new(vec![9, 9]));
     assert_eq!(d.add_media(vec![9, 9], "png"), "direct.png");
-    // About half a second on a loaded machine; the old scan took over two minutes.
-    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
     // The lookup cache isn't part of the document.
     let mut e = d.clone();
     e.media_index = MediaIndex::default();
@@ -307,6 +322,27 @@ fn json_round_trip() {
     let back: Document = serde_json::from_str(&j).unwrap();
     assert_eq!(back.plain_text(StoryRef::Body), "Hello\nWorld");
     assert_eq!(back.para(StoryRef::Body, &Path::top(0)).unwrap().runs[0].props.bold, Some(true));
+}
+
+#[test]
+fn settings_compat_mode_serde_round_trip() {
+    let mut s = Settings::default();
+    assert_eq!(s.compat_mode, Some(COMPAT_MODE_CURRENT));
+    s.compat_mode = None;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("compatMode"), "expected compatMode omitted: {json}");
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.compat_mode, None);
+    assert_eq!(back.effective_compat_mode(), LEGACY_COMPAT_MODE);
+
+    let from_empty: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_empty.compat_mode, None);
+
+    s.compat_mode = Some(14);
+    let json14 = serde_json::to_string(&s).unwrap();
+    assert!(json14.contains(r#""compatMode":14"#), "{json14}");
+    let back14: Settings = serde_json::from_str(&json14).unwrap();
+    assert_eq!(back14.compat_mode, Some(14));
 }
 
 #[test]
@@ -568,7 +604,7 @@ fn notes_in_text_box_follow_nested_boxes_once() {
 }
 
 fn fs(instr: &str) -> InlineObject {
-    InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false }
+    InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false, form: String::new() }
 }
 
 #[test]
@@ -682,17 +718,27 @@ fn pushing_a_long_paragraph_is_linear() {
     let n = 64_000;
     let bold = CharProps { bold: Some(true), ..Default::default() };
     let plain = CharProps::default();
-    let t = std::time::Instant::now();
-    let mut p = Paragraph::new();
-    for i in 0..n {
-        p.push_text("word ", if i % 2 == 0 { &bold } else { &plain });
-        if i % 8 == 0 {
-            p.push_object(InlineObject::BookmarkStart { name: format!("b{i}") }, &plain);
+    let build = |n: usize| {
+        let mut p = Paragraph::new();
+        for i in 0..n {
+            p.push_text("word ", if i % 2 == 0 { &bold } else { &plain });
+            if i % 8 == 0 {
+                p.push_object(InlineObject::BookmarkStart { name: format!("b{i}") }, &plain);
+            }
         }
+        p
+    };
+    let mut small = Paragraph::new();
+    let s1 = crate::work::count(|| small = build(n / 8));
+    let mut p = Paragraph::new();
+    let s8 = crate::work::count(|| p = build(n));
+    // The runs each append walks and the characters each object lookup walks (`crate::work`):
+    // appending through insert_text/insert_object costs about 64x.
+    assert_linear("pushing text and objects", s1, s8);
+    for (q, n) in [(&small, n / 8), (&p, n)] {
+        assert_eq!(q.runs.iter().map(|r| r.len).sum::<usize>(), q.text.len());
+        assert_eq!(q.objects.len(), n / 8);
     }
-    assert_eq!(p.runs.iter().map(|r| r.len).sum::<usize>(), p.text.len());
-    assert_eq!(p.objects.len(), n / 8);
-    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
 }
 
 #[test]
@@ -701,58 +747,79 @@ fn object_walks_are_linear_in_the_paragraph() {
     // paragraph of 40,000 markers took seconds per walk.
     let n = 40_000u32;
     let w = para::OBJ.len_utf8();
-    let mut objs: Vec<InlineObject> = Vec::new();
-    for i in 0..n {
-        objs.push(InlineObject::BookmarkStart { name: format!("b{i}") });
-        objs.push(fs("ADDIN x"));
-        objs.push(InlineObject::PermStart { id: i, group: "everyone".into(), editor: String::new() });
-    }
-    // Ranges close in the order they opened (the worst case for a backwards search).
-    for i in 0..n {
-        objs.push(InlineObject::FieldEnd);
-        objs.push(InlineObject::PermEnd { id: i });
-    }
-    let mut d = Document::new();
-    d.body = vec![Arc::new(Block::Para(para_of_objects(objs)))];
-    let t = std::time::Instant::now();
-    assert_eq!(d.bookmarks().len(), n as usize);
-    assert_eq!(d.field_ranges(StoryRef::Body).len(), n as usize);
-    let perms = d.perm_ranges();
-    assert_eq!(perms.len(), n as usize);
-    assert!(perms.iter().all(|r| r.end.off > r.start.off), "every range closed by its own end");
-    assert_eq!(d.text_box_anchor(7), None);
-    // A caret before a long row of field ends moves past all of them.
-    let first_end = 3 * n as usize * w;
-    let p = d.past_field_ends(&Pos::body(0, first_end));
-    assert_eq!(p.off, first_end + w);
-    // Under 0.3 s on a loaded machine; the old walks took minutes (360 s for the first test).
-    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
+    let doc = |n: u32| {
+        let mut objs: Vec<InlineObject> = Vec::new();
+        for i in 0..n {
+            objs.push(InlineObject::BookmarkStart { name: format!("b{i}") });
+            objs.push(fs("ADDIN x"));
+            objs.push(InlineObject::PermStart { id: i, group: "everyone".into(), editor: String::new() });
+        }
+        // Ranges close in the order they opened (the worst case for a backwards search).
+        for i in 0..n {
+            objs.push(InlineObject::FieldEnd);
+            objs.push(InlineObject::PermEnd { id: i });
+        }
+        let mut d = Document::new();
+        d.body = vec![Arc::new(Block::Para(para_of_objects(objs)))];
+        d
+    };
+    let walks = |d: &Document, n: u32| {
+        assert_eq!(d.bookmarks().len(), n as usize);
+        assert_eq!(d.field_ranges(StoryRef::Body).len(), n as usize);
+        let perms = d.perm_ranges();
+        assert_eq!(perms.len(), n as usize);
+        assert!(perms.iter().all(|r| r.end.off > r.start.off), "every range closed by its own end");
+        assert_eq!(d.text_box_anchor(7), None);
+        // A caret before a long row of field ends moves past all of them.
+        let first_end = 3 * n as usize * w;
+        let p = d.past_field_ends(&Pos::body(0, first_end));
+        assert_eq!(p.off, first_end + w);
+    };
+    let (small, big) = (doc(n / 8), doc(n));
+    // The characters and blocks the walks visit (`crate::work`): about 64x when each object is
+    // looked up with object_at, which counts the objects before it again.
+    let s1 = crate::work::count(|| walks(&small, n / 8));
+    let s8 = crate::work::count(|| walks(&big, n));
+    assert_linear("walking a paragraph's objects", s1, s8);
 
-    let ends: Vec<InlineObject> = (0..n).map(|_| InlineObject::FieldEnd).collect();
-    d.body = vec![Arc::new(Block::Para(para_of_objects(ends)))];
-    let t = std::time::Instant::now();
-    assert_eq!(d.past_field_ends(&Pos::body(0, 0)).off, n as usize * w);
-    // Typing at the end of a row of block-level control starts.
-    let block = ContentControl { block: true, ..Default::default() };
-    let starts: Vec<InlineObject> = (0..n).map(|_| InlineObject::ControlStart { control: Box::new(block.clone()) }).collect();
-    d.body = vec![Arc::new(Block::Para(para_of_objects(starts)))];
-    let end = Pos::body(0, n as usize * w);
-    assert_eq!(d.typing_pos(&end), end);
-    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
+    let row = |n: u32| {
+        let mut d = Document::new();
+        let ends: Vec<InlineObject> = (0..n).map(|_| InlineObject::FieldEnd).collect();
+        d.body = vec![Arc::new(Block::Para(para_of_objects(ends)))];
+        assert_eq!(d.past_field_ends(&Pos::body(0, 0)).off, n as usize * w);
+        // Typing at the end of a row of block-level control starts.
+        let block = ContentControl { block: true, ..Default::default() };
+        let starts: Vec<InlineObject> = (0..n).map(|_| InlineObject::ControlStart { control: Box::new(block.clone()) }).collect();
+        d.body = vec![Arc::new(Block::Para(para_of_objects(starts)))];
+        let end = Pos::body(0, n as usize * w);
+        assert_eq!(d.typing_pos(&end), end);
+    };
+    let s1 = crate::work::count(|| row(n / 8));
+    let s8 = crate::work::count(|| row(n));
+    assert_linear("moving past a row of markers", s1, s8);
 }
 
 #[test]
 fn deleting_across_many_lone_control_markers_is_not_quadratic() {
-    // A millisecond now; the old delete took 18 s at 1,500 markers and 114 s at 3,000.
+    // The old delete took 18 s at 1,500 markers and 114 s at 3,000.
     let n = 3_000;
-    let starts: Vec<InlineObject> = (0..n).map(|_| InlineObject::ControlStart { control: Box::default() }).collect();
-    let mut d = Document::from_text("before\n\nafter");
-    d.body[1] = Arc::new(Block::Para(para_of_objects(starts)));
-    let t = std::time::Instant::now();
-    let at = d.delete_range(&Pos::body(0, 3), &Pos::body(2, 2)).unwrap();
-    assert_eq!(at, Pos::body(0, 3));
-    assert_eq!(d.plain_text(StoryRef::Body), "befter");
-    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
+    let doc = |n: usize| {
+        let starts: Vec<InlineObject> = (0..n).map(|_| InlineObject::ControlStart { control: Box::default() }).collect();
+        let mut d = Document::from_text("before\n\nafter");
+        d.body[1] = Arc::new(Block::Para(para_of_objects(starts)));
+        d
+    };
+    let delete = |d: &mut Document| {
+        let at = d.delete_range(&Pos::body(0, 3), &Pos::body(2, 2)).unwrap();
+        assert_eq!(at, Pos::body(0, 3));
+        assert_eq!(d.plain_text(StoryRef::Body), "befter");
+    };
+    let (mut small, mut big) = (doc(n / 8), doc(n));
+    // The characters, runs and blocks the delete walks (`crate::work`): about 64x when each
+    // marker is looked up by a walk of the markers before it.
+    let s1 = crate::work::count(|| delete(&mut small));
+    let s8 = crate::work::count(|| delete(&mut big));
+    assert_linear("deleting across lone control markers", s1, s8);
 }
 
 #[test]
@@ -777,30 +844,39 @@ fn control_markers_kept_are_sorted() {
 
 #[test]
 fn lone_table_open_markers_linear_time() {
-    let mut d = Document::new();
-    let mut t = Table::new(1, 1, 100.0);
     const COUNT: usize = 2_000;
-    t.controls.open = (0..COUNT).map(|i| ContentControl { tag: format!("ctrl_{i}"), ..Default::default() }).collect();
-    d.body.insert(0, Arc::new(Block::Table(t)));
+    let doc = |count: usize| {
+        let mut d = Document::new();
+        let mut t = Table::new(1, 1, 100.0);
+        t.controls.open = (0..count).map(|i| ContentControl { tag: format!("ctrl_{i}"), ..Default::default() }).collect();
+        d.body.insert(0, Arc::new(Block::Table(t)));
+        d
+    };
+    let balance = |d: &mut Document, count: usize| {
+        let mut paras = Vec::new();
+        let mut tables = Vec::new();
+        crate::control::orphans(&d.body, &mut Vec::new(), 0, &mut paras, &mut tables);
 
-    let mut paras = Vec::new();
-    let mut tables = Vec::new();
-    let timer = std::time::Instant::now();
-    crate::control::orphans(&d.body, &mut Vec::new(), 0, &mut paras, &mut tables);
+        assert_eq!(paras.len(), 0);
+        assert_eq!(tables.len(), count);
+        for (i, (path, nth, is_open)) in tables.iter().enumerate() {
+            assert_eq!(*path, Path::top(0));
+            assert_eq!(*nth, i);
+            assert!(*is_open);
+        }
 
-    assert_eq!(paras.len(), 0);
-    assert_eq!(tables.len(), COUNT);
-    for (i, (path, nth, is_open)) in tables.iter().enumerate() {
-        assert_eq!(*path, Path::top(0));
-        assert_eq!(*nth, i);
-        assert!(*is_open);
-    }
-
-    assert!(d.has_unbalanced_controls());
-    let removed = d.balance_controls();
-    assert_eq!(removed, COUNT);
-    assert!(!d.has_unbalanced_controls());
-    assert!(timer.elapsed().as_secs_f32() < 10.0, "{:?}", timer.elapsed());
+        assert!(d.has_unbalanced_controls());
+        let removed = d.balance_controls();
+        assert_eq!(removed, count);
+        assert!(!d.has_unbalanced_controls());
+    };
+    let (mut small, mut d) = (doc(COUNT / 8), doc(COUNT));
+    // The control events the scans walk and the opens each removal moves (`crate::work`): about
+    // 64x when each lone open counts the table's opens before it, or the opens are removed first
+    // to last.
+    let s1 = crate::work::count(|| balance(&mut small, COUNT / 8));
+    let s8 = crate::work::count(|| balance(&mut d, COUNT));
+    assert_linear("balancing lone table opens", s1, s8);
     let Block::Table(tbl) = &*d.body[0] else { panic!("expected table") };
     assert!(tbl.controls.open.is_empty());
 }
