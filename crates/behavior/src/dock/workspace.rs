@@ -154,7 +154,9 @@ impl<P> Workspace<P> {
     /// Notes the heights a renderer drew the docked groups at in the dock area `by`: the whole tree's (`area`), the room
     /// between two rows and each panel's group, with the least and the most height the group is drawn at. Closing a row
     /// below the canvas then gives its height to the canvas, and reopening it takes that height back; not while several
-    /// areas draw clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones
+    /// areas draw clones of this workspace, each at heights of its own. A minimized row is noted at the height it opens
+    /// at, not the height of its strip: the layout keeps that height, and the strip's would be written over it when
+    /// another row closes or opens. Not an edit: the revision stays, and the clones
     /// of this workspace share the note until one gets another arrangement. An edit keeps the note of several areas, so
     /// the first to draw again is not taken for the only one.
     #[doc(hidden)]
