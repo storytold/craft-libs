@@ -19,8 +19,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list shows favorites only, hands its preview to the family that takes its place under the pointer. Before, that family
   stayed previewed after the pointer had left the list. An entry that an app takes out of the open list of a `ComboBox`,
   or of a `Select` without `preview`, no longer changes the text or the value when the pointer was on it last.
-- A `ComboBox` ends the preview of an option that the typed text leaves out of its list, and previews the option that is
-  under the pointer then. Before, the option that had left the list stayed previewed.
+- `ComboBoxOutput::preview` ends when text typed over an option that the arrow keys reached leaves that option out of the
+  list. Before, the option stayed previewed.
 - A secondary click on a font of the library list picks its row as a click does, also while a name is typed. Before, it
   counted as the typed name then, and `FontPickerOutput::picked_style` was `None`.
 

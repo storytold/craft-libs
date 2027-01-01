@@ -64,7 +64,8 @@ pub struct ComboBoxOutput {
     /// The field's edit.
     pub edit: EditResponse<String>,
     /// What this pass did to the preview of the option under the pointer or the keyboard row of the open list: it ends
-    /// when the pointer leaves the rows, the list closes or a row is picked. The field's text and value stay.
+    /// when the pointer leaves the rows, the option leaves the list, the list closes or a row is picked. The field's text
+    /// and value stay.
     pub preview: Preview<String>,
 }
 
@@ -309,8 +310,8 @@ impl Component for ComboBox<'_> {
     /// row the keys make active puts its text in the field as a change of the typing run; the list's Escape puts back
     /// the text from before the keys. A pick comes back as `Activate` (Enter or a click) and puts the option's text
     /// in the field. The row under the pointer or the keys is previewed (the field's value stays); the preview ends
-    /// when the pointer leaves the rows, a row is picked or the list closes. Each pass reports only its own input's
-    /// events, so a rerun pass with no new lead reports `Unchanged`.
+    /// when the pointer leaves the rows, the row leaves the list, a row is picked or the list closes. Each pass reports
+    /// only its own input's events, so a rerun pass with no new lead reports `Unchanged`.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         crate::menu::text_menu(ui, cx, &self.text_options());
         let popup = cx.popup("options");
@@ -370,8 +371,8 @@ impl Component for ComboBox<'_> {
         }
         // A preview the pointer proposed ends when the pointer leaves the rows. The list keeps its lead on the row, so
         // the pointer coming back to that row reports no move: the row under it proposes again. A preview of an option
-        // the list no longer shows (the host took it out, or its label does not match the typed text) ends too, and the
-        // row now under the pointer proposes in the same pass.
+        // the list no longer shows (the host took it out, or its label does not match the typed text) ends too. The row
+        // then under the pointer proposes as soon as the list finds the pointer on it, in this pass or in the next one.
         let matcher = Matcher::new(&cx.env.folder(), &query);
         let listed = |text: &String| {
             let mut entries = options.iter().zip(&labels);

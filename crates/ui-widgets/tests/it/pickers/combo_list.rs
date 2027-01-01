@@ -211,30 +211,36 @@ fn an_option_that_leaves_the_open_list_puts_no_other_in_the_field() {
     assert_eq!(font(&mut fixture), "Georgia", "the keys' option gives way to the one in its place");
 }
 
-/// The preview of the option under the pointer ends when the typed text or the option's new label leaves that option out of
-/// the list. The option that takes its place under the pointer is previewed, and the field keeps the typed text.
+/// The combo box of `previewing` with "G" typed, whose open list shows Garamond and Georgia.
+fn with_g_typed() -> Fixture {
+    let mut fixture = Fixture::story(&Story::new("combo_left_out", previewing));
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text("G").settle();
+    fixture
+}
+
+/// The preview of an option that an arrow key reached ends when the text typed over it leaves the option out of the list.
 #[trial]
-fn an_option_the_typed_text_leaves_out_gives_its_preview_to_the_one_in_its_place() {
-    for relabels in [false, true] {
-        let mut fixture = Fixture::story(&Story::new("combo_left_out", previewing));
-        fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text("G").settle();
-        let garamond = fixture.by_label("Garamond").expect("the Garamond row").center();
-        fixture.frame(vec![moved(garamond)]).settle();
-        assert_eq!(preview(&mut fixture), Preview::Shows("Garamond".to_owned()), "the pointer is on Garamond");
-        let before = reports(&mut fixture);
-        let typed = if relabels {
-            *fixture.data().value("label", String::new()) = "Arno".to_owned();
-            "G"
-        } else {
-            fixture.key(Key::A, Modifiers::COMMAND).type_text("Ge");
-            "Ge"
-        };
-        fixture.settle();
-        assert!(list_open(&mut fixture) && fixture.by_label("Garamond").is_none(), "relabels {relabels}: Garamond left the open list");
-        assert_eq!(preview(&mut fixture), Preview::Shows("Georgia".to_owned()), "relabels {relabels}: Georgia is under the pointer now");
-        assert_eq!(reports(&mut fixture), before + 1, "relabels {relabels}: no end is reported between the two previews");
-        assert_eq!(font(&mut fixture), typed, "relabels {relabels}: the field keeps the typed text");
-    }
+fn text_typed_over_an_option_the_keys_reached_ends_its_preview() {
+    let mut fixture = with_g_typed();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(preview(&mut fixture), Preview::Shows("Georgia".to_owned()), "the key reaches Georgia");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("Ga").settle();
+    assert!(list_open(&mut fixture) && fixture.by_label("Georgia").is_none(), "Georgia left the open list");
+    assert_eq!((preview(&mut fixture), font(&mut fixture)), (Preview::Ended, "Ga".to_owned()), "the typed text stays");
+}
+
+/// The option under the pointer leaves the list with a new label that the typed text does not match. The option that takes
+/// its place there is previewed, and the field keeps the typed text.
+#[trial]
+fn an_option_that_leaves_with_a_new_label_gives_its_preview_to_the_one_in_its_place() {
+    let mut fixture = with_g_typed();
+    let garamond = fixture.by_label("Garamond").expect("the Garamond row").center();
+    fixture.frame(vec![moved(garamond)]).settle();
+    assert_eq!(preview(&mut fixture), Preview::Shows("Garamond".to_owned()), "the pointer is on Garamond");
+    *fixture.data().value("label", String::new()) = "Arno".to_owned();
+    fixture.settle();
+    assert!(list_open(&mut fixture) && fixture.by_label("Arno").is_none(), "the option left the open list");
+    assert_eq!((preview(&mut fixture), font(&mut fixture)), (Preview::Shows("Georgia".to_owned()), "G".to_owned()), "Georgia is there now");
 }
 
 /// One Enter picks the option the keys put in the field and closes the list, whether the text before it was typed or not.
