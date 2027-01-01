@@ -124,7 +124,13 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                         make_real_folder(&sub);
                     }
                 } else {
-                    let _ = fs::remove_file(sub.join("inside.txt"));
+                    // Empties the real folder of whatever the reader created in it, so the link can replace it.
+                    // Only called while `sub` is real, so these removals never go through a junction.
+                    if let Ok(entries) = fs::read_dir(&sub) {
+                        for entry in entries.flatten() {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
                     if fs::remove_dir(&sub).is_ok() {
                         let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
                         if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
