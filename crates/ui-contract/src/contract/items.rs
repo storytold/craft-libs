@@ -6,7 +6,7 @@ use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::Resting;
-use craft_behavior::{Axis, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
+use craft_behavior::{Axis, CellAt, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -177,6 +177,9 @@ struct Lead<K> {
     at: usize,
     /// A sheet's lead cell column.
     column: usize,
+    /// Where the active cell of a sheet's selection was when the lead last went with it; `None` while the sheet does not
+    /// show its row.
+    active: Option<CellAt<K>>,
     /// The `CollectionProps.rows_stamp` of the pass that last set the lead.
     stamp: Option<u64>,
     /// The lead `CollectionEvent::Rested` was reported for: one report per lead change.
@@ -185,7 +188,7 @@ struct Lead<K> {
 
 impl<K> Default for Lead<K> {
     fn default() -> Self {
-        Lead { key: None, at: 0, column: 0, stamp: None, rested: None }
+        Lead { key: None, at: 0, column: 0, active: None, stamp: None, rested: None }
     }
 }
 
@@ -406,7 +409,10 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The axis the rows overflow along.
     overflow: Axis,
     selection: C::Selection,
+    /// The selection as step 4 read it, which the rows were measured with.
     selection_at_read: C::Selection,
+    /// The selection that the component's own keys wrote to the bind after the read. `None` while they wrote none.
+    own_selection: Option<C::Selection>,
     events: Vec<CollectionEvent<C::Key, C::ItemEvent>>,
     /// The click count of the press behind this pass's pointer activation, 0 when no pointer activated.
     activation_clicks: u8,
@@ -547,6 +553,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             overflow: Axis::Y,
             selection: C::Selection::default(),
             selection_at_read: C::Selection::default(),
+            own_selection: None,
             events: Vec::new(),
             activation_clicks: 0,
             keyed_activation: None,
