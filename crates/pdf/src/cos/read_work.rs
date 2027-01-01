@@ -104,7 +104,7 @@ mod tests {
         for tail in [format!("{digits} 0 obj\n"), format!("{digits} junk\n")] {
             let data = format!("2 0 obj\n<</Length 5>>\nstream\nabcde\nendobj {tail}");
             let (object, read) = measured(|| crate::cos::parse_indirect(data.as_bytes(), 0, &|_| None));
-            assert!(object.is_ok());
+            object.unwrap();
             assert!(read >= 20_000 * TEXT, "{read} for 20,000 digits");
         }
     }
