@@ -1694,6 +1694,7 @@ dependencies = [
  "craft-snappy",
  "craft-sniff",
  "craft-sourcemap",
+ "craft-spdx",
  "craft-sqlite",
  "craft-ssip",
  "craft-stencilcraft-document",
