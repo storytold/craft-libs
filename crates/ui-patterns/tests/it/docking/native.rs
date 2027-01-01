@@ -4064,6 +4064,11 @@ fn a_native_palettes_least_height_counts_its_strip_inside_the_work_area() {
 /// at `size`, saved on the monitor and at the place `saved` gives, or never shown on the desktop, at the foot of the
 /// main window.
 fn saved_palette(monitors: Vec<Monitor>, saved: Option<(MonitorKey, [i32; 2])>, size: Vec2) -> NativeDock {
+    saved_palette_on(Os::Linux, monitors, saved, size)
+}
+
+/// [`saved_palette`] on the system `os`.
+fn saved_palette_on(os: Os, monitors: Vec<Monitor>, saved: Option<(MonitorKey, [i32; 2])>, size: Vec2) -> NativeDock {
     let system = Arc::new(FakeSystem::new());
     system.set_monitors(monitors);
     let mut palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 600.0), size));
@@ -4073,7 +4078,7 @@ fn saved_palette(monitors: Vec<Monitor>, saved: Option<(MonitorKey, [i32; 2])>, 
         saved.monitor = Some(key);
         saved
     });
-    let mut dock = NativeDock::unopened(Os::Linux, system, palette, false, 0);
+    let mut dock = NativeDock::unopened(os, system, palette, false, 0);
     dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false });
     dock
 }
@@ -4115,28 +4120,33 @@ fn a_native_palettes_least_height_fits_the_work_area_of_the_monitor_it_is_on() {
     }
 }
 
-/// At an interface zoom, a native palette is on the second of two monitors side by side, with its corner above that
-/// monitor, where no monitor is. Its least height is the work area of that monitor in zoomed points, though the dock
-/// model still names a place on the first monitor.
+/// The corner of a native palette is above two monitors side by side, where no monitor is. Its least height is the work
+/// area of the monitor that shows most of it, though the dock model still names a place on the other one: at an interface
+/// zoom, and on macOS in desktop points, where the other monitor has two pixels to a point.
 #[trial]
-fn a_zoomed_native_palettes_least_height_fits_the_monitor_that_shows_most_of_it() {
-    let (tall, low) = (MonitorKey::new("Tall", [1000, 1000]), MonitorKey::new("Low", [1000, 1000]));
-    let monitors = vec![
-        Monitor::new(tall.clone(), [0, 0], [1000, 1000], 1.0).with_work_px([0, 0], [1000, 1000]),
-        Monitor::new(low, [1000, 0], [1000, 1000], 1.0).with_work_px([1000, 0], [1000, 180]),
-    ];
-    let mut dock = saved_palette(monitors, Some((tall, [100, 100])), Vec2::new(300.0, 250.0));
-    dock.windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
-    dock.frame(vec![]);
-    let model = Arc::clone(&dock.workspace);
-    // In pixels the palette is at 1100, -20 and 600 wide.
-    dock.windows.child_info(info(true, Rect::from_min_size(Pos2::new(550.0, -10.0), Vec2::new(300.0, 250.0))));
-    for _ in 0..3 {
-        dock.workspace = Arc::clone(&model);
+fn a_native_palettes_least_height_fits_the_monitor_that_shows_most_of_it() {
+    // Each case has the system, the pixels of a point of the tall monitor, the interface zoom and the palette's left edge.
+    for (os, dense, zoom, left) in [(Os::Linux, 1, 2.0, 550.0), (Os::Mac, 2, 1.0, 900.0)] {
+        let side = 1000 * dense;
+        let (tall, low) = (MonitorKey::new("Tall", [side, side]), MonitorKey::new("Low", [1000, 1000]));
+        let monitors = vec![
+            Monitor::new(tall.clone(), [0, 0], [side, side], dense as f32).with_work_px([0, 0], [side, side]),
+            Monitor::new(low, [1000, 0], [1000, 1000], 1.0).with_work_px([1000, 0], [1000, 180]),
+        ];
+        let size = Vec2::new(300.0, 250.0);
+        let mut dock = saved_palette_on(os, monitors, Some((tall, [100, 100])), size);
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
         dock.frame(vec![]);
+        let model = Arc::clone(&dock.workspace);
+        dock.windows.child_info(info(true, Rect::from_min_size(Pos2::new(left, -10.0), size)));
+        for _ in 0..3 {
+            dock.workspace = Arc::clone(&model);
+            dock.frame(vec![]);
+        }
+        let least = dock.builder.as_ref().and_then(|builder| builder.min_inner_size).expect("a least size").y;
+        let expected = 180.0 / zoom;
+        assert!((least - expected).abs() <= 0.5, "{os:?} at zoom {zoom}: the least height is the low work area's, {expected}: {least}");
     }
-    let least = dock.builder.as_ref().and_then(|builder| builder.min_inner_size).expect("a least size").y;
-    assert!((least - 90.0).abs() <= 0.5, "the least height is the work area's at the zoom: {least}");
 }
 
 /// A native palette saved lower than its least height opens at that height, moved up no more than it takes to show whole

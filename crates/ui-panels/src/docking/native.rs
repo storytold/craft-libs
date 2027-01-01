@@ -10,7 +10,7 @@
 use super::{DockConfig, FloatingGroupOutput, PanelSpec, WindowColumn};
 use crate::contract::SizeLimits;
 use crate::runtime::frame::{PerViewport, Stored};
-use crate::runtime::windows::{WindowAction, WindowFacts, WindowHost, WindowSpec, shell_of};
+use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec, shell_of};
 use crate::runtime::{drag, memory, overlay, pointer};
 use craft_behavior::dock::{Action, Floating, NativeReceipt, NativeSource};
 use craft_behavior::placement::{Defaults, Placement, monitor_of, place_with_monitor};
@@ -118,8 +118,11 @@ pub fn bounds_for(ctx: &Context, bounds: Rect, scale: Option<f32>) -> Rect {
 pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> Option<f32> {
     let host = WindowHost::of(ctx);
     let live = host.viewport_of(group).and_then(|viewport| {
-        let on = host.monitor_of(viewport).or_else(|| monitor_showing(ctx, &host.monitors(), host.facts(viewport)?).cloned())?;
-        Some((viewport, on))
+        let showing = || {
+            let facts = host.facts(viewport)?;
+            monitor_showing(ctx, &host.monitors(), facts.outer.unwrap_or(facts.inner), facts.scale?).cloned()
+        };
+        Some((viewport, host.monitor_of(viewport).or_else(showing)?))
     });
     let Some((viewport, on)) = live else {
         let size = window.native.as_ref().map_or(window.rect.size(), |native| native.normal.size.into());
@@ -132,11 +135,22 @@ pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> O
     Some(on.work_points_at(scale).height())
 }
 
-/// The monitor of `monitors` that shows most of the window with `facts`, or the nearest one where none shows it. The
-/// window's rects are in points at the interface zoom. `None` for a window whose scale is not known.
-fn monitor_showing<'m>(ctx: &Context, monitors: &'m [Monitor], facts: WindowFacts) -> Option<&'m Monitor> {
-    let (scale, outer) = (facts.scale? * ctx.zoom_factor(), facts.outer.unwrap_or(facts.inner));
-    monitor_of(monitors, Rect::from_min_max(outer.min * scale, outer.max * scale))
+/// The monitor of `monitors` that shows most of a window at `rect`, in points at the interface zoom, or the nearest one
+/// where none shows it. `scale` is the window's. On macOS, where a window's points are the desktop's, each monitor is
+/// compared at its own scale, and the one that shows most of the window in points counts.
+fn monitor_showing<'m>(ctx: &Context, monitors: &'m [Monitor], rect: Rect, scale: f32) -> Option<&'m Monitor> {
+    let (mac, zoom) = (WindowHost::of(ctx).shell().os == Os::Mac, ctx.zoom_factor());
+    let pixels = |scale: f32| Rect::from_min_max(rect.min * scale * zoom, rect.max * scale * zoom);
+    let shown = |monitor: &Monitor| {
+        let own = if monitor.scale.is_finite() && monitor.scale > 0.0 { monitor.scale } else { scale };
+        let overlap = pixels(own).intersect(monitor.rect_px());
+        overlap.width().max(0.0) * overlap.height().max(0.0) / (own * own)
+    };
+    let in_points = || {
+        let areas = monitors.iter().map(|monitor| (monitor, shown(monitor)));
+        areas.filter(|(_, area)| *area > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(monitor, _)| monitor)
+    };
+    mac.then(in_points).flatten().or_else(|| monitor_of(monitors, pixels(scale)))
 }
 
 /// How many points of a window at the scale `to` one at the scale `from` is. On macOS every window's points are the
@@ -170,8 +184,9 @@ fn restored<P>(
     let host = WindowHost::of(ctx);
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
-    let home =
-        main.and_then(|facts| monitor_showing(ctx, &monitors, facts)).and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
+    let home = main
+        .and_then(|facts| monitor_showing(ctx, &monitors, facts.outer.unwrap_or(facts.inner), facts.scale?))
+        .and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
     let mut saved = window.native.clone();
     if let (Some(saved), Some(size)) = (saved.as_mut(), chosen_at.or(shown)) {
         saved.normal.size = size.into();
@@ -216,37 +231,15 @@ fn restored<P>(
             bounds.min.x <= corner.x && corner.x < bounds.max.x && bounds.min.y <= corner.y && corner.y < bounds.max.y
         })
     };
-    // On macOS a window with no saved place is measured on each monitor at that monitor's own scale, and is on the one
-    // that shows most of it in desktop points; when none shows it, it is on the nearest at the main window's scale. A
-    // window that wrapped after it opened at `chosen_at` is measured at that size, and keeps that monitor in later
+    // A window that wrapped after it opened at `chosen_at` is measured at that size, and keeps that monitor in later
     // passes and wraps, where it shows at the wrapped size, until it is at a recorded placement.
-    let picked = Rect::from_min_size(rect.min, chosen_at.unwrap_or(size));
-    let at_scale = |scale: f32| Rect::from_min_max(picked.min * scale, picked.max * scale);
+    let most = || monitor_showing(ctx, &monitors, Rect::from_min_size(rect.min, chosen_at.unwrap_or(size)), main_scale);
     // A saved place is on the monitor the placement chose, also where several are listed under its key.
     let placed_on = lands_on.filter(|_| saved_place);
     let kept_id = group.filter(|_| !saved_place).map(wrapped_on_id);
     let kept = || {
         let key = memory::with_session(ctx, kept_id?, |kept: &mut Option<MonitorKey>| kept.clone())?;
         monitors.iter().find(|monitor| monitor.key == key)
-    };
-    let shown_on = |monitor: &Monitor| {
-        let scale = scale_on(monitor);
-        let overlap = at_scale(scale).intersect(monitor.rect_px());
-        overlap.width().max(0.0) * overlap.height().max(0.0) / (scale * scale)
-    };
-    let most = || {
-        let shown = (mac && !saved_place)
-            .then(|| {
-                monitors
-                    .iter()
-                    .filter(|monitor| monitor.size_px.iter().all(|v| *v > 0))
-                    .map(|monitor| (monitor, shown_on(monitor)))
-                    .filter(|(_, area)| *area > 0.0)
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(monitor, _)| monitor)
-            })
-            .flatten();
-        shown.or_else(|| monitor_of(&monitors, at_scale(if saved_place { placed.scale } else { main_scale * zoom })))
     };
     let rewrap = chosen_at.is_some();
     let Some(on) = placed_on.or_else(under_corner).or_else(kept).or_else(most) else {
