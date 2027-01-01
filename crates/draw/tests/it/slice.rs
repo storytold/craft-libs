@@ -501,22 +501,31 @@ enum AppDelete {
     Clear,
 }
 
-/// In Select mode with the canvas focused, Delete and Backspace on a stored slice report `Command(Delete)`, on an auto
-/// slice nothing, and with Lock Slices `Refused(Locked)`, and in each case the app's Delete Layer and Clear never run;
-/// in Slice mode the tool claims no delete, so the key is the app's.
+/// A deleting-key case: its name, the tool's mode, the selected slice, Lock Slices, and the events the key reports.
+type DeleteCase = (&'static str, SliceMode, Option<usize>, bool, Vec<SliceEvent>);
+
+/// With the canvas focused, Delete and Backspace on a stored slice report `Command(Delete)`, on an auto slice nothing,
+/// and with Lock Slices `Refused(Locked)`, in Slice mode as in Select mode, and in each case the app's Delete Layer and
+/// Clear never run. With no slice selected, Slice mode still takes the key and reports nothing, locked or not; Select
+/// mode claims no delete, so the key is the app's.
 #[trial]
 fn delete_takes_the_key_for_the_selected_slice() {
-    let cases: [(&str, SliceMode, usize, bool, Vec<SliceEvent>); 5] = [
-        ("a user slice", SliceMode::Select, 1, false, vec![SliceEvent::Command(SliceCommand::Delete)]),
-        ("a layer slice", SliceMode::Select, 3, false, vec![SliceEvent::Command(SliceCommand::Delete)]),
-        ("an auto slice", SliceMode::Select, 2, false, vec![]),
-        ("a locked slice", SliceMode::Select, 1, true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
-        ("Slice mode leaves the key to the app", SliceMode::Slice, 1, false, vec![]),
+    let cases: [DeleteCase; 10] = [
+        ("a user slice", SliceMode::Select, Some(1), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("a layer slice", SliceMode::Select, Some(3), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("an auto slice", SliceMode::Select, Some(2), false, vec![]),
+        ("a locked slice", SliceMode::Select, Some(1), true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
+        ("no slice", SliceMode::Select, None, false, vec![]),
+        ("Slice mode, a user slice", SliceMode::Slice, Some(1), false, vec![SliceEvent::Command(SliceCommand::Delete)]),
+        ("Slice mode, an auto slice", SliceMode::Slice, Some(2), false, vec![]),
+        ("Slice mode, a locked slice", SliceMode::Slice, Some(1), true, vec![SliceEvent::Refused(SliceRefusal::Locked)]),
+        ("Slice mode, no slice", SliceMode::Slice, None, false, vec![]),
+        ("Slice mode, locked, no slice", SliceMode::Slice, None, true, vec![]),
     ];
     for (name, mode, selected, locked, expected) in cases {
         for (key, app) in [(Key::Delete, AppDelete::DeleteLayer), (Key::Backspace, AppDelete::Clear)] {
             let mut tool = SliceTool::new();
-            tool.mode(mode).items(&items()).selected(Some(selected)).locked(locked);
+            tool.mode(mode).items(&items()).selected(selected).locked(locked);
             let mut fixture = ToolFixture::new("Slices", tool);
             fixture.fixture().settle();
             // The canvas is the first Tab stop; the tool's claim is made from its state at the end of the last pass.
@@ -527,7 +536,7 @@ fn delete_takes_the_key_for_the_selected_slice() {
             fixture.fixture().key(key, Modifiers::NONE).settle();
             assert_eq!(fixture.tool_mut().take_events(), expected, "{name}, {key:?}");
             let ran = take_output(fixture.fixture().ctx()).fired.iter().filter(|fired| fired.command == CommandRef::from(app)).count();
-            let reaches_the_app = usize::from(mode == SliceMode::Slice);
+            let reaches_the_app = usize::from(mode == SliceMode::Select && selected.is_none());
             assert_eq!(ran, reaches_the_app, "{name}, {key:?}: the app's {app:?} runs only when the tool leaves the key");
         }
     }
