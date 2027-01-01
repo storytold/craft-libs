@@ -661,6 +661,60 @@ fn a_message_that_is_opened_stays_where_it_is() {
     }
 }
 
+/// A message that is pressed while the list follows its end stays where it is, whatever the press opens, and no bubble stands
+/// for it. The list follows its end no more until the person goes there.
+#[trial]
+fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
+    for what in ["rows after it", "the message, in steps", "a very long row after it"] {
+        let jobs = jobs();
+        let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
+        rows.insert(0, 0..300);
+        let mut rig = Rig::new(rows, RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let buttons = Rc::new(Buttons::default());
+        rig.buttons = Some(Rc::clone(&buttons));
+        rig.finish(&jobs);
+        rig.frame(Vec::new());
+        assert!(rig.state.follows_end() && rig.below_view().abs() < 0.1);
+        let (key, top, height) = *rig.seen.iter().find(|row| row.1 > 0.0).expect("one is whole in view");
+        let at = buttons.at.borrow()[&key].0.center();
+        rig.frame(vec![pointer::moved(at), pointer::press(at)]);
+        rig.frame(vec![pointer::release(at)]);
+        assert_eq!(buttons.opened.get(), Some(key));
+        let place = rig.rows.keys.iter().position(|row| *row == key).expect("it is there");
+        let steps = 5;
+        for frame in 0..140 {
+            match what {
+                "rows after it" if frame == 0 => rig.rows.insert(place + 1, 1_000..1_003),
+                // With more frames between two steps than an animation has.
+                "the message, in steps" if frame % 20 == 0 && frame / 20 < steps => rig.rows.write(key, 1 + frame as u32 / 20),
+                "a very long row after it" if frame == 0 => {
+                    rig.rows.insert(place + 1, 1_000..1_001);
+                    let text = |text: String| PlanBlock::Text(TextSpec::new(text));
+                    let long = vec![text("from 1000".into()), text(PROSE[0].repeat(700)), text("to 1000".into()), PlanBlock::Gap(TAIL)];
+                    let long = RowPlan::new(long);
+                    let content = long.content_hash();
+                    rig.rows.plans.insert(1_000, (Arc::new(long), content, 0));
+                }
+                _ => {}
+            }
+            rig.frame(Vec::new());
+            let now = rig.seen.iter().find(|row| row.0 == key).map(|row| row.1);
+            assert!(now.is_some_and(|now| (now - top).abs() < 0.1), "{what}, frame {frame}: {key} went from {top} to {now:?}");
+            if frame > 30 {
+                jobs.run_next();
+            }
+        }
+        assert!(!rig.state.is_waiting() && !rig.state.follows_end(), "{what}");
+        assert!(rig.below_view() > 20.0, "{what}: nothing was opened");
+        assert_eq!(rig.height_of(key).is_some_and(|now| now > height + 20.0), what == "the message, in steps");
+        rig.wheel(-1e6);
+        rig.settle(|| {
+            jobs.run_all();
+        });
+        assert!(rig.state.follows_end(), "the person is at the end again");
+    }
+}
+
 /// How much of the ink of message `key` there is, by its first words.
 fn ink(rig: &mut Rig, key: u64) -> Option<u8> {
     fn find(shape: &Shape, text: &str) -> Option<u8> {

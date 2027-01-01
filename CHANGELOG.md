@@ -120,6 +120,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `FlowItem::new`.
 - The row that the person presses, or acts on by the keyboard or assistive technology, stays where it is while it opens or
   closes, or rows after it do. `RichListState::hold` and `ListWindow::hold` do this for a change that comes from elsewhere.
+  A list that follows its end stops that then, until the person scrolls to the end or the app calls `follow_end`.
 - A `SavedPosition` can be saved to disk with serde, by a key that `map_key` gives it where the list's own has none.
 - `RichListState::reveal_and_focus` gives the keyboard focus to the row it goes to, and `fade_in` fades a new row in.
 - The accessible name of a long row is its start, and each of its texts is a paragraph in it.

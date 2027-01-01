@@ -157,8 +157,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)))
     }
 
-    /// A list that shows its last rows, and new ones as they come until the person scrolls up, and again once the person
-    /// scrolls back down to the end: a conversation. Rows that are put before the first one move nothing in view.
+    /// A list that shows its last rows, and new ones as they come until the person scrolls up or acts on a row, as by a press in
+    /// it, and again once the person scrolls back down to the end: a conversation. Rows that are put before the first one move
+    /// nothing in view.
     pub fn at_end() -> Self {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)).end_anchored())
     }
@@ -194,6 +195,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
     /// ([`ListWindow::hold`]); false if there is no such row. The list does this by itself for the row that is pressed, or has
     /// the focus while a key is pressed, also where a control in it is. So this is for a change that comes from elsewhere, as
     /// from a menu or a command, and for rows that come long after the press, as from a server: call it before they are added.
+    ///
+    /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end or the app
+    /// calls [`follow_end`](Self::follow_end).
     pub fn hold(&mut self, key: &K) -> bool {
         self.window.list_mut().hold(key)
     }

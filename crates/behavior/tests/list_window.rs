@@ -677,7 +677,7 @@ fn what_is_painted_keeps_the_rules_after_any_operations() {
 /// covers more of the view.
 #[test]
 fn a_row_that_is_acted_on_stays_under_the_pointer() {
-    let (mut kept, mut smaller, mut shown_again) = (0, 0, 0);
+    let (mut kept, mut smaller, mut shown_again, mut off_end) = (0, 0, 0, 0);
     for (seed, kind) in [(11, Kind::Plain), (12, Kind::Chat), (13, Kind::Free), (14, Kind::Feed), (15, Kind::Chat)] {
         let mut world = World::new(seed, kind);
         world.splice(0..0, 40);
@@ -685,6 +685,11 @@ fn a_row_that_is_acted_on_stays_under_the_pointer() {
         for press in 0..600 {
             for _ in 0..=world.draws.upto(1) {
                 before = world.scroll(&before);
+            }
+            if kind == Kind::Chat && press % 4 == 0 {
+                world.list.follow_end();
+                (world.following, world.at_start) = (true, false);
+                before = world.paint(true);
             }
             let in_view: Vec<_> =
                 before.rows.iter().filter(|row| row.top < world.area().end && row.top + f64::from(row.extent) > world.area().start).collect();
@@ -697,6 +702,9 @@ fn a_row_that_is_acted_on_stays_under_the_pointer() {
             smaller += usize::from(in_view.iter().any(|other| other.extent > row.extent));
             let (mut key, mut top, mut extent) = (row.key, row.top, row.extent);
             assert!(world.list.hold(&key));
+            // What the person acts on is stronger than what comes at the end.
+            off_end += usize::from(std::mem::take(&mut world.following));
+            assert!(!world.list.follows_end());
             for step in 0..=world.draws.upto(5) {
                 let at = world.keys.iter().position(|&row| row == key).unwrap();
                 drop(world.list.window());
@@ -742,8 +750,8 @@ fn a_row_that_is_acted_on_stays_under_the_pointer() {
                 // What the row's closed form leaves in view of it, or its top where that is nothing.
                 let expected = if top + f64::from(extent) <= area.start { area.start } else { top };
                 shown_again += usize::from(expected != top);
-                if world.following || world.at_start {
-                    assert!(if world.following { end } else { start }, "{context}");
+                if world.at_start {
+                    assert!(start, "{context}");
                 } else if !(start || end) {
                     assert!(now.is_some_and(|now| (now - expected).abs() < 1e-6), "{context}");
                     kept += 1;
@@ -754,14 +762,43 @@ fn a_row_that_is_acted_on_stays_under_the_pointer() {
                 let Some(now) = now.filter(|now| *now < area.end) else { break };
                 top = now;
             }
-            for _ in 0..8 {
+            for _ in 0..100 {
                 before = world.paint(false);
             }
             assert_eq!(world.list.held_row(), None, "it is done");
         }
     }
+    assert!(off_end > 50, "{off_end} presses in a list that followed its end");
     assert!(kept > 2_000 && smaller > 1_000, "{kept} steps kept the row, of {smaller} presses on a row that is not the largest");
     assert!(shown_again > 20, "{shown_again} rows closed above the view");
+}
+
+/// A row in a list that follows its end is held where it was painted, also when the list grew before the app said that it is
+/// acted on, and it is known where it is while rows after it are not measured. A row out of view ends no following.
+#[test]
+fn a_row_acted_on_at_the_end_stays_where_it_was_painted() {
+    for guess in [1.0, 30.0, 900.0] {
+        for is_late in [false, true] {
+            let mut list = even(100, 30.0, 500.0).end_anchored();
+            let was = top(&paint(&mut list), 95);
+            assert!(list.hold(&10) && list.follows_end());
+            if is_late {
+                grow(&mut list, 99, 70.0);
+                list.splice(96..96, [RowEntry::pending(200, guess)]);
+                assert!(list.hold(&95));
+            } else {
+                assert!(list.hold(&95));
+                list.splice(96..96, [RowEntry::pending(200, guess)]);
+            }
+            assert!(!list.follows_end());
+            let WindowRows::NotReady { known, .. } = list.window() else { panic!("a row is not measured") };
+            assert_eq!(top(&known, 95), was, "guess {guess}, late {is_late}");
+            list.set_extent(&200, Measurement::new(700.0, 0));
+            assert_eq!(top(&paint(&mut list), 95), was);
+            list.scroll_by(1e9);
+            assert!(list.follows_end());
+        }
+    }
 }
 
 /// The hold ends when the person scrolls, when nothing comes of the press, and when the row goes out of view, so later
