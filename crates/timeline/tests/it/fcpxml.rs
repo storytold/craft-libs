@@ -495,6 +495,20 @@ fn export_writes_transitions_on_primary_and_secondary_storylines() {
     assert!(!report.has_warnings(), "{report}");
 }
 
+/// A storyline's `offset` places it, so its children count from zero; an offset there would move them twice.
+#[trial]
+fn secondary_storylines_start_at_zero_in_their_own_time() {
+    let (p, s) = project_with_secondary_transitions();
+    let text = craft_timeline::fcpxml::export(&p, s, &xopts(), &mut Report::default()).unwrap();
+    let doc = craft_xml::parse(text.as_bytes()).unwrap();
+    let secondary: Vec<_> = doc.find_all("spine").filter(|n| n.attr("lane").is_some()).collect();
+    assert!(!secondary.is_empty(), "{text}");
+    for spine in secondary {
+        assert_eq!(spine.children("asset-clip").next().and_then(|c| c.attr("offset")), Some("0s"), "{text}");
+        assert!(spine.children("transition").all(|t| t.attr("offset").is_some_and(|o| !o.starts_with('-'))), "{text}");
+    }
+}
+
 #[trial]
 fn secondary_transitions_roundtrip_on_their_video_tracks() {
     for version in [FcpxmlVersion::V1_9, FcpxmlVersion::V1_10, FcpxmlVersion::V1_11] {

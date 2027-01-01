@@ -1607,20 +1607,20 @@ impl Exp<'_, '_> {
             };
             let local = parent.local + (first.start - parent.start);
             let mut story = format!("<spine lane=\"{lane}\" offset=\"{}\">\n", fmt_time(local, rate));
-            // Import takes the first child's offset as this storyline's local origin.
-            // Children and transitions use sequence-relative time, without tcStart.
-            let mut cursor = first.start;
+            // A spine has no `start`, so its own time begins at zero: its `offset` already places the first child.
+            let origin = first.start;
+            let mut cursor = origin;
             let mut previous = None;
             for it in items {
                 if it.start > cursor {
                     story.push_str(&format!(
                         "<gap name=\"Gap\" offset=\"{}\" duration=\"{}\"/>\n",
-                        fmt_time(cursor, rate),
+                        fmt_time(cursor - origin, rate),
                         fmt_time(it.start - cursor, rate)
                     ));
                 }
                 let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks.get(ti).and_then(|t| t.item(*a)));
-                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start, lane: None, primary: false }, seq);
+                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start - origin, lane: None, primary: false }, seq);
                 // Import infers endpoints from the emitted neighbours, including placeholder gaps.
                 let adjacent = previous.filter(|_| cursor == it.start);
                 cursor = it.end();
@@ -1631,13 +1631,13 @@ impl Exp<'_, '_> {
                 }
                 previous = Some(it.id);
                 for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && (tr.from.is_none() || tr.from == adjacent)) {
-                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO - origin, rate));
                     story.push('\n');
                     written += 1;
                 }
                 story.push_str(&self.render_el(&el, 0));
                 for tr in track.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
-                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO - origin, rate));
                     story.push('\n');
                     written += 1;
                 }
