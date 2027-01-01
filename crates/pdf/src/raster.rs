@@ -34,7 +34,7 @@ pub struct Options {
     pub background: [u8; 4],
     /// Generic solid-colour mapping; reading presets and print bypass policy belong to callers.
     /// It also maps a plate's gray film (`InterpreterSettings::plate`), so a plate render that
-    /// must keep its tints leaves it `None`. Knockout clears are never mapped.
+    /// must keep its tints leaves it `None`.
     pub color_replacement: Option<ColorReplacement>,
     /// Maximum coverage (alpha) values the rasterizer keeps for the page; paths past it are
     /// omitted while preserving what already fitted, and `Diagnostics::content_truncated` is set

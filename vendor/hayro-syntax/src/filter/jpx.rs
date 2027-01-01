@@ -60,6 +60,52 @@ fn decode_within(
     opacity: JpxOpacity,
     max_allocation: u64,
 ) -> Option<FilterResult<'static>> {
+    match read(data, params, limit, max_pixels, opacity, max_allocation, false)? {
+        Read::Image(image) => Some(image),
+        Read::Opacity(_) => None,
+    }
+}
+
+/// Craft patch (image masks and the soft mask): whether [`decode`] returns the image with an alpha,
+/// from the headers alone. `None` when they show that it returns no image. The samples can still fail
+/// to decode after `Some`.
+pub(crate) fn has_opacity(data: &[u8], params: &ImageDecodeParams, max_pixels: u64, opacity: JpxOpacity) -> Option<bool> {
+    match read(data, params, usize::MAX, max_pixels, opacity, u64::MAX, true)? {
+        Read::Opacity(has_opacity) => Some(has_opacity),
+        Read::Image(_) => None,
+    }
+}
+
+/// What [`read`] returns.
+enum Read {
+    /// Whether the image has an alpha.
+    Opacity(bool),
+    /// The decoded image.
+    Image(FilterResult<'static>),
+}
+
+/// Craft patch: what `call`, a call into the decoder, returns, or `None` when the decoder panics. A
+/// panic is caught with the `std` feature, where panics unwind.
+#[cfg(feature = "std")]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
+}
+
+#[cfg(not(feature = "std"))]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    Some(call())
+}
+
+/// [`decode_within`], or with `headers_only` whether the image it returns has an alpha.
+fn read(
+    data: &[u8],
+    params: &ImageDecodeParams,
+    limit: usize,
+    max_pixels: u64,
+    opacity: JpxOpacity,
+    max_allocation: u64,
+    headers_only: bool,
+) -> Option<Read> {
     use crate::object::stream::ImageColorSpace;
 
     // Craft patch: with a /ColorSpace, only the codestream of a file with a palette is decoded.
@@ -113,11 +159,11 @@ fn decode_within(
     let retyped = if premultiplied.is_empty() { None } else { Some(with_opacity_at(data, premultiplied)?) };
     let data = retyped.as_deref().unwrap_or(data);
     let repaired;
-    let (source, full) = match hayro_jpeg2000::Image::new(data, &full_resolution) {
+    let (source, full) = match guarded(|| hayro_jpeg2000::Image::new(data, &full_resolution))? {
         Ok(image) => (data, image),
         Err(_) => {
             repaired = without_refused_enumerated_colour(data)?;
-            let image = hayro_jpeg2000::Image::new(&repaired, &full_resolution).ok()?;
+            let image = guarded(|| hayro_jpeg2000::Image::new(&repaired, &full_resolution))?.ok()?;
             (repaired.as_slice(), image)
         }
     };
@@ -134,7 +180,7 @@ fn decode_within(
                 bookkeeping.least_target(full.height()).max(height),
             );
             let reduced = DecodeSettings { target_resolution: Some(target), ..settings };
-            hayro_jpeg2000::Image::new(source, &reduced).ok()?
+            guarded(|| hayro_jpeg2000::Image::new(source, &reduced))?.ok()?
         }
         None => full,
     };
@@ -239,6 +285,9 @@ fn decode_within(
             _ => return None,
         };
     }
+    if headers_only {
+        return Some(Read::Opacity(has_alpha));
+    }
     // PdfCraft patch: the decoder sizes its output from the codestream's own dimensions, not the
     // image dictionary's, and allocates it infallibly. Refuse more than `max_pixels` pixels or
     // more than `limit` bytes before decoding, and reserve the buffer fallibly.
@@ -277,7 +326,7 @@ fn decode_within(
     bitmap.try_reserve_exact(len).ok()?;
     bitmap.resize(len, 0);
     let mut context = hayro_jpeg2000::DecoderContext::default();
-    image.decode_into(&mut bitmap, &mut context).ok()?;
+    guarded(|| image.decode_into(&mut bitmap, &mut context))?.ok()?;
     // Free the coefficients before another decode.
     drop(context);
     // Craft patch: the bitmap has 8 bits for each sample, which don't tell deeper indices apart.
@@ -345,7 +394,7 @@ fn decode_within(
         data = scale(&data, bpc, cs.num_components(), width, height)?;
     }
 
-    Some(FilterResult {
+    Some(Read::Image(FilterResult {
         data: Cow::Owned(data),
         image_data: Some(ImageData {
             alpha,
@@ -354,7 +403,7 @@ fn decode_within(
             width,
             height,
         }),
-    })
+    }))
 }
 
 /// Craft patch: the bytes of a `width` x `height` image whose color samples are repacked to `bpc`
@@ -649,12 +698,13 @@ fn map_deep_samples<const N: usize>(
     file.extend_from_slice(codestream);
 
     let settings = DecodeSettings { resolve_palette_indices: true, strict: false, target_resolution: None };
-    let image = hayro_jpeg2000::Image::new(&file, &settings).ok()?;
+    let image = guarded(|| hayro_jpeg2000::Image::new(&file, &settings))?.ok()?;
     let len = pixels.checked_mul(N)?;
     let mut values = Vec::new();
     values.try_reserve_exact(len).ok()?;
     values.resize(len, 0);
-    image.decode_into(&mut values, &mut hayro_jpeg2000::DecoderContext::default()).ok()?;
+    let mut context = hayro_jpeg2000::DecoderContext::default();
+    guarded(|| image.decode_into(&mut values, &mut context))?.ok()?;
     Some(values)
 }
 
@@ -1324,9 +1374,35 @@ mod tests {
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
 
-    /// Decodes an image using its opacity as a soft mask (`/SMaskInData 1`).
+    /// Decodes an image using its opacity as a soft mask (`/SMaskInData 1`), which its headers must
+    /// tell of as well.
     fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
-        super::decode(data, params, limit, max_pixels, JpxOpacity::Use)
+        let decoded = super::decode(data, params, limit, max_pixels, JpxOpacity::Use);
+        if let Some(image) = decoded.as_ref().and_then(|decoded| decoded.image_data.as_ref()) {
+            assert_eq!(super::has_opacity(data, params, max_pixels, JpxOpacity::Use), Some(image.alpha.is_some()));
+        }
+        decoded
+    }
+
+    #[test]
+    fn the_headers_tell_whether_an_image_has_opacity() {
+        let has_opacity = |file: &[u8], num_components, opacity| {
+            let params = ImageDecodeParams { is_indexed: num_components == Some(1), num_components, ..ImageDecodeParams::default() };
+            super::has_opacity(file, &params, 1 << 28, opacity)
+        };
+        for opacity in [JpxOpacity::Ignore, JpxOpacity::Use, JpxOpacity::Premultiplied] {
+            // Three colors, and three colors with an opacity.
+            assert_eq!(has_opacity(&channels_jp2(&[8; 3], SRGB, &[]), Some(3), opacity), Some(false));
+            let last = definitions(&[[0, 1], [0, 2], [0, 3], [1, 0]]);
+            assert_eq!(has_opacity(&channels_jp2(&[8; 4], SRGB, &[(b"cdef", &last)]), Some(3), opacity), Some(true));
+            // The opacity in a palette is read only when it is asked for.
+            let palette = channels_jp2(&[8], GRAY, &[(b"pclr", &palette_of(&[64, 200])), (b"cdef", &definitions(&[[0, 1], [1, 0]]))]);
+            assert_eq!(has_opacity(&palette, Some(1), opacity), Some(opacity != JpxOpacity::Ignore));
+            // Headers of an image that isn't decoded, for its data or its size.
+            assert_eq!(has_opacity(&[0xff, 0x4f, 0xff], Some(3), opacity), None);
+            let params = ImageDecodeParams { num_components: Some(3), ..ImageDecodeParams::default() };
+            assert_eq!(super::has_opacity(&channels_jp2(&[8; 3], SRGB, &[]), &params, 15, opacity), None);
+        }
     }
 
     #[test]
@@ -1764,6 +1840,35 @@ mod tests {
         decode(image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none()
     }
 
+    /// The decoder panics as it decodes the samples of the first image, and as it reads the headers
+    /// of the second one. The second panic is an overflow. A build without overflow checks has an
+    /// error in its place.
+    #[cfg(feature = "std")]
+    #[test]
+    fn an_image_that_makes_the_decoder_panic_is_refused() {
+        // Three packets for a component with one decomposition level and one with none, and `extra`
+        // bytes, in which the decoder looks for a packet of the level that isn't there.
+        let uneven_levels = |extra: usize| {
+            let mut image = codestream_with([64, 64, 0, 0, 64, 64, 0, 0], &[[1, 1]; 2], 1);
+            let tile = segment_at(&image, &[0xff, 0x90, 0, 10], 0);
+            // With a length of zero, the tile part goes on to the end of the data.
+            image[tile + 6..tile + 10].fill(0);
+            image.truncate(tile + 14);
+            image.resize(tile + 14 + 3 + extra, 0);
+            // A COC segment for the second component, after the COD segment.
+            let coding = segment_at(&image, &[0xff, 0x52, 0, 12], 0) + 14;
+            image.splice(coding..coding, [0xff, 0x53, 0, 9, 1, 0, 0, 4, 4, 0, 1]);
+            image
+        };
+        assert!(!refused(&uneven_levels(0)));
+        assert!(refused(&uneven_levels(5)));
+
+        // 254 colors and an opacity, which the decoder counts on top of 255 colors in 8 bits.
+        let mut channels: [[u8; 2]; 255] = core::array::from_fn(|channel| [0, channel as u8 + 1]);
+        channels[254] = [1, 0];
+        assert!(refused(&channels_jp2(&[8; 255], None::<u8>, &[(b"cdef", &definitions(&channels))])));
+    }
+
     /// The header of a file of about a hundred bytes can ask for hundreds of megabytes of tiles,
     /// layers or precincts for an image of a few megabytes. The same images are accepted with
     /// ordinary values.
@@ -1981,7 +2086,7 @@ mod tests {
     /// The contents of a channel definition box: the type and association of each channel.
     fn definitions(channels: &[[u8; 2]]) -> Vec<u8> {
         let mut out = alloc::vec![0, channels.len() as u8];
-        for (channel, &[kind, association]) in (0u8..).zip(channels) {
+        for (channel, &[kind, association]) in (0..=u8::MAX).zip(channels) {
             out.extend_from_slice(&[0, channel, 0, kind, 0, association]);
         }
         out

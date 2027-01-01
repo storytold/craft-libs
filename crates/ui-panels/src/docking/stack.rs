@@ -93,15 +93,34 @@ pub fn section_heights(sections: &[StackSection], total: f32, header: f32) -> Ve
     sections.iter().zip(bodies).map(|(section, body)| header + if section.open { body } else { 0.0 }).collect()
 }
 
+impl DockSizes {
+    /// The heights of an accordion's sections in `total` points ([`section_heights`]), with the room under the strip of
+    /// each open one ([`strip_gap`](Self::strip_gap)) beside its body's height and limits.
+    pub fn section_heights(&self, sections: &[StackSection], total: f32) -> Vec<f32> {
+        let gap = self.strip_gap;
+        let spaced = |section: &StackSection| StackSection {
+            height: section.height.map(|height| height + gap),
+            min: section.min + gap,
+            max: section.max + gap,
+            ..*section
+        };
+        section_heights(&sections.iter().map(spaced).collect::<Vec<_>>(), total, self.strip)
+    }
+}
+
 /// The style of the stack dividers: the docking sizes of their reach, keys and sections.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StackSectionsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the stack lays its sections out in its whole rect")]
     metrics: Metrics,
     /// The ring around the divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The docking sizes: a section's title row, how thick a divider is to the pointer and how far an arrow key moves it.
+    #[style(closed = "the dock places the sections of the stack by the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
 }
 
@@ -134,7 +153,7 @@ impl Outcome for StackSectionsOutput {
 /// with a divider between its open sections. The body shows the sections at the rects it computes. A drag or an arrow
 /// key on a divider moves the boundary between its two sections and the sections beyond give way in turn; the changed
 /// body heights come back in `resized`.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct StackSections {
     #[common]
@@ -142,6 +161,10 @@ pub struct StackSections {
     #[container]
     props: ContainerProps,
     sections: Vec<StackSection>,
+    /// Whether the dividers hold the sections' heights, as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`](super::DockConfig::lock_holds_sizes)). Off by default.
+    #[prop]
+    hold_sizes: bool,
     resized: Vec<(usize, f32)>,
     /// What [`StackSectionsOutput::dragging`] reports.
     dragging: bool,
@@ -164,21 +187,21 @@ impl StackSections {
     /// An accordion of `sections`, in order.
     pub fn new(sections: Vec<StackSection>) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
-        StackSections { common: Common::new(), props, sections, resized: Vec::new(), dragging: false, canceled: None }
+        StackSections { common: Common::new(), props, sections, hold_sizes: false, resized: Vec::new(), dragging: false, canceled: None }
     }
 
     /// The dividers of the sections laid out in `rect`.
     fn plan(&self, rect: Rect, sizes: &DockSizes) -> Plan {
-        let heights = section_heights(&self.sections, rect.height(), sizes.strip);
+        let heights = sizes.section_heights(&self.sections, rect.height());
         let open: Vec<usize> = (0..self.sections.len()).filter(|at| self.sections[*at].open).collect();
-        let row: Vec<Segment> = open.iter().map(|at| Segment::unbounded(heights[*at], sizes.strip + self.sections[*at].min)).collect();
+        let row: Vec<Segment> = open.iter().map(|at| Segment::unbounded(heights[*at], sizes.open_strip() + self.sections[*at].min)).collect();
         let dividers = open
             .windows(2)
             .enumerate()
             .map(|(index, pair)| {
                 let at = rect.top() + heights.iter().take(pair[0] + 1).sum::<f32>();
                 let (lo, hi) = push::travel(&row, index, push::Give::Neighbours);
-                (pair[0] as u64, index, Divider::new(Axis::Y, at, rect, (at + lo, at + hi), sizes.reach))
+                (pair[0] as u64, index, Divider::new(Axis::Y, at, rect, (at + lo, at + hi), sizes.reach).held(self.hold_sizes))
             })
             .collect();
         Plan { open, row, dividers }
@@ -223,14 +246,14 @@ impl Component for StackSections {
         self.canceled = dividers.iter().find_map(|(key, ..)| divider::canceled(cx, DIVIDER, *key));
         for (key, index, divider) in &dividers {
             if let Some(coord) = divider::pointer_coord(cx, DIVIDER, *key, divider) {
-                self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
+                self.move_divider(&open, &row, *index, coord - divider.at, sizes.open_strip());
             }
         }
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
-            self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
+            self.move_divider(&open, &row, *index, coord - divider.at, sizes.open_strip());
         }
     }
 

@@ -173,7 +173,7 @@ impl<'a> ColorBalanceEditor<'a> {
             let mut picked = None;
             Field::new(words.tone.clone()).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.tone.clone(), Bind::given(tone)).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         for (member, name) in [
                             (ColorBalanceTone::Shadows, &words.shadows),
                             (ColorBalanceTone::Midtones, &words.midtones),

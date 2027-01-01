@@ -458,7 +458,8 @@ pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
 /// Brings `viewport`'s window in front of the app's other windows without giving it focus, by standing it above every
 /// window and then back at `level`, its own level. egui-winit ignores `Focus` for a window that has focus, and the
 /// window holding a modal usually has it; on Windows the level change also puts the window in front of the ordinary
-/// windows that were made ordinary before it. A Wayland compositor gives clients no stacking control.
+/// windows that were made ordinary before it. A window that stands above every window already stays where it is, as a window
+/// system ignores a level a window has. A Wayland compositor gives clients no stacking control.
 pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
     let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
@@ -467,7 +468,8 @@ pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLeve
 }
 
 /// Brings `viewport`'s window in front of the others at `level`, its own level, without giving it focus: it leaves the
-/// level and comes back to it, as a window system ignores a level a window has.
+/// level and comes back to it, as a window system ignores a level a window has. On macOS a window that comes back in the
+/// same frame keeps its place ([`crate::runtime::windows`] has AppKit put a layer's window in front there).
 pub(crate) fn restack(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
     let away = if level == WindowLevel::AlwaysOnTop { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop };
     command(ctx, viewport, ViewportCommand::WindowLevel(away));
@@ -487,6 +489,16 @@ pub(crate) fn close_cancelled(ctx: &Context) -> bool {
 /// Asks the OS to close `viewport`.
 pub(crate) fn close(ctx: &Context, viewport: ViewportId) {
     command(ctx, viewport, ViewportCommand::Close);
+}
+
+/// Asks the root to close in `output`, whose pass has already handed its commands over: one sent to the context now
+/// would go out with the next pass.
+pub(crate) fn close_root_in(ctx: &Context, output: &mut egui::FullOutput) {
+    if let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT) {
+        root.commands.push(ViewportCommand::Close);
+        root.repaint_delay = std::time::Duration::ZERO;
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// egui's resize direction for `edge`.

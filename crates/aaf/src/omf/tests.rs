@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use super::bento::{self, Container};
-use super::testbento::{PROPERTY_NAME, Standard};
+use super::testbento::{PROPERTY_NAME, Standard, TYPE_NAME};
 use super::*;
 use crate::growth_tests::Omf;
-use crate::model::CItem;
+use crate::model::{CItem, Gain};
 use crate::testdoc::{IDENTITY, channels_of_files, pcm_ramp, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
@@ -40,7 +40,7 @@ fn assert_required_properties(c: &Container<'_>, by_class: &HashMap<String, Vec<
         ("DDEF", &["OMFI:DDEF:DataKindID"]),
         ("TCCP", &["OMFI:CPNT:DataKind", "OMFI:CPNT:Length", "OMFI:TCCP:Start", "OMFI:TCCP:FPS", "OMFI:TCCP:Drop"]),
         ("WAVD", &["OMFI:MDFL:IsOMFI", "OMFI:MDFL:SampleRate", "OMFI:MDFL:Length", "OMFI:WAVD:Summary"]),
-        ("WAVE", &["OMFI:MDAT:MobID", "OMFI:WAVE:Data"]),
+        ("WAVE", &["OMFI:MDAT:MobID", "OMFI:WAVE:AudioData"]),
         ("IDNT", &["OMFI:IDNT:CompanyName", "OMFI:IDNT:ProductName"]),
     ];
     for (k, props) in required {
@@ -64,7 +64,7 @@ fn written_files_have_the_required_structure() {
     // label
     let l = &bytes[bytes.len() - bento::LABEL_SIZE..];
     assert_eq!(&l[..8], &bento::MAGIC);
-    assert_eq!(u16::from_be_bytes([l[12], l[13]]), 1, "Bento major version");
+    assert_eq!(u16::from_be_bytes([l[12], l[13]]), 2, "Bento major version");
     let c = Container::open(&bytes).unwrap();
     let class = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").map(|v| String::from_utf8_lossy(&v).to_string());
     let mut by_class: HashMap<String, Vec<u32>> = HashMap::new();
@@ -74,18 +74,21 @@ fn written_files_have_the_required_structure() {
         }
     }
     assert_required_properties(&c, &by_class);
-    assert_eq!(by_class["HEAD"].len(), 1);
+    assert_eq!(by_class["HEAD"], [1], "the header is the object of the container");
     assert_eq!(by_class["CMOB"].len(), 1);
     let head = by_class["HEAD"][0];
     assert_eq!(c.get(head, "OMFI:HEAD:Version"), Some(vec![2, 0]));
     assert_eq!(c.get(head, "OMFI:HEAD:ByteOrder"), Some(b"MM".to_vec()));
+    for &id in &by_class["IDNT"] {
+        assert_eq!(c.get(id, "OMFI:IDNT:IDByteOrder").map(|v| v.len()), Some(2));
+    }
     // object references resolve to objects of the right class
     let refs = |o: u32, p: &str| -> Vec<u32> {
         let v = c.get(o, p).unwrap();
         let n = u16::from_be_bytes([v[0], v[1]]) as usize;
-        v[2..].as_chunks::<4>().0.iter().take(n).map(|k| c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
+        v[2..].as_chunks::<4>().0.iter().take(n).map(|&k| c.resolver(o, p)(k).unwrap()).collect()
     };
-    let one = |o: u32, p: &str| -> u32 { c.resolve(o, u32::from_be_bytes(c.get(o, p).unwrap()[..4].try_into().unwrap())) };
+    let one = |o: u32, p: &str| -> u32 { c.resolver(o, p)(c.field(o, p).unwrap()).unwrap() };
     for m in refs(head, "OMFI:HEAD:Mobs") {
         assert!(matches!(class(m).as_deref(), Some("CMOB" | "MMOB" | "SMOB")));
         for s in refs(m, "OMFI:MOBJ:Slots") {
@@ -95,7 +98,7 @@ fn written_files_have_the_required_structure() {
     }
     // embedded media: WAVE data is a WAVE file of the file mob it names
     for w in &by_class["WAVE"] {
-        let data = c.get(*w, "OMFI:WAVE:Data").unwrap();
+        let data = c.get(*w, "OMFI:WAVE:AudioData").unwrap();
         let (pcm, ch, sr, bits) = crate::pcm::parse_wav(&data).unwrap();
         assert_eq!((pcm.len(), ch, sr, bits), (480 * 4, 2, 48_000, 16));
         let id = c.get(*w, "OMFI:MDAT:MobID").unwrap();
@@ -119,6 +122,23 @@ fn written_files_have_the_required_structure() {
 }
 
 #[test]
+fn varying_gain_writes_control_points_with_data_kind_and_edit_hint() {
+    let mut doc = sound_only(None);
+    let CItem::Clip(clip) = &mut doc.compositions[0].tracks[0].items[0] else { panic!("expected a clip") };
+    clip.gain = Some(Gain::Varying { linear: true, points: vec![(craft_timeline::Tick::ZERO, 0.5), (clip.len, 1.0)] });
+    let bytes = write(&doc, &IDENTITY, &mut Report::default()).unwrap();
+    let c = Container::open(&bytes).unwrap();
+    let points: Vec<_> = c.object_ids().filter(|&id| c.field(id, "OMFI:OOBJ:ObjClass") == Some(*b"CTLP")).collect();
+    assert_eq!(points.len(), 2);
+    for id in points {
+        let key = c.field(id, "OMFI:CTLP:DataKind").unwrap();
+        let kind = c.resolver(id, "OMFI:CTLP:DataKind")(key).unwrap();
+        assert_eq!(c.field(kind, "OMFI:OOBJ:ObjClass"), Some(*b"DDEF"));
+        assert_eq!(c.get(id, "OMFI:CTLP:EditHint").map(|v| v.len()), Some(2));
+    }
+}
+
+#[test]
 fn bento_values_round_trip() {
     let mut w = bento::Writer::new();
     let a = w.new_object();
@@ -126,20 +146,136 @@ fn bento_values_round_trip() {
     w.set(a, "Test:Small", "test:Bytes", &[1, 2]);
     w.set(a, "Test:Empty", "test:Bytes", &[]);
     w.set(b, "Test:Big", "test:Bytes", &vec![9; 100_000]);
-    w.set_references(a, &[b]);
+    w.set_with_references(a, "Test:Link", "test:Reference", &b.to_be_bytes(), &[b]);
     let bytes = w.finish();
     let c = Container::open(&bytes).unwrap();
     assert_eq!(c.get(a, "Test:Small"), Some(vec![1, 2]));
     assert_eq!(c.get(a, "Test:Empty"), Some(vec![]));
     assert_eq!(c.get(b, "Test:Big").map(|v| v.len()), Some(100_000));
-    assert_eq!(c.resolve(a, b), b);
+    assert_eq!([b, a].map(|id| c.resolver(a, "Test:Link")(id.to_be_bytes())), [Some(b), None]);
     assert_eq!(c.name_of(c.id_of("Test:Big").unwrap()), Some("Test:Big"));
     assert!(Container::open(&bytes[..bytes.len() - 1]).is_err());
 }
 
-/// The big-endian file `bytes` of this crate's writer in the layout of the specification. Every value
-/// with references names a list of its own, and its keys are not the ids of the objects. The audio has
-/// the property name that other programs use.
+/// Object, property, type, the id of the reference list and the bytes of a value.
+type TocValue = (u32, u32, u32, Option<u32>, Vec<u8>);
+
+/// The values of a written file, read from its TOC without [`Container`]. Every operation has the operands
+/// of the Bento specification, chapter 7.
+fn toc_values(file: &[u8]) -> Vec<TocValue> {
+    let number = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+    let label = file.len() - 24;
+    assert_eq!(file[label + 8..label + 16], [0, 0, 0, 1, 0, 2, 0, 0], "flags, buffer length and version");
+    let (start, len) = (number(label + 16) as usize, number(label + 20) as usize);
+    assert_eq!(start + len, label);
+    let mut values: Vec<TocValue> = Vec::new();
+    for buffer in (start..label).step_by(1024) {
+        let end = label.min(buffer + 1024);
+        assert_eq!((file[buffer], file[buffer + 13]), (1, 4), "a buffer starts with the full ids and the generation");
+        let mut at = buffer;
+        while at < end {
+            let (code, first) = (file[at], at + 1);
+            let last = values.last().map(|v| (v.0, v.1));
+            at = first;
+            match code {
+                1 => values.push((number(first), number(first + 4), number(first + 8), None, Vec::new())),
+                2 => values.push((last.unwrap().0, number(first), number(first + 4), None, Vec::new())),
+                3 => values.push((last.unwrap().0, last.unwrap().1, number(first), None, Vec::new())),
+                4 => assert_eq!(number(first), 1),
+                5 => {
+                    let from = number(first) as usize;
+                    values.last_mut().unwrap().4 = file[from..from + number(first + 4) as usize].to_vec();
+                }
+                9 => {}
+                10..=13 => values.last_mut().unwrap().4 = file[first..first + usize::from(code) - 9].to_vec(),
+                15 => values.last_mut().unwrap().3 = Some(number(first)),
+                24 => {
+                    assert!(file[at..end].iter().all(|&b| b == 0xFF));
+                    at = end;
+                }
+                other => panic!("operation {other}"),
+            }
+            at += match code {
+                1 => 12,
+                2 | 5 => 8,
+                9 | 24 => 0,
+                _ => 4,
+            };
+            assert!(at <= end, "operation {code} goes past its buffer");
+        }
+    }
+    values
+}
+
+#[test]
+fn a_written_container_has_the_layout_of_the_specification() {
+    let bytes = write(&sound_only(Some(vec![7; 480 * 4])), &IDENTITY, &mut Report::default()).unwrap();
+    let values = toc_values(&bytes);
+    assert!(values.is_sorted_by_key(|v| (v.0, v.1)));
+    let label = bytes.len() - 24;
+    let toc = u32::from_be_bytes(bytes[label + 16..label + 20].try_into().unwrap()) as usize;
+    let next = values.iter().map(|v| v.0).max().unwrap() + 1;
+    let container: Vec<_> = values.iter().filter(|v| v.0 == 1 && v.1 < 0x10000).map(|v| (v.1, v.2, v.4.as_slice())).collect();
+    let expected =
+        [(2, 19, &next.to_be_bytes()[..]), (3, 19, &[0, 1, 0, 0]), (4, 19, &bytes[toc..label]), (5, 19, &bytes[..]), (6, 19, &[0, 0, 0, 0])];
+    assert_eq!(container, expected);
+    // only the container has an id that the specification keeps for itself
+    assert!(values.iter().all(|v| v.0 == 1 || v.0 >= 0x10000));
+
+    let name = |id: u32| values.iter().find(|v| v.0 == id && matches!(v.1, 23 | 24)).map(|v| v.4.as_slice());
+    let mut lists = 0;
+    for (obj, property, ty, list, value) in &values {
+        let targets = match name(*ty) {
+            Some(b"omfi:ObjRef\0") => &value[..],
+            Some(b"omfi:ObjRefArray\0") => &value[2..],
+            _ => &[],
+        };
+        // a value with references names an object with their keys and ids, and no other value does
+        let mut keys: Vec<&[u8]> = targets.chunks(4).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let pairs: Vec<u8> = keys.iter().flat_map(|key| key.repeat(2)).collect();
+        let of_list = list.map(|id| values.iter().filter(|v| v.0 == id).map(|v| (v.1, v.2, v.4.as_slice())).collect::<Vec<_>>());
+        assert_eq!(of_list, (!keys.is_empty()).then(|| vec![(31, 32, pairs.as_slice())]), "property {property} of {obj}");
+        lists += usize::from(list.is_some());
+    }
+    assert_eq!(lists, values.iter().filter(|v| v.1 == 31).count(), "each list belongs to one value");
+}
+
+/// Files that earlier versions wrote have the version 1 layout.
+#[test]
+fn a_file_in_the_version_1_layout_reads_like_a_new_one() {
+    let mut report = Report::default();
+    let doc = sound_only(Some(vec![7; 480 * 4]));
+    let old = write::container(&doc, &IDENTITY, &mut report).unwrap().finish_version_1();
+    assert_eq!(old[old.len() - 12..old.len() - 10], [0, 1], "Bento major version");
+    let new = read(&write(&doc, &IDENTITY, &mut report).unwrap(), &mut report).unwrap();
+    assert_eq!(read(&old, &mut report).unwrap(), new);
+    assert!(new.sources[0].embedded.is_some());
+    assert!(!report.has_warnings(), "{report}");
+}
+
+#[test]
+fn a_file_or_a_list_past_the_limits_of_the_format_is_an_error() {
+    let mut doc = sound_only(Some(vec![7; 480 * 4]));
+    let len = write(&doc, &IDENTITY, &mut Report::default()).unwrap().len();
+    // the last limit is less than the audio alone
+    for (max, fits) in [(len, true), (len - 1, false), (480 * 4 - 1, false)] {
+        let written = write::write_within(&doc, &IDENTITY, &mut Report::default(), max);
+        assert_eq!(written.is_ok(), fits, "{max} bytes");
+        assert!(fits || matches!(written, Err(crate::Error::Other(message)) if message.contains("4 GiB")));
+    }
+
+    let rate = doc.compositions[0].rate;
+    for (items, fits) in [(65_535, true), (65_536, false)] {
+        doc.compositions[0].tracks[0].items = vec![CItem::Filler(rate.tick_of(1)); items];
+        let written = write(&doc, &IDENTITY, &mut Report::default());
+        assert_eq!(written.is_ok(), fits, "{items} items");
+        assert!(fits || matches!(written, Err(crate::Error::Other(message)) if message.contains("65,535")));
+    }
+}
+
+/// The big-endian file `bytes` of this crate's writer with keys that are not the ids of the objects.
 pub(super) fn in_the_standard_layout(bytes: &[u8]) -> Vec<u8> {
     standard_layout(bytes, |b, _, value| b.segment(5, value))
 }
@@ -150,11 +286,9 @@ pub(super) fn standard_layout(bytes: &[u8], mut segment: impl FnMut(&mut Standar
     let mut b = Standard::new(false);
     let mut lists: Vec<(u32, u32)> = Vec::new();
     for (&obj, props) in &c.objects {
-        for p in props.iter().filter(|p| p.prop != bento::OBJ_REFERENCES) {
+        // without what describes the container and its reference lists
+        for p in props.iter().filter(|p| p.prop >= bento::MIN_USER_ID || matches!(p.prop, TYPE_NAME | PROPERTY_NAME)) {
             let mut value = c.value(p).unwrap();
-            if value == b"OMFI:WAVE:Data\0" {
-                value = b"OMFI:WAVE:AudioData\0".to_vec();
-            }
             let first_key = match c.name_of(p.ty) {
                 Some("omfi:ObjRef") => Some(0),
                 Some("omfi:ObjRefArray") => Some(2),
@@ -289,7 +423,7 @@ fn embedded_audio_outside_the_file_is_skipped_and_reported() {
     let mut report = Report::default();
     let ours = write(&sound_only(Some(vec![7; 4])), &IDENTITY, &mut report).unwrap();
     let file = standard_layout(&ours, |b, property, value| {
-        if property == Some("OMFI:WAVE:Data") {
+        if property == Some("OMFI:WAVE:AudioData") {
             b.op(5, &[u32::MAX, value.len() as u32]);
         } else {
             b.segment(5, value);
@@ -416,6 +550,16 @@ fn a_sources_channel_is_its_physical_track() {
     }
 }
 
+/// The only track of a stereo file has its second channel when its physical track says so, and else the whole file.
+#[test]
+fn the_only_track_of_a_stereo_file_can_be_its_second_channel() {
+    for (track, physical, expected) in
+        [(1, Some(2), (Some(1), 1)), (2, Some(1), (None, 2)), (2, None, (None, 2)), (2, Some(0), (None, 2)), (2, Some(3), (None, 2))]
+    {
+        assert_eq!(channels_of_stereo_file(&[(track, physical, In::Sound)]), [expected], "track {track}, physical {physical:?}");
+    }
+}
+
 /// Each source comes from another media item than the one before it.
 #[test]
 fn media_items_are_written_in_the_order_of_their_first_sources() {
@@ -443,7 +587,7 @@ fn aifc_audio_data_imports_pcm() {
         let value: &[u8] = match value {
             b"WAVE" => b"AIFC",
             b"OMFI:WAVE:AudioData\0" => b"OMFI:AIFC:AudioData\0",
-            _ if property == Some("OMFI:WAVE:Data") => aifc,
+            _ if property == Some("OMFI:WAVE:AudioData") => aifc,
             _ => value,
         };
         b.segment(5, value);

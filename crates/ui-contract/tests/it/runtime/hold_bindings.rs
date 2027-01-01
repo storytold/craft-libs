@@ -2,6 +2,7 @@
 //! the key's wait.
 
 use craft_behavior::{PartKey, PlainText, Sense};
+use craft_keymap::Chord;
 use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, PartsCx, Props as _, Role, Show as _};
 use craft_ui::primitives::{EditorPurpose, TextKey, TextOptions};
 use craft_ui::runtime::commands::{
@@ -34,9 +35,9 @@ enum End {
     Modifier,
 }
 
-/// The command, phase and `from_hold` of what L fires, in order: L goes down, its wait ends by `end` after `down` seconds,
+/// The command, phase, `from_hold` and matched chord of what L fires, in order: L goes down, its wait ends by `end` after `down` seconds,
 /// and L goes up. L taps one tool command and holds another.
-fn fired(end: End, down: f64) -> Vec<(String, FirePhase, bool)> {
+fn fired(end: End, down: f64) -> Vec<(String, FirePhase, bool, Option<Chord>)> {
     let mut fixture = Fixture::new(|_| {});
     fixture.os(Platform::Linux);
     let tool = |id: &str, chord: &str| {
@@ -59,7 +60,11 @@ fn fired(end: End, down: f64) -> Vec<(String, FirePhase, bool)> {
         End::Modifier => fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]).frame(vec![Event::ModifiersChanged(Modifiers::NONE), release]),
     };
     let fired = take_output(fixture.ctx()).fired;
-    fired.into_iter().filter(|fired| fired.command.id != OTHER).map(|fired| (fired.command.id, fired.phase, fired.from_hold)).collect()
+    fired
+        .into_iter()
+        .filter(|fired| fired.command.id != OTHER)
+        .map(|fired| (fired.command.id, fired.phase, fired.from_hold, fired.shortcut_chord))
+        .collect()
 }
 
 /// Past the delay the hold binding fires, marked, and the release of its tool command is marked too, whether the
@@ -67,7 +72,8 @@ fn fired(end: End, down: f64) -> Vec<(String, FirePhase, bool)> {
 #[trial]
 fn a_hold_binding_marks_its_press_and_release_whatever_ends_the_wait() {
     for end in [End::Deadline, End::Release, End::OtherKey, End::Modifier] {
-        let expected = [(HOLD.to_owned(), FirePhase::Press, true), (HOLD.to_owned(), FirePhase::Release, true)];
+        let chord = Binding::parse("L").unwrap().trigger.chord();
+        let expected = [(HOLD.to_owned(), FirePhase::Press, true, chord), (HOLD.to_owned(), FirePhase::Release, true, chord)];
         assert_eq!(fired(end, DELAY * 2.0), expected, "ended by {end:?}");
     }
 }
@@ -77,7 +83,8 @@ fn a_hold_binding_marks_its_press_and_release_whatever_ends_the_wait() {
 #[trial]
 fn a_tap_that_settles_a_wait_is_not_marked() {
     for end in [End::Release, End::OtherKey, End::Modifier] {
-        let expected = [(TAP.to_owned(), FirePhase::Press, false), (TAP.to_owned(), FirePhase::Release, false)];
+        let chord = Binding::parse("L").unwrap().trigger.chord();
+        let expected = [(TAP.to_owned(), FirePhase::Press, false, chord), (TAP.to_owned(), FirePhase::Release, false, chord)];
         assert_eq!(fired(end, DELAY / 3.0), expected, "ended by {end:?}");
     }
 }
@@ -153,9 +160,9 @@ impl Component for EditorPart {
     }
 }
 
-/// The `from_hold` of each Undo the app receives when F8, bound to Undo as `binding`, goes down and up in one frame while
+/// The shortcut origin of each Undo the app receives when its `binding` goes down and up in one frame while
 /// the text part or, with `editor`, the editor part has the focus. The hold delay is zero, so the release ends a hold.
-fn undone(editor: bool, binding: &str) -> Vec<bool> {
+fn undone(editor: bool, binding: &str) -> Vec<(bool, Option<Chord>)> {
     let mut fixture = Fixture::new(move |ui| {
         if editor {
             EditorPart { common: Common::new() }.id_salt("part").show_at(ui, AT);
@@ -167,6 +174,7 @@ fn undone(editor: bool, binding: &str) -> Vec<bool> {
     fixture.os(Platform::Linux);
     let undo = CommandRef::from(EditCommands::Undo).id;
     let binding = Binding::parse(binding).expect("the trial's chord parses");
+    let (key, mods) = binding.trigger.chord().expect("the trial's binding has a chord").to_egui_input(Platform::Linux);
     let catalog = AppCatalog::new(Vec::new(), 1).expect("the trial's catalog is valid").replace_defaults(undo.clone(), vec![binding]);
     fixture.commands(CommandInput::new().catalog(catalog).holds(Some(0.0)));
     fixture.command_state(EditCommands::Undo, CommandState::new().enabled(true));
@@ -175,9 +183,9 @@ fn undone(editor: bool, binding: &str) -> Vec<bool> {
     assert!(fixture.focused_stop().is_some(), "the click focuses the part");
     take_output(fixture.ctx());
 
-    fixture.frame(vec![key_press(Key::F8, Modifiers::NONE), key_release(Key::F8, Modifiers::NONE)]).settle();
+    fixture.frame(vec![key_press(key, mods), key_release(key, mods)]).settle();
     let fired = take_output(fixture.ctx()).fired;
-    fired.into_iter().filter(|fired| fired.command.id == undo).map(|fired| fired.from_hold).collect()
+    fired.into_iter().filter(|fired| fired.command.id == undo).map(|fired| (fired.from_hold, fired.shortcut_chord)).collect()
 }
 
 /// An Undo that the focused text part or editor part has no step for goes on to the app with the origin of its binding: a
@@ -185,7 +193,9 @@ fn undone(editor: bool, binding: &str) -> Vec<bool> {
 #[trial]
 fn an_undo_the_focused_part_has_no_step_for_keeps_its_origin() {
     for editor in [false, true] {
-        assert_eq!(undone(editor, "Hold F8"), [true], "a hold binding, editor part: {editor}");
-        assert_eq!(undone(editor, "F8"), [false], "an ordinary binding, editor part: {editor}");
+        let chord = Binding::parse("F8").unwrap().trigger.chord();
+        assert_eq!(undone(editor, "Hold F8"), [(true, chord)], "a hold binding, editor part: {editor}");
+        assert_eq!(undone(editor, "F8"), [(false, chord)], "an ordinary binding, editor part: {editor}");
+        assert_eq!(undone(editor, "Ctrl+Z"), [(false, Some(Chord::parse("Cmd+Z").unwrap()))], "a Linux editing chord, editor part: {editor}");
     }
 }

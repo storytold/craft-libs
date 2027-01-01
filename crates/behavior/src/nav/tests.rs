@@ -57,6 +57,18 @@ fn flat_moves_skip_disabled_rows_and_stop_or_wrap_at_the_ends() {
     assert_eq!(go(NavShape::Flat, &rows, &mut none, NavMove::Up), NavStep::Moved(4), "the first backward move lands on the last row");
 }
 
+/// A lead past the last position, on an entry a row cap cut off, comes back with a move: End reports the last position
+/// as a move, and only the next End stays.
+#[test]
+fn a_lead_past_the_last_position_moves_back_among_them() {
+    let rows = Rows::flat(5);
+    let mut state = NavState::at(9);
+    assert_eq!(go(NavShape::Flat, &rows, &mut state, NavMove::End), NavStep::Moved(4));
+    assert_eq!(go(NavShape::Flat, &rows, &mut state, NavMove::End), NavStep::Stay);
+    let mut state = NavState::at(9);
+    assert_eq!(go(NavShape::Flat, &rows, &mut state, NavMove::Back), NavStep::Moved(3));
+}
+
 /// Seven rows flowing down columns of three: Left and Right keep the row across columns and stop where the next column
 /// is too short; Down at a column's foot goes on to the top of the next one.
 #[test]

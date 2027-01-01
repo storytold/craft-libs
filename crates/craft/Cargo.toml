@@ -136,6 +136,7 @@ craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
 craft-mime = { workspace = true, optional = true }
+craft-model-list = { workspace = true, optional = true }
 craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
@@ -218,6 +219,9 @@ craft-control = { workspace = true, optional = true }
 craft-dds = { workspace = true, optional = true }
 craft-frame = { workspace = true, optional = true }
 craft-ipc = { workspace = true, optional = true }
+craft-runner = { workspace = true, optional = true }
+craft-guard = { workspace = true, optional = true }
+craft-model-store = { workspace = true, optional = true }
 craft-media-source = { workspace = true, optional = true }
 craft-palette = { workspace = true, optional = true }
 craft-press-print = { workspace = true, optional = true }
@@ -270,6 +274,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-scanner = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
@@ -302,6 +307,8 @@ craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
+craft-native-crash = { workspace = true, optional = true }
+craft-problem-report = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -385,7 +392,7 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
-agent = ["dep:craft-agent"]
+agent = ["dep:craft-agent", "atomic"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
@@ -627,7 +634,7 @@ font-info = ["dep:craft-font-info"]
 font-instructions = ["dep:craft-font-instructions"]
 font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
 
-font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions", "keymap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -685,6 +692,8 @@ gpu-wgpu-native-vulkan = ["gpu-wgpu", "craft-gpu-wgpu/native-vulkan"]
 gpu-yuv = ["dep:craft-gpu-yuv"]
 
 gridcraft-format = ["dep:craft-gridcraft-format"]
+
+guard = ["dep:craft-guard"]
 
 gzip = ["dep:craft-gzip"]
 
@@ -867,7 +876,14 @@ midi-serde = ["midi", "craft-midi/serde"]
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
+model-list = ["dep:craft-model-list"]
+model-list-check = ["model-list", "craft-model-list/check"]
+
+model-store = ["dep:craft-model-store"]
+
 naming = ["dep:craft-naming"]
+
+native-crash = ["dep:craft-native-crash"]
 
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
@@ -961,6 +977,7 @@ plotter-serde = ["plotter", "craft-plotter/serde"]
 plugin-ui = ["dep:craft-plugin-ui"]
 
 png = ["dep:craft-png"]
+png-test-support = ["png", "craft-png/test-support"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
 
@@ -976,6 +993,9 @@ press-print = ["dep:craft-press-print"]
 preview-policy = ["dep:craft-preview-policy"]
 
 print = ["dep:craft-print"]
+
+problem-report = ["dep:craft-problem-report"]
+problem-report-diagnostics = ["problem-report", "craft-problem-report/diagnostics"]
 
 proof = ["dep:craft-proof"]
 
@@ -1041,7 +1061,13 @@ rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
 rtf-outlook = ["rtf", "craft-rtf/outlook"]
 
+runner = ["dep:craft-runner"]
+runner-testing = ["runner", "craft-runner/testing"]
+
 sbs = ["dep:craft-sbs"]
+
+scanner = ["dep:craft-scanner"]
+scanner-route-tests = ["scanner", "craft-scanner/route-tests"]
 
 scopes = ["dep:craft-scopes"]
 scopes-gpu = ["scopes", "craft-scopes/gpu"]

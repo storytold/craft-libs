@@ -313,6 +313,55 @@ impl<'a> Stream<'a> {
         max: usize,
         cut: &mut DecodeCut,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.apply_filters(data, image_params, max, cut, usize::MAX)
+    }
+
+    /// Craft patch (image masks and the soft mask): whether [`Self::decoded_image`] returns an opacity
+    /// with an image whose last filter is `JPXDecode` ([`ImageData::alpha`]). It reads the headers of
+    /// the data and decodes no samples. `None` when the headers show that the image can't be decoded, or
+    /// when a filter before that one fails.
+    pub fn image_has_opacity(&self, image_params: &ImageDecodeParams) -> Option<bool> {
+        let filters = self.filters_and_params().filters;
+        let last = filters.iter().rposition(|filter| !matches!(filter, Filter::Crypt));
+        let Some(last) = last.filter(|&last| matches!(filters[last], Filter::JpxDecode)) else {
+            return Some(false);
+        };
+        let data = self.apply_filters(self.raw_data(), image_params, usize::MAX, &mut DecodeCut::None, last).ok()?.data;
+        #[cfg(feature = "images")]
+        {
+            crate::filter::jpx::has_opacity(&data, image_params, self.limits_of(image_params).max_image_pixels(), self.jpx_opacity())
+        }
+        #[cfg(not(feature = "images"))]
+        {
+            let _ = data;
+            None
+        }
+    }
+
+    /// The limits for decoding with `image_params`. Craft patch: only an image of known size is read
+    /// past the document's own image limits.
+    fn limits_of(&self, image_params: &ImageDecodeParams) -> crate::DecodeLimits {
+        if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() }
+    }
+
+    /// What `/SMaskInData` says of the opacity in the data.
+    fn jpx_opacity(&self) -> JpxOpacity {
+        match self.dict.get::<u8>(SMASK_IN_DATA) {
+            Some(1) => JpxOpacity::Use,
+            Some(2) => JpxOpacity::Premultiplied,
+            _ => JpxOpacity::Ignore,
+        }
+    }
+
+    /// [`Self::decode_raw_within`] with the first `first` filters alone.
+    fn apply_filters(
+        &self,
+        data: Cow<'a, [u8]>,
+        image_params: &ImageDecodeParams,
+        max: usize,
+        cut: &mut DecodeCut,
+        first: usize,
+    ) -> Result<FilterResult<'a>, DecodeFailure> {
         let control = self.dict.ctx().control();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let filters_and_params = self.filters_and_params();
@@ -320,14 +369,8 @@ impl<'a> Stream<'a> {
         // Craft patch: the filters up to the last one that changes the data. `/Crypt` is skipped below,
         // so one at the end of the chain does not take the image limits from the filter before it.
         let count = filters_and_params.filters.iter().rposition(|f| !matches!(f, Filter::Crypt)).map_or(0, |i| i + 1);
-        // Craft patch: only an image of known size is read past the document's own image limits.
-        let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
-
-        let jpx_opacity = match self.dict.get::<u8>(SMASK_IN_DATA) {
-            Some(1) => JpxOpacity::Use,
-            Some(2) => JpxOpacity::Premultiplied,
-            _ => JpxOpacity::Ignore,
-        };
+        let limits = self.limits_of(image_params);
+        let jpx_opacity = self.jpx_opacity();
 
         let mut current: Option<FilterResult<'a>> = None;
 
@@ -336,6 +379,7 @@ impl<'a> Stream<'a> {
             .iter()
             .zip(filters_and_params.params.iter())
             .enumerate()
+            .take(first)
         {
             // PdfCraft patch (30): `raw_data` decrypted the data, so there's nothing to undo, and a
             // chain can name this thousands of times.

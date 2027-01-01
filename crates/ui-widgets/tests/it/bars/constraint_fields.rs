@@ -322,3 +322,68 @@ fn a_unit_picked_on_width_leaves_heights_own_unit() {
     type_into(&mut fixture, &height, "30");
     assert_eq!(state.get(), Constraint::Size(200.0, 30.0));
 }
+
+/// The names of the Style entries the open menu lists, of those in `asked`.
+fn listed(fixture: &mut Fixture, asked: &[&'static str]) -> Vec<&'static str> {
+    let style = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&style).settle();
+    let mut found: Vec<(f32, &'static str)> = asked.iter().filter_map(|name| fixture.by_label(name).map(|row| (row.rect.min.y, *name))).collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+fn swap_button(fixture: &Fixture) -> Option<Target> {
+    fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some("Swaps height and width"))
+}
+
+/// PhotoCraft #26609: a slice tool's bar names the ratio style "Fixed Aspect Ratio", has no swap button and shows
+/// empty fields in Normal; the cells without the opt-ins keep "Fixed Ratio", the swap button and 1 and 1.
+#[trial]
+fn the_opt_ins_rename_the_ratio_style_drop_the_swap_and_blank_normal() {
+    let rig_of = |start: Constraint, opted: bool| {
+        let state = Rc::new(Cell::new(start));
+        let seen = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = seen.get();
+            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                let fields = ConstraintFields::new(Bind::bound(&mut value));
+                let fields = if opted { fields.aspect_ratio_label(true).swap(false).blank_normal(true) } else { fields };
+                fields.show(ui);
+            });
+            seen.set(value);
+        });
+        fixture.room(ROOM).settle();
+        (fixture, state)
+    };
+    let names = ["Normal", "Fixed Ratio", "Fixed Aspect Ratio", "Fixed Size"];
+
+    let (mut plain, _) = rig_of(Constraint::Free, false);
+    assert!(swap_button(&plain).is_some(), "the swap button stays by default");
+    let (width, height) = fields(&plain);
+    for side in [width, height] {
+        assert!(plain.tree().is_disabled_key(side.node));
+        assert_eq!(plain.tree().numeric_of(side.node).and_then(|numeric| numeric.value), Some(1.0), "Normal shows 1 by default");
+    }
+    assert_eq!(listed(&mut plain, &names), ["Normal", "Fixed Ratio", "Fixed Size"]);
+
+    let (mut opted, state) = rig_of(Constraint::Free, true);
+    assert!(swap_button(&opted).is_none(), "swap(false) leaves the button out");
+    let (width, height) = fields(&opted);
+    for side in [width, height] {
+        assert!(opted.tree().is_disabled_key(side.node), "Normal greys the sides");
+        assert_eq!(opted.tree().value_of(side.node).unwrap_or_default(), "", "Normal shows no text");
+        assert_eq!(opted.tree().numeric_of(side.node).and_then(|numeric| numeric.value), None, "Normal holds no number");
+    }
+    assert_eq!(listed(&mut opted, &names), ["Normal", "Fixed Aspect Ratio", "Fixed Size"]);
+    // The renamed entry still picks the ratio, and the sides then show and take their values.
+    let ratio = opted.by_label("Fixed Aspect Ratio").expect("the open menu lists the ratio style");
+    opted.click(&ratio).settle();
+    assert_eq!(state.get(), Constraint::Ratio(ConstraintFields::RATIO_START.0, ConstraintFields::RATIO_START.1));
+    let (width, height) = fields(&opted);
+    assert!(!opted.tree().is_disabled_key(width.node) && !opted.tree().is_disabled_key(height.node));
+    type_into(&mut opted, &width, "3");
+    assert_eq!(state.get(), Constraint::Ratio(3.0, ConstraintFields::RATIO_START.1));
+    let (width, height) = fields(&opted);
+    assert_eq!(opted.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(3.0));
+    assert_eq!(opted.tree().numeric_of(height.node).and_then(|numeric| numeric.value), Some(ConstraintFields::RATIO_START.1));
+}

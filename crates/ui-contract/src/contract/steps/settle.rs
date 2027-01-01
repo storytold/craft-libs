@@ -2,7 +2,7 @@
 
 use super::apply::ValueEdit;
 use super::erased::ValueSteps;
-use super::scroll_owner::{Reveal, push_reveal, reset_since};
+use super::scroll_owner::{Reveal, moves_queued, push_reveal, reset_since};
 use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx};
 use crate::runtime::egui::repaint;
@@ -29,7 +29,7 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     // A reset of the owner made after a request drops it, however the request was made.
     let stands = |core: &CxCore<'_>, asked: Moment| core.env.scroll_owner().is_none_or(|owner| !reset_since(&core.ctx, owner, asked));
     let mut focus_target = None;
-    if let Some((part, asked)) = focus::take_reveal_of(&core.ctx, id)
+    if let Some(focus::Revealed { part, asked, .. }) = focus::take_reveal_of(&core.ctx, id, core.env.scroll_owner(), moves_queued)
         && stands(core, asked)
     {
         // If a part took focus, keep its bounds on axes where the strip row cannot fit.
@@ -51,7 +51,7 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     if let Some(((rect, layer), asked)) = reveal
         && let Some(owner) = core.env.scroll_owner()
     {
-        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked));
+        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked).below(core.env.scroll_covered()));
         repaint::request(&core.ctx);
     }
     edit

@@ -19,6 +19,8 @@ pub(crate) fn convert(
         return None;
     }
 
+    let reads = state.view_box_reads.get();
+
     // The whole clip path should be ignored when a transform is invalid.
     let mut transform = resolve_clip_path_transform(node, state)?;
 
@@ -33,7 +35,11 @@ pub(crate) fn convert(
     // and will become node-specific.
     let cacheable = units == Units::UserSpaceOnUse;
     if cacheable {
-        if let Some(clip) = cache.clip_paths.get(node.element_id()) {
+        // Craft patch (shared definitions in several viewports).
+        if let Some(clip) = cache
+            .shared_id(node, state)
+            .and_then(|id| cache.clip_paths.get(id))
+        {
             return Some(clip.clone());
         }
     }
@@ -64,7 +70,8 @@ pub(crate) fn convert(
 
     let mut id = NonEmptyString::new(node.element_id().to_string())?;
     // Generate ID only when we're parsing `objectBoundingBox` clip for the second time.
-    if !cacheable && cache.clip_paths.contains_key(id.get()) {
+    // Craft patch (shared definitions in several viewports): or one that another viewport changes.
+    if cache.clip_paths.contains_key(id.get()) {
         id = cache.gen_clip_path_id();
     }
     let id_copy = id.get().to_string();
@@ -83,7 +90,10 @@ pub(crate) fn convert(
     if clip.root.has_children() {
         clip.root.calculate_bounding_boxes();
         let clip = Arc::new(clip);
-        cache.clip_paths.insert(id_copy, clip.clone());
+        cache.clip_paths.insert(id_copy.clone(), clip.clone());
+        if cacheable {
+            cache.share(node, state, reads, id_copy);
+        }
         Some(clip)
     } else {
         // A clip path without children is invalid.

@@ -1,9 +1,9 @@
 //! Resetting a retained body offset clears pending moves too and leaves other bodies alone.
 
-use craft_behavior::{PartKey, Proposal, ScrollPos};
+use craft_behavior::{CanvasTransform, HitLevel, HitPriority, PartKey, Proposal, ScrollPos, Sense};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
-    ShowContainer as _, Sizing, THUMB, reset_scroll, scroll_position, scroll_step,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MeasureCx, MemoProps, MemoView, Mount, Overlay, PartsCx, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing, THUMB, reset_scroll, scroll_position, scroll_step,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -14,7 +14,7 @@ use craft_ui::testing::{Fixture, Frames, MemoRun, input, is_measuring, last_fram
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
-use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId, vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -461,6 +461,346 @@ fn resetting_a_scroll_body_cancels_the_pending_focus_reveal() {
     assert!(scroll_position(&frames.ctx, owner).y > 0.0, "a later focus change can reveal the offscreen control");
 }
 
+/// A view that gets shorter scrolls the focused control back in when it was in view before. One the user scrolled out
+/// of view stays there, and a view that does not change its size leaves the user's scrolling alone.
+#[trial]
+fn a_shorter_view_keeps_the_focused_control_in_view() {
+    const TOP: Pos2 = Pos2::new(10.0, 10.0);
+    enum Input {
+        None,
+        EarlierWheel,
+        Wheel,
+        Key,
+        Access,
+    }
+    for action in [Input::None, Input::EarlierWheel, Input::Wheel, Input::Key, Input::Access] {
+        let mut frames = Frames::new();
+        let owner = Id::unique("resized owner");
+        let control = Id::unique("focused control");
+        let height = Cell::new(400.0);
+        let at = Cell::new(Rect::NOTHING);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(TOP, vec2(300.0, height.get())), |ui| {
+                Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                    Block::new(vec2(100.0, 300.0)).show(ui);
+                    at.set(Probe::new(&seen).id(control).show(ui).rect);
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the control is in view");
+        if matches!(action, Input::EarlierWheel | Input::Wheel) {
+            frames.frame(vec![pointer::moved(TOP + vec2(50.0, 50.0))], &mut show);
+        }
+        if matches!(action, Input::EarlierWheel) {
+            frames.frame(vec![pointer::wheel(-500.0)], &mut show);
+            frames.idle(30, &mut show);
+            assert!(at.get().bottom() < TOP.y, "the wheel scrolls the focused control away: {:?}", at.get());
+        }
+        let before = scroll_position(&frames.ctx, owner);
+        height.set(if matches!(action, Input::Access) { 120.0 } else { 200.0 });
+        match action {
+            Input::Wheel => {
+                frames.frame(vec![pointer::wheel(-60.0)], &mut show);
+            }
+            Input::Key => {
+                frames.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)], &mut show);
+            }
+            Input::Access => {
+                frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+            }
+            _ => {}
+        }
+        frames.idle(30, &mut show);
+        let view = Rect::from_min_size(TOP, vec2(300.0, height.get()));
+        let after = scroll_position(&frames.ctx, owner);
+        match action {
+            Input::None => {
+                assert!(view.expand(0.5).contains_rect(at.get()), "the shorter view shows the focused control: {:?}", at.get());
+            }
+            Input::EarlierWheel => assert_eq!(after, before, "the control the user left stays out of view"),
+            Input::Wheel => assert!(after.y > before.y && at.get().top() >= view.bottom(), "the wheel wins during resize: {:?}", at.get()),
+            Input::Key => {
+                // The reveal alone moves the control's end to the view's end, which is less than a page.
+                let reveal = f64::from(at.get().bottom() - view.bottom()) + after.y;
+                let page = before.y + f64::from(view.height());
+                assert!(reveal < page - 1.0, "a page moves farther than the reveal: {page} against {reveal}");
+                assert!((after.y - page).abs() <= 0.5, "one page move wins during resize: {after:?}, not {page}");
+            }
+            Input::Access => {
+                assert!((after.y - before.y - f64::from(view.height())).abs() <= 0.5, "the access action moves one page: {after:?}");
+                assert!(at.get().top() >= view.bottom(), "the access action wins during resize: {:?}", at.get());
+            }
+        }
+        assert!(is_focused(&frames.ctx, control), "the control keeps the focus");
+    }
+}
+
+#[trial]
+fn resizing_the_outer_view_leaves_the_inner_scroll_in_place() {
+    let top = Pos2::new(10.0, 10.0);
+    for event in [pointer::wheel(-150.0), input::key_press(Key::PageDown, Modifiers::NONE)] {
+        let mut frames = Frames::new();
+        let outer = Id::unique("resized outer body");
+        let inner = Id::unique("scrolled inner body");
+        let control = Id::unique("focused inner control");
+        let height = Cell::new(400.0);
+        let at = Cell::new(Rect::NOTHING);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(top, vec2(300.0, height.get())), |ui| {
+                let props = || ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+                Slab::new(props()).id(outer).show(ui, |ui, _| {
+                    let view = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(200.0, 180.0));
+                    Slab::new(props()).id(inner).show_at_taking_room(ui, view, |ui, _| {
+                        at.set(Probe::new(&seen).id(control).show(ui).rect);
+                        Block::new(vec2(100.0, 800.0)).show(ui);
+                    });
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        assert_eq!(scroll_position(&frames.ctx, inner), ScrollPos::default());
+        frames.frame(vec![pointer::moved(top + vec2(50.0, 50.0))], &mut show);
+        height.set(280.0);
+        frames.frame(vec![event], &mut show);
+        frames.idle(30, &mut show);
+        assert!(at.get().bottom() < top.y, "the inner scroll moves the focused control out of view: {:?}", at.get());
+        assert_eq!(scroll_position(&frames.ctx, outer), ScrollPos::default());
+        assert!(is_focused(&frames.ctx, control));
+    }
+}
+
+/// The outer view keeps the offset the wheel gives it when the inner view with the focused control gets shorter in the
+/// same pass, as when the inner view keeps its height.
+#[trial]
+fn resizing_the_inner_view_leaves_the_outer_scroll_in_place() {
+    let top = Pos2::new(10.0, 10.0);
+    let offset_with = |inner_height: f32| {
+        let mut frames = Frames::new();
+        let outer = Id::unique("scrolled outer body");
+        let inner = Id::unique("resized inner body");
+        let control = Id::unique("focused inner control");
+        let height = Cell::new(180.0);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(top, vec2(300.0, 400.0)), |ui| {
+                let props = || ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+                Slab::new(props()).id(outer).show(ui, |ui, _| {
+                    let view = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(200.0, height.get()));
+                    Slab::new(props()).id(inner).show_at_taking_room(ui, view, |ui, _| {
+                        Block::new(vec2(100.0, 120.0)).show(ui);
+                        Probe::new(&seen).id(control).show(ui);
+                        Block::new(vec2(100.0, 800.0)).show(ui);
+                    });
+                    Block::new(vec2(100.0, 1200.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        assert_eq!(scroll_position(&frames.ctx, outer), ScrollPos::default());
+        // Beside the inner view, so the outer one takes the wheel.
+        frames.frame(vec![pointer::moved(top + vec2(250.0, 50.0))], &mut show);
+        height.set(inner_height);
+        frames.frame(vec![pointer::wheel(-300.0)], &mut show);
+        frames.idle(30, &mut show);
+        assert!(is_focused(&frames.ctx, control));
+        scroll_position(&frames.ctx, outer).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 180.0, "the wheel scrolls the inner view out of the outer one: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the outer view keeps its offset: {resized} against {kept}");
+}
+
+#[trial]
+fn a_shorter_transformed_view_keeps_the_focused_control_in_view() {
+    let mut frames = Frames::new();
+    let top = Pos2::new(10.0, 10.0);
+    let owner = Id::unique("resized transformed body");
+    let control = Id::unique("focused transformed control");
+    let height = Cell::new(400.0);
+    let at = Cell::new(Rect::NOTHING);
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(top, vec2(300.0, height.get())), |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()).transform(CanvasTransform::new(1.0, vec2(0.0, 80.0)));
+            Slab::new(props).id(owner).show(ui, |ui, _| {
+                Block::new(vec2(100.0, 140.0)).show(ui);
+                let response = Probe::new(&seen).id(control).show(ui);
+                at.set(ui.ctx().layer_transform_to_global(response.layer_id).map_or(response.rect, |transform| transform * response.rect));
+                Block::new(vec2(100.0, 800.0)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(control));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, control));
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default());
+    assert!(Rect::from_min_size(top, vec2(300.0, height.get())).contains_rect(at.get()), "the taller view shows the control");
+    let shorter = Rect::from_min_size(top, vec2(300.0, 200.0));
+    assert!(at.get().top() > shorter.bottom(), "the transformed control starts below the shorter view");
+    height.set(shorter.height());
+    frames.idle(30, &mut show);
+    assert!(shorter.expand(0.5).contains_rect(at.get()), "the shorter view shows the transformed control: {:?}", at.get());
+    assert!(is_focused(&frames.ctx, control));
+}
+
+/// A control with a focusable edge handle below its own rect.
+#[derive(craft_ui::contract::Component)]
+struct EdgeHandle {
+    #[common]
+    common: Common,
+}
+
+const HANDLE: PartKey = PartKey::new("handle");
+
+impl Component for EdgeHandle {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: EdgeHandleStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        vec2(100.0, 20.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let below = rect.translate(vec2(0.0, rect.height() + 4.0));
+        cx.part(HANDLE, below).sense(Sense::CLICK).priority(HitPriority::new(HitLevel::Edge, 0)).focusable();
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A shorter view scrolls to a focused handle beside its control as to any other focused part.
+#[trial]
+fn a_shorter_view_keeps_a_focused_handle_outside_its_control_in_view() {
+    const TOP: Pos2 = Pos2::new(10.0, 10.0);
+    const SHORT: f32 = 200.0;
+    let mut frames = Frames::new();
+    let (owner, control) = (Id::unique("resized body of a handle"), Id::unique("control with a handle"));
+    let height = Cell::new(400.0);
+    let at = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(TOP, vec2(300.0, height.get())), |ui| {
+            Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                Block::new(vec2(100.0, 300.0)).show(ui);
+                at.set(EdgeHandle { common: Common::new() }.id(control).show(ui).rect);
+                Block::new(vec2(100.0, 800.0)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Part(control, HANDLE.into()));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, control), "the handle has the focus");
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the handle is in view");
+    height.set(SHORT);
+    frames.idle(30, &mut show);
+    let handle = at.get().translate(vec2(0.0, at.get().height() + 4.0));
+    let view = Rect::from_min_size(TOP, vec2(300.0, SHORT));
+    assert!(view.expand(0.5).contains_rect(handle), "the shorter view shows the handle: {handle:?}");
+}
+
+/// The control may sit in a transformed container inside the scroll body, at any depth, whether or not the transform
+/// moves anything.
+#[trial]
+fn a_shorter_view_keeps_a_focused_control_of_a_transformed_child_in_view() {
+    let top = Pos2::new(10.0, 10.0);
+    let still = CanvasTransform::new(1.0, vec2(0.0, 0.0));
+    for (outer, inner) in [(still, still), (CanvasTransform::new(1.0, vec2(0.0, 10.0)), CanvasTransform::new(0.5, vec2(0.0, 4.0)))] {
+        let what = format!("{outer:?} around {inner:?}");
+        let mut frames = Frames::new();
+        let owner = Id::unique("resized body around a transformed one");
+        let control = Id::unique("control of a transformed child");
+        let height = Cell::new(400.0);
+        let at = Cell::new(Rect::NOTHING);
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(top, vec2(300.0, height.get())), |ui| {
+                Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                    Block::new(vec2(100.0, 250.0)).show(ui);
+                    Slab::new(ContainerProps::new().transform(outer)).show(ui, |ui, _| {
+                        Slab::new(ContainerProps::new().transform(inner)).show(ui, |ui, _| {
+                            let response = Probe::new(&seen).id(control).show(ui);
+                            let to_screen = ui.ctx().layer_transform_to_global(response.layer_id);
+                            at.set(to_screen.map_or(response.rect, |transform| transform * response.rect));
+                            Block::new(vec2(100.0, 40.0)).show(ui);
+                        });
+                    });
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(control));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, control), "{what}");
+        assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "{what}: the control is in view");
+        let shorter = Rect::from_min_size(top, vec2(300.0, 150.0));
+        assert!(at.get().top() > shorter.bottom(), "{what}: the control starts below the shorter view: {:?}", at.get());
+        height.set(shorter.height());
+        frames.idle(30, &mut show);
+        assert!(shorter.expand(0.5).contains_rect(at.get()), "{what}: the shorter view shows the control: {:?}", at.get());
+        assert!(is_focused(&frames.ctx, control), "{what}");
+    }
+}
+
+#[derive(Clone, Copy, MemoProps)]
+struct HeldControl {
+    control: Id,
+}
+
+fn held_control(props: &mut HeldControl, ui: &mut Ui) -> Rect {
+    Probe::new(&RefCell::new(Seen::default())).id(props.control).show(ui).rect
+}
+
+/// A focused control in a memoized view that nothing else reruns is scrolled back in too.
+#[trial]
+fn a_shorter_view_keeps_a_memoized_focused_control_in_view() {
+    let top = Pos2::new(10.0, 10.0);
+    let mut frames = Frames::new();
+    let owner = Id::unique("resized owner of a memoized view");
+    let control = Id::unique("memoized focused control");
+    let height = Cell::new(400.0);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(top, vec2(300.0, height.get())), |ui| {
+            Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                Block::new(vec2(100.0, 300.0)).show(ui);
+                MemoView::new("held", HeldControl { control }, held_control).show(ui);
+                Block::new(vec2(100.0, 800.0)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(control));
+    frames.idle(10, &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the control is in view");
+    height.set(200.0);
+    frames.idle(30, &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the shorter view scrolls to the control");
+    assert!(is_focused(&frames.ctx, control));
+}
+
 /// The place of the bodies the tests below show.
 const VIEW: Rect = Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(310.0, 210.0));
 
@@ -774,6 +1114,38 @@ fn a_scroll_bar_follows_the_pointer_through_a_reset() {
     assert!(!armed.get(), "the pass of the press reset the body");
     fixture.release_at(low);
     assert!(scroll_position(fixture.ctx(), owner).y > 0.0, "the press on the track scrolls the body");
+}
+
+/// A thumb dragged past either end of its track stays there until the pointer is back at the end, and shows at each
+/// place what it showed there before.
+#[trial]
+fn a_thumb_dragged_past_an_end_of_its_track_waits_for_the_pointer_to_come_back() {
+    let owner = Id::unique("body dragged past the ends");
+    let mut fixture = Fixture::new(move |ui| body(ui, owner));
+    fixture.settle();
+    let bar = PartKey::new("body_scroll_y");
+    let track = fixture.part_rect(owner, bar).expect("the bar's track");
+    let thumb = fixture.part_rect(owner, bar.at(THUMB)).expect("the bar's thumb").center();
+    let at = |fixture: &mut Fixture, y: f32| {
+        fixture.frame(vec![pointer::moved(Pos2::new(thumb.x, y))]);
+        fixture.frame(vec![]);
+        scroll_position(fixture.ctx(), owner).y
+    };
+    fixture.drag_hold_at(thumb, vec2(0.0, 20.0));
+    let inside = at(&mut fixture, thumb.y + 20.0);
+    assert!(inside > 0.0, "the held thumb scrolls the body");
+
+    let end = at(&mut fixture, track.bottom() + 60.0);
+    assert!(end > inside, "past the end the body shows its end: {inside} to {end}");
+    assert_eq!(at(&mut fixture, track.bottom() + 30.0), end, "the pointer is still past the end");
+    let back = at(&mut fixture, thumb.y + 20.0);
+    assert!((back - inside).abs() < 0.5, "back at the same place the body is at {back}, not {inside}");
+
+    assert_eq!(at(&mut fixture, track.top() - 60.0), 0.0, "past the start the body shows its start");
+    assert_eq!(at(&mut fixture, track.top() - 30.0), 0.0, "the pointer is still past the start");
+    let back = at(&mut fixture, thumb.y + 20.0);
+    assert!((back - inside).abs() < 0.5, "back at the same place the body is at {back}, not {inside}");
+    fixture.release_at(thumb + vec2(0.0, 20.0));
 }
 
 #[trial]

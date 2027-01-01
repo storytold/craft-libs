@@ -807,14 +807,20 @@ impl FontStore {
             return Err(Error::NotAllowed);
         }
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
-        let (kept, forgotten) = {
+        let (withdrawn, is_changed) = {
             let _lock = self.lock()?;
-            let kept = self.unshare_locked(folder, source, name, None)?;
-            (kept, self.forget_ledger_backups(source, name))
+            let before = self.copies_there()?;
+            let withdrawn = self.unshare_locked(folder, source, name, None).map(|kept| (kept, self.forget_ledger_backups(source, name)));
+            let is_changed = withdrawn.is_ok() || before.changed();
+            (withdrawn, is_changed)
         };
-        // The copies are gone also when the withdrawal can't be kept from being undone.
-        folder.refresh();
-        self.rescan();
+        // The copies are gone also when the withdrawal can't be kept from being undone, and some can be when
+        // another one couldn't be deleted.
+        if is_changed {
+            folder.refresh();
+            self.rescan();
+        }
+        let (kept, forgotten) = withdrawn?;
         match forgotten {
             // The caller gets no list with an error, and the next call doesn't know these copies any more.
             Err(Error::Io { what, source }) if !kept.is_empty() => {
@@ -854,6 +860,12 @@ impl FontStore {
     pub(super) fn shared_store_files(&self, source: &str, name: &str) -> Result<Vec<String>, Error> {
         let ledger = self.read_ledger()?;
         Ok(ledger.family(source, name).map(|f| f.files.iter().map(|x| x.store_file.clone()).collect()).unwrap_or_default())
+    }
+
+    /// Which of the copies the ledger lists are in their places now.
+    pub(super) fn copies_there(&self) -> Result<CopiesThere, Error> {
+        let ledger = self.read_ledger()?;
+        Ok(CopiesThere(ledger.families.iter().flat_map(LedgerFamily::copies).map(|copy| (copy.path.clone(), !is_absent(&copy.path))).collect()))
     }
 
     /// Whether [`FontStore::withdraw_for_removal`] has anything to withdraw. Refuses when copies
@@ -917,9 +929,13 @@ impl FontStore {
             return self.write_ledger(&ledger);
         }
         let Ok(folder) = self.os_fonts.as_ref() else { return Ok(()) };
-        self.unshare_locked(folder, source, name, files)?;
-        folder.refresh();
-        Ok(())
+        let before = self.copies_there()?;
+        let withdrawn = self.unshare_locked(folder, source, name, files);
+        // One can be gone when another one couldn't be deleted.
+        if withdrawn.is_ok() || before.changed() {
+            folder.refresh();
+        }
+        withdrawn.map(drop)
     }
 
     /// Makes the family's copies, or brings them up to date. With `only_listed`, a family the ledger
@@ -927,6 +943,15 @@ impl FontStore {
     fn share(&self, source: &str, name: &str, only_listed: bool, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
         let ready = folder.and_then(|folder| {
+            // Before the scan, which can take a while.
+            if cancel.is_some_and(Cancel::is_cancelled) {
+                return Err(Error::Cancelled);
+            }
+            // `system_conflicts` looks at the scanned fonts with the store locked. The first scan runs the
+            // app's callbacks, which may lock the store themselves, so it comes before that.
+            if self.catalog.as_ref().is_some_and(|catalog| !catalog.is_ready()) {
+                self.rescan();
+            }
             // Without a store folder there is no family to share, and none is made.
             let lock = self.lock_existing(cancel)?.ok_or_else(|| Error::NotInstalled(name.to_string()))?;
             Ok((folder, lock))
@@ -1421,6 +1446,16 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
         // It can't be checked, so it stays listed for the next withdrawal.
         Err(e) if f.path.is_file() => Err(io(what())(e)),
         _ => Ok(false),
+    }
+}
+
+/// The copies the ledger listed at one time, and whether each was in its place.
+pub(super) struct CopiesThere(Vec<(PathBuf, bool)>);
+
+impl CopiesThere {
+    /// Whether one of them went or came back since.
+    pub(super) fn changed(&self) -> bool {
+        self.0.iter().any(|(path, was_there)| is_absent(path) == *was_there)
     }
 }
 

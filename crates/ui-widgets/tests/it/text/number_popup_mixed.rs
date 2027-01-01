@@ -143,6 +143,42 @@ fn a_non_finite_value_opens_with_a_bare_track_and_returns_on_escape() {
     }
 }
 
+/// A drag on the chevron of a field whose number is not finite counts from where a blank field's does. A host that
+/// applies only the commit, and so shows the same NaN during the whole drag, does not end it.
+#[trial]
+fn a_chevron_drag_from_a_non_finite_number_counts_as_from_a_blank_field() {
+    for on_commit in [false, true] {
+        let dragged = |start: Option<f64>| {
+            let value = Rc::new(RefCell::new(start));
+            let bound = Rc::clone(&value);
+            let mut fixture = Fixture::new(move |ui| {
+                let shown = *bound.borrow();
+                let mut written = shown;
+                let bind = if on_commit { Bind::given(shown) } else { Bind::bound(&mut written) };
+                let out = NumberField::named("Level", bind).range(0.0..=100.0).step(1.0).popup_slider(0.0..=100.0).show(ui);
+                for event in &out.edit.events {
+                    if let EditEvent::Commit { after, .. } = event {
+                        written = *after;
+                    }
+                }
+                *bound.borrow_mut() = written;
+            });
+            fixture.room(Vec2::new(1000.0, 800.0)).settle();
+            let chevron = fixture.by_role(Role::BUTTON).first().expect("the field shows its chevron").center();
+            fixture.drag_hold_at(chevron, Vec2::new(20.0, 0.0));
+            fixture.idle(2);
+            fixture.release_at(chevron + Vec2::new(30.0, 0.0));
+            fixture.settle();
+            *value.borrow()
+        };
+        let blank = dragged(None);
+        assert!(blank.is_some_and(|value| 0.0 < value && value < 100.0), "the drag gives a blank field a number: {blank:?}");
+        for start in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(dragged(Some(start)), blank, "from {start}, on commit {on_commit}");
+        }
+    }
+}
+
 #[trial]
 fn a_named_value_opens_with_a_bare_track_and_returns_on_escape() {
     #[derive(Clone, Copy, Debug, PartialEq)]

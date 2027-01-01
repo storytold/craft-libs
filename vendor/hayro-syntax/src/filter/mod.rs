@@ -16,7 +16,7 @@ pub use jbig2::{
 #[cfg(all(feature = "images", feature = "std"))]
 pub use jbig2::set_page_jbig2_work;
 #[cfg(feature = "images")]
-mod jpx;
+pub(crate) mod jpx;
 mod lzw_flate;
 mod run_length;
 

@@ -2,11 +2,12 @@
 
 use craft_behavior::PixelSize;
 use craft_theme::{Size, Srgba};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY,
+    SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices,
+    WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -207,6 +208,28 @@ fn report_web_shifted(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, col
 fn select_table_colors(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, hexes: serde_json::Value) {
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "colorSelection", hexes).unwrap();
     fixture.settle();
+}
+
+/// Every color of a full palette can be reached in a window narrower than the table's sixteen cells: they wrap inside it.
+#[trial]
+fn the_color_table_wraps_a_full_palette_in_a_narrow_window() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(256)));
+    let palette: Vec<[u8; 3]> = (0..=255).map(|at| [at, 255 - at, 128]).collect();
+    show_palette_with(&host, &mut fixture, &palette);
+    let cell = |fixture: &Fixture, at: usize| {
+        let [r, g, b] = palette[at];
+        fixture.by_label(&format!("{at} #{r:02x}{g:02x}{b:02x}")).expect("a color cell").rect
+    };
+    let same_row = |a: Rect, b: Rect| (a.top() - b.top()).abs() < 0.5;
+    assert!(same_row(cell(&fixture, 0), cell(&fixture, 15)), "sixteen cells share a row in a wide window");
+    assert!(!same_row(cell(&fixture, 0), cell(&fixture, 16)), "and no more");
+
+    let width = (cell(&fixture, 15).right() - cell(&fixture, 0).left()) * 0.8;
+    fixture.window(Vec2::new(width, 1000.0)).settle();
+    for at in 0..16 {
+        let rect = cell(&fixture, at);
+        assert!(rect.left() >= 0.0 && rect.right() <= width, "color {at} is inside the window: {rect:?}");
+    }
 }
 
 #[trial]
@@ -505,6 +528,8 @@ fn slices_and_palette_edits_follow_the_settings() {
     let after = current(&host);
     assert_eq!(after.colors, 16, "the preset applied");
     assert_eq!(after.slices, WebSlices::Selected(vec![1, 2]), "a preset keeps the slices");
+    let picked = [(ColorTableEdit::Restore, Vec::new()), (ColorTableEdit::Preset("GIF 16".into()), Vec::new())];
+    assert_eq!(table_events(&host), picked, "the pick names its preset after the generated table is restored");
 
     // Save answers the selection in the order it was made.
     let save = fixture.by_label("Save…").expect("the Save button");
@@ -514,6 +539,135 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// A preset set by automation files its event in the order of the fields, with the same palette settings too, and a refused
+/// batch files none. The events that the host has not taken come with the result.
+#[trial]
+fn a_preset_set_by_automation_is_named_in_the_table_events() {
+    let presets = vec![WebPreset::new("GIF 8", gif(8)), WebPreset::new("GIF 16", gif(16))];
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let set = |fields: &[(&str, serde_json::Value)]| {
+        let fields: Vec<(String, serde_json::Value)> = fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields)
+    };
+    let preset = |name: &str| (ColorTableEdit::Preset(name.to_owned()), Vec::new());
+    let restore = || (ColorTableEdit::Restore, Vec::new());
+
+    set(&[("preset", "GIF 8".into())]).expect("the preset is listed");
+    assert_eq!(table_events(&host), [preset("GIF 8")], "the palette settings stay, so nothing is restored first");
+    set(&[("preset", "GIF 16".into()), ("quality", "bad".into())]).expect_err("a bad quality");
+    assert!(table_events(&host).is_empty(), "a refused batch names no preset");
+    set(&[("preset", "GIF 16".into()), ("colors", 4.into())]).expect("both fields are valid");
+    assert_eq!(table_events(&host), [restore(), preset("GIF 16"), restore()], "the later color count restores the table again");
+
+    set(&[("preset", "GIF 16".into()), ("choice", "done".into())]).expect("both fields are valid");
+    let result = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").confirm(fixture.ctx()).expect("Done answers at once");
+    let left: Vec<_> = result.table_events.into_iter().map(|event| (event.edit, event.colors)).collect();
+    assert_eq!(left, [restore(), preset("GIF 16")], "the result has the events the host did not take");
+    assert!(table_events(&host).is_empty(), "each event is given once");
+}
+
+/// The Preset row names the chosen preset and each pick requests a fresh encode, even with equal settings.
+#[trial]
+fn the_preset_row_names_the_picked_preset_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets.clone()));
+    let shown = |fixture: &Fixture| ["Warm", "Cool"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    let wanted = || {
+        let mut wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+        assert_eq!(wanted.len(), 1, "the dialog requests one encode");
+        let variant = wanted.pop().expect("the optimized pane");
+        assert_eq!(variant.index, 0);
+        variant.request
+    };
+    let initial = wanted();
+    assert_eq!(shown(&fixture), [true, false], "no pick: the first preset with the settings");
+    let select = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Cool").expect("the preset entry");
+    fixture.click(&entry).advance(1.0).settle();
+    assert_eq!(shown(&fixture), [false, true], "the picked preset");
+    let manual = wanted();
+    assert_eq!(manual.options, initial.options);
+    assert!(manual.revision > initial.revision, "a manual pick requests a new revision");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Warm".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the preset set by automation");
+    let automated = wanted();
+    assert_eq!(automated.options, manual.options);
+    assert!(automated.revision > manual.revision, "an automated pick requests a new revision");
+    for (field, value) in [("preset", serde_json::Value::from("Cool")), ("colors", 9.into()), ("colors", 8.into())] {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), field, value).unwrap();
+    }
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a change of the color count drops the table of the picked preset, and its name");
+
+    let pick_cool = |fixture: &mut Fixture| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+        fixture.settle();
+        assert_eq!(shown(fixture), [false, true], "Cool is the picked preset");
+    };
+    pick_cool(&mut fixture);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Warm", gif(8))]);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the picked preset is absent");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(presets);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a preset with the same name does not inherit the pick");
+
+    select_optimized_pane(&mut fixture);
+    pick_cool(&mut fixture);
+    let fresh = wanted();
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, automated.revision, "Encoding failed"));
+    fixture.settle();
+    assert!(fixture.by_label("Restore Generated Table").is_none(), "the dialog drops an answer for an older revision");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, fresh.revision, "Encoding failed"));
+    fixture.settle();
+    let restore = fixture.by_label("Restore Generated Table").expect("the failure offers recovery");
+    fixture.click(&restore).settle();
+    assert_eq!(shown(&fixture), [true, false], "restoring the generated table clears the pick");
+}
+
+/// The Preset row goes on naming a picked preset that is renamed: by its old name until the host lists the new one.
+#[trial]
+fn a_renamed_preset_stays_the_picked_one_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let shown = |fixture: &Fixture| ["Warm", "Cool", "Cold"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, true, false], "the picked preset");
+
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.access(AccessActionKind::Focus, &picker).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    fixture.type_text("Cold").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_preset_events();
+    assert!(matches!(events.as_slice(), [WebPresetEvent::Renamed { from, to, .. }] if from == "Cool" && to == "Cold"), "{events:?}");
+    assert_eq!(shown(&fixture), [false, true, false], "the host has not renamed the preset yet");
+
+    let renamed = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cold", gif(8))];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(renamed);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, false, true], "the pick follows the new name");
+}
+
+/// A preset with equal settings clears a pending variant selection that would restore the generated table.
+#[trial]
+fn a_preset_with_the_same_settings_drops_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let options = current(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Same", options)]);
+    fixture.settle();
+    assert!(table_events(&host).is_empty(), "opening the dialog and switching to 4-Up file no table events");
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Same".into()).unwrap();
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host).format, WebFormat::Png24, "the variant is not adopted");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Preset("Same".into()), Vec::new())]);
 }
 
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
@@ -551,6 +705,229 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
     let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
     assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
+}
+
+/// The access node of `role` named `label`, with its key.
+fn named_node(fixture: &Fixture, role: egui::accesskit::Role, label: &str) -> (NodeKey, egui::accesskit::Node) {
+    fixture
+        .tree()
+        .update()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == role && node.label() == Some(label))
+        .map(|(id, node)| (NodeKey::from_raw(id.0), node.clone()))
+        .unwrap_or_else(|| panic!("no {role:?} named {label}"))
+}
+
+/// Picks `entry` in the list named `list`.
+fn pick(fixture: &mut Fixture, list: &str, entry: &str) {
+    let (key, _) = named_node(fixture, egui::accesskit::Role::ComboBox, list);
+    let select = fixture.target(key).expect("the list is on screen");
+    fixture.click(&select).settle();
+    let item = fixture.by_label(entry).unwrap_or_else(|| panic!("the {entry} entry"));
+    fixture.click(&item).settle();
+}
+
+/// The Colors field: its number, and whether it paints the Auto word.
+fn colors_field(fixture: &Fixture) -> (Option<f64>, bool) {
+    let (key, node) = named_node(fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field is on screen");
+    let auto = fixture.texts().iter().any(|run| run.text == "Auto" && field.rect.contains(run.rect.center()));
+    (node.numeric_value(), auto)
+}
+
+/// photocraft#26478: picking the Restrictive table makes the color count automatic, so Colors reads Auto instead of a
+/// number; a typed count shows again, and a cleared field is Auto again. The other tables keep their count. Settings
+/// saved before the option existed keep a count.
+#[trial]
+fn restrictive_makes_the_color_count_automatic() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    fixture.record_paint().settle();
+    assert_eq!(colors_field(&fixture), (Some(64.0), false), "Selective shows its count");
+    assert!(!current(&host).automatic_colors());
+
+    pick(&mut fixture, "Color Table", "Restrictive (Web)");
+    assert!(current(&host).automatic_colors(), "Restrictive makes the count automatic");
+    assert_eq!(colors_field(&fixture), (None, true), "Colors reads Auto");
+
+    let (key, _) = named_node(&fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field");
+    fixture.click(&field).type_text("32").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!current(&host).automatic_colors(), "a typed count is a count again");
+    assert_eq!((current(&host).colors, colors_field(&fixture).0), (32, Some(32.0)));
+
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(current(&host).automatic_colors(), "a cleared field is Auto again");
+
+    let mut automatic = gif(64);
+    automatic.color_table = ColorTable::Restrictive;
+    automatic.auto_colors = true;
+    let preset = WebPreset::new("Web", automatic);
+    assert!(preset.is_set_in(&current(&host)), "a count typed and cleared leaves the automatic preset named");
+    let mut counted = current(&host);
+    counted.auto_colors = false;
+    assert!(!preset.is_set_in(&counted), "a count in force is not the automatic preset");
+
+    pick(&mut fixture, "Color Table", "Selective");
+    assert!(!current(&host).automatic_colors(), "the other tables have no automatic count");
+    assert_eq!(colors_field(&fixture), (Some(32.0), false), "and show their count");
+    assert!(WebPreset::new("GIF 32", gif(32)).is_set_in(&current(&host)), "leaving Restrictive leaves no hidden difference from a preset");
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("the options serialize");
+    assert_eq!(saved.as_object_mut().expect("an object").remove("autoColors"), Some(false.into()));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert!(!read.auto_colors, "older settings keep a count");
+}
+
+/// While the count is automatic, a typed count waits for the commit: a draft that is rejected and abandoned leaves Auto
+/// on and files no Restore, so the host's edits of the generated table stay.
+#[trial]
+fn a_rejected_colors_draft_leaves_the_automatic_count() {
+    let mut options = gif(64);
+    options.color_table = ColorTable::Restrictive;
+    options.auto_colors = true;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    fixture.settle();
+    let _ = table_events(&host);
+    let (key, _) = named_node(&fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field");
+    fixture.click(&field).type_text("2").settle();
+    fixture.type_text("+x").settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(current(&host).automatic_colors(), "a rejected draft leaves Auto on");
+    assert!(table_events(&host).is_empty(), "and the host's table edits stay");
+}
+
+/// 4-Up's reduced panes are counts even when the current settings' count is automatic, so the host reduces to them.
+#[trial]
+fn four_up_variants_of_an_automatic_count_are_counts() {
+    let mut options = gif(64);
+    options.color_table = ColorTable::Restrictive;
+    options.auto_colors = true;
+    // A dithering GIF's panes keep the count (they differ in the dither amount), so this one does not dither.
+    options.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    let [half, quarter] = four_up_options(&host);
+    assert!(current(&host).automatic_colors(), "the current settings stay automatic");
+    assert!(!half.automatic_colors() && !quarter.automatic_colors(), "the reduced panes are counts");
+    assert!(quarter.colors < half.colors && half.colors < 64, "each with fewer colors: {} and {}", half.colors, quarter.colors);
+}
+
+/// Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic, a count turns
+/// that off and drops the edits of the generated table, and another table leaves no automatic count behind.
+#[trial]
+fn automation_writes_follow_the_automatic_count() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    let set = |field: &str, value: serde_json::Value| {
+        let mut host = host.borrow_mut();
+        host.get_mut::<HostedSaveForWeb>()
+            .expect("the dialog is open")
+            .set_json_field(fixture.ctx(), field, value)
+            .expect("the field takes the value");
+    };
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    assert!(current(&host).automatic_colors(), "Restrictive makes the count automatic");
+    let _ = table_events(&host);
+
+    set("colors", 32.into());
+    assert!(!current(&host).automatic_colors(), "a count is a count again");
+    assert_eq!(current(&host).colors, 32);
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "leaving the automatic count restores the generated table");
+
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    assert!(current(&host).automatic_colors(), "picking Restrictive again makes a count automatic again");
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "and restores the generated table");
+
+    set("colorTable", serde_json::to_value(ColorTable::Selective).expect("the table serializes"));
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    let automatic = current(&host);
+    assert!(automatic.automatic_colors(), "picking Restrictive again makes the count automatic again");
+    let _ = table_events(&host);
+    let batch = [("colors".to_owned(), 16.into()), ("no such field".to_owned(), true.into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "the batch is refused");
+    assert_eq!(current(&host), automatic, "a refused batch leaves the automatic count on");
+    assert!(table_events(&host).is_empty(), "and files no table event");
+
+    set("colorTable", serde_json::to_value(ColorTable::Selective).expect("the table serializes"));
+    assert_eq!(current(&host), gif(32), "another table drops the automatic count");
+}
+
+/// A refused automation batch sets none of its fields: no path stays for Save to finish with, and the Optimize rows
+/// the batch asked for do not open.
+#[trial]
+fn a_refused_batch_leaves_no_path_and_opens_no_rows() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).optimize());
+    let batch = [("path".to_owned(), "out.gif".into()), ("optimizeOpen".to_owned(), true.into()), ("no such field".to_owned(), true.into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "the batch is refused");
+    fixture.idle(4);
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    assert_eq!(web.json_fields().expect("the fields")["path"], serde_json::Value::Null, "the refused batch's path is gone");
+    assert!(!web.take_optimize_open(), "the refused batch opens no Optimize rows");
+}
+
+/// photocraft#26478: No Dither greys the dither Amount and keeps its value; a dither method makes it live again.
+#[trial]
+fn no_dither_greys_the_dither_amount() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    let amount_disabled = |fixture: &Fixture| named_node(fixture, egui::accesskit::Role::Slider, "Amount").1.is_disabled();
+    assert!(!amount_disabled(&fixture), "Diffusion has an amount");
+    pick(&mut fixture, "Dither", "No Dither");
+    assert_eq!(current(&host).dither, Dither::None);
+    assert!(amount_disabled(&fixture), "No Dither greys the amount");
+    assert_eq!(current(&host).dither_amount, SaveForWebOptions::default().dither_amount, "the amount keeps its value");
+    pick(&mut fixture, "Dither", "Pattern");
+    assert!(!amount_disabled(&fixture), "Pattern has an amount");
+}
+
+/// PNG-8 and PNG-24 show Embed Color Profile as JPEG and WebP do; GIF and WBMP don't. A host with no profile to write
+/// greys it in every format that shows it, and a click there leaves the setting (photocraft#26488).
+#[trial]
+fn embed_color_profile_shows_for_png_and_greys_without_a_profile() {
+    let shows = [
+        (WebFormat::Png8, true),
+        (WebFormat::Png24, true),
+        (WebFormat::Jpeg, true),
+        (WebFormat::WebP, true),
+        (WebFormat::Gif, false),
+        (WebFormat::Wbmp, false),
+    ];
+    for (format, shown) in shows {
+        let mut options = SaveForWebOptions::default();
+        options.format = format;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options.clone()));
+        let check = fixture.by_label("Embed Color Profile");
+        assert_eq!(check.is_some(), shown, "{format:?}");
+        let Some(check) = check else { continue };
+        assert!(!fixture.tree().is_disabled_key(check.node), "{format:?}: enabled with a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_ne!(current(&host).embed_profile, before, "{format:?}: a click changes the setting");
+
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).profile_unavailable());
+        let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+        assert!(fixture.tree().is_disabled_key(check.node), "{format:?}: greyed without a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_eq!(current(&host).embed_profile, before, "{format:?}: a click on the greyed box changes nothing");
+
+        let mut on = SaveForWebOptions::default();
+        on.format = format;
+        on.embed_profile = true;
+        let ticked = |fixture: &Fixture| {
+            let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+            fixture.tree().toggled_of(check.node)
+        };
+        let (_, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on.clone()));
+        let with_profile = ticked(&fixture);
+        let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on).profile_unavailable());
+        assert_ne!(ticked(&fixture), with_profile, "{format:?}: greyed, a setting that is on does not show ticked");
+        assert!(current(&host).embed_profile, "{format:?}: the setting stays on for a document with a profile");
+    }
 }
 
 #[trial]
@@ -743,6 +1120,23 @@ fn advance_frame_keeps_time_across_slow_frames_pauses_and_bad_rates() {
         step(&mut fixture, 0.07);
         assert_eq!(frame_of(&host), 3, "a rate of {fps} runs at the default");
     }
+}
+
+/// Automation sets the animation's frame by a whole number, also one written with a zero fraction.
+#[trial]
+fn the_frame_field_takes_a_whole_number() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).animation(Animation::new(4, 10.0)));
+    let set = |value: serde_json::Value| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "frame", value).is_ok()
+    };
+    assert!(set(serde_json::json!(2.0)));
+    assert_eq!(frame_of(&host), 2);
+    for refused in [serde_json::json!(1.5), serde_json::json!(-1), serde_json::json!("1")] {
+        assert!(!set(refused.clone()), "{refused} is no frame");
+    }
+    assert_eq!(frame_of(&host), 2, "a refused frame changes nothing");
+    assert!(set(serde_json::json!(u64::MAX)));
+    assert_eq!(frame_of(&host), 3, "a frame past the last one is the last");
 }
 
 /// The textures a pass paints, other than the font atlas.
@@ -967,6 +1361,7 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
         assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "colors", 4.into()).expect("a color count is valid");
         if confirm_again {
             assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
         } else {
@@ -975,6 +1370,8 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
         assert_eq!(result.options.format, WebFormat::Gif);
         assert!(result.path.is_none());
+        let edits: Vec<_> = result.table_events.into_iter().map(|event| event.edit).collect();
+        assert_eq!(edits, [ColorTableEdit::Restore], "the result has the event of the adopted variant and not the later one");
     }
 }
 
@@ -1586,4 +1983,424 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// The keys of the Preset list's `[Unnamed]` rows that report a selected state (list rows, not the field's text).
+fn unnamed_rows(fixture: &Fixture) -> Vec<NodeKey> {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("[Unnamed]") && tree.selected_of(*key).is_some()).collect()
+}
+
+/// Opens the Preset list.
+fn open_presets(fixture: &mut Fixture) {
+    let select = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&select).settle();
+}
+
+/// `[Unnamed]` is a row of the Preset list after the presets, checked, only while the settings match no preset; a
+/// change after a pick brings it back, and choosing it changes nothing.
+#[trial]
+fn the_unnamed_row_is_listed_and_checked_only_while_no_preset_matches() {
+    let preset = WebPreset::new("GIF 16", gif(16));
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![preset.clone()]));
+
+    open_presets(&mut fixture);
+    let rows = unnamed_rows(&fixture);
+    assert_eq!(rows.len(), 1, "settings that match no preset list one [Unnamed] row");
+    let tree = fixture.tree();
+    assert_eq!(tree.selected_of(rows[0]), Some(true), "the [Unnamed] row is the checked one");
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    let unnamed = tree.bounds_of(rows[0]).expect("the [Unnamed] row is shown");
+    assert!(unnamed.top() > entry.rect.bottom(), "[Unnamed] {unnamed:?} follows the presets {:?}", entry.rect);
+    fixture.click(&entry).settle();
+    assert!(preset.is_set_in(&current(&host)), "the preset applied");
+
+    open_presets(&mut fixture);
+    assert!(unnamed_rows(&fixture).is_empty(), "no [Unnamed] row while a named preset is current");
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    assert_eq!(fixture.tree().selected_of(entry.node), Some(true), "the current preset is the checked one");
+    fixture.click(&entry).settle();
+
+    let colors = fixture.by_label("Colors").expect("the Colors field");
+    fixture.click(&colors).key(Key::ArrowUp, Modifiers::NONE).settle();
+    let changed = current(&host);
+    assert!(!preset.is_set_in(&changed), "a change leaves the preset");
+    open_presets(&mut fixture);
+    let rows = unnamed_rows(&fixture);
+    assert_eq!(rows.len(), 1, "a change after a pick lists [Unnamed] again");
+    assert_eq!(fixture.tree().selected_of(rows[0]), Some(true), "and checks it");
+    let row = fixture.target(rows[0]).expect("the [Unnamed] row");
+    fixture.click(&row).settle();
+    assert_eq!(current(&host), changed, "choosing [Unnamed] changes no setting");
+    assert!(unnamed_rows(&fixture).is_empty(), "choosing [Unnamed] closes the list");
+}
+
+/// Picks `name` in the Format list.
+fn pick_format(fixture: &mut Fixture, name: &str) {
+    let select = fixture.by_label("Format").expect("the Format list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label(name).expect("the format entry");
+    fixture.click(&entry).settle();
+}
+
+/// A switch of the Format list lands on the preset the host named for a switch from the old format, by the list and by
+/// automation; a switch from any other format changes only the format.
+#[trial]
+fn a_format_switch_lands_on_the_preset_named_for_it() {
+    let mut medium = SaveForWebOptions::default();
+    medium.format = WebFormat::Jpeg;
+    medium.quality = 30;
+    let preset = WebPreset::new("JPEG Medium", medium).switched_from([WebFormat::Gif]);
+    let mut start = gif(8);
+    start.format = WebFormat::Png24;
+    start.quality = 60;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start).presets(vec![preset.clone()]));
+
+    pick_format(&mut fixture, "JPEG");
+    let from_png = current(&host);
+    assert_eq!(from_png.format, WebFormat::Jpeg, "the format changed");
+    assert_eq!(from_png.quality, 60, "a switch from a format the preset does not name keeps the quality");
+
+    pick_format(&mut fixture, "GIF");
+    assert_eq!(current(&host).format, WebFormat::Gif);
+    pick_format(&mut fixture, "JPEG");
+    assert!(preset.is_set_in(&current(&host)), "GIF to JPEG lands on the named preset");
+
+    pick_format(&mut fixture, "GIF");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 60.into()).unwrap();
+    assert_ne!(current(&host).quality, preset.options.quality, "the quality left the preset's");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "jpeg".into()).unwrap();
+    assert!(preset.is_set_in(&current(&host)), "automation's GIF to JPEG lands on the named preset too");
+}
+
+/// A switch that lands on a preset is a pick of it: the host is told to swap in the preset's colour table, after the
+/// restore of the switch's own change, by the Format list and by automation.
+#[trial]
+fn a_format_switch_that_lands_on_a_preset_asks_for_its_color_table() {
+    let preset = WebPreset::new("GIF 16", gif(16)).switched_from([WebFormat::Png24]);
+    let mut start = gif(8);
+    start.format = WebFormat::Png24;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start.clone()).presets(vec![preset.clone()]));
+    let picked = (ColorTableEdit::Preset("GIF 16".into()), Vec::new());
+
+    pick_format(&mut fixture, "GIF");
+    assert!(preset.is_set_in(&current(&host)), "PNG-24 to GIF lands on the named preset");
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "the switch asks for the preset's colour table last: {events:?}");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "png24".into()).unwrap();
+    fixture.settle();
+    let _ = table_events(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "gif".into()).unwrap();
+    fixture.settle();
+    let events = table_events(&host);
+    assert_eq!(events.last(), Some(&picked), "automation's switch asks for it too: {events:?}");
+}
+
+/// A refused batch leaves every setting as it was: writing the old format back is a format switch, which must not
+/// land on the preset the host named for that switch. Nor does it tell the host to drop the colour table's edits.
+#[trial]
+fn a_refused_batch_keeps_the_settings_a_format_switch_back_would_change() {
+    let back = WebPreset::new("GIF 16", gif(16)).switched_from([WebFormat::Jpeg]);
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![back]));
+    let before = current(&host);
+
+    let batch = [("format".to_owned(), "jpeg".into()), ("quality".to_owned(), "high".into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "a text is no quality");
+    assert_eq!(current(&host), before, "the refused batch changed no setting");
+    let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_table_events();
+    assert!(events.is_empty(), "the refused batch queued no colour table event: {events:?}");
+}
+
+/// A refused batch leaves the destination unset and queues nothing for the next pass: Save still asks for a file, and
+/// the Optimize rows the batch asked for do not open.
+#[trial]
+fn a_refused_batch_keeps_no_destination_and_opens_nothing() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    let before = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+
+    let batch = [("path".to_owned(), "poster.gif".into()), ("optimizeOpen".to_owned(), true.into()), ("quality".to_owned(), "high".into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "a text is no quality");
+    fixture.advance(1.0).settle();
+    let after = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+    assert_eq!(after, before, "the refused batch set no destination and opened no Optimize rows");
+}
+
+/// Types `text` in the number field named `label` and moves on with Tab.
+fn type_number(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// WBMP offers the Dither list of GIF and PNG-8, Noise included, and the Dither amount: 0 to 100, greyed with No
+/// Dither (photocraft#26490).
+#[trial]
+fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
+    let mut start = SaveForWebOptions::default();
+    start.format = WebFormat::Wbmp;
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    let amount = fixture.by_label("Amount").expect("WBMP shows the Dither amount");
+    assert!(fixture.tree().is_disabled_key(amount.node), "No Dither greys the amount");
+
+    let select = fixture.by_label("Dither").expect("the Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Noise").expect("WBMP offers Noise");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).dither, Dither::Noise, "the pick is the setting");
+    let amount = fixture.by_label("Amount").expect("the Dither amount");
+    assert!(!fixture.tree().is_disabled_key(amount.node), "a dither method takes an amount");
+
+    type_number(&mut fixture, "Amount", "150");
+    assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
+    type_number(&mut fixture, "Amount", "-5");
+    assert_eq!(current(&host).dither_amount, 0, "and at 0");
+}
+
+/// The Color Table menu's entries, top to bottom, for a host that offers the table files.
+const TABLE_MENU: [&str; 18] = [
+    "New Color",
+    "Delete Color",
+    "Select All Colors",
+    "Select All Web-Safe Colors",
+    "Select All Non-Web-Safe Colors",
+    "Deselect All Colors",
+    "Lock or Unlock Selected Colors",
+    "Unlock All Colors",
+    "Map or Unmap Selected Colors as Transparent",
+    "Unmap All Transparent Colors",
+    "Shift or Unshift Selected Colors to Web Palette",
+    "Unshift All Colors",
+    "Order: Unsorted",
+    "Order: Hue",
+    "Order: Luminance",
+    "Order: Popularity",
+    "Load Color Table…",
+    "Save Color Table…",
+];
+
+/// The entries that act on the selection or on marked colours: disabled with no colour selected and nothing marked.
+const NEEDS_SELECTION: [&str; 8] = [
+    "Delete Color",
+    "Deselect All Colors",
+    "Lock or Unlock Selected Colors",
+    "Unlock All Colors",
+    "Map or Unmap Selected Colors as Transparent",
+    "Unmap All Transparent Colors",
+    "Shift or Unshift Selected Colors to Web Palette",
+    "Unshift All Colors",
+];
+
+/// A palette of two web-safe colours (0 and 2) and two that are not (1 and 3).
+const MIXED_PALETTE: [[u8; 3]; 4] = [[255, 0, 0], [10, 20, 30], [0, 0, 255], [200, 100, 50]];
+
+/// Opens the Color Table menu.
+fn open_table_menu(fixture: &mut Fixture) {
+    let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+    fixture.click(&menu).settle();
+}
+
+/// Opens the Color Table menu and runs its entry `label`.
+fn run_table_entry(fixture: &mut Fixture, label: &str) {
+    open_table_menu(fixture);
+    let entry = table_entry(fixture, label);
+    fixture.click(&entry).settle();
+}
+
+/// The entry `label` of the open Color Table menu. New Color and Delete Color also name a button under the table, so
+/// the entry is looked up among the menu's items.
+fn table_entry(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|entry| fixture.tree().name_of(entry.node) == Some(label))
+        .unwrap_or_else(|| panic!("the menu lists {label}"))
+}
+
+/// Whether the button named `label` is disabled.
+fn disabled(fixture: &Fixture, label: &str) -> bool {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+    fixture.tree().is_disabled_key(target.node)
+}
+
+/// Whether the entry `label` of the open Color Table menu is disabled.
+fn entry_disabled(fixture: &Fixture, label: &str) -> bool {
+    fixture.tree().is_disabled_key(table_entry(fixture, label).node)
+}
+
+/// The colours of the Color Table's selection, as the automation lists them.
+fn table_selection(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the fields");
+    fields["colorSelection"].clone()
+}
+
+/// The table menu lists its entries in the reference's order, checks the host's current order, and with no colour
+/// selected disables the entries that act on the selection.
+#[trial]
+fn the_table_menu_lists_its_entries_in_order_and_checks_the_current_order() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    open_table_menu(&mut fixture);
+    let tops: Vec<f32> = TABLE_MENU.iter().map(|label| table_entry(&fixture, label).rect.top()).collect();
+    for (at, pair) in tops.windows(2).enumerate() {
+        assert!(pair[0] < pair[1], "{} comes before {}: {tops:?}", TABLE_MENU[at], TABLE_MENU[at + 1]);
+    }
+    for label in TABLE_MENU {
+        assert_eq!(entry_disabled(&fixture, label), NEEDS_SELECTION.contains(&label), "{label} with no colour selected");
+    }
+    let checked =
+        |fixture: &Fixture, label: &str| fixture.tree().toggled_of(table_entry(fixture, label).node) == Some(craft_behavior::Mixed::Same(true));
+    for label in ["Order: Unsorted", "Order: Hue", "Order: Luminance", "Order: Popularity"] {
+        assert!(!checked(&fixture, label), "{label} is not marked while the host reports no order");
+    }
+
+    let mut marks = TableMarks::default();
+    marks.order = Some(TableOrder::Hue);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+    if fixture.by_label("Order: Hue").is_none() {
+        open_table_menu(&mut fixture);
+    }
+    assert!(checked(&fixture, "Order: Hue"), "the host's order is checked");
+    assert!(!checked(&fixture, "Order: Unsorted"), "one order is checked");
+    assert_eq!(fixture.tree().role_of(table_entry(&fixture, "Order: Hue").node), Some(Role::MENU_ITEM_RADIO), "the orders are one choice");
+}
+
+/// A host that reports no shifted colours and no web-shift state still gets Unshift All Colors for a selection; one
+/// that reports that nothing is web-shifted does not.
+#[trial]
+fn unshift_all_stays_available_to_a_host_that_reports_no_shift_state() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+    open_table_menu(&mut fixture);
+    assert!(!entry_disabled(&fixture, "Unshift All Colors"), "the host said nothing about shifted colours");
+    let entry = table_entry(&fixture, "Unshift All Colors");
+    fixture.click(&entry).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnshiftAll, Vec::new())]);
+
+    report_web_shifted(&host, &mut fixture, Vec::new());
+    if fixture.by_label("Unshift All Colors").is_none() {
+        open_table_menu(&mut fixture);
+    }
+    assert!(entry_disabled(&fixture, "Unshift All Colors"), "the host reports that no colour is web-shifted");
+}
+
+/// Without the host's web-shift state, the menu's Shift or Unshift entry unshifts a selection of shifted colours and
+/// shifts any other.
+#[trial]
+fn the_shift_entry_goes_by_the_shifted_pairs_without_web_shift_state() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let red = [255, 0, 0];
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+    run_table_entry(&mut fixture, "Shift or Unshift Selected Colors to Web Palette");
+    assert_eq!(table_events(&host), [(ColorTableEdit::WebShift, vec![red])]);
+
+    let mut marks = TableMarks::default();
+    marks.shifted = vec![([250, 4, 4], red)];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+    run_table_entry(&mut fixture, "Shift or Unshift Selected Colors to Web Palette");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![red])], "a shifted selection unshifts");
+}
+
+/// Selecting a colour enables Delete Color, Deselect All, Lock, Map and Shift in the table menu.
+#[trial]
+fn a_selected_color_enables_the_selection_entries_of_the_table_menu() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    open_table_menu(&mut fixture);
+    for label in [
+        "Delete Color",
+        "Deselect All Colors",
+        "Lock or Unlock Selected Colors",
+        "Map or Unmap Selected Colors as Transparent",
+        "Shift or Unshift Selected Colors to Web Palette",
+    ] {
+        assert!(!entry_disabled(&fixture, label), "{label} with a colour selected");
+    }
+}
+
+/// The buttons under the table are Map to Transparent, Web Shift, Lock, New Color and Delete, left to right; New Color
+/// needs no selection and files its event.
+#[trial]
+fn the_table_buttons_follow_the_reference_order() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let buttons = ["Map Colors to Transparent", "Shift to Web Palette", "Lock Colors", "New Color", "Delete Color"];
+    let lefts: Vec<f32> = buttons.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect.left()).collect();
+    for (at, pair) in lefts.windows(2).enumerate() {
+        assert!(pair[0] < pair[1], "{} is left of {}: {lefts:?}", buttons[at], buttons[at + 1]);
+    }
+    assert!(!disabled(&fixture, "New Color"), "New Color needs no selection");
+    let _ = table_events(&host);
+    let new = fixture.by_label("New Color").expect("the New Color button");
+    fixture.click(&new).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::New, Vec::new())]);
+}
+
+/// The selection entries change the table's selection and file no edit.
+#[trial]
+fn the_select_entries_change_only_the_selection() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette_with(&host, &mut fixture, &MIXED_PALETTE);
+    let _ = table_events(&host);
+    let cases = [
+        ("Select All Web-Safe Colors", serde_json::json!(["#ff0000", "#0000ff"])),
+        ("Select All Non-Web-Safe Colors", serde_json::json!(["#0a141e", "#c86432"])),
+        ("Select All Colors", serde_json::json!(["#ff0000", "#0a141e", "#0000ff", "#c86432"])),
+        ("Deselect All Colors", serde_json::json!([])),
+    ];
+    for (label, expected) in cases {
+        run_table_entry(&mut fixture, label);
+        assert_eq!(table_selection(&host), expected, "{label}");
+        assert!(table_events(&host).is_empty(), "{label} files no table edit");
+    }
+}
+
+/// Lock and Map to Transparent take the mark off a selection that carries it, from the buttons and the menu; the All
+/// entries apply to the whole table once the host marks a colour.
+#[trial]
+fn lock_and_map_toggle_on_a_selection_that_carries_the_mark() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let red = [255, 0, 0];
+    let mut marks = TableMarks::default();
+    marks.locked = vec![red];
+    marks.transparent = vec![red];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+
+    assert!(fixture.by_label("Lock Colors").is_none(), "a locked selection offers Unlock");
+    let unlock = fixture.by_label("Unlock Colors").expect("the Unlock button");
+    fixture.click(&unlock).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unlock, vec![red])]);
+    let unmap = fixture.by_label("Unmap Colors from Transparent").expect("the Unmap button");
+    fixture.click(&unmap).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unmap, vec![red])]);
+
+    run_table_entry(&mut fixture, "Lock or Unlock Selected Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unlock, vec![red])]);
+    run_table_entry(&mut fixture, "Unlock All Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnlockAll, Vec::new())]);
+    run_table_entry(&mut fixture, "Unmap All Transparent Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnmapAll, Vec::new())]);
+
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000", "#0000ff"]));
+    run_table_entry(&mut fixture, "Map or Unmap Selected Colors as Transparent");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Transparent, vec![red, [0, 0, 255]])], "a partly marked selection maps");
 }

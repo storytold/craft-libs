@@ -629,12 +629,15 @@ pub fn compositor_offers_tablet() -> Option<bool> {
         ProbeTarget::Socket(path) => path,
     };
     Some(
-        std::os::unix::net::UnixStream::connect(path)
+        craft_unix_connect::connect_unix(path, CONNECT_WAIT)
             .ok()
             .and_then(|stream| Connection::from_socket(stream).ok())
             .is_some_and(|connection| offers_tablet(&connection)),
     )
 }
+
+/// How long [`compositor_offers_tablet`] tries to connect to a compositor whose queue of connections is full.
+const CONNECT_WAIT: Duration = Duration::from_secs(5);
 
 /// What [`compositor_offers_tablet`] can ask.
 #[derive(Debug, PartialEq)]

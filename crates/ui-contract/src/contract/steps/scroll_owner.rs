@@ -65,7 +65,7 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (target, mv, mods, false))));
     if let Some((rect, owner)) = reveal {
         let (rect, layer) = strip_reveal_target(core, rect);
-        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked));
+        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked).below(core.env.scroll_covered()));
     }
     repaint::request(&core.ctx);
 }
@@ -95,12 +95,19 @@ pub(crate) struct Reveal {
     pub asked: Moment,
     /// Where the owner's content started when the rect was measured (`note_content_start`).
     content_start: Option<Pos2>,
+    /// The height at the top of the owner's view that covers what is asked for (`ScrollOwner::covered`).
+    covered: f32,
 }
 
 impl Reveal {
     /// A request of `owner` to show `rect`, as it stands in the owner's content now.
     pub(super) fn rect(ctx: &Context, owner: Id, rect: Rect, from: Option<LayerId>, asked: Moment) -> Self {
-        Reveal { owner, to: RevealTo::Rect(rect), from, asked, content_start: body_scroll(ctx, owner).content_start }
+        Reveal { owner, to: RevealTo::Rect(rect), from, asked, content_start: body_scroll(ctx, owner).content_start, covered: 0.0 }
+    }
+
+    /// The request to show the rect below the height `covered` at the top of the owner's view.
+    pub(super) fn below(self, covered: f32) -> Self {
+        Reveal { covered, ..self }
     }
 }
 
@@ -142,6 +149,16 @@ pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Op
         Some(reveals.0.remove(at))
     })?;
     in_layer(ctx, reveal, into)
+}
+
+/// The rect reveal addressed to the collection `owner` that scrolls its rows, in the points of its layer `into`, and the
+/// height its frozen rows cover over what is asked for, in the rows' space. Taken, or left queued when `quiet`.
+pub(crate) fn row_reveal(ctx: &Context, owner: Id, into: LayerId, quiet: bool) -> Option<(AskedRect, f32)> {
+    let reveal = pass_state::with::<Reveals, _>(ctx, |reveals| {
+        let at = reveals.0.iter().position(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_)))?;
+        Some(if quiet { reveals.0[at] } else { reveals.0.remove(at) })
+    })?;
+    Some((in_layer(ctx, reveal, Some(into))?, reveal.covered))
 }
 
 /// How many rect reveals are queued for `owner`. An owner that shows a body of its own reads it before the body runs,
@@ -232,7 +249,7 @@ pub(crate) fn peek_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Op
 pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
     pass_state::with::<Reveals, _>(ctx, |reveals| {
         reveals.0.retain(|reveal| !(reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))));
-        reveals.0.push(Reveal { owner, to: RevealTo::Child(child), from: None, asked: Moment::now(), content_start: None });
+        reveals.0.push(Reveal { owner, to: RevealTo::Child(child), from: None, asked: Moment::now(), content_start: None, covered: 0.0 });
     });
     repaint::request(ctx);
 }
@@ -369,6 +386,11 @@ pub(crate) mod reset_tests {
         pass_state::with::<ScrollMoves, _>(&ctx, |queue| queue.0.push((owner, NavMove::PageDown, MoveMods::PLAIN, false)));
         assert_eq!(scroll_moves(&ctx, owner, false), vec![moves[0]], "new keyboard moves still arrive after the reset");
     }
+}
+
+/// Whether a key move waits for the scroll body `owner`.
+pub(crate) fn moves_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.iter().any(|(id, ..)| *id == owner))
 }
 
 /// The scroll moves addressed to `owner`, in the order they arrived: taken, or left queued when `quiet`.

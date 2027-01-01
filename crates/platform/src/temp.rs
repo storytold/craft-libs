@@ -75,6 +75,7 @@ impl TempDir {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
+                // file/private-mode: allow(on macOS the folder has no access control list, so files made in it get none)
                 options.mode(0o600);
             }
             options.open(&path)?
@@ -136,7 +137,10 @@ fn check_plain(name: &str) -> std::io::Result<()> {
 /// Whether `meta` is a folder the app may reuse: a directory, not a symlink, with no group or
 /// other permission bits (always true for a directory on platforms without Unix modes). `meta`
 /// must come from `std::fs::symlink_metadata`: `std::fs::metadata` follows a symlink, so its
-/// `is_symlink()` is never true.
+/// `is_symlink()` is never true. On macOS, an entry in the access control list can let other users
+/// in whatever the mode is. The caller must use
+/// `craft_platform::owner_only::remove_access_list_that_allows` to remove a list that lets other
+/// users in. If that fails, the caller must not use the folder.
 // cadcraft: crates/ui-egui/src/control.rs:609 is_private_shot_dir
 pub fn is_private_dir(meta: &Metadata) -> bool {
     // A real directory, so nothing is followed, whose mode grants group and other nothing; the
@@ -149,6 +153,7 @@ pub fn is_private_dir(meta: &Metadata) -> bool {
 #[cfg(unix)]
 fn has_private_mode(meta: &Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
+    // file/private-mode: allow(there is no path here, and `is_private_dir` tells its caller to remove the list on macOS)
     meta.permissions().mode() & 0o077 == 0
 }
 

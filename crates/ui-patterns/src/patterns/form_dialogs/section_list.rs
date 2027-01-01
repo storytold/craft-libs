@@ -172,7 +172,9 @@ where
             // list takes its rows' height and a reveal would scroll the enclosing body.
             let reveal = self.section_changed(ui, cx, body_id, true);
             self.sidebar(ui, reveal);
-            self.show_body(ui, body_id);
+            // A dialog as wide as its content keeps the room the list and the body need beside each other. Without it
+            // the dialog settles at a narrow body's width, where the select would take the list's place.
+            self.show_body(ui, body_id, home.map(|_| LeastWidth::DockColumn));
         });
     }
 
@@ -220,7 +222,7 @@ where
             if let Some(foot) = self.foot.as_mut() {
                 foot(ui);
             }
-            self.show_body(ui, body_id);
+            self.show_body(ui, body_id, None);
         });
     }
 
@@ -262,8 +264,9 @@ where
         if let Some(id) = self.id {
             sections = sections.id(id);
         }
-        if reveal && !Env::of(ui).in_vertical_scroll() {
-            sections = sections.reveal(self.shown.clone());
+        if reveal {
+            // Inside a vertically scrolling body a reveal would scroll that body, so only the keyboard's row moves.
+            sections = if Env::of(ui).in_vertical_scroll() { sections.lead_to(self.shown.clone()) } else { sections.reveal(self.shown.clone()) };
         }
         let row = &mut self.row;
         let listed = sections.show_items(ui, self.source, &mut |key, _| row(key));
@@ -276,8 +279,12 @@ where
         }
     }
 
-    fn show_body(&mut self, ui: &mut Ui, body_id: egui::Id) {
+    /// The body, scrolled on its own under `body_id`, at least `least` wide where it takes its content's width.
+    fn show_body(&mut self, ui: &mut Ui, body_id: egui::Id, least: Option<LeastWidth>) {
         let mut shown_body = Stack::new().id(body_id).fill().scroll(Scroll::vertical());
+        if let Some(least) = least {
+            shown_body = shown_body.least_width(least);
+        }
         if let Some(label) = &self.body_label {
             shown_body = shown_body.label(label.clone());
         }
@@ -285,10 +292,10 @@ where
     }
 
     /// Whether the shown section changed since the last pass, or the list (`listed`) took the select's place, so the
-    /// list reveals the section's row. A change resets the scroll of the body `body_id` before the body is laid out. The
-    /// last key is kept for the session, as the scroll position is, so hiding and showing the same section does not
-    /// reset it. It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
-    /// `reset_scroll` does nothing, leaves it alone.
+    /// list reveals the section's row and its arrow keys start there. A change resets the scroll of the body `body_id`
+    /// before the body is laid out. The last key is kept for the session, as the scroll position is, so hiding and
+    /// showing the same section does not reset it. It is recorded before the reset, so reruns of this frame see the new
+    /// key. A measuring run, in which `reset_scroll` does nothing, leaves it alone.
     fn section_changed(&self, ui: &Ui, cx: &BodyCx<'_>, body_id: egui::Id, listed: bool) -> bool {
         if ui.is_sizing_pass() || measure::active(ui.ctx()) {
             return false;

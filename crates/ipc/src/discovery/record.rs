@@ -347,7 +347,8 @@ fn lock_options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // file/private-mode: allow(on Windows these options only open an existing lock file and `discovery::create_file` makes a new one)
+        // On Windows these options only open an existing lock file, and `discovery::create_file` makes a new one.
+        // file/private-mode: allow(on macOS `make_lock_private` removes the access control list under the lock)
         opts.mode(0o600);
     }
     opts

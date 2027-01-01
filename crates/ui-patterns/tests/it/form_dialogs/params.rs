@@ -2,10 +2,10 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase, IconId};
-use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, LabelScheme, Role};
+use craft_ui::contract::tooltip::{DELAY, hovered_hint};
+use craft_ui::contract::{Bind, LabelScheme, Role, TooltipSpec};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
-use craft_ui::form::AfterSlider;
+use craft_ui::form::{AfterSlider, SliderFieldLayout};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
@@ -598,6 +598,88 @@ fn a_popup_slider_rows_tooltip_shows_over_its_field_and_the_popups_thumb() {
     assert!(shows_tip(&fixture), "the resting pointer on the popup's thumb shows the row's tooltip");
 }
 
+/// A dimmed row says why it is dimmed wherever the pointer rests on it: on each control of its field and on its caption.
+#[trial]
+fn a_dimmed_rows_reason_shows_over_its_controls_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    const REASON: &str = "Turn on Scale to use this option";
+    let range = || ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear);
+    let options = || vec![("up".into(), "Up".into()), ("down".into(), "Down".into())];
+    let (inline, stacked) = (SliderFieldLayout::Inline, SliderFieldLayout::Stacked);
+    let kinds = [
+        ("a slider", range(), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a stacked slider", range(), stacked, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a popup slider", range(), inline, vec![Role::SPIN_BUTTON]),
+        ("a number", ParamKind::number(Some(0.0), Some(9.0), 1.0, 1.0, 0), inline, vec![Role::SPIN_BUTTON]),
+        ("a text", ParamKind::text("Words"), inline, vec![Role::TEXT_INPUT]),
+        ("a choice", ParamKind::choice(options(), Some("up".into())), inline, vec![Role::COMBO_BOX]),
+        ("an angle", ParamKind::angle(30.0), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a color", ParamKind::color(Some([0.0, 0.0, 0.0])), inline, vec![Role::COLOR_WELL]),
+        ("a check box", ParamKind::bool(false), inline, vec![Role::CHECK_BOX]),
+        ("a radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+        ("a document radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, values, layout, controls) in kinds {
+        let row = match kind {
+            "a popup slider" => Param::new("row", "Size", values).popup_slider(),
+            "a check box" => Param::new("row", "Scale it", values).check_caption("Size"),
+            "a radio" => Param::new("row", "Size", values).options_after_caption(),
+            _ => Param::new("row", "Size", values),
+        };
+        let params = [row.tooltip(TooltipSpec::new(TIP).disabled_text(REASON)).disabled()];
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut fields)).sliders(layout);
+            // A document form sets a radio row's caption and options on one line, with no field around them.
+            let rows = if kind == "a document radio" { rows.labels(LabelScheme::Inline) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+        let mut places = vec![("the caption".to_owned(), caption)];
+        for role in controls {
+            let found = fixture.by_role(role);
+            assert!(!found.is_empty(), "{kind} row reports its {role:?}");
+            places.extend(found.iter().map(|target| (format!("{role:?}"), target.center())));
+        }
+        for (place, at) in places {
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.advance(DELAY).settle();
+            let shown = tooltip_texts(&fixture);
+            let hint = hovered_hint(fixture.ctx());
+            if shown != [REASON] || hint.as_deref() != Some(REASON) {
+                wrong.push(format!("{kind} row, {place}: shown {shown:?}, hint {hint:?}"));
+            }
+            fixture.frame(vec![pointer::gone()]).settle();
+        }
+    }
+    assert!(wrong.is_empty(), "the reason does not show alone and once over {wrong:#?}");
+}
+
+/// The texts in the tooltips that show, in order.
+fn tooltip_texts(fixture: &Fixture) -> Vec<String> {
+    let texts = |tip: Rect| fixture.texts().iter().filter(move |run| tip.contains(run.rect.center())).map(|run| run.text.clone());
+    fixture.by_role(Role::TOOLTIP).iter().flat_map(|tip| texts(tip.rect)).collect()
+}
+
+/// The slider of a row that can be edited shows the row's tooltip, not the caption that stands beside it, and so does
+/// the caption.
+#[trial]
+fn a_slider_rows_tooltip_shows_over_its_slider_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    let row = Param::new("row", "Size", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").center();
+    let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+    for (place, at) in [("the slider", slider), ("the caption", caption)] {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.advance(DELAY).settle();
+        assert_eq!(tooltip_texts(&fixture), [TIP], "a rest on {place} shows the row's tooltip once");
+        fixture.frame(vec![pointer::gone()]).settle();
+    }
+}
+
 #[trial]
 fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
     let param = Param::new("scale", "Scale", ParamKind::range(0.0, 0.001, 0.0, SliderScale::Linear)).popup_slider();
@@ -1033,6 +1115,51 @@ fn a_row_with_two_visible_conditions_needs_both_and_a_disabled_row_takes_no_inpu
     let mut fields = values.borrow().clone();
     assert!(set_param_field(&params, &mut fields, "locked", json!(true)).is_err(), "automation is refused a disabled row");
     assert_ne!(fields.bool("locked"), Some(true), "the refused value is not set");
+}
+
+/// Automation can write a whole number with a zero fraction. A refused number row says which numbers it takes.
+#[trial]
+fn whole_number_rows_take_a_zero_fraction_and_a_refusal_names_the_range() {
+    let params = vec![
+        Param::new("rays", "Rays", ParamKind::int(Some(0), Some(50), 15)),
+        Param::new("copies", "Copies", ParamKind::int(Some(1), None, 1)),
+        Param::new("kernel", "Kernel", ParamKind::grid(4, 0)),
+        Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).numeric_range(0.0..=400.0),
+        Param::new("blur", "Blur", ParamKind::range(0.5, 9.5, 1.0, SliderScale::Linear)),
+        Param::new("below", "Below", ParamKind::int(None, Some(-1), -1)),
+        Param::new("any", "Any", ParamKind::int(None, None, 0)),
+        Param::new("size", "Size", ParamKind::number(Some(0.25), None, 1.0, 1.0, 2)),
+        Param::new("angle", "Angle", ParamKind::angle(0.0)),
+        Param::new("gutter", "Gutter", ParamKind::optional_number(0.0, 72.0, None, 12.0, 0)),
+        Param::new("channel", "Channel", ParamKind::channel(vec!["Red".to_owned(), "Green".to_owned()], 0)),
+    ];
+    let mut fields = DialogFields::new();
+    let mut set = |field: &str, value: serde_json::Value| set_param_field(&params, &mut fields, field, value);
+    assert_eq!(set("channel", json!(1.0)), Ok(()));
+    assert_eq!(set("copies", json!(9_007_199_254_740_991.0)), Ok(()), "the largest whole number with no float beside it");
+    assert!(set("copies", json!(9_007_199_254_740_992.0)).is_err());
+    assert_eq!(set("rays", json!(4.0)), Ok(()));
+    assert_eq!(set("kernel", json!([1.0, 2, -3.0, 0])), Ok(()));
+    for (field, value, range) in [
+        ("rays", json!(4.5), "a whole number from 0 to 50"),
+        ("rays", json!(51.0), "a whole number from 0 to 50"),
+        ("rays", json!(1e300), "a whole number from 0 to 50"),
+        ("copies", json!(0), "a whole number of at least 1"),
+        ("opacity", json!(401), "a number from 0 to 400"),
+        ("blur", json!(10), "a number from 0.5 to 9.5"),
+        ("below", json!(0), "a whole number of at most -1"),
+        ("any", json!("two"), "it takes a whole number"),
+        ("size", json!(0), "a number of at least 0.25"),
+        ("angle", json!(181), "a number from -180 to 180"),
+        ("gutter", json!(73), "a number from 0 to 72"),
+        ("channel", json!(2.0), "a whole number from 0 to 1"),
+    ] {
+        let refused = set(field, value.clone()).expect_err("the row refuses it");
+        assert!(refused.contains(field) && refused.ends_with(range), "{field} with {value}: {refused}");
+    }
+    assert!(set("kernel", json!([1.5, 0, 0, 0])).is_err(), "a cell with a fraction is refused");
+    assert_eq!(fields.get("rays"), Some(&FieldValue::Int(4)), "the row keeps an integer");
+    assert_eq!(fields.get("kernel"), Some(&FieldValue::Grid(vec![1, 2, -3, 0])));
 }
 
 // A row that resets its dependents removes them when its value changes, from the row or from automation before any

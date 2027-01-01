@@ -1,7 +1,7 @@
 //! Writes a decided node into AccessKit's node builder: the one place that names its setters.
 
 use super::NodeRole;
-use crate::runtime::access::{Numeric, Politeness, PopupKind};
+use crate::runtime::access::{Numeric, OutlineLevel, Politeness, PopupKind};
 use egui::{Context, Id, Rect};
 
 /// The checked state of a node.
@@ -75,9 +75,9 @@ pub(crate) struct NodeSpec {
     pub has_popup: Option<PopupKind>,
     /// The current item of its set (the current page).
     pub current: bool,
-    /// The index in the set and the size of the set.
+    /// The index in the set and the size of the set, which `sets::size_holders` moves to the node that holds the set.
     pub position: Option<(usize, Option<usize>)>,
-    pub level: Option<usize>,
+    pub level: Option<OutlineLevel>,
     pub grid: crate::runtime::access::GridPlace,
     /// The header cell's sort order: `true` descending.
     pub sort: Option<bool>,
@@ -182,7 +182,7 @@ fn shown_along((min, max): (f64, f64), (from, to): (f64, f64)) -> (f64, f64) {
 }
 
 fn write_numeric(node: &mut accesskit::Node, numeric: &Numeric) {
-    if let Some(value) = numeric.value {
+    if let Some(value) = numeric.reported_value() {
         node.set_numeric_value(value);
     }
     node.set_min_numeric_value(*numeric.range.start());
@@ -256,7 +256,7 @@ fn write_identity(node: &mut accesskit::Node, spec: &NodeSpec) {
         }
     }
     if let Some(level) = spec.level {
-        node.set_level(level);
+        node.set_level(level.depth());
     }
     let grid = &spec.grid;
     if let Some(index) = grid.row_index {

@@ -507,6 +507,140 @@ fn keyboard_size_mode_moves_the_free_edges() {
     }
 }
 
+/// Size mode needs a free resize edge. Losing it commits the size and clears the mode.
+#[trial]
+fn keyboard_size_mode_needs_an_edge_that_resizes() {
+    for (unusable, movable, explicit_scope) in
+        [(ResizeEdges::NONE, false, true), (ResizeEdges::BOTTOM, false, true), (ResizeEdges::NONE, true, false), (ResizeEdges::NONE, false, false)]
+    {
+        let (edges, shown) = (Cell::new(unusable), Cell::new(Rect::NOTHING));
+        let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay =
+                Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start)).movable(movable).resize_edges(edges.get());
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let props = if explicit_scope { props.command_scope(<WindowCommand as CommandSet>::SCOPE) } else { props };
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("sized").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let phases = || log.borrow().iter().map(|change: &PlacementChange| change.phase).collect::<Vec<_>>();
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        pointer::click(&mut frames, shown.get().center(), &mut show);
+        assert!(!commands::resolve(&frames.ctx, WindowCommand::Size).enabled, "Size is disabled with {unusable:?}");
+        assert!(!commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "Size cannot be queued with {unusable:?}");
+        if movable {
+            assert!(commands::resolve(&frames.ctx, WindowCommand::Move).enabled, "Move is still enabled in the implicit window scope");
+        }
+        frames.idle(2, &mut show);
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(phases(), Vec::new(), "no mode starts with {unusable:?}");
+
+        edges.set(ResizeEdges::ALL);
+        frames.idle(2, &mut show);
+        assert!(commands::resolve(&frames.ctx, WindowCommand::Size).enabled, "Size is enabled with a free edge");
+        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer is a window instance");
+        frames.idle(2, &mut show);
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(2, &mut show);
+        let reached = phases();
+        assert!(reached.contains(&GesturePhase::Update), "the arrow resizes the layer that resizes: {reached:?}");
+        let resized = log.borrow().iter().rev().find(|change| change.phase == GesturePhase::Update).expect("the resize update").rect;
+        edges.set(unusable);
+        frames.idle(2, &mut show);
+        let committed = *log.borrow().last().expect("the final placement");
+        assert_eq!(committed.phase, GesturePhase::Commit, "losing the edge ends Size mode");
+        assert_eq!(committed.rect, resized, "the commit keeps the rect reached by the arrow");
+        let ended = phases().len();
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(phases().len(), ended, "no key resizes the layer after that");
+        edges.set(ResizeEdges::ALL);
+        frames.idle(2, &mut show);
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(phases().len(), ended, "restoring a free edge does not restart the mode");
+        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "Size can be queued again");
+        edges.set(unusable);
+        frames.idle(2, &mut show);
+        assert_eq!(phases().len(), ended, "a queued command cannot start Size after the free edges are gone");
+    }
+}
+
+/// Size commands queued for the pass in which the layer loses its free edges end with that pass: none starts Size mode when
+/// the edges return in the next one.
+#[trial]
+fn size_commands_queued_as_the_edges_go_start_nothing_when_they_return() {
+    for (explicit_scope, queued) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let case = format!("explicit_scope={explicit_scope}, queued={queued}");
+        let (edges, shown) = (Cell::new(ResizeEdges::ALL), Cell::new(Rect::NOTHING));
+        let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let place = Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start);
+            let overlay = Overlay::popover().place(place).movable(false).resize_edges(edges.get());
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let props = if explicit_scope { props.command_scope(<WindowCommand as CommandSet>::SCOPE) } else { props };
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("queued size").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let phases = || log.borrow().iter().map(|change: &PlacementChange| change.phase).collect::<Vec<_>>();
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        pointer::click(&mut frames, shown.get().center(), &mut show);
+        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer takes Size: {case}");
+        frames.idle(2, &mut show);
+        assert_eq!(phases(), [GesturePhase::Begin], "Size mode runs: {case}");
+
+        for _ in 0..queued {
+            assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer takes another Size: {case}");
+        }
+        edges.set(ResizeEdges::NONE);
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(phases(), [GesturePhase::Begin, GesturePhase::Commit], "losing the edges ends the mode: {case}");
+        edges.set(ResizeEdges::ALL);
+        frames.idle(2, &mut show);
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(phases(), [GesturePhase::Begin, GesturePhase::Commit], "no queued Size starts a mode later: {case}");
+    }
+}
+
+/// A Size command queued behind a Move ends with the pass in which the layer has no free edge: the Move runs on when the
+/// edges return.
+#[trial]
+fn a_size_command_queued_behind_a_move_ends_with_the_edges() {
+    let (edges, shown) = (Cell::new(ResizeEdges::ALL), Cell::new(Rect::NOTHING));
+    let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let place = Place::anchored(Anchor::Rect(ANCHOR), Side::Above, Align::Start);
+        let overlay = Overlay::popover().place(place).movable(true).resize_edges(edges.get());
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("queued move").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    pointer::click(&mut frames, shown.get().center(), &mut show);
+    for command in [WindowCommand::Move, WindowCommand::Size] {
+        assert!(commands::fire(&frames.ctx, command, FireSource::Menu), "the layer takes {command:?}");
+    }
+    edges.set(ResizeEdges::NONE);
+    frames.frame(Vec::new(), &mut show);
+    edges.set(ResizeEdges::ALL);
+    frames.idle(2, &mut show);
+    let changes: Vec<_> = log.borrow().iter().map(|change: &PlacementChange| (change.phase, change.resizes)).collect();
+    assert_eq!(changes, [(GesturePhase::Begin, false)], "only the Move starts");
+    let delivered: Vec<_> = craft_ui::runtime::frame::take_output(&frames.ctx).delivered.into_iter().map(|fired| fired.command).collect();
+    assert_eq!(delivered, [WindowCommand::Move.into()], "the dropped Size is not recorded as one that ran");
+}
+
 /// Keyboard Size mode keeps a layer inside its window where dialogs open as OS windows too: such a layer is no
 /// window of its own.
 #[trial]

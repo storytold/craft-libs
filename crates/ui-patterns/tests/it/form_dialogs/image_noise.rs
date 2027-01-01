@@ -49,7 +49,10 @@ fn reduce_noise_is_opt_in_and_follows_resample_and_method() {
         }
     }
     host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
-    host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(67)).unwrap();
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(67.0)).unwrap();
+    for refused in [json!(67.5), json!(101), json!(-1)] {
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", refused).is_err());
+    }
     host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", Value::Null).unwrap();
     fixture.settle();
     assert!(fixture.by_label("Reduce Noise").is_none());

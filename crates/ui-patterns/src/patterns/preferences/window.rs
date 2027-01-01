@@ -13,7 +13,6 @@ use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
 use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll, scroll_extent};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
-use crate::display::Text;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
@@ -24,7 +23,6 @@ use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::style::TypeRole;
 use craft_behavior::{EditEvent, Mixed, Proposal};
 use craft_theme::variant::Tone;
 use egui::{Ui, Vec2, vec2};
@@ -107,15 +105,26 @@ impl PreferencesState {
     /// Shows the setting `key` of the page `page` as a pick from the search's results panel does: the panel closes, the
     /// search clears, the page shows and the setting's row is highlighted for about two seconds. No value changes. A
     /// host's automation picks a result ([`results`](fn@super::results)) through it. [`PreferencesLayout::Cards`]
-    /// brings the page's card into view, again when it was in view before, and highlights no row. A pick the host
-    /// queues here waits for the next pass that shows the page, also in a window shown later; a pick the results panel
-    /// made is dropped when the host stops showing the window before its page shows, and starts nothing on reopening.
+    /// brings the page's card into view, again when it was in view before, and highlights no row.
+    /// [`PreferencesLayout::Tabs`] shows the page and highlights no row either. A pick the host queues here waits for
+    /// the next pass that shows the page, also in a window shown later; a pick the results panel made is dropped when
+    /// the host stops showing the window before its page shows, and starts nothing on reopening.
     pub fn pick_result(&mut self, page: &str, key: &str) {
         page.clone_into(&mut self.selected);
         self.scrolled_to.clear();
         self.search.clear();
         self.results = None;
         self.located = Some(super::results::Located::new(page, key));
+    }
+
+    /// [`pick_result`](Self::pick_result) that also gives the keyboard focus to the setting's control, for an app that
+    /// opens the window at a setting (a Show Me button). The focus goes to the first control of the row when its page
+    /// shows, instead of to the control the window opens on, and it stays where it is when the row has no control that
+    /// takes it, as a disabled row. [`PreferencesLayout::Cards`] and [`PreferencesLayout::Tabs`], which highlight no
+    /// row, move no focus either.
+    pub fn focus_result(&mut self, page: &str, key: &str) {
+        self.pick_result(page, key);
+        self.located = self.located.take().map(super::results::Located::focused);
     }
 }
 
@@ -553,7 +562,7 @@ impl<'a> PreferencesWindow<'a> {
                     escaped = shown.escaped;
                     description = shown.description;
                     if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
-                        let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
+                        let three_lines = CaptionText::new("M\nM\nM".into(), false).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
                         let caption = Stack::new().id(caption_id).label(env.words::<PreferencesCaptionWords>().label.clone());
                         let caption = caption.fill_width().scroll(Scroll::vertical()).room_height(height);

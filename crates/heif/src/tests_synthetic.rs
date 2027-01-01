@@ -106,6 +106,121 @@ fn container_transforms_are_applied_like_libheif() {
     assert_eq!((d.width, d.height, at(&d, 3, 2)), (w, h, luma(3, 2)));
 }
 
+/// `probe` and `decode` agree on every aperture. One that is empty, larger than the image or partly
+/// outside it on either side crops nothing, and the transforms after it still apply.
+#[test]
+fn an_impossible_clean_aperture_keeps_the_whole_image() {
+    let (w, h) = (70u32, 40u32);
+    // In color, so that the chroma upsampling an odd crop selects would show.
+    let samples = |x: u32, y: u32| [luma(x, y), (x * 3) as u16, (y * 5) as u16];
+    let file = |props: Vec<Prop>| build(&Spec { props: [vec![FULL_601], props].concat(), ..Spec::new(w, h, &samples) });
+    let agreed = |props: Vec<Prop>| {
+        let bytes = file(props.clone());
+        let (info, d) = (probe(&bytes).unwrap(), decode(&bytes, &Options::default()).unwrap());
+        assert_eq!((info.width, info.height, info.coded_width, info.coded_height), (d.width, d.height, w, h), "{props:?}");
+        d
+    };
+    let (whole, turned) = (agreed(vec![]), agreed(vec![Prop::Irot(1)]));
+    assert_eq!((turned.width, turned.height), (h, w));
+    // The whole image, and rectangles that touch each edge.
+    assert_eq!(agreed(vec![Prop::Clap(w, h, 0, 0)]), whole);
+    for (ho, vo) in [(-5, 0), (5, 0), (0, -5), (0, 5)] {
+        let d = agreed(vec![Prop::Clap(60, 30, ho, vo)]);
+        assert_eq!((d.width, d.height), (60, 30), "{ho} {vo}");
+    }
+    for clap in [
+        // an empty side
+        Prop::Clap(0, h, 0, 0),
+        Prop::Clap(w, 0, 0, 0),
+        // larger than the image
+        Prop::Clap(w + 1, h, 0, 0),
+        Prop::Clap(w, h + 1, 0, 0),
+        // one pixel past the left, right, upper and lower edges
+        Prop::Clap(60, 30, -6, 0),
+        Prop::Clap(60, 30, 6, 0),
+        Prop::Clap(60, 30, 0, -6),
+        Prop::Clap(60, 30, 0, 6),
+    ] {
+        assert_eq!(agreed(vec![clap.clone()]), whole, "{clap:?}");
+        assert_eq!(agreed(vec![clap.clone(), Prop::Irot(1)]), turned, "{clap:?}");
+        // With the transforms off, the file opens as well.
+        let as_coded = Options { apply_transforms: false, ..Default::default() };
+        assert_eq!(decode(&file(vec![clap.clone()]), &as_coded).unwrap(), whole, "{clap:?}");
+        // The other chroma filter, and the samples as bytes.
+        let apple = Options { chroma: crate::Chroma::Apple, ..Default::default() };
+        let bytes = |props| crate::decode_ne_bytes(&file(props), &apple).unwrap();
+        assert_eq!(bytes(vec![clap.clone(), Prop::Irot(1)]), bytes(vec![Prop::Irot(1)]), "{clap:?}");
+    }
+    // The aperture is measured on the image as the transforms before it leave it.
+    assert_eq!(agreed(vec![Prop::Irot(1), Prop::Clap(w, h, 0, 0)]), turned);
+}
+
+#[test]
+fn an_impossible_clean_aperture_keeps_the_whole_thumbnail() {
+    // Items 1 to 4 are the photo's tiles, 5 is the photo and 6 the thumbnail, which gets the photo's
+    // `clap` only when `relisted` names it. The crop comes before the quarter turn.
+    let thumbnail = |clap: Prop, relisted: Vec<(u16, &'static [u8; 4], usize)>| {
+        let props = vec![FULL_601, clap, Prop::Irot(1)];
+        let bytes = build(&Spec { props, thumbnail: Some(&grey), relisted, ..Spec::new(64, 64, &grey) });
+        decode_thumbnail(&bytes, 1, &Options::default()).unwrap().unwrap()
+    };
+    let cropped = thumbnail(Prop::Clap(20, 10, 0, 0), vec![(6, b"clap", 1)]);
+    assert_eq!((cropped.width, cropped.height), (10, 20));
+    let whole = thumbnail(Prop::Clap(20, 10, 9, 0), vec![]);
+    assert_eq!((whole.width, whole.height), (32, 32));
+    assert_eq!(thumbnail(Prop::Clap(20, 10, 9, 0), vec![(6, b"clap", 1)]), whole);
+}
+
+/// The first tile of a grid gives the photo's depth, so it needs a configuration and a size.
+#[test]
+fn a_grid_whose_first_tile_lacks_a_property_is_an_error() {
+    let bytes = build(&Spec::new(64, 64, &grey));
+    assert!(probe(&bytes).is_ok());
+    // The `ipma` entry of item 1 names two properties: 2, the `hvcC` (essential), and 1, the `ispe`.
+    let entry = bytes.windows(5).position(|w| w == [0, 1, 2, 0x82, 1]).expect("the first tile's ipma entry");
+    let with = |properties: [u8; 2]| {
+        let mut bytes = bytes.clone();
+        bytes[entry + 3..entry + 5].copy_from_slice(&properties);
+        probe(&bytes)
+    };
+    let r = with([1, 1]);
+    assert!(matches!(&r, Err(Error::Unsupported(_))), "{r:?}");
+    let r = with([0x82, 0x82]);
+    assert!(matches!(&r, Err(Error::Malformed(m)) if m.contains("ispe")), "{r:?}");
+}
+
+#[test]
+fn a_grids_own_depth_comes_before_its_tiles() {
+    // A `colr` box of type `prof`, renamed to a `pixi` box (version and flags 0) of three channels.
+    let mut bytes = build(&Spec { props: vec![Prop::Icc(vec![3, 10, 10, 10])], ..Spec::new(64, 64, &grey) });
+    assert_eq!(probe(&bytes).unwrap().bit_depth, 8);
+    let at = bytes.windows(8).position(|w| w == b"colrprof").expect("the colr box");
+    bytes[at..at + 8].copy_from_slice(b"pixi\0\0\0\0");
+    assert_eq!(probe(&bytes).unwrap().bit_depth, 10);
+}
+
+/// A `clap` with a zero denominator does not state a rectangle. The file is refused, as an AVIF file
+/// with such a box is.
+#[test]
+fn a_clean_aperture_with_a_zero_denominator_is_an_error() {
+    let bytes = build(&Spec { props: vec![FULL_601, Prop::Clap(30, 20, 0, 0)], ..Spec::new(70, 40, &grey) });
+    let fields = bytes.windows(4).position(|w| w == b"clap").expect("the clap box") + 4;
+    for denominator in [4, 12, 20, 28] {
+        let mut bytes = bytes.clone();
+        bytes[fields + denominator..][..4].fill(0);
+        for r in [probe(&bytes).map(|_| ()), decode(&bytes, &Options::default()).map(|_| ())] {
+            assert!(matches!(&r, Err(Error::Malformed(m)) if m.contains("zero denominator")), "{denominator}: {r:?}");
+        }
+    }
+    // Item 6 is the only thumbnail: with such a box it is not a candidate.
+    let props = vec![FULL_601, Prop::Clap(20, 10, 0, 0)];
+    let mut bytes = build(&Spec { props, thumbnail: Some(&grey), relisted: vec![(6, b"clap", 1)], ..Spec::new(64, 64, &grey) });
+    assert!(decode_thumbnail(&bytes, 1, &Options::default()).unwrap().is_some());
+    let fields = bytes.windows(4).position(|w| w == b"clap").expect("the clap box") + 4;
+    bytes[fields + 4..][..4].fill(0);
+    assert!(decode_thumbnail(&bytes, 1, &Options::default()).unwrap().is_none());
+}
+
 #[test]
 fn metadata_aux_images_and_thumbnails() {
     let icc = b"not parsed here: carried verbatim".to_vec();
@@ -140,6 +255,20 @@ fn alpha_comes_from_its_auxiliary_image() {
     assert_eq!(d.data.len(), 64 * 32 * 4);
     assert_eq!((d.data[3], d.data[10 * 4 + 3]), (0, 40 * 257));
     assert_eq!(d.data[..3], [luma(0, 0) * 257; 3]);
+}
+
+#[test]
+fn native_order_bytes_are_the_same_samples() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    // The transforms, the crop and the alpha each write or move samples. The two bytes of a sample
+    // widened from 8 bits are equal, so 10 bits are needed to see their order.
+    let props = vec![FULL_601, Prop::Clap(40, 20, 0, 0), Prop::Irot(1), Prop::Imir(0)];
+    let bytes = build(&Spec { bit_depth: 10, props, alpha: Some(&alpha), ..Spec::new(64, 32, &grey) });
+    let samples = decode(&bytes, &Options::default()).unwrap();
+    assert!(samples.data.iter().any(|v| *v != v.swap_bytes()));
+    let raw = crate::decode_ne_bytes(&bytes, &Options::default()).unwrap();
+    assert_eq!((raw.width, raw.height, raw.has_alpha), (20, 40, true));
+    assert_eq!(raw.data, samples.data.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -513,7 +642,7 @@ fn an_alpha_images_parameter_sets_are_checked_before_its_size_is_read() {
     let (boxes, assoc) = (&props.boxes, &mut props.assoc);
     let list = &mut assoc.iter_mut().find(|(item, _)| *item == id).unwrap().1;
     list.retain(|a| !boxes[usize::from(a.index) - 1].is(b"ispe"));
-    let r = crate::decode_item(&ctx, primary, &Options::default(), true).map(|_| ());
+    let r = crate::decode_item::<u16>(&ctx, primary, &Options::default(), true).map(|_| ());
     assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("parameter sets")), "{r:?}");
 }
 

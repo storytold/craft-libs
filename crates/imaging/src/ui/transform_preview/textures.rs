@@ -205,10 +205,7 @@ impl PreviewTextures {
         let loader = TextureLoader::<LevelKey>::in_context(ctx, STORE, LoaderOptions::new().store(TextureStoreOptions::pages()).lanes(2));
         let store = loader.cache();
         // The level itself, else the closest finer level uploaded for this display.
-        let shown = (0..=level).rev().find_map(|at| match store.state(ctx, &key(at), revision) {
-            TextureState::Ready(texture) => Some((at, texture)),
-            _ => None,
-        });
+        let shown = (0..=level).rev().find_map(|at| Some((at, store.ready(ctx, &key(at), revision)?)));
         let texture = match shown {
             Some((at, texture)) if at == level => texture,
             Some((finer, stand_in)) => {

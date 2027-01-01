@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
+use super::{Access, GridPlace, Name, Numeric, OutlineLevel, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
@@ -192,7 +192,7 @@ fn write_states(spec: &mut NodeSpec, flags: Flags, selected: Option<bool>, enabl
     spec.read_only = read_only || flags.contains(Flags::READ_ONLY);
 }
 
-fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Option<usize>) {
+fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Option<OutlineLevel>) {
     spec.position = position.map(|position| (position.index, position.size));
     spec.level = level.or_else(|| position.and_then(|position| position.level));
     if let Some(position) = position.filter(|_| spec.role == adapter::NodeRole::Row) {
@@ -225,10 +225,10 @@ fn declare_actions(
         // A step that cannot move the value is not offered: no Increment at the range's end, unless the value wraps.
         let stuck = |at_end: bool| at_end && !numeric.wraps;
         let (increment, decrement) = variable_steps.unwrap_or_else(|| {
-            let has_step = numeric.step.is_some();
+            let (has_step, value) = (numeric.step.is_some(), numeric.reported_value());
             (
-                has_step && !stuck(numeric.value.is_some_and(|value| value >= *numeric.range.end())),
-                has_step && !stuck(numeric.value.is_some_and(|value| value <= *numeric.range.start())),
+                has_step && !stuck(value.is_some_and(|value| value >= *numeric.range.end())),
+                has_step && !stuck(value.is_some_and(|value| value <= *numeric.range.start())),
             )
         });
         if increment {
@@ -237,7 +237,9 @@ fn declare_actions(
         if decrement {
             spec.actions.push(NodeAction::Decrement);
         }
-        spec.actions.push(NodeAction::SetValue);
+        if numeric.settable {
+            spec.actions.push(NodeAction::SetValue);
+        }
     }
 }
 
@@ -537,7 +539,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty() || node.read_by_text)
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())

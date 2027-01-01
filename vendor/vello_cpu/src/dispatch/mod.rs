@@ -68,6 +68,12 @@ pub(crate) trait Dispatcher: Debug + Send + Sync {
         filter: Option<Filter>,
     );
     fn pop_layer(&mut self);
+    /// Craft patch (knockout groups): see [`Wide::set_alpha_is_shape`] (only the single-threaded
+    /// dispatcher knows shapes).
+    fn set_alpha_is_shape(&mut self, _alpha_is_shape: bool) {}
+    /// Craft patch (knockout groups): see [`Wide::start_knockout_group`] (with worker threads the layer
+    /// stays a regular one).
+    fn start_knockout_group(&mut self, _over_backdrop: bool) {}
     fn reset(&mut self);
     fn flush(&mut self, encoded_paints: &[EncodedPaint]);
     /// PdfCraft patch (1): whether a path was left out of this scene because its coverage was
