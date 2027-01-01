@@ -178,8 +178,8 @@ enum Entry {
         to: PathBuf,
         /// Whether something is there.
         leads: bool,
-        /// The file that it leads to, under an empty path, or what is in the folder that it leads to. Empty when that is in
-        /// the place of the write, or a folder around it.
+        /// The file or the folder that it leads to, under an empty path, and what is in the folder. Empty when that is in the
+        /// place of the write, or a folder around it.
         outside: Tree,
     },
 }
@@ -291,7 +291,11 @@ impl Place {
         let root = fs::canonicalize(self.folder.path())?;
         let outside = |link: &Path| match fs::canonicalize(link) {
             Ok(at) if at.starts_with(&root) || root.starts_with(&at) => Ok(Tree::new()),
-            Ok(at) if at.is_dir() => self.below(&at, &|_| Ok(Tree::new())),
+            Ok(at) if at.is_dir() => {
+                let mut tree = self.below(&at, &|_| Ok(Tree::new()))?;
+                tree.insert(PathBuf::new(), Entry::Folder);
+                Ok(tree)
+            }
             Ok(at) if at.is_file() => Ok(Tree::from([(PathBuf::new(), Entry::File(fs::read(at)?))])),
             _ => Ok(Tree::new()),
         };
@@ -750,6 +754,12 @@ mod tests {
             assert_eq!(compared(whole, &before, &place.tree().unwrap()), rules, "{to:?}");
             fs::remove_file(&link).unwrap();
         }
+        let empty = away.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        std::os::unix::fs::symlink(&empty, &link).unwrap();
+        let before = place.tree().unwrap();
+        fs::remove_dir(&empty).unwrap();
+        assert_eq!(compared(&Tree::new(), &before, &place.tree().unwrap()), [super::OTHERS], "the empty folder is gone");
     }
 
     #[cfg(unix)]
