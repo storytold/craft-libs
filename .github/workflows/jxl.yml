@@ -24,6 +24,9 @@ jobs:
     name: JPEG XL decoder unit tests
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
+      # Its own cache entry.
+      # Without a name, it shares the key of other gate calls that pass neither a name nor a version.
+      cache-name: jxl
       os: '["ubuntu-latest"]'
       main-ci-interval-minutes: 0
       targets: ""

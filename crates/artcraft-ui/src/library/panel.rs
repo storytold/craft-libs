@@ -494,8 +494,8 @@ impl SignedInPanel<'_> {
             let buttons = || Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween);
             if let LibraryPlacing::Downloading(_) = placing {
                 // The line is as high as the buttons it stands in place of, so the tiles keep their place.
-                let height =
-                    LeastHeight::Points(buttons().measure_in(ui, Proposal::Width(ui.available_width()), |ui, _| self.buttons(ui, None, false)).y);
+                let room = Proposal::Width(ui.available_width());
+                let height = LeastHeight::Points(buttons().with_changes(ui).measure_in(ui, room, |ui, _| self.buttons(ui, None, false)).y);
                 let line = Row::new().fill_width().least_height(height).center_line().align(RowAlign::SpaceBetween);
                 line.id_salt("downloading").show(ui, |ui, _| {
                     busy(ui, words.downloading.clone());
@@ -613,8 +613,9 @@ fn in_middle(ui: &mut Ui, invites: bool, notice: Notice<'static>, take_focus: bo
     let look = |overrides: &mut Overrides| {
         overrides.values.set(if invites { EmptyStateLook::Feature } else { EmptyStateLook::Standard });
     };
-    let mut notice = if take_focus { notice.request_focus(FocusRequest::Take) } else { notice };
+    let notice = if take_focus { notice.request_focus(FocusRequest::Take) } else { notice };
     with_env(ui, look, |ui| {
+        let mut notice = notice.with_changes(ui);
         let room = ui.available_rect_before_wrap();
         let shown = room.intersect(ui.clip_rect());
         let height = notice.measure_in(ui, Proposal::Width(room.width())).y;

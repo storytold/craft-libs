@@ -235,6 +235,32 @@ fn a_tiling_stroke_has_the_opacity_of_the_stroke_and_a_mesh_stroke_overprints() 
     assert_eq!(look(&painted[1].0), (true, 0.5));
 }
 
+/// The text that a glyph of a Type 3 font stands for does not change how its colors overprint: a stroke
+/// in a pattern whose cell shows such a glyph leaves the fill as one whose cell has the same outline.
+#[test]
+fn a_type3_glyph_in_the_cell_of_an_overprinting_stroke_leaves_the_fill() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+        /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+        /Widths [1000] /Resources << >> >>"
+        .to_vec();
+    let glyph = stream("", b"1000 0 d0 1 0 0 0 k 0 0 1000 1000 re f");
+    let resources = "/Pattern << /P 5 0 R >> /ExtGState << /Half << /OP true /OPM 1 /ca 0.5 /CA 0.5 >> >>";
+    let content = "/Half gs 0 1 0 0 k /Pattern CS /P SCN 2 w 5 5 20 20 re B";
+    for (cell, text) in [("1 0 0 0 k 0 0 40 40 re f", None), ("BT /T 40 Tf (a) Tj ET", Some("a"))] {
+        let cells = stream(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 40 40] /XStep 40 /YStep 40 /Resources << /Font << /T 6 0 R >> >>",
+            cell.as_bytes(),
+        );
+        let (list, report) = read(&page_pdf(content, resources, "", &[cells, font.clone(), glyph.clone()]));
+        assert_eq!(report.rasterized_tilings, 0, "{cell}");
+        let [Item::Group(group)] = list.items.as_slice() else { panic!("{cell}: {:?}", list.items) };
+        assert_eq!((group.knockout, group.opacity), (false, 0.5), "{cell}");
+        let painted = leaves(&list.items);
+        assert_eq!(painted.len(), 2, "{cell}: {painted:?}");
+        assert_eq!(painted[1].0.iter().find_map(|group| group.actual_text.as_deref()), text, "{cell}");
+    }
+}
+
 /// A glyph of a Type 3 font that takes the color of the text has the opacity of the graphics state once,
 /// in a tiling pattern and in a gradient that is clipped, as in a color.
 #[test]

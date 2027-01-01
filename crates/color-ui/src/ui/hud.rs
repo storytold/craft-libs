@@ -2,17 +2,18 @@
 //! the host's press.
 
 use self::ring::HueRing;
+pub use self::ring::HueRingStyle;
 use super::strip;
 use super::{ColorArea, ColorStrip, WheelGeometry};
 use crate::AreaMode;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as PlaneRect};
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Insets, Metrics, PartKey, PointerButton, PointerEvent, Sense};
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::overlay::{PopupRegion, layer_room};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Numeric, Outcome, POPOVER_PAD,
-    PaintUi, PartsCx, Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Meta as _, Numeric, Outcome,
+    POPOVER_PAD, PaintUi, PartsCx, Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
 };
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label};
@@ -20,7 +21,7 @@ use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::pointer;
-use craft_ui::style::{ComponentStyle, StyleCx, UiTokens};
+use craft_ui::style::{ComponentStyle, StyleCx, resolve_style};
 use egui::emath::TSTransform;
 use egui::{Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -90,7 +91,7 @@ enum HueShape {
     Ring { diameter: f32, band: f32 },
 }
 
-/// The sizes of the HUD's content, from tokens or the host, so that nothing is measured in an earlier pass.
+/// The sizes of the HUD's content, from the style or the host, so that nothing is measured in an earlier pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Geometry {
     square: Vec2,
@@ -98,17 +99,9 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn of(tokens: &UiTokens) -> Self {
-        // The strip's colours are `size.icon.lg` wide with a pointer triangle's room on each side (its own padding).
-        Geometry {
-            square: Vec2::splat(tokens.size.plot.width),
-            hue: HueShape::Strip { width: tokens.size.icon.lg + 2.0 * tokens.size.handle.sm, gap: tokens.space.gap.inline },
-        }
-    }
-
-    /// The host's sizes, else the tokens'.
-    fn chosen(host: Option<HudGeometry>, tokens: &UiTokens) -> Self {
-        host.map_or_else(|| Geometry::of(tokens), |host| host.0)
+    /// The host's sizes, else the style's.
+    fn chosen(host: Option<HudGeometry>, style: &HudPickStyle) -> Self {
+        host.map_or_else(|| style.geometry(), |host| host.0)
     }
 
     fn size(self) -> Vec2 {
@@ -126,6 +119,11 @@ impl Geometry {
         }
     }
 
+    /// The area's field in content whose top left is `min`, inside the padding of its picker: where the pointer picks.
+    fn field(self, min: Pos2, padding: Insets) -> Rect {
+        ColorArea::field_in(self.area(min), padding)
+    }
+
     /// The hue control's rect in content whose top left is `min`: the strip's, or the one round the ring.
     fn hue(self, min: Pos2) -> Rect {
         match self.hue {
@@ -135,15 +133,19 @@ impl Geometry {
     }
 }
 
-/// Where the start colour's point stands in the area, relative to the content's top left.
-fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
-    let area = geometry.area(Pos2::ZERO);
+/// An area of no colour, for what every area of the HUD has in common.
+fn blank_area() -> ColorArea<'static> {
+    ColorArea::new("", MODE, Bind::given(ModelValues::new(MODE.model().id(), &[])))
+}
+
+/// Where the start colour's point stands in `field`, the area's.
+fn start_point(field: Rect, start: Option<Srgba>) -> Pos2 {
     match start {
         Some(color) => {
             let values = MODE.model().from_srgb(color);
-            ColorArea::new("", MODE, Bind::given(values)).point_in(area, &values)
+            ColorArea::new("", MODE, Bind::given(values)).point_in(field, &values)
         }
-        None => area.center(),
+        None => field.center(),
     }
 }
 
@@ -162,9 +164,10 @@ fn part_in(room: Rect, min: Pos2, size: Vec2) -> Rect {
     if part.is_positive() { part.translate(-min.to_vec2()) } else { Rect::from_min_size(Pos2::ZERO, size) }
 }
 
-/// The popover's top left, so that the start colour's point in the area sits at `at`; `pad` is the popover's padding.
-fn origin(geometry: Geometry, pad: f32, at: Pos2, start: Option<Srgba>) -> Pos2 {
-    let point = start_point(geometry, start);
+/// The popover's top left, so that the start colour's point sits at `at`; `field` is the area's field in content whose top
+/// left is zero, `pad` the popover's padding.
+fn origin(field: Rect, pad: f32, at: Pos2, start: Option<Srgba>) -> Pos2 {
+    let point = start_point(field, start);
     pos2(at.x - pad - point.x, at.y - pad - point.y)
 }
 
@@ -246,13 +249,14 @@ impl<'a> ColorHud<'a> {
     pub fn show(self, ui: &mut Ui) -> ColorHudOutput {
         let ColorHud { label, at, mut color, start, held, hue, edge_crossing, geometry: host, unframed } = self;
         let mut shown = hue.unwrap_or(0.0);
-        let tokens = &Env::of(ui).tokens;
-        let geometry = Geometry::chosen(host, tokens);
-        let pad = if unframed { 0.0 } else { pad_of(tokens, POPOVER_PAD) };
+        let env = Env::of(ui);
+        let style = resolve_style(&StyleCx::of_env(ui.ctx(), &env), HudPickStyleKey, ui.ctx(), HudPick::style);
+        let geometry = Geometry::chosen(host, &style);
+        let pad = if unframed { 0.0 } else { pad_of(&env.tokens, POPOVER_PAD) };
         // The host gives `at` in its layer; the room and the pointer the pick reads are on screen.
         let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or(TSTransform::IDENTITY);
         let at = to_screen * at;
-        let origin = origin(geometry, pad, at, start);
+        let origin = origin(geometry.field(Pos2::ZERO, style.field_padding), pad, at, start);
         let cut = unframed.then(|| {
             let room = popup_room(ui);
             Cut { part: part_in(room, origin, geometry.size()), room }
@@ -313,10 +317,24 @@ impl Outcome for ColorHudOutput {
 
 /// The style of the HUD's picking content: its sizes from tokens.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct HudPickStyle {
+#[non_exhaustive]
+pub struct HudPickStyle {
+    /// The least size. The square and the strip keep their sizes at the start of a larger one, and `gap` spaces them.
     #[style(metrics)]
-    metrics: Metrics,
-    geometry: Geometry,
+    pub metrics: Metrics,
+    /// The side of the saturation and brightness square: `size.plot.width`.
+    #[style(closed = "a host sizes the square with `ColorHud::geometry`, an app with a `TokenAdjust` of `size.plot.width`")]
+    plot: f32,
+    /// The padding round the square's field, where the pointer picks.
+    #[style(closed = "it is the padding of the square's picker; an `Adjust` of `PointPickerStyle` changes both")]
+    field_padding: Insets,
+    /// The width of the hue strip with the room for its pointers at both sides.
+    #[style(closed = "it is the strip's own width; an `Adjust` of `ColorStripStyle` changes both")]
+    strip_width: f32,
+    /// The gap between the square and the hue strip where the host gives no [`HudGeometry`]: `space.gap.inline`.
+    pub gap: f32,
+    /// The room at each side of the hue strip that picks no hue under `ColorHud::with_edge_crossing`: the pointers'.
+    #[style(closed = "it is where the strip's colours start; an `Adjust` of `ColorStripStyle::pointer_size` changes both")]
     strip_inset: f32,
 }
 
@@ -431,6 +449,12 @@ fn pick_sample(area: Rect, hue: HueTarget, shown: Rect, ppp: f32, previous: Opti
     square.is_some() || picked.is_some()
 }
 
+impl HudPickStyle {
+    fn geometry(&self) -> Geometry {
+        Geometry { square: Vec2::splat(self.plot), hue: HueShape::Strip { width: self.strip_width, gap: self.gap } }
+    }
+}
+
 /// The HUD's value component: it shows the area and the strip or ring and owns the colour's gesture. The gesture slot belongs
 /// to a value component, which drives it from the pass pointer and its props (the host's press) instead of a press of its own:
 /// the first pick begins it, later picks update it, and the host's release or the popover's close commits it. Escape
@@ -489,7 +513,7 @@ impl<'a> HudPick<'a> {
 
     /// The host's sizes, else the style's.
     fn geometry(&self, style: &HudPickStyle) -> Geometry {
-        self.host.map_or(style.geometry, |host| host.0)
+        Geometry::chosen(self.host, style)
     }
 
     /// The colour's values, with the hue to show in place of the hue of a colour that has none.
@@ -508,7 +532,17 @@ impl Component for HudPick<'_> {
     type Output = EditResponse<Srgba>;
 
     fn style(cx: &StyleCx<'_>, _: HudPickStyleKey) -> HudPickStyle {
-        HudPickStyle { metrics: Metrics::new(), geometry: Geometry::of(cx.tokens), strip_inset: cx.tokens.size.handle.sm }
+        let strip = ColorStrip::new(Label::default(), MODE, Bind::given(ModelValues::new(MODE.model().id(), &[])));
+        let strip = cx.adjusted_style(ColorStrip::style(cx, strip.style_key()));
+        let padding = strip.metrics.padding;
+        HudPickStyle {
+            metrics: Metrics::new(),
+            plot: cx.tokens.size.plot.width,
+            field_padding: blank_area().field_padding(cx),
+            strip_width: (strip.width(cx.tokens) + (padding.start + padding.end)).max(strip.metrics.min_size.x),
+            gap: cx.tokens.space.gap.inline,
+            strip_inset: strip.pointer_size.x,
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -523,7 +557,7 @@ impl Component for HudPick<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.cut.map_or_else(|| Geometry::chosen(self.host, cx.tokens).size(), |cut| cut.part.size())
+        self.cut.map_or_else(|| self.geometry(cx.style).size(), |cut| cut.part.size())
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Srgba>> {
@@ -596,7 +630,7 @@ impl HudPick<'_> {
     fn pick(&mut self, cx: &mut Cx<'_, Self>, current: Srgba, phase: Option<GesturePhase>, running: bool) {
         let geometry = self.geometry(cx.style);
         let min = self.content_min(cx.rect);
-        let area = geometry.area(min);
+        let field = geometry.field(min, cx.style.field_padding);
         let hue_rect = geometry.hue(min);
         let pickable = self.pickable(cx.rect);
         // A cancelled pass still samples its moves, as the default picker does.
@@ -630,14 +664,14 @@ impl HudPick<'_> {
                     && !pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }))
                     && let Some(at) = pass.hover.filter(|pointer| *pointer != self.at || running)
                 {
-                    picked = pick_sample(area, target, pickable, ppp, None, at, &mut values);
+                    picked = pick_sample(field, target, pickable, ppp, None, at, &mut values);
                     path.previous = Some(at);
                 }
                 // Reruns and modifier-only passes contain no moves. Keep the actual order when a frame has several.
                 for event in &pass.events {
                     match *event {
                         PointerEvent::Moved { at, .. } => {
-                            picked |= pick_sample(area, target, pickable, ppp, path.previous, at, &mut values);
+                            picked |= pick_sample(field, target, pickable, ppp, path.previous, at, &mut values);
                             path.previous = Some(at);
                         }
                         PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } if pos == self.at => {
@@ -659,7 +693,7 @@ impl HudPick<'_> {
         } else {
             let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
             let Some(pointer) = moved.filter(|pointer| (*pointer != self.at || running) && pickable.contains(*pointer)) else { return };
-            let square = area.contains(pointer).then(|| ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer));
+            let square = field.contains(pointer).then(|| ColorArea::new("", MODE, Bind::given(stored)).value_at(field, &stored, pointer));
             let from = square.unwrap_or(stored);
             let hue = match geometry.hue {
                 HueShape::Strip { .. } => (square.is_none() && hue_rect.contains(pointer)).then(|| strip::value_at(hue_rect, MODE, &from, pointer)),

@@ -47,6 +47,10 @@ pub enum DockCommands {
     /// Minimize the panel's group to its tab strip, or expand it.
     #[command(label = "Minimize", kind = "toggle")]
     ToggleMinimized,
+    /// Hide the tab strip of the panel's group, or show it again. While it is hidden the shown panel's body takes the
+    /// whole group, and a mark in its corner shows the strip again too.
+    #[command(label = "Hide Tabs", kind = "toggle")]
+    HideTabs,
     /// Collapse the panel's column to icons, or expand it.
     #[command(label = "Collapse to Icons", kind = "toggle")]
     CollapseToIcons,
@@ -204,6 +208,11 @@ pub fn actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, command: DockComm
             shown()?;
             one(Action::set_minimized(panel.clone(), !minimized(layout, panel)))
         }
+        DockCommands::HideTabs => {
+            shown()?;
+            let hidden = layout.tabs_hidden(panel).ok_or(DockError::InvalidPlacement)?;
+            one(Action::set_tabs_hidden(panel.clone(), !hidden))
+        }
         DockCommands::CollapseToIcons => {
             let place = layout.place(panel).ok_or(DockError::MissingPanel)?;
             let column = layout.column(&place).ok_or(DockError::InvalidPlacement)?;
@@ -347,7 +356,8 @@ impl DockCommandNames {
 /// The state of each panel command for `panel`: enabled as its permissions and place allow. Float and Float Tab Group
 /// are off for a panel or group that already floats alone in its window. Collapse to Icons applies to every column,
 /// docked or floating, checked while it is iconic, and is off for a column that holds a panel that does not collapse.
-/// Minimize applies to a group of a column and to an accordion section, not to a tab group of the split tree.
+/// Minimize applies to a group of a column and to an accordion section, not to a tab group of the split tree. Hide Tabs
+/// applies to a tab group, checked while its strip is hidden, not to an accordion section or a group shown in a flyout.
 /// Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea` publishes them in the
 /// panel's group scope.
 pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
@@ -363,6 +373,7 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     let shown = place.is_some();
     // Only a group of a column and an accordion section have a minimized state (`Action::SetMinimized`).
     let minimizes = place.as_ref().is_some_and(|place| layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. })));
+    let tabs_hidden = layout.tabs_hidden(panel);
     let floating = matches!(place, Some(PanelPlace::Floating { .. }));
     let movable = allowed.movable && !layout.move_targets(panel, policy).is_empty();
     vec![
@@ -382,6 +393,7 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
         (DockCommands::StepGroupUp, enabled(layout.can_step_group(panel, true, policy))),
         (DockCommands::StepGroupDown, enabled(layout.can_step_group(panel, false, policy))),
         (DockCommands::ToggleMinimized, enabled(minimizes)),
+        (DockCommands::HideTabs, enabled(tabs_hidden.is_some()).checked(tabs_hidden.unwrap_or(false))),
         (DockCommands::CollapseToIcons, CommandState::new().enabled(collapsible).checked(iconic.unwrap_or(false))),
         (DockCommands::ToggleMaximize, enabled(shown && !floating)),
         (DockCommands::AutoCollapse, enabled(true)),

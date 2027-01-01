@@ -127,7 +127,8 @@ pub use value::{
 };
 pub use value_drag::{DragModifier, DragModifiers, DragSegments, ValueDrag, wrap_value};
 pub use wheel::{
-    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
+    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelMods, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker,
+    WheelUnit,
 };
 
 #[cfg(test)]

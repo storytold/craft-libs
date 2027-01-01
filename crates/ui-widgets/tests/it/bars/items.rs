@@ -8,6 +8,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::commands::{CommandRef, CommandSet as _, EditCommands};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Rect, Shape, TextureId, Vec2};
@@ -140,7 +141,8 @@ fn every_text_bar_face_can_paint_a_short_label() {
     }
 }
 
-/// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.
+/// A context request identifies the part, survives input-free passes while its menu is open, and expires on close. It
+/// runs no command, as a primary click on the item does.
 #[trial]
 fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     let menu = Rc::new(RefCell::new(None::<ContextMenuRequest<CommandRef>>));
@@ -160,9 +162,12 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
             ui.ctx().request_discard("context menus must survive a second pass without repeating input");
         }
     });
+    // The commands fired since the last look.
+    let fired = |fixture: &Fixture| -> Vec<CommandRef> { take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect() };
     fixture.settle();
     let strip = owner.get().expect("the strip is shown");
     let second = fixture.part(strip, PartKey::new("item").at(1)).expect("the second item is shown");
+    take_output(fixture.ctx());
     fixture.frame(vec![pointer::moved(second.center()), pointer::secondary(second.center(), true)]);
     twice.set(true);
     fixture.frame(vec![pointer::secondary(second.center(), false)]);
@@ -173,6 +178,8 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     fixture.settle();
     assert_eq!(*menu.borrow(), Some(asked.clone()), "the open menu keeps its item without another input event");
     assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the request opens a real context menu");
+    let ran = fired(&fixture);
+    assert!(ran.is_empty(), "the secondary click runs no command: {ran:?}");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(menu.borrow().is_none(), "the request expires after Escape closes the menu");
     assert!(fixture.by_role(Role::MENU_ITEM).is_empty(), "Escape closes the menu");
@@ -187,6 +194,9 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the keyboard request opens the menu");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(menu.borrow().is_none(), "the keyboard request expires when its menu closes");
+
+    fixture.click(&second).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(EditCommands::Redo)], "a primary click runs the item's command once");
 }
 
 /// An item of a strip with a context menu offers that menu on its own node, so automation and assistive technology
@@ -287,4 +297,51 @@ fn an_items_own_label_and_icon_replace_its_commands_in_the_strip_and_in_more() {
         let after = icon_textures(&fixture.frame_shapes(), row.rect);
         assert_ne!(before, after, "the separately built overflow row follows the item's chosen icon");
     }
+}
+
+/// An item that shows its label whole has no tooltip of its own; `BarItem::tooltip` gives it one in other words.
+#[trial]
+fn a_text_item_shows_the_tooltip_it_is_given() {
+    let tip = "Step forward again";
+    let rested = |own: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let item = BarItem::new(EditCommands::Redo).display(ItemDisplay::Text);
+            BarItems::new(vec![if own { item.tooltip(tip) } else { item }]).show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        let item = fixture.by_label("Redo").expect("the command's label stays the accessible name");
+        fixture.frame(vec![pointer::moved(item.center())]);
+        fixture.advance(DELAY).settle();
+        let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next();
+        tooltip.map(|tooltip| fixture.texts().iter().any(|run| tooltip.rect.contains(run.rect.center()) && run.text.starts_with(tip)))
+    };
+    assert_ne!(rested(false), Some(true), "a text item's tooltip is not the given text without the opt-in");
+    assert_eq!(rested(true), Some(true), "the resting pointer shows the item's own tooltip");
+}
+
+/// An item that moved into More keeps the tooltip it was given: the menu row shows it under the resting pointer.
+#[trial]
+fn an_overflow_row_shows_the_tooltip_its_item_is_given() {
+    let tip = "Step forward again";
+    let rested = |own: bool| {
+        let more_name = Rc::new(RefCell::new(String::new()));
+        let word = more_name.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let env = Env::of(ui);
+            *word.borrow_mut() = env.view().resolve(&env.words::<BarWords>().items_more).as_str().to_owned();
+            let item = BarItem::new(EditCommands::Redo).section(1).display(ItemDisplay::Text);
+            BarItems::new(vec![BarItem::new(EditCommands::Undo).display(ItemDisplay::Text), if own { item.tooltip(tip) } else { item }]).show(ui);
+        });
+        fixture.room(Vec2::new(40.0, 300.0)).settle();
+        assert!(fixture.by_label("Redo").is_none(), "the narrow strip moves the item into More");
+        let more = fixture.by_label(more_name.borrow().as_str()).expect("the narrow strip has an overflow menu");
+        fixture.click(&more).settle();
+        let row = fixture.by_label("Redo").expect("the command's label stays the row's accessible name");
+        fixture.frame(vec![pointer::moved(row.center())]);
+        fixture.advance(DELAY).settle();
+        let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next();
+        tooltip.is_some_and(|tooltip| fixture.texts().iter().any(|run| tooltip.rect.contains(run.rect.center()) && run.text.starts_with(tip)))
+    };
+    assert!(!rested(false), "a row has no tooltip without the opt-in");
+    assert!(rested(true), "the resting pointer shows the item's own tooltip on its overflow row");
 }

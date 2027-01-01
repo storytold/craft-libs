@@ -290,6 +290,18 @@ pub(super) fn cells(body: &Body<'_>, key: &ActionSelection) -> Vec<ToggleCell> {
     include.into_iter().chain(dialog.map(|state| dialog_cell(words, state))).collect()
 }
 
+/// A row keeps room for the include column even when it has no include cell.
+/// It keeps room for the dialog column in step rows with [`StepCells::IncludeAndDialog`] and in every row with
+/// [`StepCells::IncludeAndGroupDialog`]. [`StepCells::Include`] has no dialog column.
+pub(super) fn kept_columns(body: &Body<'_>, key: &ActionSelection) -> impl Iterator<Item = ColumnKey> + use<> {
+    let dialog = match body.step_cells {
+        StepCells::IncludeAndGroupDialog => true,
+        StepCells::IncludeAndDialog => matches!(key, ActionSelection::Step(..)),
+        StepCells::Include => false,
+    };
+    std::iter::once(INCLUDE_COLUMN).chain(dialog.then_some(DIALOG_COLUMN))
+}
+
 /// The dialog cell showing `state`: a note while on, a dash while mixed.
 fn dialog_cell(words: &ActionsWords, state: ToggleState) -> ToggleCell {
     let on = IconId::new(if state == ToggleState::Mixed { "minus" } else { "note" });

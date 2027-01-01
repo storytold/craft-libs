@@ -115,7 +115,8 @@ impl PenTool {
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
         self.picked = Some(index);
-        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move { knot: index, grip }, last: pointer.pos, moved: false, in_ctrl, first: None });
+        let kind = Kind::Move { knot: index, grip };
+        self.drag = Some(Drag { origin: pointer.pos, kind, last: pointer.pos, moved: false, in_ctrl, pair: false, first: None });
         ToolAction::Claimed
     }
 

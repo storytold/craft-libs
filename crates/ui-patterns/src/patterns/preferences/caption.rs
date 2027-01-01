@@ -10,15 +10,19 @@ use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
 use egui::{Rect, Response, Vec2};
 
-/// The style of the description line's text: the muted caption role and the focus ring.
+/// The style of the description line's text under a preferences page.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct CaptionTextStyle {
+#[non_exhaustive]
+pub struct CaptionTextStyle {
+    /// The padding around the text and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The description: the muted caption role. The line is as high as three lines of it, or lower.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
+    /// The ring round the part of the text the line shows, while the text has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The wrapped text of the description line, shown in the line's scroll region. The keys it leaves untaken go to that
@@ -61,8 +65,8 @@ impl Component for CaptionText {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).wrap(Wrap::Wrap);
-        cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY)).size()
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).wrap(Wrap::Wrap);
+        cx.layout_at(&run, cx.content_room().unwrap_or(f32::INFINITY)).size()
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -79,7 +83,7 @@ impl Component for CaptionText {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).wrap(Wrap::Wrap);
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).wrap(Wrap::Wrap);
         ui.draw().text(cx.content_rect, &run.color(cx.resolve(&cx.style.text.color)));
     }
 

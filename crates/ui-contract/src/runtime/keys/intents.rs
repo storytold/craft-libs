@@ -172,6 +172,13 @@ impl Intents {
         }
     }
 
+    /// Takes the intent equal to `intent`, with the modifiers of the press it came from.
+    pub(crate) fn take_exact_with_mods(&mut self, intent: &Intent) -> Option<Mods> {
+        let at = self.items.iter().position(|(item, taken)| !taken && item == intent)?;
+        self.items[at].1 = true;
+        Some(self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods))
+    }
+
     /// Takes keyboard activation and returns the modifiers of the press that caused it, and whether it was an
     /// auto-repeat of a held key: the first press, or with none the first repeat. With `presses`, every repeat is taken
     /// and none returned, so no later reader gets one.

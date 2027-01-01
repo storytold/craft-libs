@@ -167,6 +167,76 @@ fn flyout_offset_rejects_invalid_geometry_without_mutating_the_layout() {
     assert_eq!(layout, original);
 }
 
+/// A docked group whose tabs are hidden keeps them hidden through a close and restore, and a location saved before
+/// the flag existed restores with the tabs shown.
+#[test]
+fn a_restore_gives_a_group_its_hidden_tabs_back() {
+    let mut hidden = g(&[1], 0);
+    hidden.tabs_hidden = true;
+    let mut layout = with_column(Column::new(vec![hidden, g(&[2], 0)]));
+    let original = layout.clone();
+    let location = layout.location(&1).unwrap();
+    assert!(location.group.as_ref().unwrap().tabs_hidden, "the location records the hidden tabs");
+    let location: Location<u32> = serde_json::from_str(&serde_json::to_string(&location).unwrap()).unwrap();
+    layout.apply(Action::close(1)).unwrap();
+    layout.restore(1, &location).unwrap();
+    assert_eq!(layout, original, "a restore gives the group its hidden tabs back");
+
+    let mut shown = location.clone();
+    shown.group = shown.group.map(|group| group.with_tabs_hidden(false));
+    let old = serde_json::to_string(&shown).unwrap();
+    assert!(!old.contains("tabs_hidden"), "shown tabs are not saved: {old}");
+    let old: Location<u32> = serde_json::from_str(&old).unwrap();
+    layout.apply(Action::close(1)).unwrap();
+    layout.restore(1, &old).unwrap();
+    let first = match layout.root.as_ref() {
+        Some(Node::Dock { columns, .. }) => columns[0].groups[0].tabs_hidden,
+        root => panic!("{root:?}"),
+    };
+    assert!(!first, "a location without the flag restores the tabs shown");
+}
+
+#[test]
+fn restoring_a_location_with_hidden_tabs_into_an_accordion_succeeds() {
+    use craft_behavior::dock::{DockPlacement, GroupLocation, StackEntry};
+
+    let mut layout = Layout::new(Some(Node::stack(vec![StackEntry::new(1)])), Vec::new());
+    let mut location = Location::new(Some(1), DockPlacement::Tab { before: Some(1) });
+    location.group = Some(GroupLocation::new(false, None, None).with_tabs_hidden(true));
+    location.stack = Some((false, Some(80.0)));
+
+    layout.restore(2, &location).unwrap();
+    let Some(Node::Stack { entries }) = &layout.root else { panic!("the accordion stays an accordion") };
+    assert_eq!(entries[0].panel, 2);
+    assert!(!entries[0].open);
+    assert_eq!(entries[0].height, Some(80.0));
+    assert_eq!(entries[1].panel, 1);
+    assert_eq!(layout.tabs_hidden(&2), None);
+}
+
+/// `Layout::tabs_hidden` answers for the groups of a dock column, a floating window and the split tree, and gives `None`
+/// for a panel in an accordion or an iconic column and for one the layout does not hold.
+#[test]
+fn a_layout_says_whether_a_groups_tabs_are_hidden() {
+    let mut iconic = Column::new(vec![g(&[3], 0)]);
+    iconic.iconic = true;
+    let docks = Node::dock(DockEdge::End, vec![Column::new(vec![g(&[2], 0)]), iconic]);
+    let accordion = Node::stack(vec![craft_behavior::dock::StackEntry::new(4)]);
+    let left = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[1], 0), accordion);
+    let window = Floating::single(7, vec![5], 0, WINDOW);
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), left, docks)), vec![window]);
+    for panel in [1, 2, 5] {
+        assert_eq!(layout.tabs_hidden(&panel), Some(false), "{panel} starts with its tabs shown");
+        layout.apply(Action::set_tabs_hidden(panel, true)).unwrap();
+        assert_eq!(layout.tabs_hidden(&panel), Some(true), "{panel} hides its tabs");
+    }
+    layout.apply(Action::set_minimized(2, true)).unwrap();
+    assert_eq!(layout.tabs_hidden(&2), Some(true), "a minimized group keeps the saved flag");
+    for panel in [3, 4, 6] {
+        assert_eq!(layout.tabs_hidden(&panel), None, "{panel} has no strip to hide");
+    }
+}
+
 /// The layout of `restore_returns_each_panel_to_the_place_it_was_in` with `skip` absent.
 fn without(skip: Option<u32>) -> Layout<u32> {
     let group = |panels: &[u32], active: usize| {
@@ -275,7 +345,7 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
         "root": {"Tabs": {"panels": [1], "active": 0}},
         "floating": [
             {"id": 7, "rect": [0.0, 0.0, 400.0, 300.0], "root": {"Split": {"axis": "X", "size": {"Ratio": 0.25},
-                "first": {"Tabs": {"panels": [2, 3], "active": 1}},
+                "first": {"Tabs": {"panels": [2, 3], "active": 1, "tabs_hidden": true}},
                 "second": {"Split": {"axis": "Y", "size": {"Ratio": 0.5},
                     "first": {"Tabs": {"panels": [4], "active": 0}},
                     "second": {"Stack": {"entries": [{"panel": 5, "open": false, "height": 80.0}, {"panel": 6, "open": true, "height": null}]}}}}}}},
@@ -296,6 +366,7 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
     let members = |window: &Floating<u32>| window.groups().iter().map(|g| (g.panels.clone(), g.minimized)).collect::<Vec<_>>();
     assert_eq!(members(left), [(vec![2, 3], false)]);
     assert_eq!(left.groups()[0].active, 1);
+    assert!(left.groups()[0].tabs_hidden, "the legacy tree's hidden strip stays hidden");
     assert_eq!(members(right), [(vec![4], false), (vec![5], true), (vec![6], false)]);
     assert_eq!(right.groups()[1].height, Some(80.0), "a section keeps its height");
     assert_eq!(members(stacked), [(vec![9], true), (vec![10], true)]);
@@ -314,4 +385,16 @@ fn match_rotation_is_enabled_from_one_document() {
     for documents in 1..=3 {
         assert!(Arrangement::MatchRotation.enabled(documents, 1, 0), "{documents} tabbed documents enable Match Rotation");
     }
+}
+
+/// A floating window of one group whose tabs are hidden is saved in a shape that keeps them hidden, not the plain
+/// first shape, which has no room for it.
+#[test]
+fn a_floating_group_with_hidden_tabs_keeps_them_hidden_through_a_save() {
+    let mut group = g(&[1, 2], 0);
+    group.tabs_hidden = true;
+    let layout = Layout::new(None, vec![Floating::new(7, Column::new(vec![group]), WINDOW)]);
+    let saved: Layout<u32> = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+    assert_eq!(saved, layout);
+    assert!(saved.floating[0].column.groups[0].tabs_hidden, "the tabs stay hidden");
 }

@@ -5,16 +5,17 @@ use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_keymap::Mods;
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
-use craft_layers::ui::mock::{FakeLayers, effects};
+use craft_layers::ui::mock::{FakeLayers, effects, sub_row};
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The app around the panel: the tree it shows and what it reported.
@@ -509,6 +510,91 @@ fn a_row_kept_off_the_top_level_lands_in_the_row_under_the_pointer() {
     assert_eq!(landed, Some((vec![lower], upper, LayerPosition::Before, false)));
 }
 
+/// Layers the tree keeps at the top level take the nearest gap between two top-level layers wherever they are held,
+/// with a line across the whole row, and never go into one. A drag that mixes them with other rows follows the other
+/// rules, and rows the top level refuses as well land nowhere.
+#[trial]
+fn layers_bound_to_the_top_level_drop_only_between_top_level_layers() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut tree, [upper, middle, lower, first, _]) = empty_top_layers();
+        tree.layers_on_top = true;
+        tree.only_on_top = vec![upper, middle, lower, first];
+        let (mut fixture, app) = rig(tree);
+        fixture.direction(direction).settle();
+        let from = row(&fixture, "Upper").center();
+        let (before_lower, after_lower) =
+            (Some((vec![upper], lower, LayerPosition::Before, false)), Some((vec![upper], lower, LayerPosition::After, false)));
+        for (name, share, landed) in [
+            ("Upper", 0.9, None),
+            ("Middle", 0.1, None),
+            ("Middle", 0.6, before_lower.clone()),
+            ("Middle", 0.9, before_lower.clone()),
+            ("Lower", 0.5, before_lower.clone()),
+            ("Lower", 0.9, before_lower.clone()),
+            ("First", 0.1, before_lower.clone()),
+            ("First", 0.9, after_lower.clone()),
+            ("Last", 0.6, after_lower.clone()),
+            ("Last", 0.9, after_lower.clone()),
+            ("Last", 2.0, after_lower.clone()),
+        ] {
+            let target = row(&fixture, name);
+            let (mark, to) = marked_drop(&mut fixture, &app, from, at(&target, share));
+            assert_eq!(to, landed, "{direction:?}, {name} at {share}");
+            let Some(DropMark::Line { from, to, .. }) = mark else { panic!("{direction:?}, {name} at {share}: {mark:?}") };
+            assert!((from.x - to.x).abs() >= target.rect.width() - 1.0, "{direction:?}: the line spans the row at the top level");
+        }
+        let (path, middle_row) = (row(&fixture, "First").center(), at(&row(&fixture, "Middle"), 0.5));
+        assert_eq!(marked_drop(&mut fixture, &app, path, middle_row), (None, None), "{direction:?}: the top level refuses First");
+    }
+
+    let (mut tree, [upper, middle, _, _, last]) = empty_top_layers();
+    tree.layers_on_top = true;
+    tree.only_on_top = vec![upper, middle];
+    tree.selection = LayerSelection::new(vec![last, upper], Some(upper), LayerPart::Pixels);
+    let (mut fixture, app) = rig(tree);
+    let (from, to) = (row(&fixture, "Upper").center(), at(&row(&fixture, "Middle"), 0.5));
+    let (_, landed) = marked_drop(&mut fixture, &app, from, to);
+    assert_eq!(landed.map(|(_, target, position, _)| (target, position)), Some((middle, LayerPosition::Into)), "a mixed drag");
+}
+
+/// While a filter lists a row without the layer that holds it, a layer bound to the top level is refused beside that row
+/// instead of joining its layer.
+#[trial]
+fn a_layer_bound_to_the_top_level_stays_out_of_a_group_the_filter_left_out() {
+    let mut tree = FakeLayers::default();
+    let holder = tree.add(None, LayerInfo::new("Layer", LayerKind::Layer), true);
+    tree.add(Some(holder), LayerInfo::new("Kept art", LayerKind::Path), false);
+    let below = tree.add(None, LayerInfo::new("Kept empty", LayerKind::Layer), false);
+    tree.only_on_top = vec![holder, below];
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "kept");
+    let (from, to) = (row(&fixture, "Kept empty").center(), at(&row(&fixture, "Kept art"), 0.1));
+    assert_eq!(marked_drop(&mut fixture, &app, from, to), (None, None));
+}
+
+/// A stacking key takes a layer bound to the top level past whole top-level layers, never into an open one.
+#[trial]
+fn stacking_keys_take_a_layer_bound_to_the_top_level_past_whole_layers() {
+    let all_the_way = Modifiers::COMMAND | Modifiers::SHIFT;
+    let (_, [upper, middle, lower, ..]) = empty_top_layers();
+    for (name, key, mods, landed) in [
+        ("Middle", Key::OpenBracket, Modifiers::COMMAND, Some((vec![middle], lower, LayerPosition::After, false))),
+        ("Upper", Key::OpenBracket, Modifiers::COMMAND, Some((vec![upper], lower, LayerPosition::Before, false))),
+        ("Upper", Key::OpenBracket, all_the_way, Some((vec![upper], lower, LayerPosition::After, false))),
+        ("Lower", Key::CloseBracket, Modifiers::COMMAND, Some((vec![lower], middle, LayerPosition::Before, false))),
+        ("Lower", Key::OpenBracket, Modifiers::COMMAND, None),
+        ("Upper", Key::CloseBracket, all_the_way, None),
+    ] {
+        let (mut tree, _) = empty_top_layers();
+        tree.only_on_top = vec![upper, middle, lower];
+        let (mut fixture, app) = rig(tree);
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(key, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{name} with {key:?} and {mods:?}");
+    }
+}
+
 /// The host is asked about the layer the drop lands in: a layer that takes nothing shows no mark over its middle or
 /// its edges, and the layer beside it still takes the drop.
 #[trial]
@@ -927,20 +1013,392 @@ fn send_backward_on_a_layer_above_an_open_sublayer_with_effects_steps_into_it() 
     assert_eq!(layer_drop(&take(&app)), Some((vec![top], sublayer, LayerPosition::Into, false)));
 }
 
-/// A stacking key that would take a row the tree keeps off the top level there takes it into the top-level layer at that
-/// place instead; a layer the tree lets lie there moves beside the others.
+/// Where a stacking key takes rows: the target and the place beside it, `None` where nothing moves.
+type Spot = Option<(u32, LayerPosition)>;
+
+/// What lies beside the layer whose rows the stacking keys move, or what that layer is.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    Open,
+    Closed,
+    Locked,
+    Hidden,
+    /// The layer of the rows takes a drop only with Cmd/Ctrl held, as a locked one does.
+    OwnLocked,
+    /// The group in that layer does.
+    OwnGroupLocked,
+}
+
+/// The stacking keys keep rows that may not lie at the top level in the layer or group that holds them: one place is past
+/// the next row there with everything in it, all the way is its top or bottom, and at the edge, or with rows of several
+/// layers or groups, nothing moves. What the layers beside it are changes nothing.
 #[trial]
-fn stacking_keys_take_a_row_kept_off_the_top_level_into_the_layer_there() {
+fn stacking_keys_keep_rows_off_the_top_level_in_their_layer_or_group() {
+    use LayerPosition::{After, Before, Into};
+    for beside in [Beside::Open, Beside::Closed, Beside::Locked, Beside::Hidden, Beside::OwnLocked, Beside::OwnGroupLocked] {
+        let mut tree = FakeLayers::default();
+        tree.layers_on_top = true;
+        let neighbour = |tree: &mut FakeLayers, name: &str| {
+            let mut info = LayerInfo::new(name, LayerKind::Layer);
+            info.visible = !matches!(beside, Beside::Hidden);
+            let layer = tree.add(None, info, !matches!(beside, Beside::Closed));
+            tree.add(Some(layer), LayerInfo::new(format!("In {name}"), LayerKind::Path), false);
+            layer
+        };
+        let above = neighbour(&mut tree, "Above");
+        let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+        let path = |tree: &mut FakeLayers, parent: u32, name: &str| tree.add(Some(parent), LayerInfo::new(name, LayerKind::Path), false);
+        let [top, mid] = ["top", "mid"].map(|name| path(&mut tree, home, name));
+        let group = tree.add(Some(home), LayerInfo::new("group", LayerKind::Group), true);
+        // Its effects rows lie above its first row.
+        let styled = tree.layer_mut(group);
+        (styled.info.has_effects, styled.effects_open, styled.effects) = (true, true, Some(effects(&["Drop Shadow", "Stroke"])));
+        let [g1, g2, g3] = ["g1", "g2", "g3"].map(|name| path(&mut tree, group, name));
+        let bottom = path(&mut tree, home, "bottom");
+        neighbour(&mut tree, "Below");
+        match beside {
+            Beside::Locked => tree.needs_cmd = Some(above),
+            Beside::OwnLocked => tree.needs_cmd = Some(home),
+            Beside::OwnGroupLocked => tree.needs_cmd = Some(group),
+            _ => {}
+        }
+        let (mut fixture, app) = rig(tree);
+        // The rows that move, then where Cmd+], Cmd+Shift+], Cmd+[ and Cmd+Shift+[ take them.
+        let cases: [(&[&str], &[u32], [Spot; 4]); 11] = [
+            (&["top"], &[top], [None, None, Some((group, Before)), Some((bottom, After))]),
+            (&["mid"], &[mid], [Some((home, Into)), Some((home, Into)), Some((bottom, Before)), Some((bottom, After))]),
+            (&["group"], &[group], [Some((mid, Before)), Some((home, Into)), Some((bottom, After)), Some((bottom, After))]),
+            (&["bottom"], &[bottom], [Some((group, Before)), Some((home, Into)), None, None]),
+            (&["g1"], &[g1], [None, None, Some((g3, Before)), Some((g3, After))]),
+            (&["g2"], &[g2], [Some((group, Into)), Some((group, Into)), Some((g3, After)), Some((g3, After))]),
+            (&["g3"], &[g3], [Some((g2, Before)), Some((group, Into)), None, None]),
+            (&["top", "mid"], &[top, mid], [None, None, Some((bottom, Before)), Some((bottom, After))]),
+            (&["g1", "g3"], &[g1, g3], [None, Some((group, Into)), None, Some((g2, After))]),
+            (&["mid", "g2"], &[mid, g2], [None; 4]),
+            (&["bottom", "Below"], &[], [None; 4]),
+        ];
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let keys =
+            [(Key::CloseBracket, Modifiers::COMMAND), (Key::CloseBracket, shift), (Key::OpenBracket, Modifiers::COMMAND), (Key::OpenBracket, shift)];
+        for (names, moved, landed) in cases {
+            for (at, name) in names.iter().enumerate() {
+                let at_row = row(&fixture, name).center();
+                fixture.hold(if at == 0 { Modifiers::NONE } else { Modifiers::COMMAND }).click_at(at_row).idle(40);
+            }
+            fixture.hold(Modifiers::NONE).settle();
+            for ((key, mods), landed) in keys.into_iter().zip(landed) {
+                take(&app);
+                fixture.key(key, mods).settle();
+                let expected = landed.map(|(target, position)| (moved.to_vec(), target, position, false));
+                assert_eq!(layer_drop(&take(&app)), expected, "{names:?} with {key:?} and {mods:?}, {beside:?}");
+            }
+        }
+    }
+}
+
+/// A sublayer steps into an open sublayer below it, except where no layer may lie at the top level either, as while an app
+/// isolates one layer: there it stays in its parent and goes past.
+#[trial]
+fn a_stacking_key_keeps_a_sublayer_of_an_isolated_layer_in_its_parent() {
+    for isolated in [false, true] {
+        let mut tree = FakeLayers::default();
+        (tree.layers_on_top, tree.isolated) = (true, isolated);
+        let layer = tree.add(None, LayerInfo::new("Layer", LayerKind::Layer), true);
+        let [a, b] = ["A", "B"].map(|name| tree.add(Some(layer), LayerInfo::new(name, LayerKind::Layer), true));
+        tree.add(Some(b), LayerInfo::new("In B", LayerKind::Path), false);
+        let (mut fixture, app) = rig(tree);
+        let at = row(&fixture, "A").center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+        let position = if isolated { LayerPosition::After } else { LayerPosition::Into };
+        assert_eq!(layer_drop(&take(&app)), Some((vec![a], b, position, false)), "isolated: {isolated}");
+    }
+}
+
+/// While a filter lists rows without the layers that hold them, a stacking key moves a row only beside a row of its own
+/// layer.
+#[trial]
+fn stacking_keys_keep_filtered_rows_in_their_layer() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let [[a1, a2], [b1, b2]] = ["a", "b"].map(|name| {
+        let layer = tree.add(None, LayerInfo::new(format!("Layer {name}"), LayerKind::Layer), true);
+        [1, 2].map(|n| tree.add(Some(layer), LayerInfo::new(format!("find {name}{n}"), LayerKind::Path), false))
+    });
+    let app: Shared = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
+    let shared = Rc::clone(&app);
+    let mut filter = LayerFilter::default();
+    (filter.by, filter.name) = (FilterBy::Name, String::from("find"));
+    let mut fixture = Fixture::new(move |ui| {
+        let app = &mut *shared.borrow_mut();
+        let out = LayersPanel::new(&app.tree).filter(Bind::bound(&mut filter)).show(ui);
+        app.events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    assert!(fixture.by_label("Layer a").is_none(), "the filter hides the layers");
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (name, key, mods, landed) in [
+        ("find a2", Key::CloseBracket, Modifiers::COMMAND, Some((vec![a2], a1, LayerPosition::Before, false))),
+        ("find a1", Key::OpenBracket, Modifiers::COMMAND, Some((vec![a1], a2, LayerPosition::After, false))),
+        ("find a1", Key::OpenBracket, shift, Some((vec![a1], a2, LayerPosition::After, false))),
+        ("find b2", Key::CloseBracket, shift, Some((vec![b2], b1, LayerPosition::Before, false))),
+        ("find a2", Key::OpenBracket, Modifiers::COMMAND, None),
+        ("find a2", Key::OpenBracket, shift, None),
+        ("find b1", Key::CloseBracket, Modifiers::COMMAND, None),
+        ("find b1", Key::CloseBracket, shift, None),
+    ] {
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).idle(40);
+        take(&app);
+        fixture.key(key, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{name} with {key:?} and {mods:?}");
+    }
+}
+
+/// While a filter lists rows without their groups, a stacking key takes a row that stays in its group past the listed
+/// rows of the groups between it and the next row of its own: an object in its layer, and a layer bound to the top
+/// level. A row that may lie anywhere stays in its own group where the rows of two groups meet.
+#[trial]
+fn stacking_keys_pass_the_filtered_rows_of_other_groups() {
+    // Two rows, a group with two more between them, and the rows of the next group.
+    let nested = |held: bool| {
+        let mut tree = FakeLayers::default();
+        let top = held.then(|| tree.add(None, LayerInfo::new("Holder", LayerKind::Layer), true));
+        let kind = if held { LayerKind::Path } else { LayerKind::Layer };
+        let first = tree.add(top, LayerInfo::new("find first", kind), false);
+        let group = tree.add(top, LayerInfo::new("Between", LayerKind::Group), true);
+        for name in ["find inner 1", "find inner 2"] {
+            tree.add(Some(group), LayerInfo::new(name, LayerKind::Path), false);
+        }
+        let last = tree.add(top, LayerInfo::new("find last", kind), false);
+        let next = tree.add(None, LayerInfo::new("Next", LayerKind::Layer), true);
+        tree.add(Some(next), LayerInfo::new("find other", LayerKind::Path), false);
+        (tree, first, last)
+    };
+    let pressed = |tree: FakeLayers, name: &str, key: Key| {
+        let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+        assert!(fixture.by_label("Between").is_none(), "the filter hides the group");
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(key, Modifiers::COMMAND).settle();
+        layer_drop(&take(&app))
+    };
+    for (key, from_first) in [(Key::OpenBracket, true), (Key::CloseBracket, false)] {
+        let name = if from_first { "find first" } else { "find last" };
+        for top_level in [false, true] {
+            let (mut tree, first, last) = nested(!top_level);
+            if top_level {
+                tree.only_on_top = vec![first, last];
+            } else {
+                tree.layers_on_top = true;
+            }
+            let landed =
+                if from_first { (vec![first], last, LayerPosition::Before, false) } else { (vec![last], first, LayerPosition::After, false) };
+            assert_eq!(pressed(tree, name, key), Some(landed), "{name}, bound to the top level: {top_level}");
+        }
+    }
+
+    // A listed group with a listed row in it is one place, with everything in it.
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let holder = tree.add(None, LayerInfo::new("Between", LayerKind::Layer), true);
+    let first = tree.add(Some(holder), LayerInfo::new("find first", LayerKind::Path), false);
+    let group = tree.add(Some(holder), LayerInfo::new("find group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("find inner", LayerKind::Path), false);
+    let last = tree.add(Some(holder), LayerInfo::new("find last", LayerKind::Path), false);
+    let below = Some((vec![first], last, LayerPosition::Before, false));
+    assert_eq!(pressed(tree.clone(), "find first", Key::OpenBracket), below, "below the group");
+    assert_eq!(pressed(tree, "find last", Key::CloseBracket), Some((vec![last], group, LayerPosition::Before, false)), "above the group");
+
+    // Rows that may lie anywhere: the key takes the first of two rows below the second, not into the next group, and
+    // takes the second on into it.
+    let mut tree = FakeLayers::default();
+    let [[a1, a2], [b1, b2]] = ["a", "b"].map(|name| {
+        let group = tree.add(None, LayerInfo::new(format!("Group {name}"), LayerKind::Group), true);
+        [1, 2].map(|n| tree.add(Some(group), LayerInfo::new(format!("find {name}{n}"), LayerKind::Pixel), false))
+    });
+    for (name, landed) in [("find a1", (vec![a1], a2, LayerPosition::After, false)), ("find a2", (vec![a2], b2, LayerPosition::Before, false))] {
+        let (mut fixture, app) = filtered_rig(tree.clone(), FilterBy::Name, "find");
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+        assert_eq!(layer_drop(&take(&app)), Some(landed), "{name}");
+    }
+    // A pointer still lands beside the row under the gap: at the top edge of the next group's first row, in that group.
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    let (from, to) = (row(&fixture, "find a1").center(), at(&row(&fixture, "find b1"), 0.1));
+    assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![a1], b1, LayerPosition::Before, false)));
+}
+
+#[trial]
+fn stacking_keys_gather_split_filtered_siblings_at_either_end_of_their_group() {
+    for (key, toward_back) in [(Key::OpenBracket, true), (Key::CloseBracket, false)] {
+        let mut tree = FakeLayers::default();
+        tree.layers_on_top = true;
+        let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+        let middle = if toward_back { ["find B", "Between"] } else { ["Between", "find B"] };
+        let [a, first, second, c] = ["find A", middle[0], middle[1], "find C"].map(|name| {
+            let kind = if name == "Between" { LayerKind::Group } else { LayerKind::Path };
+            tree.add(Some(home), LayerInfo::new(name, kind), kind == LayerKind::Group)
+        });
+        let (b, between) = if toward_back { (first, second) } else { (second, first) };
+        tree.add(Some(between), LayerInfo::new("find X", LayerKind::Path), false);
+
+        let position = if toward_back { LayerPosition::After } else { LayerPosition::Before };
+        let (at_end, end_lead) = if toward_back { ([b, c], "find C") } else { ([a, b], "find B") };
+        for (selected, lead, landed) in [([a, c], "find C", Some((vec![a, c], b, position, false))), (at_end, end_lead, None)] {
+            tree.selection = LayerSelection::new(selected.to_vec(), Some(selected[1]), LayerPart::Pixels);
+            let (mut fixture, app) = filtered_rig(tree.clone(), FilterBy::Name, "find");
+            assert!(fixture.by_label("Between").is_none());
+            let lead = row(&fixture, lead);
+            fixture.access(AccessActionKind::Focus, &lead).settle();
+            take(&app);
+            fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+            assert_eq!(layer_drop(&take(&app)), landed, "{key:?} with {selected:?}");
+        }
+    }
+}
+
+/// One step from the end of the group moves nothing, where all the way gathers the selected rows there.
+#[trial]
+fn a_split_selection_at_the_end_of_its_filtered_group_gathers_only_all_the_way() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let [a1, a2, a3] = ["find a1", "find a2", "find a3"].map(|name| tree.add(Some(home), LayerInfo::new(name, LayerKind::Path), false));
+    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Layer), true);
+    for name in ["find b1", "find b2"] {
+        tree.add(Some(other), LayerInfo::new(name, LayerKind::Path), false);
+    }
+    tree.selection = LayerSelection::new(vec![a1, a3], Some(a3), LayerPart::Pixels);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    let lead = row(&fixture, "find a3");
+    fixture.access(AccessActionKind::Focus, &lead).settle();
+    for (mods, landed) in [(Modifiers::COMMAND, None), (Modifiers::COMMAND | Modifiers::SHIFT, Some((vec![a1, a3], a2, LayerPosition::After, false)))]
+    {
+        take(&app);
+        fixture.key(Key::OpenBracket, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{mods:?}");
+    }
+}
+
+#[trial]
+fn send_backward_on_the_last_listed_child_leaves_it_before_a_hidden_sibling() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("find child", LayerKind::Path), false);
+    tree.add(Some(group), LayerInfo::new("Hidden sibling", LayerKind::Path), false);
+    tree.add(Some(home), LayerInfo::new("find next", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Hidden sibling").is_none());
+    let at = row(&fixture, "find child").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), None);
+}
+
+#[trial]
+fn bringing_the_first_listed_child_forward_leaves_it_after_a_hidden_sibling() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    let styled = tree.layer_mut(group);
+    (styled.info.has_effects, styled.effects_open, styled.effects) = (true, true, Some(effects(&[])));
+    tree.add(Some(group), LayerInfo::new("Hidden sibling", LayerKind::Path), false);
+    tree.add(Some(group), LayerInfo::new("find child", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Home").is_none());
+    assert!(fixture.by_label("Hidden sibling").is_none());
+    assert!(fixture.by_label("Effects").is_some());
+    let at = row(&fixture, "find child").center();
+    fixture.click_at(at).settle();
+    for mods in [Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND] {
+        take(&app);
+        fixture.key(Key::CloseBracket, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), None, "{mods:?}");
+    }
+}
+
+#[trial]
+fn bring_forward_to_the_first_slot_of_a_listed_group_reports_into() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let group = tree.add(Some(home), LayerInfo::new("find group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("find first", LayerKind::Path), false);
+    let second = tree.add(Some(group), LayerInfo::new("find second", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    let at = row(&fixture, "find second").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![second], group, LayerPosition::Into, false)));
+}
+
+#[trial]
+fn stacking_keys_enter_and_leave_a_listed_open_group_in_a_flattened_list() {
+    let mut tree = FakeLayers::default();
+    let hidden = tree.add(None, LayerInfo::new("Hidden group", LayerKind::Group), true);
+    tree.add(Some(hidden), LayerInfo::new("find promoted", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("find group", LayerKind::Group), true);
+    let child = tree.add(Some(group), LayerInfo::new("find child", LayerKind::Pixel), false);
+    let free = tree.add(None, LayerInfo::new("find free", LayerKind::Pixel), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Hidden group").is_none());
+    assert!(fixture.by_label("find promoted").is_some());
+    for (name, key, landed) in [
+        ("find free", Key::CloseBracket, (vec![free], group, LayerPosition::Into, false)),
+        ("find child", Key::OpenBracket, (vec![child], free, LayerPosition::Before, false)),
+    ] {
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(key, Modifiers::COMMAND).settle();
+        assert_eq!(layer_drop(&take(&app)), Some(landed), "{name}");
+    }
+}
+
+#[trial]
+fn bring_forward_in_a_flattened_group_passes_a_headerless_effect() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let styled = tree.add(Some(home), LayerInfo::new("find styled", LayerKind::Path), false);
+    let layer = tree.layer_mut(styled);
+    layer.info.has_effects = true;
+    layer.effects_open = true;
+    layer.effects = Some(SubRows::headless(vec![sub_row("Stroke")]));
+    let below = tree.add(Some(home), LayerInfo::new("find below", LayerKind::Path), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Stroke").is_some());
+    let at = row(&fixture, "find below").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![below], styled, LayerPosition::Before, false)));
+}
+
+/// A layer that may lie at the top level moves beside the others there, where a row of it moves inside it only.
+#[trial]
+fn stacking_keys_move_a_top_level_layer_beside_the_others_and_its_rows_inside_it() {
     let (mut tree, [upper, _, lower, first, last]) = empty_top_layers();
     tree.layers_on_top = true;
     let below = tree.add(None, LayerInfo::new("Bottom", LayerKind::Layer), true);
-    let resident = tree.add(Some(below), LayerInfo::new("Resident", LayerKind::Path), false);
+    tree.add(Some(below), LayerInfo::new("Resident", LayerKind::Path), false);
     let (mut fixture, app) = rig(tree);
     let all_the_way = Modifiers::COMMAND | Modifiers::SHIFT;
     for (name, key, mods, landed) in [
-        ("Last", Key::CloseBracket, all_the_way, Some((vec![last], upper, LayerPosition::Into, false))),
-        ("Last", Key::OpenBracket, Modifiers::COMMAND, Some((vec![last], below, LayerPosition::Into, false))),
-        ("First", Key::OpenBracket, all_the_way, Some((vec![first], resident, LayerPosition::After, false))),
+        ("Last", Key::CloseBracket, all_the_way, Some((vec![last], lower, LayerPosition::Into, false))),
+        ("Last", Key::OpenBracket, Modifiers::COMMAND, None),
+        ("First", Key::OpenBracket, all_the_way, Some((vec![first], last, LayerPosition::After, false))),
         ("First", Key::CloseBracket, Modifiers::COMMAND, None),
         ("Lower", Key::CloseBracket, all_the_way, Some((vec![lower], upper, LayerPosition::Before, false))),
     ] {
@@ -950,26 +1408,6 @@ fn stacking_keys_take_a_row_kept_off_the_top_level_into_the_layer_there() {
         fixture.key(key, mods).settle();
         assert_eq!(layer_drop(&take(&app)), landed, "{name} with {key:?} and {mods:?}");
     }
-}
-
-/// Bring to Front takes a path into an empty top-level layer even when its effects rows are visible.
-#[trial]
-fn bring_to_front_takes_a_path_into_an_empty_top_level_layer_showing_effects() {
-    let mut tree = FakeLayers::default();
-    tree.layers_on_top = true;
-    let upper = tree.add(None, LayerInfo::new("Upper", LayerKind::Layer), false);
-    tree.layer_mut(upper).info.has_effects = true;
-    tree.layer_mut(upper).effects_open = true;
-    tree.layer_mut(upper).effects = Some(effects(&["Drop Shadow", "Stroke"]));
-    let lower = tree.add(None, LayerInfo::new("Lower", LayerKind::Layer), true);
-    let path = tree.add(Some(lower), LayerInfo::new("Path", LayerKind::Path), false);
-    let (mut fixture, app) = rig(tree);
-    assert!(fixture.by_label("Effects").is_some(), "the effects rows are visible");
-    let at = row(&fixture, "Path").center();
-    fixture.click_at(at).settle();
-    take(&app);
-    fixture.key(Key::CloseBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
-    assert_eq!(layer_drop(&take(&app)), Some((vec![path], upper, LayerPosition::Into, false)));
 }
 
 /// With a top-level layer and a row of another layer selected, a stacking key does not take the layer into itself.
@@ -1048,14 +1486,38 @@ fn bring_forward_below_a_pixel_layers_empty_effects_header_moves_nothing() {
     assert_eq!(layer_drop(&take(&app)), None);
 }
 
-/// A host that takes no layer into `group` and every other drop.
-#[derive(PlainData)]
-struct RefusesGroup {
-    tree: FakeLayers,
-    group: u32,
+#[trial]
+fn bring_forward_in_a_flattened_list_refuses_the_gap_above_an_effects_header() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let styled = tree.add(Some(group), LayerInfo::new("find styled", LayerKind::Pixel), false);
+    let layer = tree.layer_mut(styled);
+    layer.info.has_effects = true;
+    layer.effects_open = true;
+    layer.effects = Some(effects(&[]));
+    tree.add(Some(group), LayerInfo::new("find below", LayerKind::Pixel), false);
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "find");
+    assert!(fixture.by_label("Group").is_none());
+    assert!(fixture.by_label("Effects").is_some());
+    let at = row(&fixture, "find below").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), None);
 }
 
-impl LayerTree for RefusesGroup {
+thread_local! {
+    static ASKED_DROP: Cell<Option<(usize, Option<u32>)>> = const { Cell::new(None) };
+}
+
+/// A host that can refuse a group or record the gap it was offered.
+#[derive(PlainData)]
+struct DropHost {
+    tree: FakeLayers,
+    refuses: Option<u32>,
+}
+
+impl LayerTree for DropHost {
     type Id = u32;
 
     fn children(&self, parent: Option<&u32>) -> Vec<u32> {
@@ -1094,9 +1556,46 @@ impl LayerTree for RefusesGroup {
         self.tree.blend_modes(group, current)
     }
 
-    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _mods: Mods) -> bool {
-        mv.parent != Some(LayerRowKey::Layer(self.group))
+    fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {
+        self.tree.top_level_takes(rows)
     }
+
+    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _mods: Mods) -> bool {
+        if let Some(group) = self.refuses {
+            return mv.parent != Some(LayerRowKey::Layer(group));
+        }
+        ASKED_DROP.set(Some((mv.to, mv.parent.as_ref().map(|key| *key.layer()))));
+        true
+    }
+}
+
+#[trial]
+fn a_redirected_stacking_key_asks_the_host_about_the_resolved_gap() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let home = tree.add(None, LayerInfo::new("Home", LayerKind::Layer), true);
+    let first = tree.add(Some(home), LayerInfo::new("find first", LayerKind::Path), false);
+    let between = tree.add(Some(home), LayerInfo::new("Between", LayerKind::Group), true);
+    for name in ["find inner one", "find inner two"] {
+        tree.add(Some(between), LayerInfo::new(name, LayerKind::Path), false);
+    }
+    let last = tree.add(Some(home), LayerInfo::new("find last", LayerKind::Path), false);
+    let tree = Tracked::new(DropHost { tree, refuses: None });
+    let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&events);
+    let mut filter = LayerFilter::default();
+    (filter.by, filter.name) = (FilterBy::Name, String::from("find"));
+    let mut fixture = Fixture::new(move |ui| {
+        sink.borrow_mut().extend(LayersPanel::new(&tree).filter_types([FilterBy::Name]).filter(Bind::bound(&mut filter)).show(ui).events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let at = row(&fixture, "find first").center();
+    fixture.click_at(at).settle();
+    ASKED_DROP.set(None);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(ASKED_DROP.take(), Some((2, Some(home))));
+    assert_eq!(layer_drop(&events.borrow()), Some((vec![first], last, LayerPosition::Before, false)));
 }
 
 /// Below an open group's effects rows the drop the host is asked about is the one released: a host that takes nothing
@@ -1104,7 +1603,7 @@ impl LayerTree for RefusesGroup {
 #[trial]
 fn below_a_groups_effects_the_host_is_asked_about_the_drop_released() {
     let (tree, group, _) = styled_group(true);
-    let tree = Tracked::new(RefusesGroup { tree, group });
+    let tree = Tracked::new(DropHost { tree, refuses: Some(group) });
     let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
     let sink = Rc::clone(&events);
     let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&tree).show(ui).events));
