@@ -13,9 +13,11 @@ use super::words::TextWords;
 use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Meta as _, Numeric, OverlayUi,
-    Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Meta as _, Numeric,
+    OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip,
+    Validity, WordSetCx as _, announce,
 };
+use crate::form::slider_field::parts_name;
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
@@ -25,8 +27,8 @@ use crate::style::{ComponentStyle, Span, StyleColor, StyleCx, SurfaceLook, TextI
 use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
-    Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
+    Codec, ColumnKey, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
+    PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -602,6 +604,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// A percent field that reads with a codec of its own (`codec`) still lays its number out against its sign, as one
+    /// without a codec does, instead of in the middle of its room. Off by default: a codec decides the field's look.
+    /// The decimals stay the codec's.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
     /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps. Both are of the field's own step, also with an
     /// [`arrow_step`](Self::arrow_step). Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
@@ -741,6 +748,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Text that is no number is an invalid entry ([`NumberOutput::invalid_entry`]): the field lets it go when focus
     /// leaves it or Enter commits it, and the value goes back.
     invalid_entries: bool,
+    /// A typed fraction is an invalid entry ([`NumberField::invalid_fractions`]).
+    invalid_fractions: bool,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -763,6 +772,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
     #[prop]
     display_max_decimals: Option<usize>,
+    /// Fit the extra places of [`display_max_decimals`](Self::display_max_decimals) inside a plain field's padding
+    /// at rest. Editing and assistive technology keep the full number. The regular precision is the lower limit.
+    #[prop]
+    fit_display_decimals: bool,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -796,6 +809,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// The wheel run that ended in this pass while the field had no focus: `finish` announces its value.
+    wheel_ended: Option<GestureId>,
     /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
     step_ran: bool,
     /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
@@ -912,6 +927,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_typed: false,
             truncate_scrubbed: false,
             step_keeps_decimals: false,
+            percent_layout: false,
             shift_fine_arrows: false,
             proportional_wheel: false,
             dialog_step_keys: false,
@@ -940,11 +956,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             explicit_plus: false,
             strict_decimal: false,
             invalid_entries: false,
+            invalid_fractions: false,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
             max_decimals: None,
             display_max_decimals: None,
+            fit_display_decimals: false,
             lengths: None,
             scale: 1.0,
             fallback_length_unit: None,
@@ -964,6 +982,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
+            wheel_ended: None,
             step_ran: false,
             slid: false,
             arrow_dragged: false,
@@ -1016,6 +1035,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub fn invalid_entries(mut self) -> Self {
         self.invalid_entries = true;
         self.options.cancel_rejected_submit = true;
+        self
+    }
+
+    /// The field takes whole numbers only, as [`whole_only`](Self::whole_only) does, and a typed number with a fraction
+    /// is an invalid entry: it commits cut toward zero to the whole number (12.5 keeps 12), held to the whole numbers
+    /// in the range, and is reported in [`NumberOutput::invalid_entry`] with the typed number, not in
+    /// [`NumberOutput::out_of_range`]. A number past the range is still clamped and reported there. The Enter that
+    /// commits either stays with the field, as with `whole_only`.
+    ///
+    /// A number typed with a unit the field converts ("1 cm" in a length field that shows pixels) is not a typed
+    /// fraction: it commits as the nearest whole number of the shown unit with no report, unless that lies past the
+    /// range. So does a number typed without a unit where the field reads those in another unit than it shows
+    /// (`LengthUnits::bare_in`). A fraction typed with the shown unit's own spelling ("12.5 px") is an invalid entry
+    /// like a bare one. An expression that ends without a unit of its own ("25/2", "1 cm*2", "12.5 px*1") counts as a
+    /// number typed without a unit, whatever units it names before.
+    #[must_use]
+    pub fn invalid_fractions(mut self) -> Self {
+        self.whole_only = true;
+        self.invalid_fractions = true;
         self
     }
 
@@ -1155,8 +1193,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start, the plain run ends at its end.
         let centred = self.look == NumberLook::Centred;
-        self.options.centred = centred && !self.is_percent();
-        self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
+        let against_sign = self.is_percent() || (self.percent_layout && self.shown_kind() == Some(UnitKind::Percent));
+        self.options.centred = centred && !against_sign;
+        self.options.end_aligned = (centred && against_sign) || self.look == NumberLook::Plain;
         // A monospace number sits on the line of body text beside it, and a monospace readout on its own.
         let line = if self.face == NumberFace::Readout { self.readout_role } else { TypeRole::Body };
         (self.options.mono, self.options.role) = (false, line);
@@ -1377,8 +1416,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
     /// selection does not have.
-    fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
-        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+    fn painted_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
+        self.shown_unit(units, value).filter(|_| value.is_some() && !non_finite(value))
     }
 
     /// `stored` in the shown unit.
@@ -1572,6 +1611,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
+            invalid_fractions: self.invalid_fractions,
+            shown_unit: self.shown_kind(),
+            // The lengths' bare unit is the length reader's, which reads a bare number in it only where it converts to
+            // the shown unit; a codec of the field's own reads a bare number as shown.
+            bare_unit: self.lengths.filter(|_| self.fallback_length_unit.is_none() && self.codec.is_none()).and_then(|lengths| {
+                let bare = lengths.bare?;
+                env.units().length_scale(LengthUnits::new(bare, lengths.shown, lengths.pixels_per_inch)).map(|_| bare)
+            }),
             mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -1596,7 +1643,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !ruled.applies_as_typed(&draft) {
             return None;
         }
-        ruled.parse_tagged(&draft, current).ok()?.1.held.map(|typed| self.range_alert(typed, self.shown_number(cx.value())))
+        // A fraction that is an invalid entry is no range report: the commit reports it.
+        let held = ruled.parse_tagged(&draft, current).ok()?.1.held.filter(|typed| !self.is_invalid_fraction(*typed))?;
+        Some(self.range_alert(held, self.shown_number(cx.value())))
+    }
+
+    /// Whether `held`, a typed number the rule held, is a fraction inside the range of a field where such a fraction
+    /// is an invalid entry ([`NumberField::invalid_fractions`]) and not a number past the range.
+    fn is_invalid_fraction(&self, held: f64) -> bool {
+        self.invalid_fractions && self.rule().bounds().contains(&held)
     }
 
     /// The chevrons after the text, in order, with their parts and accessible names. A slider chevron that is a focus
@@ -1731,6 +1786,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.stepped = true;
         self.step_ran = true;
         if cx.in_wheel_run() {
+            self.note_wheel_end(cx);
             cx.commit();
         }
         let rule = self.rule();
@@ -1767,6 +1823,29 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 && matches!(self.offset_precision, OffsetPrecision::Shown))
     }
 
+    /// Announces the field's name and `value` as the field shows it at rest, with its unit: a screen reader reads the
+    /// value changes of the focused control alone.
+    fn announce_value(&self, cx: &Cx<'_, Self>, value: &V) {
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        let ruled = self.ruled(&cx.env, false, names);
+        let name = cx.env.resolve(&parts_name(cx.label(), cx.field_label())).as_str().to_owned();
+        // A value that holds no number reads as the dash a face of its own paints, with no unit.
+        let shown = Some(self.rest_text(value, &ruled, &cx.env))
+            .filter(|text| !text.is_empty() && (!self.shows_blank(Some(value)) || self.derives(Some(value))));
+        let unit = self.painted_unit(&cx.env.units(), Some(value)).filter(|_| shown.is_some());
+        let unit = unit.map(|unit| cx.env.resolve(&unit).as_str().to_owned());
+        let parts = [Some(name), Some(shown.unwrap_or_else(|| BLANK.to_owned())), unit];
+        let said: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
+        announce(&cx.response.ctx, said.join(" "), Politeness::Polite);
+    }
+
+    fn note_wheel_end(&mut self, cx: &Cx<'_, Self>) {
+        // Keep the earlier run if a second one begins and commits in this pass (its events fold into a Set).
+        if self.wheel_ended.is_none() && !cx.is_focused() {
+            self.wheel_ended = cx.wheel_run_id();
+        }
+    }
+
     fn wheel_move(&mut self, cx: &mut Cx<'_, Self>, rule: &Rule, fine_shows: bool, refused: bool) {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
@@ -1775,6 +1854,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.proportional_wheel && wheel_rule == WheelRule::Scaled && !self.whole_steps && !self.whole_only && self.stepper.is_none();
         let wheel = if wheel_rule == WheelRule::Scaled && !refused && !proportional { cx.take_value_wheel() } else { cx.take_wheel() };
         if let Some(wheel) = wheel {
+            // `wheel_run` commits the running run on both phases: a new gesture can start in the pass the last one ends.
+            if matches!(wheel.phase, WheelPhase::Start | WheelPhase::End) {
+                self.note_wheel_end(cx);
+            }
             // A focused field that applies on commit steps a pending draft as its keys do: from the draft, in the text.
             // A draft that reads as no number (all of it deleted) steps from the value, still in the text.
             let drafting = self.applies_on_commit && (self.drafted.is_some() || self.has_pending(cx));
@@ -2232,12 +2315,55 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
-        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
-        // padding it needs as a longer number does.
+        let mut fitted = None;
+        // A derived value is measured as it shows at rest, in parentheses with its unit.
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.rest_text(value, &self.ruled(&cx.env, false, names), &cx.env);
-            cx.field_text(&self.value_run(self.edit_look(cx.style), text.as_str())).x
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let mut ruled = self.ruled(&cx.env, false, names);
+            let measure = |text: &str| cx.field_text(&self.value_run(self.edit_look(cx.style), text)).x;
+            let width = measure(&self.rest_text(value, &ruled, &cx.env));
+            if self.fit_display_decimals
+                && self.face == NumberFace::Plain
+                && self.display_max_decimals.is_some()
+                && self.fixed_decimals.is_none()
+                && self.custom_codec().is_none()
+                && !cx.is_focused()
+                && cx.text_rests(text_part::<V>(), &self.options)
+                && !self.rests_apart(value, &cx.env)
+            {
+                // The room the text has once the adornment gaps are gone and the padding is whole: what `laid_out`
+                // gives a reading before it takes any of the padding.
+                let mut bare = cx.style.line();
+                bare.metrics.gap = 0.0;
+                let room = place_in(cx.content_rect, &bare, &self.leading, &self.trailing, rtl).text.width();
+                if width > room {
+                    // Try only the extra places. A nonzero value must never shrink to a visible zero.
+                    let number = self.shown_number(Some(value)).unwrap_or_default();
+                    // The shortest nonzero reading tried: when none fits, the field rests at it (the regular precision
+                    // for a long value) rather than at every extra place.
+                    let mut shortest = None;
+                    for places in (self.decimals()..ruled.inner.decimals()).rev() {
+                        ruled.inner = ruled.inner.at_most(places);
+                        let text = ruled.format(value);
+                        // The codec rounds the binary value itself, which a scaled product can misjudge at the half
+                        // step: stop when it writes no nonzero digit for a nonzero number. A digit of the unit is not one.
+                        if number != 0.0 && number.is_finite() && !ruled.number_text(value).bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+                            break;
+                        }
+                        let shorter = measure(&text);
+                        if shorter <= room {
+                            fitted = Some(text);
+                            return shorter;
+                        }
+                        shortest = Some((text, shorter));
+                    }
+                    if let Some((text, shorter)) = shortest {
+                        fitted = Some(text);
+                        return shorter;
+                    }
+                }
+            }
+            width
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -2270,7 +2396,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
         // keeps the plain number for the edit to start from.
-        self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        self.options.resting =
+            fitted.or_else(|| shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -2517,6 +2644,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.stepped = true;
             self.step_ran = false;
             if cx.in_wheel_run() {
+                self.note_wheel_end(cx);
                 cx.commit();
             }
             let next = if self.whole_scalar_values { next.round() } else { next };
@@ -2569,7 +2697,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         };
         let access_step = self.scalar_access_step;
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
-        if let Some(unit) = self.painted_unit(cx) {
+        if let Some(unit) = self.painted_unit(&cx.env.units(), cx.value()) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
@@ -2597,7 +2725,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NumberFace::Plain => {}
             }
         }
-        if self.painted_unit(cx).is_some()
+        if self.painted_unit(&cx.env.units(), cx.value()).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
         {
             unit.paint_at(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role, self.options.scale);
@@ -2639,11 +2767,22 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let invalid = text.is_some_and(|outcome| outcome.invalid);
         let committed = text.and_then(|outcome| outcome.committed);
         let kept = self.shown_number(cx.value());
-        let out_of_range = committed
-            .filter(|note| !note.wrong_decimal)
-            .and_then(|note| note.held)
-            .map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
+        let held = committed.filter(|note| !note.wrong_decimal).and_then(|note| note.held);
+        // A fraction cut in a field where it is an invalid entry is reported as one, below.
+        let cut_fraction = held.filter(|typed| self.is_invalid_fraction(*typed));
+        let out_of_range = held.filter(|_| cut_fraction.is_none()).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
+        // The binding's check has run: a value it refused canceled the run, and one it fixed is the commit's.
+        if let Some(ended) = self.wheel_ended
+            && let Some(after) = edit.events.iter().find_map(|event| match event {
+                EditEvent::Commit { id, before, after, .. } if *id == ended => {
+                    Some(after).filter(|after| before.same().is_none_or(|before| !self.same_value(before, after)))
+                }
+                _ => None,
+            })
+        {
+            self.announce_value(&cx, after);
+        }
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
@@ -2654,6 +2793,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let invalid_entry = committed
             .filter(|note| note.wrong_decimal)
             .map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept))
+            .or_else(|| cut_fraction.map(|typed| self.range_alert(typed, kept)))
             .or_else(|| (refused || unreadable).then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();

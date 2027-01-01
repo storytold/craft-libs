@@ -458,6 +458,112 @@ fn proportional_field_wheel_preserves_fractional_turns_and_each_events_shift_sta
     assert_eq!(value.get(), mixed);
 }
 
+/// The wheel over a field without the focus announces the value it left once, when its gesture ends; a focused field's
+/// value is read from its own node.
+#[trial]
+fn a_wheel_gesture_on_an_unfocused_field_announces_the_final_value_once() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::{Message, WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::access::NodeKey;
+    use craft_ui::testing::focus::set_value;
+    use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
+    use craft_ui::text::StepArrows;
+    #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+    enum Case {
+        /// The field names itself.
+        Named,
+        /// The field has no name of its own and sits in a labeled row.
+        InRow,
+        Focused,
+        /// The binding refuses every value over 50.
+        Refused,
+        Fixed,
+        Blank,
+        /// Assistive technology sets the value, which focuses the field.
+        AccessSet,
+        StepButton,
+    }
+    for case in [Case::Named, Case::InRow, Case::Focused, Case::Refused, Case::Fixed, Case::Blank, Case::AccessSet, Case::StepButton] {
+        let (value, field) = (Cell::new(50.0_f64), Cell::new((egui::Id::NULL, Rect::NOTHING)));
+        let mut show = |ui: &mut Ui| {
+            let mut now = value.get();
+            with_env(
+                ui,
+                |env| env.wheel = Some(WheelScope::Free),
+                |ui| {
+                    let mut number = |ui: &mut Ui, name: &'static str| {
+                        let binding = Bind::bound(&mut now).check_with(case, |&case, &value| match case {
+                            Case::Refused if value > 50.0 => Validity::Refuse(Message::new("Too fast")),
+                            Case::Fixed => Validity::Fix(50.0),
+                            Case::Blank => Validity::Fix(f64::INFINITY),
+                            _ => Validity::Ok,
+                        });
+                        let mut number = NumberField::named(name, binding).range(0.0..=100.0).step(1.0).unit("rpm");
+                        if case == Case::StepButton {
+                            number = number.step_arrows(StepArrows::Leading);
+                        }
+                        let out = number.show(ui);
+                        field.set((out.edit.response.id, out.edit.response.rect));
+                    };
+                    if case == Case::InRow {
+                        Field::new("Speed").show(ui, |ui, _| number(ui, ""));
+                    } else {
+                        number(ui, "Speed");
+                    }
+                },
+            );
+            value.set(now);
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        if case == Case::Focused {
+            request(&frames.ctx, FocusTarget::Id(field.get().0));
+        }
+        frames.frame(vec![moved(field.get().1.center())], &mut show);
+        frames.idle(2, &mut show);
+        take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            frames.frame(vec![wheel_lines(1.0)], &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        assert_eq!(said, Vec::<String>::new(), "{case:?}: nothing while the gesture runs");
+        if case == Case::StepButton {
+            let node = NodeKey::of(field.get().0).into();
+            let up = part_rect_of_node(&frames.ctx, node, NumberField::STEP_UP).expect("the up step button").center();
+            frames.frame(vec![moved(up)], &mut show);
+            frames.frame(vec![press(up)], &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+            assert_eq!(said, ["Speed 52 rpm"], "the press ends and announces the wheel run immediately");
+            frames.frame(vec![release(up)], &mut show);
+        } else if case == Case::AccessSet {
+            frames.frame(vec![set_value(field.get().0, 75.0)], &mut show);
+        } else if case != Case::Blank {
+            // The pass that ends the first gesture starts the next one.
+            frames.advance(craft_behavior::GESTURE_GAP * 2.0);
+            frames.frame(vec![wheel_lines(1.0)], &mut show);
+        }
+        said.extend(take_output(&frames.ctx).announcements);
+        frames.advance(craft_behavior::GESTURE_GAP * 2.0);
+        for _ in 0..3 {
+            frames.frame(Vec::new(), &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        let (left, expected): (f64, &[&str]) = match case {
+            Case::Named | Case::InRow => (53.0, &["Speed 52 rpm", "Speed 53 rpm"]),
+            Case::Focused => (53.0, &[]),
+            Case::Refused | Case::Fixed => (50.0, &[]),
+            Case::Blank => (f64::INFINITY, &["Speed —"]),
+            Case::AccessSet => (75.0, &[]),
+            Case::StepButton => (53.0, &["Speed 52 rpm"]),
+        };
+        assert_eq!(value.get(), left, "{case:?}: the value the gesture left");
+        assert_eq!(said, expected, "{case:?}: after the gesture");
+    }
+}
+
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
 #[trial]
 fn horizontal_arrows_move_the_caret_and_leave_the_value() {
@@ -2133,6 +2239,85 @@ fn a_typed_value_past_the_range_commits_the_end_and_reports_it_once() {
     fixture.drag_at(amount.rect.center(), Vec2::new(60.0, 0.0));
     fixture.settle();
     assert_eq!(alerts.borrow().len(), 3, "a value in range, keys, the wheel and a scrub report nothing: {:?}", alerts.borrow());
+}
+
+/// A field where a typed fraction is an invalid entry (photocraft#26903) cuts it toward zero and reports it as one,
+/// not as a number past the range; a number past the range is clamped and reported as before, fraction or not.
+#[trial]
+fn a_field_with_invalid_fractions_cuts_a_fraction_and_reports_an_invalid_entry() {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+
+    type Seen = Rc<RefCell<Vec<RangeAlert>>>;
+    type Ran = (Vec<RangeAlert>, Vec<RangeAlert>, Option<f64>);
+    let run_with = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>, own_codec: bool| -> Ran {
+        let value = Rc::new(Cell::new(Some(*range.start())));
+        let (ranges, invalids): (Seen, Seen) = Default::default();
+        let (held, range_seen, invalid_seen) = (value.clone(), ranges.clone(), invalids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // The trial reads its own dot-separator reader, so "50.6" is a number wherever it runs.
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount");
+            let field = if let Some(lengths) = lengths { field.lengths(lengths) } else { field };
+            let field = if own_codec { field.codec(NumberCodec::new(Reader::new(), 0)) } else { field };
+            let out = field.range(range.clone()).invalid_fractions().show(ui);
+            held.set(now);
+            range_seen.borrow_mut().extend(out.out_of_range.clone());
+            invalid_seen.borrow_mut().extend(out.invalid_entry.clone());
+            // Where the focus goes to commit the field.
+            NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&amount).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.click(&other).settle();
+        (ranges.borrow().clone(), invalids.borrow().clone(), value.get())
+    };
+    let run_in = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>| run_with(typed, range, lengths, true);
+    let run = |typed: &str| run_in(typed, -100.0..=100.0, None);
+
+    for (typed, cut) in [("50.6", 50.0), ("-2.5", -2.0)] {
+        let (ranges, invalids, kept) = run(typed);
+        assert_eq!(kept, Some(cut), "{typed} is cut toward zero");
+        assert!(ranges.is_empty(), "{typed} is no number past the range");
+        assert_eq!(invalids.len(), 1, "{typed} is one invalid entry");
+        assert_eq!((invalids[0].kept, invalids[0].whole), (cut, true), "the entry names the kept value and whole numbers");
+        assert_ne!(invalids[0].typed, invalids[0].kept, "and the fraction typed");
+    }
+    let (ranges, invalids, kept) = run("150.5");
+    assert_eq!(kept, Some(100.0), "a number past the range takes the nearest end");
+    assert_eq!((ranges.len(), invalids.len()), (1, 0), "with the range report alone");
+    // Also in a range that holds no whole number, where cutting first would land on the other end.
+    let (ranges, invalids, kept) = run_in("1.9", 1.2..=1.8, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(1.8), 1, 0), "a fraction past the range takes the end it passed");
+    let (ranges, invalids, kept) = run_in("0.45", 0.2..=0.4, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(0.4), 1, 0), "also where rounding it would pass the other end");
+    let (ranges, invalids, kept) = run("60");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(60.0), 0, 0), "a whole number in range commits silently");
+    // The field's own codec reads a bare number as the shown unit, whatever unit its lengths name for bare numbers:
+    // nothing was converted, so the fraction is an invalid entry here too.
+    let bare_elsewhere = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Millimetres);
+    let (ranges, invalids, kept) = run_in("12.5", 1.0..=100.0, Some(bare_elsewhere));
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the field's own codec read unconverted is cut and reported");
+    // So does the length reader where the unit named for bare numbers is no length: it reads them as shown. A bare
+    // unit it does convert rounds quietly: 2 mm at 72 pixels to the inch is 5.7 px. (The field starts at 1, so the
+    // typed number must differ from it to be an edit.)
+    let no_length = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Percent);
+    let (ranges, invalids, kept) = run_with("12.5", 1.0..=100.0, Some(no_length), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the length reader read unconverted is cut and reported");
+    let (ranges, invalids, kept) = run_with("2", 1.0..=100.0, Some(bare_elsewhere), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(6.0), 0, 0), "a converted bare number rounds with no report");
+    // An expression's whole result is no fraction for the rounding error its arithmetic leaves.
+    let (ranges, invalids, kept) = run("0.29*100");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(29.0), 0, 0), "0.29*100 is 29, with no report");
+    // A fraction typed after a number so large that its rounding error is as large is still a fraction.
+    let (ranges, invalids, kept) = run_in("281474976710656.5", -1e15..=1e15, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(281_474_976_710_656.0), 0, 1), "a half typed after 2^48 is cut and reported");
 }
 
 /// A whole-number field that promises to keep its value (photocraft#12501's Opacity): a typed fraction is not

@@ -677,6 +677,26 @@ fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     assert!(workspace.layout().floating.is_empty(), "its window closes");
 }
 
+/// A stacked rail with invalid heights keeps the minimum and maximum of an ordinary group.
+#[trial]
+fn a_stacked_rail_with_invalid_heights_keeps_its_panel_limits() {
+    let sizes = sizes();
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |panel: &usize| {
+        if *panel == EXPLORER { SizeLimits::new(vec2(80.0, 60.0), vec2(600.0, 100.0)) } else { SizeLimits::at_least(vec2(80.0, 20.0)) }
+    };
+    let base = FrameRules::new(&limits);
+    for wanted in [0.0, 240.0] {
+        let root = Node::split(Axis::Y, SplitSize::FixedFirst(wanted), Node::tabs(vec![EXPLORER], 0), Node::tabs(vec![LIBRARY], 0));
+        let shown = |rules: &FrameRules<'_, usize>| frames(&root, room, &sizes, rules, false).groups[0].rect;
+        let ordinary = shown(&base);
+        for pair in [[f32::NAN, 70.0], [0.0, f32::INFINITY], [-1.0, 70.0], [0.0, SizeLimits::BOUND + 1.0], [50.0, 40.0]] {
+            let heights = |panel: &usize| (*panel == EXPLORER).then_some(pair);
+            assert_eq!(shown(&base.rail_heights(&heights)), ordinary, "{pair:?} leaves the group at its ordinary size when it asks for {wanted}");
+        }
+    }
+}
+
 #[trial]
 fn transient_dock_width_keeps_the_canvas_and_its_split_in_place() {
     let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);

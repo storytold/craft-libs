@@ -217,6 +217,15 @@ pub struct SliderField<'a> {
     /// ([`NumberField::whole_steps`]). Off by default: Alt steps a tenth where the decimals show it.
     #[prop(flag)]
     whole_steps: bool,
+    /// The number field's keys and step buttons add the step to the value as it is, Shift ten steps
+    /// ([`NumberField::step_keeps_decimals`]), instead of first going to the next multiple of the step: 7 with Shift+Up
+    /// is 17, not 10. Off by default. The slider's own keys are unchanged.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
+    /// A percent field with a `number_codec` still lays its number out against its sign
+    /// ([`NumberField::percent_layout`]), as one without a codec does. Off by default.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -425,6 +434,8 @@ impl<'a> SliderField<'a> {
             offset_precision: OffsetPrecision::Shown,
             commit_typed: false,
             whole_steps: false,
+            step_keeps_decimals: false,
+            percent_layout: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -548,6 +559,8 @@ impl<'a> SliderField<'a> {
             offset_precision: self.offset_precision,
             commit_typed: self.commit_typed,
             whole_steps: self.whole_steps,
+            step_keeps_decimals: self.step_keeps_decimals,
+            percent_layout: self.percent_layout,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -605,6 +618,8 @@ struct Look {
     offset_precision: OffsetPrecision,
     commit_typed: bool,
     whole_steps: bool,
+    step_keeps_decimals: bool,
+    percent_layout: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -834,6 +849,8 @@ impl Look {
         let field = field.commit_typed(self.commit_typed);
         let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
+        let field = if self.step_keeps_decimals { field.step_keeps_decimals() } else { field };
+        let field = if self.percent_layout { field.percent_layout() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
@@ -863,8 +880,8 @@ impl Look {
 
 /// The name of the slider and the number field: the composite's own label, or, without one, the label of the enclosing
 /// field that names it (the inline row's "Opacity: slider, field"). The group takes that label from its field; its parts
-/// are read on their own, so each carries it too.
-fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
+/// are read on their own, so each carries it too. A number field announces its wheel edits under this name.
+pub(crate) fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
     if !own.as_str().is_empty() {
         return own;
     }

@@ -127,6 +127,20 @@ fn toggling_holds_rebuilds_the_rows_and_the_keymap_view() {
     assert!(rig.has("Save: Hold K"), "switched on again, the hold is back");
 }
 
+/// A read-only dialog shows the hold setting and does not change it.
+#[trial]
+fn a_read_only_dialog_keeps_the_hold_setting() {
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), fixture::options().with(|o| o.editable = false), setting(true));
+    let switch = rig.named("Hold Shortcuts", Role::SWITCH);
+    assert!(rig.fixture.tree().is_disabled_key(switch.node));
+    let delay = rig.find("Hold delay (seconds):");
+    assert!(rig.fixture.tree().is_disabled_key(delay.node));
+    rig.click("Hold Shortcuts");
+    let shared = rig.shared.borrow();
+    assert_eq!(shared.holds, Some(setting(true)));
+    assert!(shared.km.holds());
+}
+
 #[trial]
 fn the_hold_column_explains_why_it_refuses_backtick() {
     let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), fixture::options(), setting(true));

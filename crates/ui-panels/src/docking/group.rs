@@ -32,7 +32,7 @@ use crate::style::{
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{
-    CursorIcon, CursorPriority, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense, keyed,
+    Axis, CursorIcon, CursorPriority, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense, keyed,
 };
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
@@ -100,19 +100,15 @@ impl GripMarks {
         GripMarks { ink: cx.color(cx.tokens.color.line.grip), look: cx.env::<DockGripMarks>() }
     }
 
-    /// Paints the row in the grip strip `strip`: centred across it, and [`GRIP_ABOVE`] below its middle, so the strip
-    /// keeps that much more room above the marks than below them.
-    pub(super) fn paint_in(&self, ui: &PaintUi<'_>, strip: Rect) {
-        self.paint(ui, strip.center() + Vec2::new(0.0, GRIP_ABOVE / 2.0));
-    }
-
-    /// Paints the row centred on `centre`.
-    fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
+    /// Paints the marks down the middle of `strip` at the start of a flat rail, or across a top strip, with
+    /// [`GRIP_ABOVE`] more room above the marks than below them.
+    pub(super) fn paint_in(&self, ui: &PaintUi<'_>, strip: Rect, ticks_down: bool) {
         if self.look == DockGripMarks::Hidden {
             return;
         }
         let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
-        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
+        let (axis, centre) = if ticks_down { (Axis::Y, strip.center()) } else { (Axis::X, strip.center() + Vec2::new(0.0, GRIP_ABOVE / 2.0)) };
+        ui.draw().grip_ticks_along(&look, axis, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
     }
 }
 
@@ -179,6 +175,9 @@ pub struct GroupGrip<P: Clone + Send + Sync + 'static> {
     /// The grip shows the dock's row of grip marks in its middle; else it is an unmarked band.
     #[prop]
     ticks: bool,
+    /// The marks run down the strip at the start of a flat rail. By default they run across the top strip.
+    #[prop]
+    ticks_down: bool,
     double: bool,
     started: Option<Pos2>,
 }
@@ -186,7 +185,7 @@ pub struct GroupGrip<P: Clone + Send + Sync + 'static> {
 impl<P: Clone + Send + Sync + 'static> GroupGrip<P> {
     /// The grip of `unit`, whose shown panel is `active`.
     pub fn new(unit: DragUnit<P>, active: PanelKey) -> Self {
-        GroupGrip { common: Common::new(), unit, active, ghost: None, movable: true, ticks: false, double: false, started: None }
+        GroupGrip { common: Common::new(), unit, active, ghost: None, movable: true, ticks: false, ticks_down: false, double: false, started: None }
     }
 }
 
@@ -232,7 +231,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.ticks {
-            cx.style.marks.paint_in(ui, cx.rect);
+            cx.style.marks.paint_in(ui, cx.rect, self.ticks_down);
         }
     }
 

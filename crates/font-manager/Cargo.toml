@@ -70,6 +70,8 @@ craft-fonts-build = { workspace = true }
 
 [dev-dependencies]
 craft-font-manager = { path = ".", features = ["suite"] }
+# The palette window of the picker's trial.
+craft-ui-test-kit = { workspace = true, features = ["suite"] }
 # The shared preview test vectors.
 serde_json = { workspace = true }
 # Test faces built in memory: the Appearance trials' faces, and faces for the script filter

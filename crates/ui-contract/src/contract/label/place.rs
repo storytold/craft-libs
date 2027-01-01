@@ -5,7 +5,7 @@ use super::props::{
     CaptionAlign, CaptionColumn, FieldLayout, FormLabelColumn, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, UncaptionedRows,
 };
 use super::step::LabelIn;
-use crate::contract::Show;
+use crate::contract::{ColumnLead, Show};
 use crate::runtime::access::scope::{self};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::Env;
@@ -34,6 +34,10 @@ pub(crate) struct Placed {
 /// measured can come out a rounding narrower, since egui rounds placed rects to its layout grid.
 pub(crate) fn with_tolerance(ctx: &egui::Context, room: f32) -> f32 {
     room + measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx))
+}
+
+pub(super) fn label_room(ctx: &egui::Context) -> Option<f32> {
+    crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0)
 }
 
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
@@ -131,6 +135,8 @@ fn shared_labels(ctx: &egui::Context, input: &LabelIn<'_>, gap: f32, own: f32) -
         reports: input.reports_control_min,
         bounded: !input.egui_cell && !input.content_row,
         leaf: input.leaf,
+        cells: ColumnLead::new(0.0),
+        caption: None,
     };
     shared_column(ctx, gap, own, row)
 }
@@ -146,23 +152,30 @@ pub(super) struct ColumnRow {
     pub bounded: bool,
     /// The control is a leaf child, not a field's body.
     pub leaf: bool,
+    /// The cells a composite shows its labels in; the whole row for any other label.
+    pub cells: ColumnLead,
+    /// The width a composite's label needs in the column, its lead included; `None` for any other label. A cell that
+    /// cannot hold it beside the control starts its label outside the column, so its control does not cap the column.
+    pub caption: Option<f32>,
 }
 
 /// The shared label column a row reporting `own` reads, capped against the room and the widest least control in the
 /// group as every labelled row of the group reads it.
 pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: ColumnRow) -> Option<f32> {
     let width = crate::layout::ambient_width(ctx, &crate::layout::LABELS, own)?;
-    let room = crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0);
-    let Some(room) = room.filter(|_| row.bounded) else { return Some(width) };
+    let Some(room) = label_room(ctx).filter(|_| row.bounded) else { return Some(width) };
     let (own_room, half) = (room, room * 0.5);
     let room = with_tolerance(ctx, room);
     // A row reports its control's least width whatever the rows before it reported: a row that reported only once
     // another had would report in the real run what its measuring run, which came first, did not, and the group would
     // measure again in every frame. The gap is part of the report, since rows of one group can have different gaps. A
-    // control whose least is not known yet reports nothing: its row decides again once it is.
-    let past = gap + row.control_min;
-    let known = row.reports && row.control_min > 0.0;
-    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, if known { past } else { 0.0 })?.max(past);
+    // control whose least is not known yet reports nothing: its row decides again once it is. A control in a composite's
+    // cell ends where the cell does, so the room past the cell is part of the report.
+    let past = gap + row.control_min + row.cells.outside_cell(own_room);
+    let holds = row.caption.is_none_or(|caption| caption + past <= room);
+    let known = row.reports && row.control_min > 0.0 && holds;
+    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, if known { past } else { 0.0 })?;
+    let least = if holds { least.max(past) } else { least };
     // A field that cannot fit its control beside the natural column stacks under its label. The column then keeps its
     // natural width rather than shrink for that field, and every other row decides from its own control's least.
     let stacks = !row.leaf && width + past > room;

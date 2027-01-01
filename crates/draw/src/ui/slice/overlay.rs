@@ -194,12 +194,17 @@ enum Held {
     },
 }
 
+fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
+    let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(inset), size);
+    screen.contains_rect(badge).then_some(badge)
+}
+
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
 ///
 /// - Every slice is painted: a line inside the edge in the slice colour, the selected slice in the selected colour,
-///   auto slices dashed at a share of the slice colour (shown unless [`hide_auto`](Self::hide_auto)). A badge with
-///   the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a layer slice's
-///   badge carries a small square after the number.
+///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
+///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
+///   layer slice's badge carries a small square after the number.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
@@ -273,8 +278,10 @@ impl<'a> SliceOverlay<'a> {
         .label(label)
     }
 
+    /// The slices drawn: every slice, less the auto slices under [`hide_auto`](Self::hide_auto) other than the
+    /// selected one, which keeps its frame.
     fn shown(&self) -> impl Iterator<Item = &SliceItem> {
-        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto))
+        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto && self.selected != Some(item.number)))
     }
 
     fn selected_user(&self) -> Option<&SliceItem> {
@@ -590,10 +597,7 @@ impl Component for SliceOverlay<'_> {
                 let mark = if layer { layout.size().y * LAYER_MARK } else { 0.0 };
                 let gap = mark;
                 let size = Vec2::new(layout.size().x + gap + mark, layout.size().y) + Vec2::splat(style.gap) * 2.0;
-                if screen.width() <= size.x || screen.height() <= size.y {
-                    continue;
-                }
-                let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(style.gap), size);
+                let Some(badge) = slice_badge(screen, size, style.gap) else { continue };
                 let fill = if auto {
                     style.auto_fill.egui()
                 } else if selected {
@@ -685,6 +689,21 @@ pub(crate) mod tests {
             }
         }
         dots
+    }
+
+    #[trial]
+    fn slice_badge_includes_its_inset_on_both_axes() {
+        let size = Vec2::new(24.0, 16.0);
+        let gap = 2.0;
+        let fit = size + Vec2::splat(gap);
+        let screen = |extent| Rect::from_min_size(Pos2::new(20.0, 30.0), extent);
+        for short in [Vec2::X, Vec2::Y] {
+            assert!(slice_badge(screen(fit - short), size, gap).is_none());
+        }
+        let exact = screen(fit);
+        let badge = slice_badge(exact, size, gap).expect("badge fits up to the edge");
+        assert_eq!(badge.max, exact.max);
+        assert_eq!(slice_badge(screen(fit + Vec2::splat(gap)), size, gap), Some(badge));
     }
 
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.

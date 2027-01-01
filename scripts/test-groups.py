@@ -4,7 +4,8 @@
     test-groups.py plan --system SYSTEM [--tests all|some|none] [--skip "NAME ..."] [--groups N]
                                                   prints the plan as JSON, and a summary to stderr
     test-groups.py check --system SYSTEM [--tests all|some|none] [--skip "NAME ..."] --plan FILE
-                                                  fails unless FILE plans every test target exactly once
+                                                  fails unless FILE plans every test target exactly once; FILE is in
+                                                  $RUNNER_TEMP or, where that is not set, in the checkout
 
 SYSTEM is Linux, macOS, Windows, or nightly (Linux with every test case). `--tests` and `--skip` are the outputs `tests`
 and `skip` of the select-platforms action: the members in `--skip` run no tests. The same arguments on the same files
@@ -32,6 +33,7 @@ import collections
 import dataclasses
 import json
 import math
+import os
 import re
 import shlex
 import subprocess
@@ -402,7 +404,10 @@ def main():
         plan = make_plan(members, special, weights, arguments.system, selected, arguments.groups, arguments.tests == "all")
         print(summary(plan, weights), file=sys.stderr)
     else:
-        plan = json.loads(arguments.plan.read_text(encoding="utf-8"))
+        file = arguments.plan.resolve()
+        if not file.is_relative_to(Path(os.environ.get("RUNNER_TEMP") or ROOT).resolve()):
+            raise SystemExit("::error::--plan takes a file in $RUNNER_TEMP, or in the checkout where that is not set")
+        plan = json.loads(file.read_text(encoding="utf-8"))
     problems = check(plan, members, special, arguments.system, selected)
     for problem in problems:
         print(f"::error::{problem}", file=sys.stderr)

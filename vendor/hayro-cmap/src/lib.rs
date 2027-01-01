@@ -352,8 +352,8 @@ impl<'a> CMapName<'a> {
     }
 }
 
-/// Let's limit the number of nested `usecmap` references to 16.
-const MAX_NESTING_DEPTH: u32 = 16;
+/// The most cmaps of a chain in which each one uses the next (`usecmap`) that are read.
+pub const MAX_NESTING_DEPTH: u32 = 16;
 
 /// A parsed cmap.
 #[derive(Debug, Clone)]
@@ -378,7 +378,51 @@ impl CMap {
         data: &[u8],
         get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
     ) -> Option<Self> {
-        parse::parse_inner(data, get_cmap, 0)
+        Self::parse_with_base(data, None, 0, get_cmap)
+    }
+
+    /// Craft patch (used CMaps): [`parse`](Self::parse) for a CMap that uses `base`, which a PDF
+    /// gives outside of `data`: in the `/UseCMap` entry of the stream dictionary (ISO 32000-2
+    /// §9.7.5.3). The `usecmap` operators of `data` are ignored then. Without a `base` they
+    /// are resolved with `get_cmap`.
+    ///
+    /// `depth` is how many CMaps are above this one in the chain. The parser returns `None` if
+    /// those CMaps, this one, and the supplied `base` chain exceed [`MAX_NESTING_DEPTH`]. A text
+    /// `usecmap` reference past the limit is left out, and the parser can still return the mappings
+    /// it has read.
+    pub fn parse_with_base<'a>(
+        data: &[u8],
+        base: Option<Self>,
+        depth: u32,
+        get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
+    ) -> Option<Self> {
+        let used = base.as_ref().map_or(0, Self::chain_len);
+        if depth.saturating_add(used) >= MAX_NESTING_DEPTH {
+            return None;
+        }
+
+        parse::parse_inner(data, get_cmap, depth, base)
+    }
+
+    /// The number of CMaps in the chain that starts with this one.
+    fn chain_len(&self) -> u32 {
+        let mut len = 1;
+        let mut level = self;
+        while let Some(base) = level.base.as_deref() {
+            len += 1;
+            level = base;
+        }
+        len
+    }
+
+    /// Craft patch (used CMaps): whether this CMap and its bases have no entry at all, so that it
+    /// gives nothing to a CMap that uses it.
+    pub fn is_empty(&self) -> bool {
+        self._codespace_ranges.is_empty()
+            && self.cid_ranges.is_empty()
+            && self.notdef_ranges.is_empty()
+            && self.bf_entries.is_empty()
+            && self.base.as_ref().is_none_or(|base| base.is_empty())
     }
 
     /// Create an Identity-H cmap.
@@ -401,7 +445,12 @@ impl CMap {
                 name: Some(Vec::from(name)),
                 writing_mode: Some(writing_mode),
             },
-            _codespace_ranges: Vec::new(),
+            // Craft patch (used CMaps): every code has two bytes, also in a CMap that uses this one.
+            _codespace_ranges: Vec::from([CodespaceRange {
+                number_bytes: 2,
+                low: 0,
+                high: 0xFFFF,
+            }]),
             cid_ranges: {
                 let mut r = PartitionedRanges::new();
                 r.push(
@@ -434,14 +483,55 @@ impl CMap {
         // Note that, in theory, we are supposed to first check the code space range
         // whether the entry exists in the first place. However, from my experiments
         // Acrobat mostly seems to ignore this, so we do that as well.
+        self.lookup_cid(code, byte_len, true)
+    }
 
-        if let Some(cid) = self.lookup_cid_ranges(code, byte_len) {
-            return cid;
+    /// Craft patch (unmapped codes): look up `code` at `byte_len` in the CID and `.notdef`
+    /// ranges of this CMap and its bases. Ignores bf entries at every level.
+    pub fn lookup_cid_code_in_ranges(&self, code: u32, byte_len: u8) -> Option<Cid> {
+        self.lookup_cid(code, byte_len, false)
+    }
+
+    /// Craft patch (used CMaps): the CID that this CMap, or else the nearest of its bases that
+    /// maps `code`, gives it: in a CID range or, when `bf_entries` is set, in a bf entry. A
+    /// `.notdef` range is for the codes that no CMap of the chain maps (ISO 32000-2 §9.7.6.3).
+    /// A bf entry does not count when a `.notdef` range in the same CMap contains the code.
+    /// An invalid length gives `None`. A range whose CID for `code` overflows does not map it.
+    fn lookup_cid(&self, code: u32, byte_len: u8, bf_entries: bool) -> Option<Cid> {
+        let mut notdef = None;
+        let mut level = Some(self);
+
+        while let Some(cmap) = level {
+            let cid = find_in_ranges(cmap.cid_ranges.get(byte_len)?, code).and_then(|entry| {
+                let offset = code.checked_sub(entry.range.start)?;
+                entry.cid_start.checked_add(offset)
+            });
+            if cid.is_some() {
+                return cid;
+            }
+
+            // For `.notdef` ranges, all codes map to the same `.notdef` CID.
+            let level_notdef = find_in_ranges(cmap.notdef_ranges.get(byte_len)?, code)
+                .map(|entry| entry.cid_start);
+
+            if bf_entries
+                && level_notdef.is_none()
+                && let Some(cid) = cmap.lookup_cid_in_bf_entries(code, byte_len)
+            {
+                return Some(cid);
+            }
+
+            notdef = notdef.or(level_notdef);
+            level = cmap.base.as_deref();
         }
 
+        notdef
+    }
+
+    /// The CID that the bf entries of this level, without its bases, give `code`.
+    fn lookup_cid_in_bf_entries(&self, code: u32, byte_len: u8) -> Option<Cid> {
         // See pdfjs_bug920426, it uses bf chars for encoding the characters
-        // of a text-showing operator, so try that as well. We don't want to
-        // recurse though, only check the bf chars of this level.
+        // of a text-showing operator, so try that as well.
         //
         // PdfCraft patch (4): bf entries don't record how many bytes their code
         // has, so the fallback only applies when the codespace ranges give
@@ -460,49 +550,12 @@ impl CMap {
             return Some(lookup as u32);
         }
 
-        // If we still haven't found anything, check the base cmap.
-        self.base
-            .as_ref()
-            .and_then(|b| b.lookup_cid_code(code, byte_len))
-    }
-
-    /// Craft patch (unmapped codes): look up `code` at `byte_len` in the CID and `.notdef`
-    /// ranges of this CMap and its bases. Ignores bf entries at every level.
-    pub fn lookup_cid_code_in_ranges(&self, code: u32, byte_len: u8) -> Option<Cid> {
-        match self.lookup_cid_ranges(code, byte_len) {
-            Some(cid) => cid,
-            None => self
-                .base
-                .as_ref()
-                .and_then(|b| b.lookup_cid_code_in_ranges(code, byte_len)),
-        }
-    }
-
-    // Craft patch (unmapped codes): look up ranges at this level. `None` allows fallback.
-    // `Some(None)` stops lookup for an invalid length or an overflowing CID.
-    fn lookup_cid_ranges(&self, code: u32, byte_len: u8) -> Option<Option<Cid>> {
-        let (Some(cid_ranges), Some(notdef_ranges)) =
-            (self.cid_ranges.get(byte_len), self.notdef_ranges.get(byte_len))
-        else {
-            return Some(None);
-        };
-
-        if let Some(entry) = find_in_ranges(cid_ranges, code) {
-            let cid = code
-                .checked_sub(entry.range.start)
-                .and_then(|offset| entry.cid_start.checked_add(offset));
-            return Some(cid);
-        }
-
-        // For `.notdef` ranges, all codes map to the same `.notdef` CID.
-        find_in_ranges(notdef_ranges, code).map(|entry| Some(entry.cid_start))
+        None
     }
 
     /// Craft patch (unmapped codes): whether a code of `byte_len` bytes lies in a codespace range,
     /// with or without a CID. A CMap without its own ranges uses those of its base.
     /// Returns `false` if no CMap in the chain has ranges or if the code does not fit.
-    /// The predefined CMaps created by [`Self::identity_h`] and [`Self::identity_v`]
-    /// record no codespace ranges, so this returns `false` for them.
     pub fn in_codespace(&self, code: u32, byte_len: u8) -> bool {
         (1..=4).contains(&byte_len)
             && code.checked_shr(u32::from(byte_len) * 8).unwrap_or(0) == 0

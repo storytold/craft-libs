@@ -2357,6 +2357,200 @@ fn wrapped_lines_respect_empty_toggle_columns_outside_the_label_span() {
     assert_eq!(in_name, both, "confining the label to its own column leaves both toggle columns outside its span");
 }
 
+/// A row measures its wrapped lines beside the trailing items it paints: where an optional item drops out, the row is as
+/// high as one without the item, also in a list whose room holds the item but whose label column does not.
+#[trial]
+fn wrapped_lines_measure_without_a_dropped_trailing_item() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    const FIRST: ColumnKey = ColumnKey::new("first");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABELS: [&str; 2] = ["Counted", "Plain"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::toggle(FIRST, "", ToggleColumn::default()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let check = ToggleCell::check(FIRST, ToggleState::On, "Include {row}");
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone()).toggle(check);
+            if *key == 0 { row.optional("12 items") } else { row }
+        });
+    });
+    let (mut kept, mut dropped) = (0, 0);
+    for width in (120..=260).step_by(4) {
+        fixture.room(Vec2::new(width as f32, 900.0)).settle();
+        if fixture.texts().iter().any(|text| text.text == "12 items") {
+            kept += 1;
+            continue;
+        }
+        dropped += 1;
+        let [counted, plain] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+        assert!((counted - plain).abs() < 0.5, "without its item the row is {counted} high in a list {width} wide, not {plain}");
+    }
+    assert!(kept > 0 && dropped > 0, "the lists hold both a kept and a dropped item: {kept} and {dropped}");
+}
+
+/// A row that leaves a second content column empty keeps its label in the first, so its lines measure there too: it is as
+/// high as a row with a text in that column.
+#[trial]
+fn wrapped_lines_measure_beside_an_empty_content_column() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const LABELS: [&str; 2] = ["Filled", "Empty"];
+    let lines = "File ".repeat(31) + "File";
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(LABELS[*key]).cells(icx.cells()).lines(lines.clone());
+            if *key == 0 { row.cell(KIND, "Text") } else { row }
+        });
+    });
+    fixture.room(Vec2::new(260.0, 900.0)).settle();
+    let [filled, empty] = LABELS.map(|label| fixture.by_label(label).expect("the row shows").rect.height());
+    assert!((filled - empty).abs() < 0.5, "the row with the empty column is {empty} high, the other {filled}");
+}
+
+/// A sub-row spanning an empty toggle column wraps to the same height in either direction.
+#[trial]
+fn wrapped_sub_rows_measure_the_same_height_in_both_directions() {
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CHECK: ColumnKey = ColumnKey::new("check");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    struct Rows;
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            2
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+    }
+    impl ItemSource<usize> for Rows {
+        fn sub_row(&self, at: usize) -> Option<usize> {
+            (at == 1).then_some(1)
+        }
+    }
+    let height = |direction| {
+        let mut fixture = Fixture::new(|ui| {
+            let columns = vec![
+                ColumnSpec::new(KIND, "", ColumnWidth::Fixed(120.0)),
+                ColumnSpec::toggle(CHECK, "", ToggleColumn::default()),
+                ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)),
+            ];
+            List::new("Layers").columns(columns).natural_height(true).show_items(ui, &Rows, &mut |key, icx| {
+                if *key == 0 {
+                    ListRow::new("Layer").cells(icx.cells())
+                } else {
+                    ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+                }
+            });
+        });
+        fixture.room(Vec2::new(260.0, 600.0)).direction(direction).settle();
+        let row = fixture.by_label("Effect").expect("the effect row shows").rect;
+        let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text shows").rect;
+        let (label, wrapped) = (painted("Effect"), painted("Soft edges"));
+        let block = label.union(wrapped);
+        let gap = wrapped.top() - label.bottom();
+        assert!(row.expand(0.5).contains_rect(block), "{direction:?}: the painted lines {block:?} fit in {row:?}");
+        assert!((row.height() - block.height() - gap).abs() < 2.0, "{direction:?}: {row:?} fits the text {block:?} and its padding");
+        row.height()
+    };
+    let (ltr, rtl) = (height(Direction::Ltr), height(Direction::Rtl));
+    assert!((ltr - rtl).abs() < 0.5, "the sub-row measures {ltr} left to right and {rtl} right to left");
+}
+
+#[trial]
+fn wrapped_lines_fit_a_live_right_to_left_row_with_columns() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_i18n::Direction;
+    use craft_ui::contract::{ColumnSpec, Show as _};
+    use craft_ui::display::Text;
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(KIND, "Kind", ColumnWidth::Fixed(88.0)), ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Layers").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            icx.detail(|ui| {
+                Text::new("Details below").show(ui);
+            });
+            ListRow::new("Effect").cells(icx.cells()).cell(KIND, "Blur").lines("Soft edges ".repeat(12) + "soft edges")
+        });
+    });
+    fixture.direction(Direction::Rtl).room(Vec2::new(240.0, 500.0)).settle();
+    let row = fixture.by_label("Effect").expect("the effect row").rect;
+    let painted = |prefix: &str| fixture.texts().iter().find(|run| run.text.starts_with(prefix)).expect("the text is painted").rect;
+    let wrapped = painted("Soft edges");
+    assert!(painted("Blur").left() > wrapped.right() - 0.5, "the columns are mirrored");
+    assert!(painted("Details below").top() >= row.bottom() - 0.5, "the detail body is below the leaf");
+    assert!(row.expand(0.5).contains_rect(wrapped), "the wrapped lines {wrapped:?} fit in the row {row:?}");
+}
+
+/// With `level_indent` the names of one level start at the same place in every list width, whether or not a row has a
+/// required trailing item; without it the item takes room from its row's indent in a narrow list.
+#[trial]
+fn level_indent_starts_the_names_of_one_level_at_the_same_place() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::IconSpec;
+    let widest_step = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Tree").id(list_id()).tree(true).show_items(ui, &source, &mut |key, _| {
+                let row = ListRow::new(NAMES[*key]).depth(4);
+                let row = if level { row.level_indent() } else { row };
+                if *key == 0 { row.trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording") } else { row }
+            });
+        });
+        (60..=300).step_by(8).fold(0.0_f32, |widest, width| {
+            fixture.room(Vec2::new(width as f32, 200.0)).settle();
+            let texts = fixture.texts();
+            let start = |name: &str| texts.iter().find(|text| text.text == name).expect("the row paints its name").rect.left();
+            widest.max((start(NAMES[0]) - start(NAMES[1])).abs())
+        })
+    };
+    assert!(widest_step(false) > 1.0, "some list is narrow enough for the item to take room from the indent");
+    let step = widest_step(true);
+    assert!(step < 0.5, "names of one level start {step} apart");
+}
+
+#[trial]
+fn level_indent_gives_way_to_a_wrapping_label_field() {
+    use craft_behavior::IconId;
+    use craft_ui::contract::Bind;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::text::TextField;
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    let field_rect = |level: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            List::new("Tree").tree(true).show_items(ui, &source, &mut |_, _| {
+                let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+                let row = ListRow::new("File").depth(8).label_field(field, |_| {}).trailing_icon(IconSpec::svg(IconId::new("circle")), "Recording");
+                if level { row.level_indent() } else { row }
+            });
+        });
+        fixture.room(Vec2::new(150.0, 400.0)).settle();
+        let row = fixture.by_label("File").expect("the row").rect;
+        let field = fixture.by_label("Caption text").expect("the editor").rect;
+        let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+        assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+        assert!(row.expand(0.5).contains_rect(text.rect), "the wrapped caption fits the row");
+        field
+    };
+    let (ordinary, level) = (field_rect(false), field_rect(true));
+    assert!((ordinary.left() - level.left()).abs() < 0.5 && (ordinary.width() - level.width()).abs() < 0.5, "the editor keeps its room");
+}
+
 /// A row outside a collection that keeps a column empty starts its label where the row with a toggle in that column does.
 #[trial]
 fn a_row_on_its_own_keeps_a_column_empty() {
@@ -4623,6 +4817,17 @@ fn renamed(seen: &Events) -> Vec<String> {
         .collect()
 }
 
+/// The rows a list rig activated, in order.
+fn activated(seen: &Events) -> Vec<usize> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Activate(row) => Some(*row),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
 /// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
 #[trial]
@@ -4658,6 +4863,151 @@ fn shift_enter_on_an_untouched_name_selects_it_again() {
     assert!(renamed(&seen).is_empty(), "the name is the item's own: {:?}", seen.borrow());
     fixture.type_text("Cover").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
+}
+
+/// Every Enter in a rename field is the rename's, also one that leaves the field open: on a refused name, or with Shift.
+/// The default button of a dialog around the list takes none of them.
+#[trial]
+fn no_enter_in_a_rename_reaches_the_default_button() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    let (seen, defaults) = (Events::default(), Rc::new(Cell::new(0_u32)));
+    let (held, pressed) = (seen.clone(), defaults.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let list = List::new("Artboards").id(list_id()).rename(true).rename_check(|_, name| (name == "Taken").then(|| "This name is taken.".into()));
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key])).events);
+        pressed.set(pressed.get() + u32::from(craft_ui::testing::focus::take_submit(ui.ctx())));
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let steps: [(&str, Modifiers, &[&str]); 3] =
+        [("Taken", Modifiers::NONE, &[]), ("First", Modifiers::SHIFT, &["First"]), ("Second", Modifiers::NONE, &["First", "Second"])];
+    for (name, modifiers, names) in steps {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).key(Key::Enter, modifiers).settle();
+        assert_eq!(renamed(&seen), names, "after Enter on {name}");
+        assert_eq!(defaults.get(), 0, "the Enter on {name} presses no default button");
+    }
+}
+
+/// The end of a name, Down and Enter do in one slow frame what they do in a frame each: the rename commits the whole name,
+/// Down goes to the next row and Enter activates that row.
+#[trial]
+fn a_name_down_and_enter_in_one_frame_all_count() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Key, Modifiers};
+    let tap = |key| vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)];
+    let steps = [vec![text("t")], tap(Key::ArrowDown), tap(Key::Enter)];
+    for (what, frames) in [("a frame each", steps.to_vec()), ("one frame", vec![steps.concat()])] {
+        let (mut fixture, seen) = rig(|_| None);
+        request_rename(fixture.ctx(), list_id(), &0_usize);
+        fixture.settle().type_text("Firs");
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert_eq!(renamed(&seen), ["First"], "{what}: the name that the rename commits");
+        assert_eq!(activated(&seen), [1_usize], "{what}: the row that Enter activates");
+    }
+}
+
+/// Text that an input method commits after Down in the same frame is not part of the name that Down commits, unless it ends
+/// a composition that runs in the field at the Down. A repeat of the Down before the commit changes neither.
+#[trial]
+fn text_composed_after_down_stays_out_of_a_rename() {
+    use craft_ui::testing::input::{key_press, key_repeat};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    for (composing, name) in [(false, "First"), (true, "Firsté")] {
+        for repeat in [false, true] {
+            let (mut fixture, seen) = rig(|_| None);
+            request_rename(fixture.ctx(), list_id(), &0_usize);
+            fixture.settle().type_text("First");
+            if composing {
+                fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "e".to_owned(), active_range_chars: None })]);
+            }
+            let mut events = vec![key_press(Key::ArrowDown, Modifiers::NONE)];
+            if repeat {
+                events.push(key_repeat(Key::ArrowDown, Modifiers::NONE));
+            }
+            events.push(Event::Ime(ImeEvent::Commit("é".to_owned())));
+            fixture.frame(events).settle();
+            assert_eq!(renamed(&seen), [name], "composing {composing}, repeat {repeat}: the name that Down commits");
+        }
+    }
+}
+
+/// When Down leaves the field during a composition, the name has what ends that composition, and only that. The input behind
+/// that end in the same frame, keys or a new composition, waits for the next frame: one frame does what two do.
+#[trial]
+fn only_the_end_of_a_composition_that_down_leaves_is_in_the_name() {
+    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::text::ime_preedit as marked;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.to_owned()));
+    let delete = |before_bytes| Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes: 0 });
+    let (down, end) = (key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::End, Modifiers::NONE));
+    let next = vec![marked("z"), commit("字"), end.clone()];
+    // The input method takes the last letters of the name back into marked text.
+    let back = vec![delete(3), commit(""), marked("rst"), end.clone()];
+    let cases = [
+        (vec![down.clone(), commit("é")], next.clone(), "Firsté"),
+        (vec![down.clone(), marked(""), delete(1), commit("é")], next.clone(), "Firsé"),
+        (vec![down.clone(), marked("")], next.clone(), "First"),
+        (vec![down.clone(), marked("")], back, "First"),
+        (vec![down.clone(), marked("")], vec![text("x"), end.clone()], "First"),
+        (vec![marked(""), down.clone()], next, "First"),
+        // The composition goes on.
+        (vec![down, delete(3), marked("rst")], vec![end], "First"),
+    ];
+    for (ending, rest, name) in cases {
+        let case = format!("{ending:?}, then {rest:?}");
+        let together = [ending.clone(), rest.clone()].concat();
+        for (what, frames) in [("one frame", vec![together]), ("two frames", vec![ending, rest])] {
+            let (mut fixture, seen) = rig(|_| None);
+            request_rename(fixture.ctx(), list_id(), &0_usize);
+            fixture.settle().type_text("First").frame(vec![marked("e")]);
+            for events in frames {
+                fixture.frame(events);
+            }
+            fixture.settle().key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(renamed(&seen), [name], "{what} with {case}: the name that Down commits");
+            assert_eq!(activated(&seen), [2_usize], "{what} with {case}: the row that End leads to and Enter activates");
+        }
+    }
+}
+
+/// What an input method still sends for a composition that a paste ended is no composition that Down leaves: a new one
+/// behind the Down in the same frame stays out of the name.
+#[trial]
+fn a_composition_that_a_paste_ended_does_not_run_at_down() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::ime_preedit as marked;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").frame(vec![marked("e")]);
+    let reset = fixture.frame(vec![Event::Paste("x".to_owned())]).ime().and_then(|ime| ime.reset);
+    let completed = Event::ImeResetCompleted { request_id: reset.expect("the paste interrupts the composition") };
+    let late = [marked("ee"), key_press(Key::ArrowDown, Modifiers::NONE), completed];
+    let new = [marked("z"), Event::Ime(ImeEvent::Commit("字".to_owned()))];
+    fixture.frame(late.into_iter().chain(new).collect()).settle();
+    assert_eq!(renamed(&seen), ["Firstex"], "the name that Down commits");
+}
+
+/// A host can end a composition with an empty update and send its text as typed text. When Down follows in the same frame,
+/// the name that Down commits has that text.
+#[trial]
+fn a_composition_that_ends_as_typed_text_before_down_is_in_the_name() {
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let composing = |marked: &str| Event::Ime(ImeEvent::Preedit { text: marked.to_owned(), active_range_chars: None });
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").frame(vec![composing("e")]);
+    fixture.frame(vec![composing(""), text("é"), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    assert_eq!(renamed(&seen), ["Firsté"], "the name that Down commits");
 }
 
 /// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
@@ -5264,6 +5614,33 @@ fn a_wrapping_label_field_measures_its_wrapped_lines() {
     let (short, line) = height("Hello");
     let (two, _) = height("The quick brown fox jumps over the lazy dog");
     assert!(two > short + 0.75 * line, "the wrapped field is a line taller: {two} against {short}, a line {line}");
+}
+
+/// A wrapped field fits its row when the label column drops the optional item.
+#[trial]
+fn a_wrapping_label_field_fits_when_its_optional_item_drops() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{Bind, ColumnSpec};
+    use craft_ui::text::TextField;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KIND: ColumnKey = ColumnKey::new("kind");
+    const CAPTION: &str = "The quick brown fox jumps over the lazy dog";
+    const OPTIONAL: &str = "An optional count of filtered items";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::Fixed(120.0)), ColumnSpec::new(KIND, "", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        List::new("Files").columns(columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+            let field = TextField::new("Caption text", Bind::given(CAPTION.to_owned())).lines(1).max_lines(8);
+            ListRow::new("File").cells(icx.cells()).cell(KIND, "Text").label_field(field, |_| {}).optional(OPTIONAL)
+        });
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let row = fixture.by_label("File").expect("the row shows").rect.expand(0.5);
+    let field = fixture.by_label("Caption text").expect("the field shows").rect;
+    let text = fixture.texts().iter().find(|run| run.text == CAPTION).expect("the caption is painted");
+    assert!(!fixture.texts().iter().any(|run| run.text == OPTIONAL), "the optional item drops");
+    assert!(text.rect.height() > 2.0 * (text.baseline - text.rect.top()), "the caption wraps");
+    assert!(row.contains_rect(field) && row.contains_rect(text.rect), "the field {field:?} and its text {:?} fit in {row:?}", text.rect);
 }
 
 /// Two job cards one under the other stand apart: each card's painted fill ends above the next card's, with the

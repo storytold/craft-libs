@@ -202,9 +202,10 @@ fn text_part<V>() -> TextKey<V> {
 
 /// The text field every collection's `rename_editor` and the canvas `Pasteboard`'s page-name rename show over a label:
 /// it selects the name on focus, so typing replaces it. It caps nothing: the item's name is the app's, and a rename shows
-/// and edits all of it.
+/// and edits all of it. Every Enter in it is the rename's, also one that leaves the field open (a refused name,
+/// Shift+Enter), so none presses the default button of a dialog around it.
 pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
-    TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>)
+    TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>).submits()
 }
 
 /// The [`rename_field`] of a collection's `rename_editor`, with what its `items` set for the rename: the part of the name

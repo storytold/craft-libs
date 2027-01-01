@@ -254,6 +254,7 @@ impl EditorHandle {
         let selection = state.selection.or(Some((state.caret_at, state.caret_at)));
         Some(TextFacts {
             edit_target: None,
+            edit_text: None,
             editor: true,
             editor_edits: state.text_edits.map(|edits| edits.to_vec()),
             widget: self.widget,
@@ -302,6 +303,12 @@ impl<C: Component> Cx<'_, C> {
     /// to its own document.
     pub fn editor_input(&mut self) -> impl Iterator<Item = EditorInput> + '_ {
         std::mem::take(&mut self.core.editor_inputs).into_iter().map(|(_, input)| input)
+    }
+
+    /// Passes an Escape the editor has no use for on to the scope around the component, in the same pass: a dialog
+    /// around the editor closes on it. Call it in `update` for an [`EditorInput::Cancel`] the editor read.
+    pub fn pass_on_cancel(&mut self) {
+        self.core.intents.pass_on(craft_behavior::Intent::Cancel);
     }
 
     /// The editor part's inputs of this pass, each with its order key (`(event_place, sub_order)`) among the pass's
