@@ -91,6 +91,10 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 `scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
 
+## Suites for a whole app
+
+`craft_testkit::contract` checks what holds for every command, every way to write a file and every kind of art of an app: undo steps, refused parameters, whole files, and paint inside its bounds. The app describes itself once, and each suite takes its rows from the app's own lists ([craft-testkit](../crates/testkit/README.md#contract)). `crates/testkit/tests/it/contract.rs` has a small app that keeps every rule, and faults that the suites have to find, each with the rules that it breaks and no other. Add one there with a new rule, or when a rule covers a new case.
+
 ## Tests that end early
 
 A test that needs a program, a display or a file that is not there prints a line such as `SKIPPED: qpdf is not on PATH` and returns. It then counts as passed, and nextest does not show what it printed. The workflows of this repository run nextest through `scripts/early-tests.py`, which lists these tests after the run, in the log of the step, with one line for each test: its package, its name and what it printed. The list is there after a failed run too. When no test ended early, one line says so. When a run passed and nextest left no report of it, the step fails. The SonarCloud run has no list, because its shared workflow starts nextest itself.

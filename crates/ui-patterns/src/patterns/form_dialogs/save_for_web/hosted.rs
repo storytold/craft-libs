@@ -408,7 +408,7 @@ impl HostedSaveForWeb {
     }
 
     /// Drops the edits of the generated table when a field or Reset changes the palette's reduction.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
         if self.options.reduction() != before {
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
@@ -655,6 +655,19 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.size = None;
                 Ok(())
             }
+            // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
+            "colors" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.auto_colors = false;
+                self.restore_if_reduced(before);
+                Ok(())
+            }
+            "colorTable" => {
+                let table = parsed(field, &value)?;
+                self.options.pick_color_table(table);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             _ => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
@@ -664,10 +677,12 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
-    /// A refused batch restores the options and destination directly: replaying the old format can apply a preset,
-    /// and replaying an unset destination is refused. It also drops the presses, edits and inputs that its earlier
-    /// fields filed, which [`json_fields`](StackDialog::json_fields) does not list. The remembered settings come in with
-    /// the first field before the first pass: a refusal takes them out again.
+    /// A refused batch also leaves the options, the path, the table events and the queued inputs as they were, and the
+    /// presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields) lists or not. They are
+    /// put back wholesale, not field by field: putting fields back one by one would run each field's side effect again
+    /// (a count turns the automatic count off, a reduction change files a Restore, replaying the old format can apply a
+    /// preset), cannot put back "no path" (replaying an unset destination is refused), and takes back no input. The
+    /// remembered settings come in with the first field before the first pass: a refusal takes them out again.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let opened = (self.recalled, self.reset.clone());

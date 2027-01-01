@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_behavior::{IconId, Selection, SelectionChange, keyed};
 use craft_browse::places::{Entries, Entry, FolderCache, StandardFolder, folder_within};
-use craft_host::{FileFilter, PickKind, PickRequest};
+use craft_host::{FileFilter, PickKind, PickRequest, PickedAction};
 use craft_ui::bars::{BreadcrumbBar, path_crumbs};
 use craft_ui::contract::{Bind, CollectionEvent, Entry as Choice, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::dialog::{
@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
-use crate::service::{Settling, ends_with_extension, suggested_type};
+use crate::service::{Settling, ends_with_extension, matches_suffix_pattern, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -42,6 +42,9 @@ const SCANNED: usize = 100_000;
 
 /// The rows the list shows before it scrolls: the list owns its scroll, so the dialog's body does not scroll along it.
 const LIST_ROWS: u16 = 12;
+
+/// The footer's index of the first of the request's own buttons, after OK and Cancel.
+const ACTIONS_FROM: usize = 2;
 
 /// At most this many entries are shown; a bigger folder shows the first ones and says so.
 // ui-egui: crates/ui-egui/src/file_browser.rs:20 (`MAX_LISTED`).
@@ -215,6 +218,8 @@ pub struct FileChooser {
     asks: u64,
     /// The Replace question the host opens as a child after this pass.
     child: Option<ChildDialog>,
+    /// Where a press of one of the request's actions lands, for the file service.
+    pressed: Arc<Mutex<Option<PickedAction>>>,
 }
 
 impl FileChooser {
@@ -245,7 +250,13 @@ impl FileChooser {
             replacing: None,
             asks: 0,
             child: None,
+            pressed: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Where a press of one of the request's actions lands: the chooser ends as a Cancel and leaves the press here.
+    pub(crate) fn pressed_slot(&self) -> Arc<Mutex<Option<PickedAction>>> {
+        Arc::clone(&self.pressed)
     }
 
     /// Starts on `file_type`, an index into the request's filters, when it names one of them.
@@ -290,7 +301,8 @@ impl FileChooser {
         self.note = None;
     }
 
-    /// The file type picked for a Save, when the request offers types.
+    /// The index of the file type the chooser holds (the only filter when there is one, shown or not), when the request
+    /// has filters.
     fn picked_type(&self) -> Option<usize> {
         (!self.request.filters.is_empty()).then_some(self.filter)
     }
@@ -358,7 +370,8 @@ impl FileChooser {
             // A shown file is one the folder has, so both ask about it, and only when it is the file written.
             Accept::Save(path) | Accept::Replace(path) => {
                 let target = self.target(&path);
-                if target != path || !self.has_file(&folder, &path) {
+                // The listing leaves out hidden files and those past its read limit: the disk has the last word.
+                if target != path || !(self.has_file(&folder, &path) || path.is_file()) {
                     return Some(DialogResult::Ok(self.saved(path, target, false)));
                 }
                 self.asks += 1;
@@ -472,7 +485,17 @@ impl FileChooser {
         let offers_types = self.offers_types();
         let names_file = kind != PickKind::Folder;
         let filter_before = self.filter;
-        let buttons = [FooterButton::new(ok, DialogRole::Accept).stays_open(true), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
+        let mut buttons =
+            vec![FooterButton::new(ok, DialogRole::Accept).stays_open(true), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
+        // The request's own buttons follow OK and Cancel, from `ACTIONS_FROM` on.
+        buttons.extend(self.request.actions.iter().map(|action| {
+            let button = FooterButton::new(action.label.clone(), DialogRole::Other).stays_open(true);
+            match &action.tooltip {
+                Some(tooltip) => button.tooltip(tooltip.clone()),
+                None => button,
+            }
+        }));
+        let info = self.request.info.clone().filter(|info| !info.trim().is_empty());
 
         let selection_shown = self.selection.clone();
         let FileChooser { cause, dialog_opened, location, name, filter, note, .. } = self;
@@ -482,6 +505,9 @@ impl FileChooser {
             if let Some(cause) = cause.as_deref() {
                 let sentence = if *dialog_opened { unavailable.sentence_for(cause, false) } else { unavailable.sentence(cause) };
                 Text::new(sentence).show(ui);
+            }
+            if let Some(info) = info.as_deref() {
+                Text::new(craft_ui::runtime::env::Label::from(info.to_owned())).show(ui);
             }
             // Not a `PathField`: its Browse button picks through `host.files()`, which from inside the fallback
             // chooser would open another pick. The folder row is a text field alone, Enter navigating.
@@ -558,6 +584,14 @@ impl FileChooser {
         if shown.output.closed.is_some() {
             return Some(DialogResult::Cancel);
         }
+        // One of the request's own buttons ends the pick with what the chooser holds.
+        let action = shown.output.picked.and_then(|picked| picked.checked_sub(ACTIONS_FROM)).filter(|at| *at < self.request.actions.len());
+        if let Some(at) = action {
+            let file_name = if kind == PickKind::Save { self.name.clone() } else { String::new() };
+            let file_type = (self.filter < self.request.filters.len()).then_some(self.filter);
+            *self.pressed.lock().unwrap_or_else(PoisonError::into_inner) = Some(PickedAction::new(at, file_name, file_type));
+            return Some(DialogResult::Cancel);
+        }
         let seen = shown.inner.unwrap_or_default();
         if self.filter != filter_before {
             self.selection = Selection::default();
@@ -605,7 +639,7 @@ impl FileChooser {
 }
 
 /// Whether `entry` shows under `filter`: a folder always does; a file when the pick takes files and it has one of the
-/// filter's extensions (any case; `*` takes any), or with no filter.
+/// filter's extensions or matches one of its glob patterns (any case; `*` takes any), or with no filter.
 fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
     // ui-egui: crates/ui-egui/src/file_browser.rs:50 (`matches`).
     if entry.folder {
@@ -615,8 +649,9 @@ fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
         return false;
     }
     let Some(filter) = filter else { return true };
-    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`.
-    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted))
+    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`. A glob pattern
+    // (`jp?g`) matches as the service settles a Save name.
+    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted) || matches_suffix_pattern(&entry.name, wanted))
 }
 
 impl StackDialog for FileChooser {

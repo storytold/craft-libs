@@ -2,7 +2,7 @@ use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
 use crate::font::standard_font::{COMPOSITE_GLYPH_BASE, composed_outline, composite_id, select_standard_font};
 use crate::font::{
-    CharCode, FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph,
+    CharCode, FallbackFontQuery, FontFlags, FontQuery, read_cmap, read_to_unicode, stretch_glyph,
     strip_subset_prefix,
 };
 use crate::{CMapResolverFn, CacheKey, FontResolverFn};
@@ -78,7 +78,7 @@ impl Type0Font {
         font_resolver: &FontResolverFn,
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Self> {
-        let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
+        let cmap = read_cmap(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
 
         let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
 
@@ -259,25 +259,31 @@ impl Type0Font {
         // At this point, not much we can do anymore. Just hope that the
         // selected font has the right glyph order, and map via that.
 
+        // Craft patch (used CMaps): a CID above `MAX_CID` has no glyph.
+        let Ok(cid) = u16::try_from(cid) else {
+            return GlyphId::NOTDEF;
+        };
+
         match &self.font_type {
-            FontType::OpenType(_) => self.cid_to_gid_map.map(cid as u16),
+            FontType::OpenType(_) => self.cid_to_gid_map.map(cid),
             FontType::Cff(c) => {
                 if c.is_cid() {
                     // Very confusing stuff going on here, see https://github.com/mozilla/pdf.js/pull/15563.
                     // The PDF spec makes it sounds like cid-to-gid map should only be used for TrueType fonts,
                     // but Acrobat also seems to support it for CFF fonts with some weird behavior.
                     if matches!(self.cid_to_gid_map, CidToGIdMap::Identity) {
-                        c.glyph_index_by_cid(cid as u16).unwrap_or(GlyphId::NOTDEF)
+                        c.glyph_index_by_cid(cid).unwrap_or(GlyphId::NOTDEF)
                     } else {
-                        GlyphId::new(self.cid_to_gid_map.inverse_map(GlyphId::new(cid)) as u32)
+                        let gid = GlyphId::new(u32::from(cid));
+                        GlyphId::new(u32::from(self.cid_to_gid_map.inverse_map(gid)))
                     }
                 } else {
-                    self.cid_to_gid_map.map(cid as u16)
+                    self.cid_to_gid_map.map(cid)
                 }
             }
             // Maybe we need similar processing to CFF fonts? But since
             // Type1 fonts are invalid anyway, let's just ignore for now.
-            FontType::Type1(_) => GlyphId::new(cid),
+            FontType::Type1(_) => GlyphId::new(u32::from(cid)),
         }
     }
 
@@ -460,18 +466,26 @@ impl Type0Font {
             FontType::Type1(t) => t.outline_glyph(glyph),
         };
 
-        if self.fallback
+        if let Some(expected_width) = self.outline_width(code)
             && let FontType::OpenType(t) = &self.font_type
-            && let Some(cid) = self.code_to_cid(code)
             && let Some(actual_width) = t.glyph_metrics().advance_width(glyph)
-            // Only use an expected width if there is an explicit /W array,
-            // not the default width, as it leads to weird results from my testing.
-            && let Some(expected_width) = self.widths.get(&cid).copied()
         {
             return stretch_glyph(path, expected_width, actual_width);
         }
 
         path
+    }
+
+    /// Craft patch (outline widths): the width given for `code`, to which its glyph in an OpenType
+    /// substitute is stretched. The glyphs of other programs keep their own width.
+    pub(crate) fn outline_width(&self, code: CharCode) -> Option<f32> {
+        if !self.fallback || !matches!(self.font_type, FontType::OpenType(_)) {
+            return None;
+        }
+
+        // Only use an expected width if there is an explicit /W array,
+        // not the default width, as it leads to weird results from my testing.
+        self.widths.get(&self.code_to_cid(code)?).copied()
     }
 
     pub(crate) fn font_data(&self) -> Option<crate::font::FontData> {
@@ -1010,11 +1024,12 @@ impl CidToGIdMap {
             let mut forward = HashMap::new();
             let mut inverse = HashMap::new();
 
-            for (cid, gid) in decoded.chunks_exact(2).enumerate() {
+            // Craft patch (used CMaps): bytes after the entry of CID 65535 belong to no CID.
+            for (cid, gid) in (0..=u16::MAX).zip(decoded.chunks_exact(2)) {
                 let gid = GlyphId::new(u16::from_be_bytes([gid[0], gid[1]]) as u32);
 
-                forward.insert(cid as u16, gid);
-                inverse.insert(gid, cid as u16);
+                forward.insert(cid, gid);
+                inverse.insert(gid, cid);
             }
 
             Some(Self::Mapped { forward, inverse })
@@ -1147,30 +1162,6 @@ fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollectio
     let family = CidFamily::from_registry_ordering(registry.deref(), ordering.deref());
 
     Some(CharacterCollection { family, supplement })
-}
-
-fn read_encoding(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    // TODO: Support fetching CMaps referenced via `usecmap` in the PDF.
-    match object {
-        Object::Name(n) => {
-            let cmap_type = hayro_cmap::CMapName::from_bytes(n.deref());
-            match cmap_type {
-                hayro_cmap::CMapName::IdentityH => Some(CMap::identity_h()),
-                hayro_cmap::CMapName::IdentityV => Some(CMap::identity_v()),
-                _ => {
-                    let data = (cmap_resolver)(cmap_type)?;
-                    let resolver = cmap_resolver.clone();
-                    CMap::parse(data, move |n| (resolver)(n))
-                }
-            }
-        }
-        Object::Stream(s) => {
-            let decoded = s.decoded().ok()?;
-            let resolver = cmap_resolver.clone();
-            CMap::parse(&decoded, move |n| (resolver)(n))
-        }
-        _ => None,
-    }
 }
 
 /// PdfCraft patch test (ported from craft-libs): a /W2 run whose first CID is past `MAX_CID`

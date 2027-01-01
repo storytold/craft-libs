@@ -604,6 +604,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// A percent field that reads with a codec of its own (`codec`) still lays its number out against its sign, as one
+    /// without a codec does, instead of in the middle of its room. Off by default: a codec decides the field's look.
+    /// The decimals stay the codec's.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
     /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps. Both are of the field's own step, also with an
     /// [`arrow_step`](Self::arrow_step). Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
@@ -666,6 +671,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// default.
     #[prop]
     refuse_typed_letters: bool,
+    /// Typing takes no letter at all: a typed letter, the product signs `x` and `X` included, never reaches the text,
+    /// so it neither replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Nothing else is refused:
+    /// digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
+    /// separator the locale does not write reads as on any field instead of losing its separator ("12.7" does not
+    /// become 127), unlike with [`refuse_typed_letters`](Self::refuse_typed_letters). Pasted and composed text is
+    /// unchanged. Off by default.
+    #[prop]
+    refuse_every_typed_letter: bool,
     /// A typed number with a fraction stays a draft until it is committed: the field keeps the last whole number typed
     /// ("5,5" holds 5 while typing). With [`whole_only`](Self::whole_only) the commit then rounds it and reports it in
     /// [`NumberOutput::out_of_range`]. Off by default.
@@ -922,6 +935,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_typed: false,
             truncate_scrubbed: false,
             step_keeps_decimals: false,
+            percent_layout: false,
             shift_fine_arrows: false,
             proportional_wheel: false,
             dialog_step_keys: false,
@@ -938,6 +952,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             refuse_typed_letters: false,
+            refuse_every_typed_letter: false,
             commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
@@ -1187,8 +1202,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start, the plain run ends at its end.
         let centred = self.look == NumberLook::Centred;
-        self.options.centred = centred && !self.is_percent();
-        self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
+        let against_sign = self.is_percent() || (self.percent_layout && self.shown_kind() == Some(UnitKind::Percent));
+        self.options.centred = centred && !against_sign;
+        self.options.end_aligned = (centred && against_sign) || self.look == NumberLook::Plain;
         // A monospace number sits on the line of body text beside it, and a monospace readout on its own.
         let line = if self.face == NumberFace::Readout { self.readout_role } else { TypeRole::Body };
         (self.options.mono, self.options.role) = (false, line);
@@ -1600,6 +1616,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
+            refuse_every_typed_letter: self.refuse_every_typed_letter,
             fractions_wait: self.commit_fractions,
             clamp_display: self.clamp_display,
             numeric_only,
@@ -2375,7 +2392,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || refuses_letters;
+        self.options.refuse_keys =
+            self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || self.refuse_every_typed_letter || refuses_letters;
         self.options.steps_draft = self.applies_on_commit;
         let enter = cx.env.get::<NumberEnter>();
         self.options.submits |= enter == NumberEnter::Commits;
