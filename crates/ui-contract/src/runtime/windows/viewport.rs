@@ -286,6 +286,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if recreated && hidden && !PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.hidden, true)) {
         viewports::set_visible(ctx, viewport, false);
     }
+    crate::runtime::overlay::note_dialog_window(ctx, owner, viewport);
     let ran = viewports::show_immediate(ctx, viewport, builder, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);

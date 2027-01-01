@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_font_info::authored_names::{published_language, windows_language};
 use skrifa::MetadataProvider;
 use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
@@ -470,9 +471,15 @@ fn name_entries<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<I
 }
 
 /// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
-/// and its decoded text.
+/// and its decoded text. A Windows record whose language ID skrifa has no tag for has the tag
+/// that is published for the ID. [`name`] takes such a record for one without a language, as
+/// skrifa's `english_or_first` does.
 fn name_records<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, String)> {
-    name_entries(font, id).map(|(language, record)| (language, record.text()))
+    name_entries(font, id).map(|(language, entry)| {
+        let windows_id = (entry.record.platform_id() == 3).then_some(entry.record.language_id());
+        let language = language.or_else(|| windows_id.and_then(windows_language).map(str::to_owned));
+        (language, entry.text())
+    })
 }
 
 /// The encoding of a name record in one of the legacy double-byte encodings, from its platform
@@ -586,18 +593,20 @@ fn sort_dedup(v: &mut Vec<String>) {
 /// and legacy names with different regions of one language (`de-DE`, `de-AT`). A tag without a script has the one its
 /// region writes (`sr-ME` is `latn`, `zh-HK` is `hant`), else the language's usual one, so `sr-RS` is the same as
 /// `sr-Cyrl-RS`. The scripts are those of `craft_i18n::scripts` and `craft_i18n::han`, which the font picker reads the
-/// interface language with.
+/// interface language with. A name under a Windows language ID can have another language subtag ([`published_language`]),
+/// so `no` counts as `nb`, and `nn` is a language of its own.
 pub(crate) fn written_language(tag: &str) -> (String, String) {
     let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
+    // The subtag of the tag gives the script: `ckb` is in Arabic script, and `ku` without a region in Latin.
     let language = subtags.next().unwrap_or_default();
+    let published = published_language(&language).to_owned();
     // An extension or a private use (`zh-x-hant`) starts with a one-letter subtag and names no script or region.
     let rest: Vec<String> = subtags.take_while(|s| s.len() != 1).collect();
     let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
     // `Hani` names Chinese characters without saying which forms, so the region still decides.
     let forms_open = |script: &str| script == "hani" && matches!(language.as_str(), "zh" | "yue" | "wuu");
     if let Some(script) = script.filter(|s| !forms_open(s)) {
-        let script = script.clone();
-        return (language, script);
+        return (published, script.clone());
     }
     let region = rest.iter().find(|s| s.len() == 2).map_or("", String::as_str);
     let script = match (language.as_str(), region) {
@@ -616,7 +625,7 @@ pub(crate) fn written_language(tag: &str) -> (String, String) {
         ("yue", "cn") => "hans",
         _ => usual_script(&language),
     };
-    (language, script.to_owned())
+    (published, script.to_owned())
 }
 
 /// The script subtag a language is usually written in; Latin for a language not in the table.

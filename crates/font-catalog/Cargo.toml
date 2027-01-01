@@ -18,6 +18,8 @@ system = ["dep:fontique", "dep:notify", "dep:craft-appkit", "dep:craft-font-os-w
 # Replaces the saved font list in one step (saved.rs).
 craft-atomic = { workspace = true }
 craft-font-cmap = { workspace = true }
+# Supplies language tags for Windows name records (scan.rs).
+craft-font-info = { workspace = true }
 craft-font-instructions = { workspace = true }
 # Name records in the legacy Chinese, Japanese and Korean encodings (scan.rs).
 encoding_rs = { workspace = true }
