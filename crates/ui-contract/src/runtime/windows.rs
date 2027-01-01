@@ -1849,10 +1849,11 @@ pub(crate) fn caption_numeric_cleanup(ctx: &Context) -> bool {
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
 /// wheel turn finds no pointer and scrolls nothing. When `input` turns the wheel, brings no pointer move or leave of its
 /// own, and egui knows no pointer in the viewport, a move to the system pointer (read in [`set_input`]) goes before
-/// the wheel, where that pointer lies inside the window. It acts on this input's own wheel event only: a rerun pass of
-/// the frame has no events, and the next pass knows the pointer, so the move is added once. Returns whether it added it.
+/// the wheel, where that pointer lies inside the window. A pinch and a rotation count as a turn: a touchpad's Ctrl+wheel
+/// is a pinch by now. It acts on this input's own wheel event only: a rerun pass of the frame has no events, and the next
+/// pass knows the pointer, so the move is added once. Returns whether it added it.
 fn locate_wheel(ctx: &Context, input: &mut RawInput) -> bool {
-    let wheel = input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+    let wheel = input.events.iter().any(raw_input::turns_wheel);
     let moved = input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
     if !wheel || moved {
         return false;

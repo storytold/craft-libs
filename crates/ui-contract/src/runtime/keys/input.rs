@@ -1035,8 +1035,10 @@ pub(crate) fn input_hook(
                 note_focus(&mut stage.alt, &arrived.event);
             }
         });
-        let picked = sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
-        let mut dropped = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        // The canvas is open in its own window: a place in another window is none of its places.
+        let kept = hole.as_ref().filter(|hole| hole.viewport == viewport);
+        let picked = sampler::note_window_pick(ctx, viewport, events, kept);
+        let mut dropped = raw_input::drop_under_modal(events, kept, pointer);
         if picked {
             // The press is the pick's, not one beside a menu of the modal.
             dropped.buttons.retain(|button| *button != egui::PointerButton::Primary);
