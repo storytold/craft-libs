@@ -4642,6 +4642,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. A streamed entry whose data
+  descriptor is missing, damaged or ambiguous refuses the archive too. It keeps nothing it unpacks, has its own size
+  limit, reports progress and can be stopped. Reads are unchanged.
+
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 
 - When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
