@@ -87,8 +87,9 @@ fn an_edit_in_a_value_row_keeps_the_menu_open_and_arrows_pass_it() {
     assert_eq!(*suffix.borrow(), value, "leaving and closing keep the edited value");
 }
 
-/// A text field in a menu, in a value row or on its own, applies what was typed in it when Down leaves it, and a repeat of
-/// the Down goes on from there. One slow frame with all three ends as a frame each does.
+/// A text field in a menu, in a value row or on its own, applies what was typed in it when Down leaves it. Down goes to the
+/// value row that holds the field, or from a field on its own to the row after it, and a repeat of the Down goes one row
+/// further. One slow frame with all three ends as a frame each does.
 #[trial]
 fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
     use craft_ui::testing::input::{key_press, key_repeat, text};
@@ -128,16 +129,14 @@ fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
         }
         fixture.settle();
         let stop = focused(&fixture);
-        let row = stop.and_then(|id| rows.get().iter().position(|&row| row == Some(id)));
-        assert!(row.is_some(), "value row {in_row}, {case}: a row after the field has the focus: {stop:?}");
+        assert!(stop.is_some() && stop != Some(field), "value row {in_row}, {case}: Down leaves the field: {stop:?}");
         assert_eq!(*suffix.borrow(), TYPED, "value row {in_row}, {case}: the value of the field");
-        row
+        rows.get().iter().position(|&row| row == stop)
     };
-    for in_row in [true, false] {
-        let down = play(in_row, steps[..2].to_vec(), "without the repeat");
-        let apart = play(in_row, steps.to_vec(), "a frame each");
-        assert_eq!(apart, down.map(|row| row + 1), "value row {in_row}: the repeat goes on to the next row");
-        let together = play(in_row, vec![steps.concat()], "one frame");
-        assert_eq!(together, apart, "value row {in_row}: the place of the row that has the focus");
+    // The place of the focus among the rows after the field: none while it is on the value row that holds the field.
+    for (in_row, down, repeated) in [(true, None, Some(0)), (false, Some(0), Some(1))] {
+        assert_eq!(play(in_row, steps[..2].to_vec(), "no repeat"), down, "value row {in_row}: where Down goes");
+        assert_eq!(play(in_row, steps.to_vec(), "a frame each"), repeated, "value row {in_row}: where its repeat goes");
+        assert_eq!(play(in_row, vec![steps.concat()], "one frame"), repeated, "value row {in_row}: where both go in one frame");
     }
 }
