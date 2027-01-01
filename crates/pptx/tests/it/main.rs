@@ -5,6 +5,7 @@ mod common;
 
 mod aspect_locks;
 mod comments;
+mod diagram_data;
 mod notes;
 mod read;
 mod timing;

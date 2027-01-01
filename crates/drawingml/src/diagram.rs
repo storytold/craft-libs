@@ -39,6 +39,12 @@ pub struct Diagram {
     pub style_xml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colors_xml: Option<String>,
+    /// The file's own data model (the format of each text, sizes set by hand, links…) and the parts
+    /// it points to: (id, relationship type, the part as a media item). The first is the data,
+    /// `data`, and the others have its id, a `/` and their own. Written back while the outline and
+    /// the look are those of the file; empty once they change.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<(String, String, MediaId)>,
 }
 
 /// One line of the Text Pane: its text and outline level (0 = top level).
