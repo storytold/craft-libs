@@ -203,6 +203,7 @@ pub(crate) fn master_decodes(art: &AppIconArt) -> usize {
 
 /// The PNG `bytes` decoded; `None` when they do not decode.
 fn decoded(bytes: &[u8]) -> Option<tiny_skia::Pixmap> {
+    craft_png::check_palette(bytes).ok()?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tiny_skia::Pixmap::decode_png(bytes).ok())).ok().flatten()
 }
 

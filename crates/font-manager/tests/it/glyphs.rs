@@ -960,6 +960,104 @@ fn cell_and_picture(fx: &mut Fixture, c: char) -> (egui::Rect, f32) {
     (cell, width.unwrap_or_else(|| panic!("no picture in the cell {c}")))
 }
 
+/// The cells of [`Plain`], each with a picture. The ones in `colored` have their own colors once `on` is set; the
+/// revision stays the same. `drawn` counts the pictures made of [`FIRST`].
+struct Colored {
+    colored: &'static [char],
+    on: Arc<AtomicBool>,
+    drawn: Arc<AtomicU64>,
+}
+
+impl GlyphSource for Colored {
+    fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
+        Plain.cells(family, style, category)
+    }
+
+    fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<ColorImage> {
+        if cell == GlyphCell::Char(FIRST) {
+            self.drawn.fetch_add(1, Ordering::Relaxed);
+        }
+        let color = if self.own_colors(family, style, cell) { egui::Color32::RED } else { egui::Color32::WHITE };
+        Some(ColorImage::filled([px as usize; 2], color))
+    }
+
+    fn own_colors(&self, _: &str, _: &str, cell: GlyphCell) -> bool {
+        self.on.load(Ordering::Relaxed) && matches!(cell, GlyphCell::Char(c) if self.colored.contains(&c))
+    }
+
+    fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
+        Plain.describe(family, style, cell)
+    }
+
+    fn alternates(&self, family: &str, style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
+        Plain.alternates(family, style, cell)
+    }
+}
+
+/// A panel over `source` with the recent glyphs `recent`.
+fn colored_rig(source: Colored, recent: &[char]) -> Fixture {
+    let (mut family, mut style, mut settings) = ("Colored".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    settings.recent = recent.iter().map(|c| saved(*c)).collect();
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx
+}
+
+/// The color that multiplies the picture in the cell of `c`.
+fn picture_tint(fx: &mut Fixture, c: char) -> egui::Color32 {
+    let cell = fx.by_label(&name(c)).unwrap_or_else(|| panic!("no cell {c}")).rect;
+    let tints = fx.frame_shapes().into_iter().filter_map(|shape| {
+        let inside = shape.texture_id() != egui::TextureId::default() && cell.expand(0.5).contains_rect(shape.visual_bounding_rect());
+        match shape {
+            Shape::Mesh(mesh) if inside => mesh.vertices.first().map(|vertex| vertex.color),
+            Shape::Rect(rect) if inside => Some(rect.fill),
+            _ => None,
+        }
+    });
+    let tints: Vec<_> = tints.collect();
+    assert_eq!(tints.len(), 1, "one picture in the cell {c}");
+    tints[0]
+}
+
+/// A glyph with its own colors is painted untinted in the grid, among the recent glyphs and in the popup of alternates;
+/// the glyphs beside it take the text color.
+#[trial]
+fn a_glyph_with_its_own_colors_is_painted_without_the_text_colors_tint() {
+    let source = Colored { colored: &[FIRST, '€', 'Ⓑ'], on: Arc::new(AtomicBool::new(true)), drawn: Arc::default() };
+    let mut fx = colored_rig(source, &['€', 'ß']);
+    let ink = picture_tint(&mut fx, 'ā');
+    assert_ne!(ink, egui::Color32::WHITE, "a plain glyph takes the text color");
+    assert_eq!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "a colored glyph of the grid");
+    assert_eq!(picture_tint(&mut fx, '€'), egui::Color32::WHITE, "a colored recent glyph");
+    assert_eq!(picture_tint(&mut fx, 'ß'), ink, "a plain recent glyph");
+
+    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    fx.frame(vec![Event::PointerMoved(cell.center())]);
+    fx.settle();
+    let action = fx.by_label("Show Alternates").expect("the corner action shows while the pointer is over the cell");
+    fx.click(&action).settle();
+    assert_eq!(picture_tint(&mut fx, 'Ⓑ'), egui::Color32::WHITE, "a colored alternate");
+    assert_ne!(picture_tint(&mut fx, 'Ⓒ'), egui::Color32::WHITE, "a plain alternate");
+}
+
+/// A picture made for the tint is not shown untinted when the source starts to give the cell its own colors: the
+/// glyph is drawn again, once.
+#[trial]
+fn a_glyph_that_gets_its_own_colors_is_drawn_again() {
+    let (on, drawn) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+    let mut fx = colored_rig(Colored { colored: &[FIRST], on: Arc::clone(&on), drawn: Arc::clone(&drawn) }, &[]);
+    assert_ne!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "the glyph takes the text color");
+    drawn.store(0, Ordering::Relaxed);
+    on.store(true, Ordering::Relaxed);
+    fx.settle();
+    assert_eq!(picture_tint(&mut fx, FIRST), egui::Color32::WHITE, "the glyph keeps its own colors");
+    fx.settle();
+    assert_eq!(drawn.load(Ordering::Relaxed), 1, "one new picture, which later passes keep");
+}
+
 /// storytold/photocraft#30332: the two buttons resize the glyphs of the grid, not its cells and not the recent glyphs.
 #[trial]
 fn the_scale_buttons_resize_only_the_glyphs_of_the_grid() {

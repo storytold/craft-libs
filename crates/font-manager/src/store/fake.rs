@@ -641,8 +641,11 @@ impl Installer for FakeStore {
             return Err(error);
         }
         let mut user = self.user.lock().map_err(err)?;
-        self.forget_source(url)?;
-        user.retain(|s| s.url != url);
+        // Another spelling of a listed address is not in the list, and that source keeps its download.
+        if user.iter().any(|s| s.url == url) {
+            self.forget_source(url)?;
+            user.retain(|s| s.url != url);
+        }
         Ok(())
     }
 

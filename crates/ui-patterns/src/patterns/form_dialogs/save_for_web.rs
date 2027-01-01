@@ -362,6 +362,10 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// The name Save Settings… is asking for, while its rows are open.
+    save_settings: Option<options::SettingsDraft>,
+    /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
+    repopulate: bool,
 }
 
 #[derive(Clone)]
@@ -402,6 +406,8 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            save_settings: None,
+            repopulate: false,
         }
     }
 }
@@ -979,6 +985,12 @@ impl<'a> SaveForWebDialog<'a> {
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
             }
+            // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
+            // drops a waiting Four-Up choice, and a held Save or Done with it, so the choice resolves first.
+            if live.repopulate && live.pending_variant.is_none() {
+                live.repopulate = false;
+                live.revision += 1;
+            }
             if live.frame != frame_before
                 && !measuring
                 && let Some(held) = frame_held.as_mut()
@@ -1170,9 +1182,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG and lossy WebP at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {
@@ -1181,10 +1200,12 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
             }
             WebFormat::Gif | WebFormat::Png8 => {
                 variant.colors = (f64::from(settings.colors) / f64::from(divisor)).round().max(2.0) as u16;
+                variant.auto_colors = false;
             }
             _ => {
                 variant.format = if divisor == 2 { WebFormat::Png8 } else { WebFormat::Gif };
                 variant.colors = 256 / divisor;
+                variant.auto_colors = false;
             }
         }
         variant

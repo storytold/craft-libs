@@ -1348,8 +1348,14 @@ fn update_refuses_a_link_that_is_not_its_releases_own() {
     let install = Install::AppImage(dir.path().join("launcher.AppImage"));
     use crate::{Arch, Os};
     let platform = Platform { os: Os::Linux, arch: Arch::X64 };
-    let result = update(&crate::suite::LAUNCHER, &install, &release, platform, &http, &paths, &stop, &mut phase, &last, Some("0.2.0"));
-    assert!(result.unwrap_err().contains("isn't the one its release publishes"));
+    let mut refusal = |running: &str| {
+        update(&crate::suite::LAUNCHER, &install, &release, platform, &http, &paths, &stop, &mut phase, &last, Some(running)).unwrap_err()
+    };
+    assert!(refusal("0.2.0").contains("isn't the one its release publishes"));
+    // A development build of 0.3.0 gets past the version check to the link check; a build that
+    // already holds 0.3.0 does not.
+    assert!(refusal("0.3.0-dev").contains("isn't the one its release publishes"));
+    assert!(refusal("0.3.0-integration.20261120.a20dfd16").contains("is not newer than"));
 }
 
 /// [`release_tarball`], with entries that `more` appends after the files.

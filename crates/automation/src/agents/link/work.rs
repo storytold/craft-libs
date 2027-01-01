@@ -17,7 +17,7 @@ use crate::agents::{
     Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, replace_unreadable_connection, write_connection,
 };
 use crate::control::ControlRequest;
-use crate::server::{self, Listening};
+use crate::server::{self, Listening, ServerLimits};
 
 /// [`WindowHost::repaint_in`]'s seconds for a frame now.
 const NOW: f64 = -1.0;
@@ -70,6 +70,7 @@ pub(super) struct Start {
     pub(super) retry: Duration,
     /// The problem the status shows, so the same failure again asks for no frame now.
     pub(super) shown: Option<LinkProblem>,
+    pub(super) limits: ServerLimits,
     pub(super) host: WindowHost,
 }
 
@@ -281,7 +282,9 @@ impl Work {
     /// The link has then stopped the server and asked for its connection file's removal, or no
     /// server ever listened.
     fn start(&self, files: &mut Files, start: Start) -> Option<Result<(), LinkProblem>> {
-        self.start_with(files, start, server::listen, write_connection, drop)
+        let limits = start.limits;
+        let listen = |port, token, host| server::listen_with(port, token, host, limits);
+        self.start_with(files, start, listen, write_connection, drop)
     }
 
     /// [`Self::start`] with `listen` in place of [`server::listen`], `write` in place of
@@ -462,6 +465,7 @@ pub(crate) mod tests {
             fresh: true,
             retry: Duration::ZERO,
             shown: None,
+            limits: ServerLimits::default(),
             host: WindowHost::of(&egui::Context::default()),
         }
     }

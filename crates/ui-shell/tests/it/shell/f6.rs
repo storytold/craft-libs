@@ -425,6 +425,73 @@ fn a_focus_request_in_the_pass_of_a_window_cycle_keeps_the_focus() {
     }
 }
 
+/// The window cycle passes over the last window of a pane, which holds no stop, and goes on to the pane after it in the
+/// next pass. That pane is announced once the focus stays there, and not when the app moves the focus in that pass.
+#[trial]
+fn a_pane_the_window_cycle_goes_on_to_is_announced_only_when_it_keeps_the_focus() {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::runtime::focus::{FocusTarget, PaneWindow, pane_windows, request, take_brought};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::sections::Panel;
+    use std::cell::Cell;
+
+    const NAMES: [&str; 2] = ["First", "Empty"];
+    let landed = [(false, false), (true, false), (false, true)].map(|(asks, hides)| {
+        let owner = Id::unique("the owner of two windows");
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let (front, passed, asked) = (Cell::new(0_usize), Cell::new(false), Cell::new(0));
+        let mut show = |ui: &mut Ui| {
+            // The pass after the one that brought the empty window forward.
+            let goes_on = passed.replace(false);
+            if let Some(key) = take_brought(ui.ctx(), owner) {
+                front.set(usize::try_from(key).expect("a key of the two windows"));
+                passed.set(front.get() == 1);
+            }
+            let mut seen = seen.borrow_mut();
+            seen.buttons.clear();
+            let (top, rest) = ui.max_rect().split_top_bottom_at_fraction(0.4);
+            let (middle, bottom) = rest.split_top_bottom_at_fraction(0.5);
+            Panel::new("Windows").show_at(ui, top, |ui, _| {
+                let windows = NAMES.iter().zip(0..).map(|(name, key)| PaneWindow::new(key, *name)).collect();
+                pane_windows(ui.ctx(), owner, windows, front.get() as u64);
+                let name = NAMES[front.get()];
+                seen.buttons.push((name, Button::new(name).enabled(name != "Empty").show(ui).response.id));
+            });
+            // A panel has no name to announce, and a floating group has its title.
+            if !(hides && goes_on) {
+                FloatingGroup::new("Next", middle).actions([]).show_group(ui, |ui, _| {
+                    seen.buttons.push(("Next", Button::new("Next").show(ui).response.id));
+                });
+            }
+            Panel::new("Asked").show_at(ui, bottom, |ui, _| {
+                seen.buttons.push(("Asked", Button::new("Asked").show(ui).response.id));
+            });
+            if asks && goes_on {
+                asked.set(asked.get() + 1);
+                let id = seen.buttons.iter().find(|(name, _)| *name == "Asked").expect("the button to focus").1;
+                request(ui.ctx(), FocusTarget::Id(id));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::F6, Modifiers::CTRL)], &mut show);
+        take_output(&frames.ctx);
+        frames.idle(4, &mut show);
+        frames.frame(vec![key_release(Key::F6, Modifiers::CTRL)], &mut show);
+        assert_eq!(seen.borrow().pane_of(egui_focused(&frames.ctx)), Some("First"), "CONTROL");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::F6, Modifiers::CTRL)], &mut show);
+        let mut said = take_output(&frames.ctx).announcements;
+        frames.idle(4, &mut show);
+        said.extend(take_output(&frames.ctx).announcements);
+        let kept = seen.borrow().pane_of(egui_focused(&frames.ctx)) == Some("Next");
+        (asked.get(), kept, said)
+    });
+    // In the last round, the pane is gone from the pass that would give it the focus.
+    assert_eq!(landed, [(0, true, vec!["Next".to_owned()]), (1, false, vec![]), (0, false, vec![])]);
+}
+
 /// F6 with one pane comes back to the pane the focus is in, and announces it only as the focus enters it.
 #[trial]
 fn f6_back_to_the_pane_it_left_announces_nothing() {

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -117,10 +117,31 @@ impl Includes<'_> {
         items.iter().any(|item| match item {
             Item::Mod(module) => module.content.as_ref().is_none_or(|(_, items)| self.has_a_module_file(items)),
             // `macro_rules! modules { () => { mod child; }; }` with a `modules!();`, and `cfg_if!` around a `mod child;`.
-            Item::Macro(item) => Words::of(item.mac.tokens.clone()).has("mod") && item.ident.as_ref().is_none_or(|name| self.names(item, name)),
+            Item::Macro(item) => names_a_module_file(item.mac.tokens.clone()) && item.ident.as_ref().is_none_or(|name| self.names(item, name)),
             _ => false,
         })
     }
+}
+
+/// Whether tokens have a `mod` whose code is in another file: a `;`, or the end, comes before the braces of its code.
+fn names_a_module_file(tokens: TokenStream) -> bool {
+    let mut in_declaration = false;
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => {
+                if in_declaration && group.delimiter() == Delimiter::Brace {
+                    in_declaration = false;
+                }
+                if names_a_module_file(group.stream()) {
+                    return true;
+                }
+            }
+            TokenTree::Punct(mark) if mark.as_char() == ';' && in_declaration => return true,
+            TokenTree::Ident(word) if word == "mod" => in_declaration = true,
+            _ => {}
+        }
+    }
+    in_declaration
 }
 
 /// How often tokens name `name`.

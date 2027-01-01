@@ -102,6 +102,11 @@ fn a_refused_batch_of_fields_keeps_the_selection() {
     let id = host.borrow_mut().get_mut::<Manager>().map(|manager| manager.id()).expect("the manager is open");
     let earlier = [("kind".to_owned(), serde_json::json!(1))];
     assert!(host.borrow_mut().set_json_fields(&ctx, id, &earlier).is_ok(), "a kind the manager shows is accepted");
+    // The list selects again once the host has sent the new kind's names.
+    if let Some(manager) = host.borrow_mut().get_mut::<Manager>() {
+        manager.names(vec!["Soft Round".to_owned(), "Chalk".to_owned(), "Hard Edge".to_owned()]);
+    }
+    fixture.idle(4);
     let second = fixture.by_label("Chalk").expect("the second preset");
     fixture.click(&second).idle(4);
     let before = host.borrow_mut().get_mut::<Manager>().and_then(|manager| manager.json_fields());

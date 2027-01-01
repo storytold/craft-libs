@@ -550,6 +550,16 @@ fn a_sources_channel_is_its_physical_track() {
     }
 }
 
+/// The only track of a stereo file has its second channel when its physical track says so, and else the whole file.
+#[test]
+fn the_only_track_of_a_stereo_file_can_be_its_second_channel() {
+    for (track, physical, expected) in
+        [(1, Some(2), (Some(1), 1)), (2, Some(1), (None, 2)), (2, None, (None, 2)), (2, Some(0), (None, 2)), (2, Some(3), (None, 2))]
+    {
+        assert_eq!(channels_of_stereo_file(&[(track, physical, In::Sound)]), [expected], "track {track}, physical {physical:?}");
+    }
+}
+
 /// Each source comes from another media item than the one before it.
 #[test]
 fn media_items_are_written_in_the_order_of_their_first_sources() {

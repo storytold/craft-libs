@@ -5,6 +5,7 @@ use craft_behavior::{CursorBadge, CursorIcon, HitLevel, HitPriority, HitShape, N
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
+use craft_ui::style::grown;
 use egui::{Pos2, Vec2, vec2};
 
 use super::{GradientOverlay, screen_line};
@@ -180,7 +181,7 @@ impl GradientOverlay<'_> {
         let sense = if live { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK } else { Sense::HOVER };
         let radius = |part: LinePart| match part {
             LinePart::Start => Marker::reach(&style.marker, MarkerSize::Large),
-            LinePart::End => END_REACH,
+            LinePart::End => END_REACH.max(grown(Marker::reach(&style.marker, MarkerSize::Large), style.own_reach)),
             LinePart::Stop(i) => {
                 // The measured 22 px stop zone is for a stop not at an end: a stop that sits on the start or the end
                 // point keeps its old theme marker reach, so the end and start zones stay the only wider thing near

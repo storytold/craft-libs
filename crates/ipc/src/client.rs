@@ -261,8 +261,8 @@ impl Read for PipeTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
-            // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            // to EOF. Retry until the deadline while the peer has the pipe open.
+            Ok(0) if !buf.is_empty() && craft_win32::pipe::is_open(&self.stream) => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
@@ -426,49 +426,20 @@ fn open_transport(endpoint: &Endpoint, wait: Duration) -> Result<(Transport, boo
     }
 }
 
-/// Connect to a Unix socket. A blocking connect to a server whose queue is full waits on Linux with no
-/// limit, so this one does not block and is tried again until `wait` is over.
+/// Connect to a Unix socket within `wait`.
 ///
 /// `interprocess` has a time limit of its own, but on Linux it returns a socket that is not
-/// connected when the queue is full.
+/// connected when the server's queue is full.
 #[cfg(unix)]
 fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
-    use socket2::{Domain, SockAddr, Socket, Type};
-
     // A path that starts with NUL is a name outside the file system on Linux.
     if path.contains('\0') {
         return Err(LinkError::Invalid("the socket path contains a NUL character".into()));
     }
-    let address = SockAddr::unix(path)?;
-    let socket = connect_before(Instant::now() + wait, || {
-        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        socket.set_nonblocking(true)?;
-        socket.connect(&address)?;
-        Ok(socket)
-    })?;
-    socket.set_nonblocking(false)?;
-    let stream = interprocess::os::unix::uds_local_socket::Stream::from(std::os::fd::OwnedFd::from(socket));
+    let stream = craft_unix_connect::connect_unix(path, wait)?;
+    let stream = interprocess::os::unix::uds_local_socket::Stream::from(std::os::fd::OwnedFd::from(stream));
     Ok(stream.into())
 }
-
-/// Call `connect` until it gives something else than `WouldBlock`, which means that the server's queue
-/// is full, or until the deadline.
-#[cfg(unix)]
-fn connect_before<T>(deadline: Instant, mut connect: impl FnMut() -> std::io::Result<T>) -> Result<T, LinkError> {
-    loop {
-        match connect() {
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(CONNECT_POLL.min(time_left(deadline)?));
-                time_left(deadline)?;
-            }
-            result => return Ok(result?),
-        }
-    }
-}
-
-/// The pause between two tries of [`connect_before`].
-#[cfg(unix)]
-const CONNECT_POLL: Duration = Duration::from_millis(5);
 
 #[cfg(not(unix))]
 fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
@@ -846,33 +817,19 @@ mod tests {
     }
 
     #[test]
-    fn a_connect_is_tried_again_while_the_queue_is_full_and_until_the_deadline() {
-        let full = || std::io::Error::from(std::io::ErrorKind::WouldBlock);
-        let mut tries = 0;
-        let connected = connect_before(Instant::now() + Duration::from_secs(3600), || {
-            tries += 1;
-            if tries < 3 { Err(full()) } else { Ok(tries) }
-        });
-        assert_eq!(connected, Ok(3));
-        assert_eq!(connect_before(Instant::now(), || Err::<(), _>(full())), Err(LinkError::Timeout));
-
-        let mut tries = 0;
-        let refused = connect_before(Instant::now() + Duration::from_secs(3600), || {
-            tries += 1;
-            Err::<(), _>(std::io::ErrorKind::ConnectionRefused.into())
-        });
-        assert!(matches!(refused, Err(LinkError::Io(_))), "{refused:?}");
-        assert_eq!(tries, 1, "only a full queue is worth another try");
-    }
-
-    #[test]
     fn a_socket_path_with_a_nul_character_is_refused() {
         for path in ["\0name", "/tmp/a\0b"] {
             assert!(matches!(connect_unix(path, Duration::from_secs(5)), Err(LinkError::Invalid(_))), "{path:?}");
         }
     }
 
-    // Other systems refuse a connection to a full queue at once.
+    #[test]
+    fn a_connect_to_a_missing_socket_returns_an_io_error() {
+        let nothing = sock_path("none");
+        let missing = connect_unix(nothing.to_str().unwrap(), Duration::from_secs(5));
+        assert!(matches!(missing, Err(LinkError::Io(_))), "{missing:?}");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_connect_to_a_full_queue_ends_with_the_time_limit() {
@@ -881,7 +838,7 @@ mod tests {
         let path = sock_path("full");
         let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
-        // The queue has room for one connection.
+        // On Linux, a backlog of zero leaves room for one connection.
         listener.listen(0).unwrap();
         let text = path.to_str().unwrap();
         let _first = connect_unix(text, Duration::from_secs(5)).unwrap();

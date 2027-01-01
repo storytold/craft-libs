@@ -84,13 +84,13 @@ impl Outcome for NavColumnOutput {
 pub struct NavColumnStyle {
     /// The column's padding and the gap between its buttons.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A button's plate: the icon-button face's surface, whose on look is the pressed button's accent plate.
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// A button's side: the icon-button face's square.
-    button: f32,
+    pub button: f32,
     /// A button's glyph: the icon-button face's, in the on look's ink while pressed.
-    glyph: IconLook,
+    pub glyph: IconLook,
 }
 
 /// A token-sized column of press-and-drag buttons: Begin past slop with the movement since the press, Update with the

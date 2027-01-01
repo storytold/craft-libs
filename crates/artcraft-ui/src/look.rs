@@ -31,7 +31,7 @@ pub(crate) fn end_gap(ui: &mut Ui) {
 /// Shows the button that `button` makes with its whole label: in a row that is too short, the texts beside it give way.
 /// Reports a press.
 pub(crate) fn whole_button(ui: &mut Ui, id: &'static str, button: impl Fn() -> Button<'static>) -> bool {
-    let width = button().id_salt(id).measure_in(ui, Proposal::Ideal).x;
+    let width = button().id_salt(id).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
     let mut pressed = false;
     Row::new().least_points(width).id_salt((id, "whole")).show(ui, |ui, _| {
         pressed |= clicked(&button().id_salt(id).show(ui));

@@ -1299,7 +1299,12 @@ fn try_unite_all_upright_budgeted(paths: &[(&PathData, FillRule)], precision: f6
         if bp.elements().is_empty() {
             continue;
         }
-        parts.push((normalize_bez_budgeted(&bp, r, cap)?, bp.segments().count()));
+        let c = normalize_bez_budgeted(&bp, r, cap)?;
+        // The edges of a path that fills nothing are no edges of the union.
+        if c.contours().next().is_none() {
+            continue;
+        }
+        parts.push((c, bp.segments().count()));
         inputs.push(bp);
     }
     unite_parts(parts, inputs, precision, cap)
@@ -1334,6 +1339,10 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
             continue;
         }
         let Ok(c) = normalize_bez(&bp, r) else { continue };
+        // As in `try_unite_all_upright_budgeted`.
+        if c.contours().next().is_none() {
+            continue;
+        }
         parts.push((c, bp.segments().count()));
         inputs.push(bp);
     }

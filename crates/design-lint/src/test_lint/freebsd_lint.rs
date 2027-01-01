@@ -342,6 +342,104 @@ struct Linted {
     command: Option<usize>,
 }
 
+/// The entries of a YAML list in brackets that a line has, and whether the list goes on in the next line. A comma or a
+/// bracket in quotes is part of an entry.
+fn entries_in_brackets(line: &str) -> (Vec<&str>, bool) {
+    let (mut entries, mut start, mut quote) = (Vec::new(), 0, None);
+    for (at, c) in line.char_indices() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            // A quote inside an entry such as `docs/what's-new/**` is a character of it.
+            None if (c == '\'' || c == '"') && line.get(start..at).is_some_and(|before| before.trim().is_empty()) => quote = Some(c),
+            None if c == ',' || c == ']' => {
+                entries.extend(line.get(start..at));
+                start = at + 1;
+                if c == ']' {
+                    return (entries, false);
+                }
+            }
+            None => {}
+        }
+    }
+    entries.extend(line.get(start..));
+    (entries, true)
+}
+
+/// The script of `run: 'cargo test'` or `command: 'cargo test'` without the quotes, which YAML reads and the shell does
+/// not; another line as it is.
+fn without_yaml_quotes(line: &str) -> &str {
+    let key = line.strip_prefix("- ").unwrap_or(line);
+    let Some(script) = key.strip_prefix("run:").or_else(|| key.strip_prefix("command:")).map(str::trim) else { return line };
+    let inner = |quote: char| script.strip_prefix(quote)?.strip_suffix(quote);
+    inner('\'').or_else(|| inner('"')).unwrap_or(line)
+}
+
+/// A word of a shell command, with its line.
+type Word = (String, usize);
+
+/// Splits the lines of a shell script into commands. A `\` continues a command on the next line, also inside quotes.
+#[derive(Default)]
+struct Script {
+    /// The words of the command at hand.
+    words: Vec<Word>,
+    /// The word at hand, without the quotes around its parts.
+    word: String,
+    /// The quote that is open.
+    quote: Option<char>,
+}
+
+impl Script {
+    /// The commands that end in `line`. Each of `cargo clippy -p a; cargo test -p b` is one. `--package=name` and
+    /// `--package name` are the same.
+    fn read(&mut self, line: &str, number: usize) -> Vec<Vec<Word>> {
+        let mut commands = Vec::new();
+        let (mut last, mut escaped) = (' ', false);
+        let mut rest = line.trim_end_matches('\\').chars().peekable();
+        while let Some(c) = rest.next() {
+            let before = std::mem::replace(&mut last, c);
+            // A `\` is one itself between single quotes.
+            if !escaped && c == '\\' && self.quote != Some('\'') {
+                escaped = true;
+                continue;
+            }
+            // `2>&1` and `&>log` send the output elsewhere.
+            let redirects = c == '&' && (before == '>' || rest.peek() == Some(&'>'));
+            match self.quote {
+                _ if std::mem::take(&mut escaped) => self.word.push(c),
+                Some(open) if c == open => self.quote = None,
+                Some(_) => self.word.push(c),
+                None if c == '\'' || c == '"' => self.quote = Some(c),
+                None if c == ' ' || c == '\t' => self.end_word(number),
+                None if matches!(c, ';' | '&' | '|') && !redirects => {
+                    self.end_word(number);
+                    commands.push(std::mem::take(&mut self.words));
+                }
+                None => self.word.push(c),
+            }
+        }
+        if !line.ends_with('\\') {
+            // An apostrophe in a line that is no command opens no quote for the next line.
+            self.quote = None;
+            self.end_word(number);
+            commands.push(std::mem::take(&mut self.words));
+        } else if self.quote.is_none() {
+            self.end_word(number);
+        }
+        commands
+    }
+
+    /// Ends the word at hand, and takes an option with its value, as in `--package=name`, for two.
+    fn end_word(&mut self, number: usize) {
+        let word = std::mem::take(&mut self.word);
+        match word.split_once('=').filter(|_| word.starts_with('-')) {
+            Some((option, value)) => self.words.extend([option, value].map(|part| (part.to_owned(), number))),
+            None if word.is_empty() => {}
+            None => self.words.push((word, number)),
+        }
+    }
+}
+
 impl Linted {
     fn of(workflow: &str) -> Self {
         let mut linted = Self::default();
@@ -350,8 +448,7 @@ impl Linted {
         let mut in_paths = false;
         // Whether a list in brackets goes on: `paths: ['crates/a/**',` with more entries on the next lines.
         let mut in_brackets = false;
-        // The words of the command at hand, each with its line. A `\` continues a command on the next line.
-        let mut words: Vec<(&str, usize)> = Vec::new();
+        let mut script = Script::default();
         for (line, number) in workflow.lines().map(str::trim).zip(1..) {
             // The line without a comment after it.
             let line = line.split_once(" #").map_or(line, |(line, _)| line.trim_end());
@@ -360,8 +457,7 @@ impl Linted {
             }
             let mut entries: Vec<&str> = Vec::new();
             if in_brackets {
-                entries.extend(line.split(']').next());
-                in_brackets = !line.contains(']');
+                (entries, in_brackets) = entries_in_brackets(line);
             } else if let Some(entry) = line.strip_prefix("- ") {
                 entries.push(entry);
             } else {
@@ -371,51 +467,19 @@ impl Linted {
                     lists.push(BTreeMap::new());
                 }
                 if let Some((_, written)) = list.and_then(|list| list.split_once('[')) {
-                    entries.extend(written.split(']').next());
-                    in_brackets = !written.contains(']');
+                    (entries, in_brackets) = entries_in_brackets(written);
                 }
             }
             if let (true, Some(list)) = (in_paths, lists.last_mut()) {
-                for entry in entries.iter().flat_map(|entries| entries.split(',')) {
+                for entry in entries {
                     let folder = entry.trim().trim_matches(['\'', '"']).strip_prefix("crates/").and_then(|entry| entry.strip_suffix("/**"));
                     if let Some(folder) = folder {
                         list.entry(folder.to_owned()).or_insert(number);
                     }
                 }
             }
-            // Each of `cargo clippy -p a; cargo test -p b` is a command of its own.
-            let (mut quote, mut last, mut escaped) = (None, ' ', false);
-            let mut following = line.chars().skip(1);
-            let ends_a_command = |c: char| {
-                // `2>&1` and `&>log` send the output elsewhere.
-                let redirects = c == '&' && (std::mem::replace(&mut last, c) == '>' || following.clone().next() == Some('>'));
-                last = c;
-                following.next();
-                // A `\` is one itself between single quotes.
-                let skipped = escaped;
-                escaped = !skipped && c == '\\' && quote != Some('\'');
-                if redirects || skipped {
-                    return false;
-                }
-                match quote {
-                    Some(open) if c == open => quote = None,
-                    None if c == '\'' || c == '"' => quote = Some(c),
-                    _ => {}
-                }
-                quote.is_none() && matches!(c, ';' | '&' | '|')
-            };
-            for (at, command) in line.trim_end_matches('\\').split(ends_a_command).enumerate() {
-                if at > 0 {
-                    linted.add_command(&words);
-                    words.clear();
-                }
-                // `--package=name` and `--package name` are the same, and so is a name in quotes.
-                let parts = command.split([' ', '=']).map(|word| word.trim_matches(['\'', '"'])).filter(|word| !word.is_empty());
-                words.extend(parts.map(|word| (word, number)));
-            }
-            if !line.ends_with('\\') {
-                linted.add_command(&words);
-                words.clear();
+            for command in script.read(without_yaml_quotes(line), number) {
+                linted.add_command(&command);
             }
         }
         // A push and a pull request can each have a list, and a crate has to be in both.
@@ -427,15 +491,18 @@ impl Linted {
     }
 
     /// Takes the packages of a command that has every argument of [`COMMAND`].
-    fn add_command(&mut self, words: &[(&str, usize)]) {
-        let has = |argument: &[&str]| words.windows(argument.len()).any(|found| found.iter().map(|(word, _)| word).eq(argument));
+    fn add_command(&mut self, words: &[Word]) {
+        let has =
+            |argument: &[&str]| words.windows(argument.len()).any(|found| found.iter().map(|(word, _)| word.as_str()).eq(argument.iter().copied()));
         if !COMMAND.into_iter().all(has) {
             return;
         }
         self.command = self.command.or(words.first().map(|(_, line)| *line));
         for pair in words.windows(2) {
-            if let [("-p" | "--package", _), (package, line)] = pair {
-                self.packages.entry((*package).to_owned()).or_insert(*line);
+            if let [(flag, _), (package, line)] = pair
+                && (flag == "-p" || flag == "--package")
+            {
+                self.packages.entry(package.clone()).or_insert(*line);
             }
         }
     }

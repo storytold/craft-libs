@@ -1,6 +1,6 @@
 //! The overlay host: shows a layer on an egui layer, remembers it while shown and closes its family.
 
-use super::dismissal::{dismissal, popup_dismissal, press_anchor};
+use super::dismissal::{dismissal, opener_dismissal, popup_dismissal, press_anchor};
 use super::opener::{Opener, Opening};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement, shown_least_width};
@@ -59,8 +59,12 @@ pub(super) struct LayerMemory {
     opener_stop: Option<Option<focus::StopKey>>,
     /// The pass time the layer first appeared, for `Dismiss.timeout`.
     pub(super) since: Option<f64>,
-    /// The focus was in the layer last time it was read: `Dismiss.focus_left` fires on a move from inside to outside.
-    pub(super) focus_inside: bool,
+    /// Where the focus was in the window the layer shows in.
+    pub(super) focus: FocusSeen,
+    /// Where the focus was in the opener's window, for a layer that shows in a popup window and leaves the focus there.
+    pub(super) focus_at_opener: FocusSeen,
+    /// The opener's window has registered the scope of such a layer in a pass that showed it.
+    scope_at_opener: bool,
     /// The layers opened from inside this one have been asked to close.
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.
@@ -77,6 +81,15 @@ pub(super) struct LayerMemory {
     /// avoids. The body is offered the room off that rect until the anchor moves or the layer hides, so one whose width
     /// follows its height does not alternate between the two rooms.
     pub(super) off_avoided: Option<OffAvoided>,
+}
+
+/// What the last pass of a window saw of the focus of a layer (`Dismiss.focus_left`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct FocusSeen {
+    /// The focus was in the layer last time it was read: `Dismiss.focus_left` fires on a move from inside to outside.
+    pub(super) inside: bool,
+    /// In the last pass a press on the opener held the focus and kept the layer open.
+    pub(super) opener_pressed: bool,
 }
 
 /// The offer of the room off the rect a layer avoids ([`LayerMemory::off_avoided`]).
@@ -162,6 +175,47 @@ fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
         focus::Initial::FirstUnlessPointed => policy.initial(focus::Initial::Control),
         _ => policy,
     }
+}
+
+/// The opener of the layer's scope, read in the pass the layer first appears: the stop focused then, as egui's modal gate
+/// takes focus from the widgets below a modal layer by the first pass that shows the layer. A dropdown that keeps its
+/// anchor's key focus belongs to the component that opened it: a press moves the key focus onto that component only at the
+/// end of the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a
+/// recorded opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it
+/// that held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
+fn opener_stop(ctx: &Context, layer: &Layer<'_>) -> Option<focus::StopKey> {
+    let overlay = layer.overlay;
+    let owned = keeps_anchor(overlay).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
+    // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
+    // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
+    // keyboard or by a press that leaves the focus to the layer, returns to the opener.
+    let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
+    let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
+    let kept = by_press && focus::press_keeps(ctx);
+    let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| {
+        let inside = focus::focused_rec(ctx).filter(|rec| rec.stop.id == first.id || rec.stop.arena == Some(first.id));
+        inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
+    });
+    let recorded = recorded.map(|rec| rec.stop.key());
+    owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
+}
+
+/// Whether the layer leaves the key focus on the stop it was opened from while it is in use (`Initial::KeepAnchor`).
+fn keeps_anchor(overlay: &Overlay) -> bool {
+    overlay.focus.initial == focus::Initial::KeepAnchor
+}
+
+/// Registers the scope of `layer`, which shows in a popup window and leaves the focus on its opener, in the opener's
+/// window too, with no stops: the opener hands its list keys to the layer's collection from there, a text opener leaves
+/// it the Escape, and the layer counts its opener's focus as its own ([`opener_dismissal`]).
+fn scope_at_opener(ctx: &Context, layer: &Layer<'_>, adopted: Option<Id>, memory: &mut LayerMemory) {
+    let opener = *memory.opener_stop.get_or_insert_with(|| opener_stop(ctx, layer));
+    let entering = !std::mem::replace(&mut memory.scope_at_opener, true);
+    focus::push_scope_from(ctx, layer.id, layer.overlay.focus, None, opener, layer.exiting, Some(entering));
+    if let Some(adopted) = adopted {
+        focus::nest_scope(ctx, layer.id, adopted);
+    }
+    focus::pop_scope(ctx);
 }
 
 /// The layer `id` is hidden: it forgets what it remembered, so its next appearance starts fresh. Every host caller
@@ -284,27 +338,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if layer.exiting || matches!(overlay.rank, Rank::Popup | Rank::Modal { .. }) {
         spec.root = areas::content_rect(ctx, &spec).map(|rect| access::report_layer(ctx, layer.id, rect, layer.exiting));
     }
-    // The opener of the layer's scope is the stop focused when the layer first appears: egui's modal gate takes focus
-    // from the widgets below a modal layer by the first pass that shows the layer. A dropdown that keeps its anchor's key
-    // focus belongs to the component that opened it: a press moves the key focus onto that component only at the end of
-    // the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a recorded
-    // opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it that
-    // held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
-    let opener = *memory.opener_stop.get_or_insert_with(|| {
-        let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
-        // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
-        // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
-        // keyboard or by a press that leaves the focus to the layer, returns to the opener.
-        let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
-        let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
-        let kept = by_press && focus::press_keeps(ctx);
-        let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| {
-            let inside = focus::focused_rec(ctx).filter(|rec| rec.stop.id == first.id || rec.stop.arena == Some(first.id));
-            inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
-        });
-        let recorded = recorded.map(|rec| rec.stop.key());
-        owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
-    });
+    let opener = *memory.opener_stop.get_or_insert_with(|| opener_stop(ctx, layer));
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
     // the frame, so the close is queued once. A popup opened above it later is not touched.
     if overlay.rank.is_modal() && appears {
@@ -449,7 +483,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
 /// A popup that takes keys (a menu, a flyout) takes the OS focus; a tooltip and a passive layer take none and let the
-/// pointer through ([`Overlay::takes_pointer`]).
+/// pointer through ([`Overlay::takes_pointer`]). A layer that leaves the focus on its opener ([`keeps_anchor`]: a
+/// dropdown list) leaves the OS focus in the opener's window too, so the opener keeps its typing and hands the list keys
+/// over ([`scope_at_opener`]). A press in the layer can bring its window the OS focus. The opener's window gets it back
+/// after the press unless the layer needs the keys ([`focus::key_need`]).
 fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     // The layer's body runs in the popup window's pass, which no record of the opener's holds: a replay of a record
     // around the opener would show no window, so egui closes it, and its input never reaches the body.
@@ -480,18 +517,29 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
     let takes_pointer = overlay.takes_pointer();
+    // macOS gives the keys to a window that is shown after it opened, so there a list's window opens shown. It is
+    // transparent until its first paint.
+    let late = !(keeps_anchor(overlay) && measured.is_some() && windows::os_of(ctx) == Os::Mac);
     let spec = WindowSpec::popup()
-        .takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys()))
+        .takes_focus(takes_pointer && !keeps_anchor(overlay) && (scope.is_some() || overlay.rank.takes_keys()))
         .passes_pointer(!takes_pointer)
+        .shown_after_first_paint(late)
         .owned(popup.owned && takes_pointer && !overlay.closes_when_app_away());
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
+    let mut keys = focus::KeyNeed::Unsettled;
     windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
         shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
+        if keeps_anchor(layer.overlay) {
+            keys = focus::key_need(ui.ctx(), layer.id);
+        }
     });
+    if keeps_anchor(overlay) {
+        scope_at_opener(ctx, layer, adopted, &mut memory);
+    }
     let (size, dismissed) = shown.unwrap_or((measured.unwrap_or_default(), None));
     let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor, &mut memory) };
     let rect = Rect::from_min_size(placed.at, size);
@@ -519,7 +567,13 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.popup = true;
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
-    let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, pressable, viewport)) };
+    let mut dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, pressable, viewport)) };
+    if keeps_anchor(overlay) && !layer.exiting && dismissed.is_none() {
+        dismissed = opener_dismissal(ctx, layer, overlay.focus, &mut memory);
+        if dismissed.is_none() {
+            windows::keep_focus_in_opener(ctx, layer.id, keys);
+        }
+    }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }
