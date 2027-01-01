@@ -417,6 +417,7 @@ impl Form {
                         "Style" if c.kind == "ComboBox" => {
                             let value = json!(raw.parse::<i32>().map_err(|_| "invalid Style")?);
                             c.list.access(true, "set", "style", &[], &value, crate::lists::MAX_BYTES)?;
+                            c.value = c.list.value();
                         }
                         "Tag" => c.tag = text(raw)?,
                         "ControlTipText" => c.tip = text(raw)?,
@@ -466,6 +467,9 @@ impl Form {
                                 json!(raw.parse::<i32>().map_err(|_| "invalid list property")?)
                             };
                             c.list.access(c.kind == "ComboBox", "set", &key.to_ascii_lowercase(), &[], &value, crate::lists::MAX_BYTES)?;
+                            if c.kind == "ComboBox" {
+                                c.value = c.list.value();
+                            }
                         }
                         _ => return Err(format!("unsupported control property at line {}: {key}", line_no + 1)),
                     }
@@ -501,6 +505,20 @@ mod tests {
         assert_eq!(c.value, json!("Retail"));
         assert_eq!(c.list.value(), c.value);
         assert_eq!(c.list.text(), "Retail");
+    }
+    #[test]
+    fn combobox_properties_update_the_effective_value_in_source_order() {
+        for property in ["ListIndex = -1", "Style = 2"] {
+            for (properties, expected) in
+                [(format!(" Value = \"Retail\"\n {property}"), Value::Null), (format!(" {property}\n Value = \"Retail\""), json!("Retail"))]
+            {
+                let source = format!("Begin VB.UserForm Entry\n Begin MSForms.ComboBox Choice\n{properties}\n End\nEnd\n");
+                let form = Form::parse(&source).unwrap();
+                let c = &form.controls[0];
+                assert_eq!(c.value, expected);
+                assert_eq!(c.value, c.list.value());
+            }
+        }
     }
     #[test]
     fn boolean_tokens_and_comments_keep_false_controls_inactive() {
