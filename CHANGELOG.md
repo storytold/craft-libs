@@ -15,6 +15,36 @@ All crates share the workspace version. See [the versioning policy](docs/version
   usage state) and what differs; a test draws each case and compares. The two are separate code, not one
   implementation.
 
+### craft-table: Escape in a sheet closes the dialog around it
+
+- `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes
+  the key only while a cell is edited, an edge or a range is dragged, a copied range is marked or End mode is on.
+- `Cx::pass_on_cancel` lets a component with an editor part pass on an Escape that its editor has no use for.
+
+### craft-ui-contract: the rows of a narrow form are as high as what they show
+
+- Rows that share columns (the fields of a form, the cells of a grid) are measured until they agree on the widths of the
+  columns, up to four times. Before, they were measured at most twice. In some rooms a number field then got the height
+  of a row with its caption beside it and showed the caption above it, and the caption of the next row covered most of
+  the field.
+- A dialog or form as wide as its content comes to rest when a field in it holds a row of controls, such as two check
+  boxes on a line. Before, it ran a second pass in every third frame, also with nothing changed.
+
+### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
+
+- A tool rail (`DockGrid::rail`) that the host shows alone in a group above or below its neighbor lies flat when its
+  tools take more columns than rows: its row is as tall as its buttons, with the grip at the start of the row. Before,
+  the row took the height of its split and showed an empty strip over the buttons. A rail with at least as many rows as
+  columns keeps its grip on top and its split's height, from one row to the height of its content. A rail that the dock
+  shows keeps the layout of a group with tabs. The host's `group_view` is asked for `GroupAt::Measure` at the row's
+  width.
+- A docked host view, or one in a flyout, is measured in the scope it shows in, also where its panel is the app's own
+  egui code (`PanelSpec::host_body`), so state it keeps under its ids counts in the measured height.
+- `RailRow`, `PanelSpec::rail_row`, `rail_heights` and `rail_grid`, `FrameRules::rail_heights`, `stacked_leaves`,
+  `DockGrid::lies_flat` and `Draw::grip_ticks_along` are new.
+- A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a
+  `PopupRegion` of the main window cut a long submenu to a few rows.
+
 ### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
 
 - In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another

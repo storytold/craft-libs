@@ -870,7 +870,7 @@ pub(super) struct LabelsFound {
     pub(super) extent: Option<f32>,
     /// How far the rows of a `Through` body reached past the columns of the group around (`ColumnGroup::through`).
     pub(super) reached: Option<Reached>,
-    /// The widths the body's own group settled on, when the rows have to run again at them
+    /// The widths the rows of the body's own group found, when they have to run again at them
     /// (`ColumnGroup::scope_measured`).
     pub(super) unsettled: Option<Columns>,
 }
@@ -878,7 +878,7 @@ pub(super) struct LabelsFound {
 /// Runs `body`, offered `room`, under the label columns `columns`: in a column group named `labels` under the container
 /// `id`, so the labelled rows directly inside share the widest label; through to the group around; as a field's
 /// control, which shares the group's columns other than its labels; or behind a barrier.
-/// An own group opens at the `seed` widths a first run of the rows settled, and reports the width its rows take at its
+/// An own group opens at the `seed` widths an earlier run of the rows found, and reports the width its rows take at its
 /// widest label to the body's layout `layout` (`layout::report_rows_extent`).
 pub(super) fn shared_labels<R>(
     ui: &mut Ui,

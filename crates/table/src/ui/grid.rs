@@ -187,7 +187,8 @@ pub struct CellGridStyle {
 ///   row start, Cmd/Ctrl+Home the first cell after the frozen panes, Cmd/Ctrl+End [`GridModel::last_used`], Enter and
 ///   Tab advance inside a selection (Shift back), Cmd/Ctrl+A selects all, Cmd/Ctrl+Space the column, Shift+Space the
 ///   row, F2, Alt+Enter and Ctrl+Enter edit, Delete clears, Backspace clears and edits, typed text starts an edit with
-///   it. Esc and Enter with a copy mark report [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`].
+///   it. Esc and Enter with a copy mark report [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`]. An Esc that
+///   ends nothing in the sheet goes on to the dialog around it.
 /// - The editor: typing opens the active cell in Enter mode (the arrows move to another cell and commit), F2 in Edit
 ///   mode (the arrows move the caret), `=` and an operator in point mode (the arrows move a reference cursor).
 ///
@@ -249,7 +250,9 @@ impl<'a> CellGrid<'a> {
         CellGrid {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
-            items: CollectionProps::new().select(SelectMode::Cells),
+            // A sheet always has an active cell: Escape never clears it, and goes on from a sheet at rest to the dialog
+            // around it.
+            items: CollectionProps::new().select(SelectMode::Cells).escape_clears(false),
             headings: true,
             percent: (zoom * 100.0).round() as u16,
             levels: (0, 0),
