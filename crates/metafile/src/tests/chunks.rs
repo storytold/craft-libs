@@ -178,6 +178,47 @@ fn a_nested_metafile_counts_the_bytes_of_the_outer_picture() {
 }
 
 #[test]
+fn room_refused_for_a_picture_that_can_be_left_out_is_not_refused_for_the_file() {
+    let read = || {
+        assert!(limits::may_hold(MAX_BYTES));
+        limits::optional(|| {
+            assert!(limits::may_hold(MAX_BYTES));
+            assert!(limits::may_hold(2 * MAX_BYTES));
+            assert!(!limits::may_hold(3 * MAX_BYTES));
+        });
+        // What was given inside stays, and only the share that was refused is asked for again.
+        assert!(limits::may_hold(3 * MAX_BYTES));
+        assert_eq!(asked(), [SHARE; 3]);
+        assert!(!limits::may_hold(4 * MAX_BYTES));
+        assert_eq!(asked(), [SHARE; 4]);
+    };
+    let refused = chunks(9).with_room(some_room).run(read);
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::OutOfMemory);
+}
+
+#[test]
+fn a_wmf_keeps_its_drawing_when_its_emf_gets_no_room() {
+    let icon = super::blended_icon(&super::dib24_bottom_up()[..40]);
+    let inner = emf(&[icon, super::emf_caption()], [0; 4], [0, 0, 2500, 1250]);
+    let play = |file: &[u8], room: usize| {
+        chunks(2).with_room(|_| false).run(|| {
+            assert!(limits::may_hold(MAX_BYTES - room));
+            crate::parse_nested(file, 1).map(|played| played.picture)
+        })
+    };
+    let bounds = Some([0, 0, 100, 100]);
+    let own = super::wmf(&[super::wmf_caption()], bounds);
+    let file = super::wmf(&super::captioned(&inner), bounds);
+    assert!(super::has_bitmap(&play(&file, MAX_BYTES).unwrap().unwrap()));
+    // Room for the WMF's own caption, and for nothing beside it.
+    let room = (0..1 << 16).step_by(16).find(|&room| play(&own, room).is_ok()).unwrap();
+    assert_eq!(play(&file, room).unwrap(), play(&own, room).unwrap());
+    // A WMF that draws nothing itself has nothing to show then.
+    let empty = super::wmf(&super::wmfc_chunks(&inner, &[inner.len()]), bounds);
+    assert_eq!(play(&empty, 0).unwrap_err().kind(), ErrorKind::OutOfMemory);
+}
+
+#[test]
 fn a_discarded_path_bracket_leaves_room_for_the_next_bitmap() {
     let discard: [fn(&mut Canvas); 5] = [
         Canvas::begin_path,

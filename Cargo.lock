@@ -1659,6 +1659,7 @@ dependencies = [
  "craft-press-print",
  "craft-preview-policy",
  "craft-print",
+ "craft-problem-report",
  "craft-proof",
  "craft-proto",
  "craft-prproj",
@@ -1730,6 +1731,7 @@ dependencies = [
  "craft-ui-shell",
  "craft-ui-test-kit",
  "craft-ui-widgets",
+ "craft-unix-connect",
  "craft-update",
  "craft-usd",
  "craft-vbox",
@@ -2400,6 +2402,7 @@ dependencies = [
  "craft-press-print",
  "craft-preview-policy",
  "craft-print",
+ "craft-problem-report",
  "craft-proof",
  "craft-proto",
  "craft-prproj",
@@ -3579,6 +3582,7 @@ dependencies = [
  "craft-keymap",
  "craft-theme",
  "craft-ui",
+ "craft-ui-test-kit",
  "egui",
  "epaint_default_fonts",
  "log",
@@ -3843,6 +3847,7 @@ version = "0.1.0"
 dependencies = [
  "craft-appkit",
  "craft-memory",
+ "craft-testkit",
  "craft-win32",
  "rustix 1.1.6",
  "serde",
@@ -4104,6 +4109,7 @@ dependencies = [
  "craft-owner-only",
  "craft-platform",
  "craft-testkit",
+ "craft-unix-connect",
  "craft-win32",
  "getrandom 0.2.17",
  "interprocess",
@@ -4120,6 +4126,9 @@ dependencies = [
 [[package]]
 name = "craft-ipp"
 version = "0.1.0"
+dependencies = [
+ "craft-unix-connect",
+]
 
 [[package]]
 name = "craft-iso9660"
@@ -4576,6 +4585,7 @@ dependencies = [
  "craft-guard",
  "craft-naming",
  "craft-owner-only",
+ "craft-testkit",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5115,6 +5125,7 @@ name = "craft-print"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-codepage",
  "craft-host",
  "craft-jpeg",
  "craft-pdf 0.1.0",
@@ -5122,6 +5133,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-unix-connect",
  "craft-win32",
  "craft-winprint-gdi",
  "egui",
@@ -5138,6 +5150,17 @@ dependencies = [
  "web-sys",
  "winprint",
  "winsafe",
+]
+
+[[package]]
+name = "craft-problem-report"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-platform",
+ "sysinfo",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5995,6 +6018,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-platform",
+ "craft-png",
  "craft-quit",
  "craft-settings",
  "craft-svg",
@@ -6215,6 +6239,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-unix-connect"
+version = "0.1.0"
+dependencies = [
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-update"
 version = "0.1.0"
 dependencies = [
@@ -6368,6 +6400,7 @@ dependencies = [
 name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
+ "craft-unix-connect",
  "raw-window-handle",
  "rustix 1.1.6",
  "wayland-backend",
@@ -16740,9 +16773,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
 
 [[package]]
 name = "zune-inflate"
@@ -16764,9 +16797,9 @@ dependencies = [
 
 [[package]]
 name = "zune-jpegxl"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba11ecd07cc23351500e840ae03841b7e4997923ec8e4832ee3ae199ea0b6b4"
+checksum = "51dc9fa4bd004eb3cabd2f76ac20deb4c5c48b526cdbd0719e62bd4e97e32449"
 dependencies = [
  "zune-core",
 ]

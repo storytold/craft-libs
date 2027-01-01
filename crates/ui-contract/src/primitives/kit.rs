@@ -295,7 +295,8 @@ pub fn fill_polygon(points: &[Pos2], color: Color32, feather: f32) -> Mesh {
         return mesh;
     }
     // Clockwise on screen (y down), the winding egui's fill and its edge normals expect.
-    let doubled_area: f32 = (0..n).map(|i| ring[i].x * ring[(i + 1) % n].y - ring[(i + 1) % n].x * ring[i].y).sum();
+    let corner = |i: usize| ring[i % n] - ring[0];
+    let doubled_area: f32 = (0..n).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
     if doubled_area < 0.0 {
         ring.reverse();
     }

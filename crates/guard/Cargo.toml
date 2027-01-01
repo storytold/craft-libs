@@ -37,3 +37,6 @@ craft-appkit = { workspace = true }
 craft-win32 = { workspace = true }
 # The memory of a process and `TerminateProcess` (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["kernel", "psapi"] }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }

@@ -180,12 +180,16 @@ impl<T: Settings> SettingsStore<T> {
         // Write back the recovered settings only if the file still needs them.
         if report.restored_from.is_some() && !store.is_read_only() {
             let lock = store.files.lock(&path);
-            if matches!(store.contents(&path), Ok(Contents::Blank | Contents::Damaged | Contents::Missing)) {
+            let needed = matches!(store.contents(&path), Ok(Contents::Blank | Contents::Damaged | Contents::Missing));
+            if needed {
                 if let Err(e) = store.save_locked(&path) {
-                    log::warn!("settings: the values from the backup are not written back yet: {e}");
+                    log::warn!("settings: the values from the backup are not written back: {e}");
                 }
                 report.broken_moved_to = store.moved_aside.pop();
-            } else {
+            }
+            // A program that takes no lock can replace the file after that look by one that this build must not overwrite.
+            // The save then makes the store read-only, and loading the file again puts the reason in the report.
+            if !needed || store.is_read_only() {
                 // Loading can take the lock to move a damaged file aside.
                 drop(lock);
                 (store, report) = Self::unloaded(resolved, store.files, store.debounce);

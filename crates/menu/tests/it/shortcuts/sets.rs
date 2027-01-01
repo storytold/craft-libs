@@ -1,6 +1,6 @@
 //! The set row: Cancel with sets, a delete prompt that outlives its set, export and import.
 
-use craft_keymap::{CommandDef, CommandRef, Keymap, MAX_SETS, Overrides, Platform, Profiles, Scope, Scopes};
+use craft_keymap::{CommandDef, CommandRef, Keymap, MAX_SETS, Overrides, Platform, ProfileError, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -191,6 +191,82 @@ fn cancel_keeps_the_save_when_the_switch_target_disappears() {
     assert_eq!(rig.active_set().as_deref(), Some("Mine"));
     assert_eq!(rig.bindings("file.save"), ["F2"]);
     assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]));
+}
+
+/// Saving leaves the active set in place when a built-in displaces the user's queued switch target.
+#[trial]
+fn a_built_in_displaces_the_queued_switch_target() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "Mine");
+    assert!(rig.has("Save changes to “Other”?"));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(rig.active_set().as_deref(), Some("Other"));
+    assert_eq!(stored_save(&rig, "Other"), Some(vec!["F2".to_owned()]));
+}
+
+/// Saving refuses a queued copy when a built-in displaces the user's selected base.
+#[trial]
+fn a_built_in_displaces_the_queued_copy_base() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("New Set…");
+    rig.choose("Based on:", "Mine");
+    rig.click("Create");
+    assert!(rig.has("Save changes to “Other”?"));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(rig.active_set().as_deref(), Some("Other"));
+    assert_eq!(set_names(&rig).len(), 2);
+    assert_eq!(stored_save(&rig, "Other"), Some(vec!["F2".to_owned()]));
+}
+
+fn new_set_with_missing_base() -> Rig {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+    rig.action("New Set…");
+    rig.choose("Based on:", "Mine");
+    {
+        let mut shared = rig.shared.borrow_mut();
+        let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+        profiles.delete("Mine", builtins).expect("Mine exists");
+    }
+    rig
+}
+
+/// Create refuses a missing base and leaves the form open so the user can select another base.
+#[trial]
+fn create_refuses_a_missing_base() {
+    let mut rig = new_set_with_missing_base();
+    rig.click("Create");
+    assert!(rig.has("The set was not found"));
+    assert!(rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Other"]);
+
+    rig.choose("Based on:", "Fixture Defaults");
+    rig.click("Create");
+    assert!(!rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Other", "Other Copy"]);
+}
+
+/// Create still refuses a missing base after an import gives its name to another set.
+#[trial]
+fn create_refuses_the_set_imported_under_a_missing_bases_name() {
+    let mut rig = new_set_with_missing_base();
+    let file = r#"{"format":"craft-keymap","version":1,"name":"Mine","overrides":{}}"#;
+    assert_eq!(rig.import_json(file), Ok("Mine".to_owned()));
+
+    rig.click("Create");
+    assert!(rig.has("The set was not found"));
+    assert!(rig.has_role(Role::TEXT_INPUT, "Name:"));
+    assert_eq!(set_names(&rig), ["Mine", "Other"]);
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
 }
 
 /// Save on a built-in set whose form then takes another set to base the new one on: Cancel keeps the named set, with
@@ -436,6 +512,191 @@ fn a_refused_action_leaves_the_set_that_took_the_missing_name() {
     }
 }
 
+/// A set that later takes a missing name survives Rename and Delete actions for that name.
+#[trial]
+fn a_set_that_takes_a_missing_name_between_passes_survives_rename_and_delete() {
+    for action in ["Rename…", "Delete"] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let mut profiles = Profiles::default();
+        let defaults = builtins();
+        profiles.save_as("Mine", overrides, &defaults).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &defaults).expect("room for Mine 2");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.action(action);
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+        }
+        rig.fixture.idle(2);
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            builtins.push(("Mine", Overrides::new()));
+            assert!(profiles.reconcile(builtins));
+        }
+        rig.fixture.idle(2);
+        if action == "Rename…" {
+            submit_rename(&mut rig, "Renamed");
+        } else {
+            rig.answer("Delete");
+        }
+        assert!(rig.has("The set was not found"), "{action}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{action}");
+    }
+}
+
+/// Save and Don't Save keep the active set when the queued switch target disappears and another set takes its name.
+#[trial]
+fn a_queued_switch_is_refused_when_its_target_disappears() {
+    for answer in ["Save", "Don't Save"] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let defaults = builtins();
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", overrides, &defaults).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &defaults).expect("room for Mine 2");
+        profiles.save_as("Other", Overrides::new(), &defaults).expect("room for Other");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F3);
+        rig.choose("Set:", "Mine 2");
+        assert!(rig.has("Save changes to “Other”?"));
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+            builtins.push(("Mine", Overrides::new()));
+        }
+        rig.answer(answer);
+        assert!(rig.has("The set was not found"), "{answer}");
+        assert_eq!(rig.active_set().as_deref(), Some("Other"), "{answer}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "{answer}");
+    }
+}
+
+/// Don't Save goes back to the stored shortcuts of the user's set also when a new built-in took its name under the
+/// question: the set gets another name, stays active, and the import starts from its shortcuts.
+#[trial]
+fn dont_save_reloads_the_users_set_when_a_new_built_in_takes_its_name() {
+    let mut overrides = Overrides::new();
+    assert!(overrides.insert("file.save", vec!["F2".into()]));
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", overrides, &builtins()).expect("room for Mine");
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.shared.borrow_mut().km.set_overrides({
+        let mut edited = Overrides::new();
+        assert!(edited.insert("file.save", vec!["F3".into()]));
+        edited
+    });
+    rig.pass();
+    rig.action("Import…");
+    assert!(rig.has("Save changes to “Mine”?"));
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Mine", Overrides::new()));
+    rig.answer("Don't Save");
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert_eq!(rig.active_set().as_deref(), Some("Mine 2"));
+    assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]));
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
+}
+
+/// A dialog that turns read-only drops the open question: the sets and the shortcuts stay as they are, Escape closes the
+/// dialog, and the question does not come back when the dialog can be edited again.
+#[trial]
+fn a_read_only_dialog_drops_the_open_question() {
+    for (action, question) in [
+        ("Delete", "Delete the set “Other”?"),
+        ("Reset All…", "Restore every default shortcut in this set?"),
+        ("Import…", "Save changes to “Other”?"),
+    ] {
+        let mut rig = Rig::mac_with_sets(profiles_with(&["Mine", "Other"]));
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        if action == "Import…" {
+            rig.action(action);
+        } else {
+            rig.click(action);
+        }
+        assert!(rig.has(question), "{action}");
+        rig.shared.borrow_mut().options.editable = false;
+        rig.pass();
+        assert!(!rig.has(question), "{action}");
+        assert_eq!(set_names(&rig), ["Mine", "Other"], "{action}");
+        assert_eq!(rig.bindings("file.save"), ["F2"], "{action}");
+        assert_eq!(stored_save(&rig, "Other"), None, "{action}");
+        assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })), "{action}");
+
+        rig.shared.borrow_mut().options.editable = true;
+        rig.pass();
+        assert!(!rig.has(question), "{action}");
+        rig.shared.borrow_mut().options.editable = false;
+        rig.pass();
+        rig.press(Modifiers::NONE, Key::Escape);
+        assert!(!rig.is_open(), "{action}");
+    }
+}
+
+/// A Rename form whose set is gone never renames the set that takes the name, whether the first refused rename or an
+/// import gave that set the name.
+#[trial]
+fn a_rename_form_whose_set_is_gone_never_renames_the_set_that_takes_its_name() {
+    for imports in [false, true] {
+        let mut overrides = Overrides::new();
+        assert!(overrides.insert("file.save", vec!["F2".into()]));
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", overrides, &builtins()).expect("room for Mine");
+        profiles.save_as("Mine 2", Overrides::new(), &builtins()).expect("room for Mine 2");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.action("Rename…");
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.delete("Mine 2", builtins).expect("Mine 2 exists");
+            builtins.push(("Mine", Overrides::new()));
+        }
+        let mut names = vec!["Mine 2".to_owned()];
+        if imports {
+            let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
+            assert_eq!(rig.import_json(file), Ok("New".to_owned()));
+            names.push("New".to_owned());
+        } else {
+            submit_rename(&mut rig, "Renamed");
+        }
+        assert_eq!(set_names(&rig), names, "the user's Mine made way for the built-in one: imports: {imports}");
+        submit_rename(&mut rig, "Renamed");
+        assert!(rig.has("The set was not found"), "imports: {imports}");
+        assert!(rig.has_role(Role::TEXT_INPUT, "Name:"), "the form stays open: imports: {imports}");
+        assert_eq!(set_names(&rig), names, "imports: {imports}");
+        assert_eq!(stored_save(&rig, "Mine 2"), Some(vec!["F2".to_owned()]), "imports: {imports}");
+    }
+}
+
+/// An import at the set limit changes nothing unless a user set has to make way for a built-in.
+#[trial]
+fn an_import_refused_for_room_reports_a_set_that_made_way_for_a_new_built_in() {
+    let others: Vec<String> = (1..MAX_SETS).map(|i| format!("Set {i}")).collect();
+    let names: Vec<&str> = std::iter::once("Other").chain(others.iter().map(String::as_str)).collect();
+    let mut rig = Rig::mac_with_sets(profiles_with(&names));
+    let before = set_names(&rig);
+    let active = rig.active_set();
+    let file = r#"{"format":"craft-keymap","version":1,"name":"New","overrides":{}}"#;
+    assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
+    assert!(rig.has("There are too many sets"));
+    assert_eq!(set_names(&rig), before);
+    assert_eq!(rig.active_set(), active);
+    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
+
+    rig.shared.borrow_mut().sets.as_mut().expect("the rig has sets").1.push(("Other", Overrides::new()));
+    assert_eq!(rig.import_json("{}"), Err(ProfileError::WrongFormat));
+    assert_eq!(set_names(&rig), before);
+    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
+
+    assert_eq!(rig.import_json(file), Err(ProfileError::TooMany));
+    assert!(!set_names(&rig).contains(&"Other".to_owned()), "the user's Other made way for the built-in one");
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Changed)));
+}
+
 /// When the app takes the sets away or makes the dialog read-only, Escape closes the dialog.
 #[trial]
 fn escape_closes_the_dialog_when_the_sets_disappear_under_the_rename_form() {
@@ -466,24 +727,38 @@ fn rename_to_the_same_name_changes_nothing() {
     assert!(!rig.has_outcome(|o| matches!(o, Outcome::Changed)));
 }
 
-/// The app takes the sets away under the question: Save stores nothing and says why, the import does not start, and
-/// Cancel undoes the edit.
+/// The app takes the sets away under the question: Save and Don't Save leave the edit and say why, the import does not
+/// start, and Cancel undoes the edit.
 #[trial]
 fn cancel_undoes_edits_when_sets_disappear_under_the_save_question() {
-    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+    for answer in ["Save", "Don't Save"] {
+        let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        rig.action("Import…");
+        rig.shared.borrow_mut().sets = None;
+        rig.fixture.idle(2);
+        assert!(rig.has("Save changes to “Mine”?"), "{answer}");
+        rig.answer(answer);
+        assert!(rig.has("The set was not found"), "{answer}");
+        assert_eq!(rig.bindings("file.save"), ["F2"], "{answer}");
+        assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })), "{answer}");
+        rig.click("Cancel");
+        assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "{answer}");
+        assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)), "{answer}");
+    }
+}
+
+/// With no user set and no built-in, Don't Save goes back to the default shortcuts and the import starts.
+#[trial]
+fn dont_save_without_any_set_goes_back_to_the_defaults() {
+    let mut rig = Rig::with_builtins(keymap(Platform::Mac), options(), Some((Profiles::default(), Vec::new())));
     rig.click("Save: ⌘S");
     rig.press(Modifiers::NONE, Key::F2);
     rig.action("Import…");
-    rig.shared.borrow_mut().sets = None;
-    rig.fixture.idle(2);
-    assert!(rig.has("Save changes to “Mine”?"));
-    rig.answer("Save");
-    assert!(rig.has("The set was not found"));
-    assert_eq!(rig.bindings("file.save"), ["F2"]);
-    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
-    rig.click("Cancel");
+    rig.answer("Don't Save");
     assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
-    assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
 }
 
 /// A delete prompt that outlives its set's activity (the app made another set active meanwhile) deletes the set it

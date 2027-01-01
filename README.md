@@ -478,6 +478,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   `craft-print`'s RGB transport, application-managed.
 - [`craft-print`](crates/print/README.md): PDF submission to CUPS and Windows, printer discovery,
   duplex/copies/colour and driver preferences. PDF generation stays in each app.
+- [`craft-problem-report`](crates/problem-report/README.md): the text of a problem report for the Help menu:
+  summary, sections, masks for private names, size limits, a filled-in GitHub issue and the report file. It has
+  no interface and sends nothing. Partly from LightCraft.
 - [`craft-proof`](crates/proof/README.md): proofing per language (spelling, suggestions, grammar,
   hyphenation, a Hunspell reader, user words, Language packs). The word lists and patterns are
   craft-i18n's `language-data/`, embedded at build time from `CRAFT_I18N_DIR`: English and the
@@ -650,6 +653,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
 - [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
   on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- [`craft-unix-connect`](crates/unix-connect/README.md): a connection to a Unix socket that ends at a time limit.
 - `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`,

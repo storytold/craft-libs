@@ -288,7 +288,8 @@ pub struct BaseGradient {
     pub(crate) units: Units, // used only during parsing
     pub(crate) transform: Transform,
     pub(crate) spread_method: SpreadMethod,
-    pub(crate) stops: Vec<Stop>,
+    // Craft patch (limit of a drawing): the gradients with the same stops share them.
+    pub(crate) stops: Arc<[Stop]>,
 }
 
 impl BaseGradient {

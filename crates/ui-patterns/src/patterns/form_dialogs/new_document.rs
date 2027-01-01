@@ -215,6 +215,8 @@ struct Session<S: DocumentSettings> {
     name_tried: bool,
     focus_name: bool,
     focus_preset_name: bool,
+    /// The save icon takes focus when the details show it again after Escape or Cancel left the Save Document Preset pane.
+    focus_save_icon: bool,
     /// What the settings type's details rows keep.
     memory: S::Memory,
 }
@@ -229,6 +231,7 @@ impl<S: DocumentSettings> Default for Session<S> {
             name_tried: false,
             focus_name: true,
             focus_preset_name: false,
+            focus_save_icon: false,
             memory: S::Memory::default(),
         }
     }
@@ -519,8 +522,8 @@ pub enum DocumentTabs {
 ///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
 /// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
 ///   [`thumbnails`](NewDocumentDialog::thumbnails), or as the app paints it ([`pictures`](NewDocumentDialog::pictures)).
-/// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
-///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
+/// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A right-click or a middle
+///   click on a card changes neither the details nor the picked card. A built-in card turns with the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
 /// - Details: Name with the Save Document Preset icon, Width and Height with their units, Orientation, Artboards,
 ///   Resolution, Color Mode, Depth, Background Contents, then an Advanced Options disclosure (open by default)
@@ -530,9 +533,11 @@ pub enum DocumentTabs {
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
-/// - Keys: Tab walks the fields, Enter is Create unless a field owns it, Escape closes. Holding Alt turns Close into
-///   Reset, which restores the settings from when the dialog opened and keeps it open. Ctrl+Z inside the dialog steps
-///   the dialog's own settings.
+/// - Keys: Tab moves through the controls. Enter activates Create unless the focused control handles it. The focused
+///   control can handle Escape first, as when an input method cancels its composition. Otherwise, Escape returns to
+///   the details and focuses the save icon from the preset name, Save Preset, or Cancel, and closes the dialog
+///   elsewhere. Holding Alt turns Close into Reset, which restores the opening settings and keeps the dialog open.
+///   Ctrl+Z steps through the dialog's settings history.
 /// - Settings: the dialog opens on the value in the bind (the app seeds it from the last created settings) and writes
 ///   its edits back. Create answers with `result`, the same settings under the name trimmed.
 /// - Custom under Background Contents, or the colour button, asks the app for a colour: the output's `requests` carries

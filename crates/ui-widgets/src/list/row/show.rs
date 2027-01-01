@@ -199,13 +199,16 @@ impl Component for ListRow<'_> {
             _ => cx.room,
         };
         let room = offered.unwrap_or(0.0);
-        let columns = self
-            .toggles
-            .iter()
-            .map(|toggle| &toggle.column)
-            .chain(self.texts.iter().map(|text| &text.column))
-            .chain(self.statuses.iter().map(|status| &status.column));
-        let toggles: f32 = columns.filter_map(|key| self.cells.iter().find(|(column, _)| column == key)).map(|(_, cell)| cell.width()).sum();
+        // The room of the columns the row fills or keeps, and of toggle columns outside the label span.
+        let span = self.label_span(&self.cells);
+        let beside = |at: usize, key: &ColumnKey| {
+            self.kept_columns.contains(key)
+                || self.toggles.iter().any(|toggle| toggle.column == *key)
+                || self.texts.iter().any(|text| text.column == *key)
+                || self.statuses.iter().any(|status| status.column == *key)
+                || (self.toggle_columns.contains(key) && span.is_none_or(|(_, first, last)| at < first || at > last))
+        };
+        let toggles: f32 = self.cells.iter().enumerate().filter(|(at, (column, _))| beside(*at, column)).map(|(_, (_, cell))| cell.width()).sum();
         self.measure_hosted(cx);
         // A document label is laid out as it paints, at the document's size; its colour does not change its size.
         let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
@@ -220,7 +223,36 @@ impl Component for ListRow<'_> {
         }
         let probe = self.place_in(&[], sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(room, height)), rtl);
         let probe_min = probe.min_width + toggles;
-        let band = offered.map_or(f32::INFINITY, |_| (probe.label.width() - toggles).max(0.0));
+        // Wrapped lines and a label field take the width the painted row gives its label, which its columns, trailing
+        // items and indent decide together.
+        let band = match offered {
+            Some(_) if self.lines.is_some() || self.label_field.is_some() => {
+                // A collection that proposes a width has placed the columns; any other measure has only their widths, so
+                // the label takes what the columns outside its span leave.
+                let column_row = cx.env.facts_of(cx.resolved.id).and_then(|facts| facts.column_row).filter(|_| !self.cells.is_empty());
+                let cells_rtl = column_row.map_or_else(
+                    || self.cells.first().zip(self.cells.last()).is_some_and(|((_, first), (_, last))| first.center().x > last.center().x),
+                    |(_, rtl)| rtl,
+                );
+                let start = |rect: Rect| if cells_rtl { -rect.right() } else { rect.left() };
+                let origin = column_row.map(|(row, _)| start(row)).or_else(|| self.cells.iter().map(|(_, cell)| start(*cell)).reduce(f32::min));
+                match origin.filter(|_| matches!(cx.proposal, Proposal::Width(_))) {
+                    Some(origin) => {
+                        let left = if cells_rtl { -origin - room } else { origin };
+                        let rect = Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(room, height));
+                        self.place_in(&self.cells, sizes, &widths, rect, cells_rtl).label.width()
+                    }
+                    None => {
+                        let outside = |at: usize| span.is_none_or(|(_, first, last)| at < first || at > last);
+                        let taken: f32 = self.cells.iter().enumerate().filter(|(at, _)| outside(*at)).map(|(_, (_, cell))| cell.width()).sum();
+                        let left = Rect::from_min_size(Pos2::ZERO, Vec2::new((room - taken).max(0.0), height));
+                        let label_cell: Vec<_> = self.label_column(&self.cells).map(|key| (key.clone(), left)).into_iter().collect();
+                        self.place_in(&label_cell, sizes, &widths, left, rtl).label.width()
+                    }
+                }
+            }
+            _ => f32::INFINITY,
+        };
         if let Some(field) = &mut self.label_field
             && let Some(item) = field.item.as_mut()
             && let Some(size) = &mut field.size

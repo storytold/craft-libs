@@ -29,7 +29,7 @@ default = []
 testing = ["craft-platform/testing"]
 suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 # `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
-snapshot = ["dep:egui_kittest", "dep:image"]
+snapshot = ["testing", "dep:egui_kittest", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
 # Take egui's default faces (Hack, Ubuntu Light, egui's icons) from egui's `default_fonts`, for an app that builds egui
@@ -68,6 +68,8 @@ craft-window = { workspace = true, features = ["ui"] }
 craft-quit = { workspace = true }
 # `appearance::SystemReader`, the OS appearance the root's `System` choices resolve from.
 craft-platform = { workspace = true, features = ["appearance", "clipboard"] }
+# `check_palette`, before a PNG app icon is decoded.
+craft-png = { workspace = true }
 craft-i18n = { workspace = true, features = ["collate"] }
 # `alt_code_char`, which the raw-input step decodes Alt+numpad codes with.
 

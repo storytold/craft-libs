@@ -78,7 +78,8 @@ fn grow_polygon(points: &[Pos2], offset: f32) -> Vec<Pos2> {
         return points.to_vec();
     }
     // The sign of the area says which side of an edge is outside, whatever the winding.
-    let area: f32 = (0..count).map(|i| points[i].x * points[(i + 1) % count].y - points[(i + 1) % count].x * points[i].y).sum();
+    let corner = |i: usize| points[i % count] - points[0];
+    let area: f32 = (0..count).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
     let side = if area < 0.0 { -1.0 } else { 1.0 };
     let normal = |from: Pos2, to: Pos2| -> Vec2 {
         let along = (to - from).normalized();

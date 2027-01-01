@@ -10,6 +10,7 @@ pub(crate) mod glyph_search;
 pub(crate) mod glyphs;
 pub(crate) mod menu_size;
 pub(crate) mod missing;
+pub(crate) mod palette_window;
 pub(crate) mod panel;
 pub(crate) mod picker;
 pub(crate) mod picker_store;

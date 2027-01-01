@@ -1022,6 +1022,42 @@ fn a_leading_label_column_keeps_the_chips_at_the_row_start_and_indents_the_heade
     assert!(painted(&fixture, "Name").left() >= top.right(), "the header indents past the chips");
 }
 
+#[trial]
+fn wrapped_lines_fit_past_a_table_column_and_chip_strip() {
+    let lines = "Footage ".repeat(23) + "footage";
+    let mut fixture = Fixture::new({
+        let lines = lines.clone();
+        move |ui| {
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(LabelChips::Strip);
+                },
+                |ui| {
+                    let columns = vec![ColumnSpec::new(NAME, "Kind", ColumnWidth::Fixed(100.0))];
+                    let source = keyed(&[0_usize], |key: &usize| *key);
+                    Table::new("Files", columns).label_chip_column(NAME).natural_height(true).show_items(ui, &source, &mut |_, icx| {
+                        ListRow::new("Clip")
+                            .cells(icx.cells())
+                            .cell(NAME, "Video")
+                            .label_chip(craft_theme::Srgba::rgb(0.5, 0.3, 0.8), "Violet")
+                            .lines(lines.clone())
+                    });
+                },
+            );
+        }
+    });
+    for width in [244.0, 256.0, 268.0, 280.0] {
+        fixture.room(egui::Vec2::new(width, 500.0)).settle();
+        let row = fixture.by_label("Clip").expect("the auto-height row").rect;
+        let chip = fixture.by_label("Violet").expect("the chip").rect;
+        let wrapped = painted(&fixture, &lines);
+        let cell = painted(&fixture, "Video");
+        assert!(chip.right() <= cell.left() && cell.right() <= wrapped.left(), "the strip, column and lines follow in order");
+        assert!(row.expand(0.5).contains_rect(wrapped), "the wrapped lines {wrapped:?} fit in the row {row:?} at width {width}");
+    }
+}
+
 /// A table of a long-named row with a label chip over a row without one, settled in a wide room: its label chips stand
 /// as `chips` says and `layout` holds its column arrangement.
 fn chip_table(chips: LabelChips, layout: Rc<RefCell<ColumnLayout>>) -> Fixture {
