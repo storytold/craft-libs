@@ -250,19 +250,10 @@ impl<'a> Mapper<'a> {
     /// A layer's component property references, and inside an instance the values they take.
     pub(super) fn prop_refs(&mut self, o: &mut Obj, v: &View<'a>, inst: Option<&Inst<'a>>) {
         let mut refs = Obj::new();
-        for e in v.get("parameterConsumptionMap").and_then(|m| m.get("entries")).map(Kv::list).unwrap_or_default() {
-            let field = match e.get("variableField").and_then(Kv::str) {
-                Some("VISIBLE") => "visible",
-                Some("TEXT_DATA") => "characters",
-                Some("OVERRIDDEN_SYMBOL_ID") => "mainComponent",
-                Some("SLOT_CONTENT_ID") => "slot",
-                _ => continue,
-            };
-            let Some(def) =
-                e.get("variableData").and_then(|d| d.get("value")).and_then(|x| x.get("propRefValue")).and_then(|p| p.get("defId")).and_then(guid)
-            else {
-                continue;
-            };
+        for (wire, field) in
+            [("VISIBLE", "visible"), ("TEXT_DATA", "characters"), ("OVERRIDDEN_SYMBOL_ID", "mainComponent"), ("SLOT_CONTENT_ID", "slot")]
+        {
+            let Some(def) = prop_ref(v, wire) else { continue };
             // Expanded frames must follow their main frame's source link. A direct slot reference
             // makes the engine resolve ownership against the instance, where the property is not defined.
             if !(field == "slot" && inst.is_some())
@@ -301,6 +292,29 @@ impl<'a> Mapper<'a> {
         }
     }
 
+    /// The property values set on an instance, each with the factor its lengths take. An override
+    /// row lists only the properties it changes, so each property takes its value from the topmost
+    /// layer that sets it: a nested instance given another label keeps the icon its main chose. An
+    /// empty list clears the values below it.
+    fn prop_assignments(&self, v: &View<'a>) -> Vec<(&'a Kv<'a>, f64)> {
+        let mut out = Vec::new();
+        let mut set: BTreeSet<String> = BTreeSet::new();
+        for (layer, scale) in v.layers.iter().copied().zip(v.scales.iter().copied()).rev() {
+            let Some(list) = layer.get("componentPropAssignments").map(Kv::list) else { continue };
+            if list.is_empty() {
+                break;
+            }
+            let own: Vec<(String, &'a Kv<'a>)> = list
+                .iter()
+                .filter_map(|a| Some((self.prop_root(&a.get("defID").and_then(guid)?), a)))
+                .filter(|(def, _)| !set.contains(def))
+                .collect();
+            out.extend(own.iter().map(|(_, a)| (*a, scale)));
+            set.extend(own.into_iter().map(|(def, _)| def));
+        }
+        out
+    }
+
     /// An instance's main and properties; the context its expanded layers are built in.
     pub(super) fn instance(&mut self, o: &mut Obj, v: &View<'a>, id: &str, outer: Option<&Inst<'a>>, rest_id: &str) -> Option<(Inst<'a>, String)> {
         let sd = v.get("symbolData");
@@ -317,9 +331,9 @@ impl<'a> Mapper<'a> {
             return None;
         };
         o.insert("componentId".into(), json!(sym));
-        let assignments = v.list("componentPropAssignments");
+        let assignments = self.prop_assignments(v);
         let mut props = Obj::new();
-        for a in assignments {
+        for &(a, _) in &assignments {
             let Some((name, ty)) = a.get("defID").and_then(guid).and_then(|d| self.prop_def(&d).cloned()) else { continue };
             let val = assigned(a);
             let p = match ty {
@@ -417,10 +431,9 @@ impl<'a> Mapper<'a> {
             rows.sort_by_key(|row| (std::cmp::Reverse(row.source_depth + row.level), std::cmp::Reverse(row.source_depth), row.ordinal));
         }
         // This instance's own property values and slot contents; the outer instances' win.
-        let assignment_scale = v.find("componentPropAssignments").map_or(1.0, |f| f.1);
         let mut all_props: BTreeMap<String, (&'a Kv<'a>, f64)> = BTreeMap::new();
         let mut slot_contents: BTreeMap<String, String> = BTreeMap::new();
-        for a in assignments {
+        for (a, assignment_scale) in assignments {
             if let (Some(d), Some(val)) = (a.get("defID").and_then(guid), assigned(a)) {
                 all_props.entry(self.prop_root(&d)).or_insert((val, assignment_scale));
             }
@@ -495,12 +508,29 @@ pub(super) fn assigned<'k, 's>(assignment: &'k Kv<'s>) -> Option<&'k Kv<'s>> {
     assignment.get("value").filter(|v| !matches!(v, Kv::Object(fields) if fields.is_empty())).or_else(|| assignment.get("varValue")?.get("value"))
 }
 
+/// The `parameterConsumptionMap` fields a component property can set.
+const PROP_FIELDS: [&str; 4] = ["VISIBLE", "TEXT_DATA", "OVERRIDDEN_SYMBOL_ID", "SLOT_CONTENT_ID"];
+
 /// The property a layer's `field` is bound to (`parameterConsumptionMap`).
+///
+/// The map also holds the variables of sizes, spacings and radii, and an override row that only
+/// changes those lists nothing else: such a row leaves the layer's property bindings alone. The
+/// topmost row that says something about them decides: one naming `field` (without a property when
+/// it clears the binding), one listing the property bindings the layer keeps, or an empty map,
+/// which drops them all (as FigCraft writes a layer edited apart from its property).
 pub(super) fn prop_ref(v: &View, field: &str) -> Option<String> {
-    v.get("parameterConsumptionMap")?.get("entries")?.list().iter().find_map(|e| {
-        if e.get("variableField").and_then(Kv::str) != Some(field) {
+    let names = |e: &Kv, fields: &[&str]| e.get("variableField").and_then(Kv::str).is_some_and(|f| fields.contains(&f));
+    let bound = |e: &Kv| e.get("variableData")?.get("value")?.get("propRefValue")?.get("defId").and_then(guid);
+    for layer in v.layers.iter().rev() {
+        let Some(map) = layer.get("parameterConsumptionMap") else { continue };
+        let entries = map.get("entries").map(Kv::list).unwrap_or_default();
+        let mut own = entries.iter().filter(|e| names(e, &[field])).peekable();
+        if own.peek().is_some() {
+            return own.find_map(bound);
+        }
+        if entries.is_empty() || entries.iter().any(|e| names(e, &PROP_FIELDS) && bound(e).is_some()) {
             return None;
         }
-        e.get("variableData")?.get("value")?.get("propRefValue")?.get("defId").and_then(guid)
-    })
+    }
+    None
 }
