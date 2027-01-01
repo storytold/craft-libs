@@ -1234,8 +1234,9 @@ struct Driven {
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
 /// one hands its list keys to. The layer is the innermost `KeepAnchor` scope above the stop; without a driven
 /// collection the list is found as for the layer's opener, and Home and End go to it. In the layer's popup window, which
-/// does not show the opener, the list is the one the layer names. Typed text stays with the field, so the result's
-/// `text` is false.
+/// does not show the opener, the list is the one the layer names, and a field inside a collection (the one that renames
+/// an item, a field in a row) keeps its keys as in a collection outside a dropdown. Typed text stays with the field, so
+/// the result's `text` is false.
 fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
     if !matches!(rec.stop.keys.owner, OwnerClass::Text) {
         return None;
@@ -1259,6 +1260,7 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
         (None, Some((layer, opener))) => {
             let (layer, list) = match opener {
                 Some(opener) => focus::registration::dropdown_target(ctx, opener).map(|(layer, list, _)| (layer, list))?,
+                None if focus::is_row_child(ctx, &rec.stop) || focus::registration::renames(ctx, rec.stop.id) => return None,
                 None => (layer, focus::registration::list_in_popup(ctx, layer)?),
             };
             Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true })

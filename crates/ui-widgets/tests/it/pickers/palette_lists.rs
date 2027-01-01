@@ -6,12 +6,12 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use craft_behavior::keyed;
+use craft_behavior::{EditEvent, keyed};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::Dismiss;
-use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, request_rename};
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::{Popover, PopupList};
@@ -25,8 +25,9 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::text::TextField;
+use craft_ui::tile_grid::{GridEvent, Tile, TileGrid, TileGroup};
 use craft_ui_test_kit::windows::{Out, Windows};
-use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, ViewportInfo};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, ViewportInfo};
 
 use crate::menu::above_palettes::Floating;
 
@@ -36,6 +37,9 @@ const EVERY_OS: [Os; 3] = [Os::Windows, Os::Linux, Os::Mac];
 const PAST_THE_WAIT: usize = 40;
 
 const FAMILIES: [&str; 5] = ["Garamond", "Georgia", "Arial", "Bodoni", "Univers"];
+
+/// The key of the group that holds the tiles of `FAMILIES`.
+const GROUP: usize = 10;
 
 /// The control the palette shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +54,10 @@ enum Control {
     Nested,
     /// A button whose popover holds what `Search` shows. The list there closes on no focus move.
     Popover,
+    /// A button whose popup holds a list with names to change ([`show_names`]).
+    Names,
+    /// A button whose popup holds a grid of tiles with names to change.
+    TileNames,
 }
 
 /// What the palette's control holds.
@@ -65,6 +73,26 @@ struct Held {
     next: usize,
     /// The last row's button takes the focus in the next frame.
     star_asked: bool,
+    /// The rename of this row, or of the group of tiles, opens in the next frame.
+    rename_asked: Option<usize>,
+    /// The names that renames committed.
+    renamed: Vec<String>,
+    /// The row the keys last led a list to.
+    lead: Option<usize>,
+}
+
+impl Held {
+    /// Takes the font that a list's `events` pick, the row they lead to, and the names they commit.
+    fn take<E>(&mut self, events: impl IntoIterator<Item = CollectionEvent<usize, E>>) {
+        for event in events {
+            match event {
+                CollectionEvent::Activate(key) => self.font = FAMILIES[key].to_owned(),
+                CollectionEvent::LeadMoved { key, .. } => self.lead = Some(key),
+                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => self.renamed.push(after.name),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A click on a control inside the popup leaves it open.
@@ -73,29 +101,48 @@ const STAYS_ON_A_CLICK: Dismiss = Dismiss::new().focus_left(true);
 /// A button whose popup holds a search field, a toggle and a list, and a second button. `dismiss` closes the popup.
 fn show_search(ui: &mut Ui, held: &mut Held, dismiss: Dismiss) {
     let opener = Button::new("Open").show(ui);
-    held.open |= opener.clicked();
+    let mut open = held.open || opener.clicked();
     let list = opener.id.with("list");
-    let Held { font, search, toggle, open, next, star_asked, .. } = held;
-    let popup = PopupList::new("Fonts", Bind::bound(open)).opened_by(&opener).list(list).overlay(|overlay| overlay.dismiss(dismiss));
+    let popup = PopupList::new("Fonts", Bind::bound(&mut open)).opened_by(&opener).list(list).overlay(|overlay| overlay.dismiss(dismiss));
     popup.show(ui, |ui, _| {
-        TextField::new("Search", Bind::bound(search)).placeholder("Search").show(ui);
-        Checkbox::new(Bind::bound(toggle)).label("Favorites").show(ui);
+        TextField::new("Search", Bind::bound(&mut held.search)).placeholder("Search").show(ui);
+        Checkbox::new(Bind::bound(&mut held.toggle)).label("Favorites").show(ui);
         let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key);
         let star = Cell::new(None);
         let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| {
             let star = &star;
             ListRow::new(FAMILIES[*key]).trailing_field(Button::new("Star"), move |shown| star.set(Some(shown.id))).option()
         });
-        if let Some(star) = star.get().filter(|_| std::mem::take(star_asked)) {
+        if let Some(star) = star.get().filter(|_| std::mem::take(&mut held.star_asked)) {
             focus::request(ui.ctx(), FocusTarget::Id(star));
         }
-        for event in shown.events {
-            if let CollectionEvent::Activate(key) = event {
-                *font = FAMILIES[key].to_owned();
-            }
-        }
+        held.take(shown.events);
     });
-    *next += usize::from(Button::new("Next").show(ui).clicked());
+    held.open = open;
+    held.next += usize::from(Button::new("Next").show(ui).clicked());
+}
+
+/// The families, whose names can be changed, in the list `id`, which has a field for a note in each row, or in a grid of
+/// `tiles` under the title of their group.
+fn show_names(ui: &mut Ui, held: &mut Held, id: Id, tiles: bool) {
+    let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key).with_text(|key| FAMILIES[*key].into());
+    if tiles {
+        let groups = [TileGroup::new(GROUP, 0, FAMILIES.len(), "Serif")];
+        let grid = TileGrid::new("Fonts").id(id).groups(&groups).rename(true).can_rename_groups();
+        let shown = grid.show_items(ui, &rows, &mut |key, _| Tile::new(FAMILIES[*key]));
+        held.take(shown.response.events);
+        held.renamed.extend(shown.events.into_iter().filter_map(|event| match event {
+            GridEvent::GroupRenamed { title, .. } => Some(title),
+            _ => None,
+        }));
+    } else {
+        let note = || TextField::new("Note", Bind::kept()).placeholder("Note");
+        let list = List::<usize>::options("Fonts").id(id).rename(true);
+        held.take(list.show_items(ui, &rows, &mut |key, _| ListRow::new(FAMILIES[*key]).trailing_field(note(), |_| {}).option()).events);
+    }
+    if let Some(key) = held.rename_asked.take() {
+        request_rename(ui.ctx(), id, &key);
+    }
 }
 
 /// The palette with one control, the main window's shortcuts on the plain letters A, I and L, and the window that has the
@@ -145,7 +192,7 @@ impl Palette {
     /// The palette with its control pressed or clicked and its list open. Returns the list's window.
     fn with_the_list_open(os: Os, control: Control) -> (Self, ViewportId) {
         let bed = Self::new(os, control);
-        let shown = if control == Control::Search { "Open" } else { "Georgia" };
+        let shown = if matches!(control, Control::Search | Control::Names | Control::TileNames) { "Open" } else { "Georgia" };
         bed.click(bed.palette.get(), shown);
         if bed.popup().is_none() {
             bed.key(Key::ArrowDown, Modifiers::ALT);
@@ -175,6 +222,14 @@ impl Palette {
                 let mut more = held.more || opener.clicked();
                 Popover::new("More", Bind::bound(&mut more)).opened_by(&opener).show(ui, |ui, _| show_search(ui, held, Dismiss::new()));
                 held.more = more;
+            }
+            Control::Names | Control::TileNames => {
+                let opener = Button::new("Open").show(ui);
+                let mut open = held.open || opener.clicked();
+                let (list, tiles) = (opener.id.with("list"), self.control == Control::TileNames);
+                let popup = PopupList::new("Fonts", Bind::bound(&mut open)).opened_by(&opener).list(list);
+                popup.show(ui, |ui, _| show_names(ui, held, list, tiles));
+                held.open = open;
             }
         }
     }
@@ -432,6 +487,34 @@ fn a_control_inside_a_row_keeps_the_keys() {
         bed.focus(popup);
         bed.frames(PAST_THE_WAIT);
         assert_eq!(bed.focused.get(), popup, "{os:?}: the button's window keeps the focus");
+    }
+}
+
+/// A field inside the list of a palette's popup keeps its keys, as in a list outside a popup: Home and End move its caret
+/// and leave the list's lead where it is, and Enter commits what is typed and picks no row. The field renames a row, a tile
+/// or the title of a group of tiles, or takes a row's note.
+#[trial]
+fn a_field_inside_a_palettes_list_keeps_its_keys() {
+    let renames = [(Control::Names, 1, "xGeorgiax"), (Control::TileNames, 1, "xGeorgiax"), (Control::TileNames, GROUP, "xSerifx")];
+    for os in EVERY_OS {
+        for (control, key, name) in renames {
+            let (bed, popup) = Palette::with_the_list_open(os, control);
+            bed.held.borrow_mut().rename_asked = Some(key);
+            bed.frames(PAST_THE_WAIT);
+            assert_eq!(bed.focused.get(), popup, "{os:?} {control:?} {name}: the field's window has the focus");
+            let lead = bed.held.borrow().lead;
+            bed.type_keys(&[Key::Home, Key::X, Key::End, Key::X]);
+            assert_eq!(bed.held.borrow().lead, lead, "{os:?} {control:?} {name}: the keys do not lead the list");
+            bed.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(bed.held.borrow().renamed, [name], "{os:?} {control:?}: Enter commits the name");
+            assert_eq!((bed.font().as_str(), bed.popup()), ("Georgia", Some(popup)), "{os:?} {control:?} {name}: Enter picks no row");
+        }
+        let (bed, popup) = Palette::with_the_list_open(os, Control::Names);
+        bed.click(popup, "Note");
+        bed.type_keys(&[Key::X, Key::Home, Key::X, Key::End, Key::X, Key::Enter]);
+        assert!(bed.text_at(popup, "xxx").is_some(), "{os:?}: the note's field shows every letter");
+        assert_eq!(bed.held.borrow().lead, None, "{os:?}: the note's keys do not lead the list");
+        assert_eq!((bed.font().as_str(), bed.popup()), ("Georgia", Some(popup)), "{os:?}: Enter in the note picks no row");
     }
 }
 
