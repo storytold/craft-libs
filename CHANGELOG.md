@@ -351,6 +351,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DialogHost::reset_by_id` answers `true` for every `HostedParamDialog` that has a Reset, also when its values are the
   ones Reset sets; before, it answered `false` there. A read-only dialog, and one with `alt_resets(false)` and no Reset
   button, have no Reset: it answers `false` and keeps their values, which it reset before.
+- `HostedPropertiesDialog::reset_tab` answers `true` for every tab whose Reset Panel is enabled, also when the values are
+  the tab's defaults; before, it answered `false` there. In a read-only dialog, which has no Reset Panel, `can_reset_tab`
+  and `reset_tab` answer `false`, and the values stay.
 - **Breaking:** `patterns::form_dialogs::summary_text` has been removed. Call `HostedPdfExport::summary_text`, or take
   `PdfExportOutput::save_summary`.
 

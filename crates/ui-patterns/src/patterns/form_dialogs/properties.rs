@@ -732,18 +732,26 @@ impl HostedPropertiesDialog {
         self.tab
     }
 
-    /// Whether Reset Panel is enabled: the shown tab is resettable.
-    pub fn can_reset_tab(&self) -> bool {
-        self.tabs().get(self.tab).is_some_and(|tab| tab.resettable)
+    /// The shown tab while Reset Panel is enabled: the tab is resettable, and the dialog is not read-only.
+    fn reset_panel_tab(&self) -> Option<PropertiesTab> {
+        let dialog = (self.build)(Bind::given(self.fields.clone()));
+        if dialog.read_only {
+            return None;
+        }
+        dialog.tabs.get(self.tab).filter(|tab| tab.resettable).cloned()
     }
 
-    /// Runs Reset Panel on the shown tab, as the button does; whether it changed a value.
+    /// Whether Reset Panel is enabled: the shown tab is resettable, and the dialog is not read-only.
+    pub fn can_reset_tab(&self) -> bool {
+        self.reset_panel_tab().is_some()
+    }
+
+    /// Runs Reset Panel on the shown tab, as the button does. `true` when Reset Panel is enabled, also when no value
+    /// changes; `false`, with the values as they were, when it is not.
     pub fn reset_tab(&mut self) -> bool {
-        let tabs = self.tabs();
-        let Some(tab) = tabs.get(self.tab).filter(|tab| tab.resettable) else { return false };
-        let before = self.fields.clone();
-        PropertiesDialog::reset_tab(tab, self.tab, &mut self.fields);
-        self.fields != before
+        let Some(tab) = self.reset_panel_tab() else { return false };
+        PropertiesDialog::reset_tab(&tab, self.tab, &mut self.fields);
+        true
     }
 
     /// The key of the tab at `at`, else its position, as the `tab` field names it.

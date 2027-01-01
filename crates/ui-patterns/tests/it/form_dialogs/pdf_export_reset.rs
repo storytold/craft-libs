@@ -330,7 +330,8 @@ fn the_bleed_link_follows_automation_presets_and_reset() {
 }
 
 /// Alt shows Reset enabled while it would change something, also where the dialog opened with that difference: settings
-/// that are not the preset's, custom flattener options, or the bleed link turned off. It is disabled once Reset ran.
+/// that are not the preset's, custom flattener options, the bleed link turned off, or a checked password box without a
+/// password. It is disabled once Reset ran.
 #[trial]
 fn reset_is_enabled_while_it_would_change_something() {
     let reset_button = |shown: &mut Shown| {
@@ -338,19 +339,25 @@ fn reset_is_enabled_while_it_would_change_something() {
         let button = shown.fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
         (!shown.fixture.tree().is_disabled_key(button.node), button)
     };
+    let nothing = |_: &mut Shown| {};
+    let unlink = |shown: &mut Shown| shown.set("bleedLinked", &json!(false));
+    let check_password = |shown: &mut Shown| {
+        shown.set("section", &json!("security"));
+        shown.fixture.settle();
+        shown.click(PdfExportWords::default().require_open_password.as_str());
+    };
     let over = HostedPdfExport::new("VectorCraft", PdfSettings::default()).saved_presets(vec![mine()]).preset("Mine");
     let mut custom = dialog();
     custom.set_custom_flattener(true);
-    for (case, dialog, linked, enabled) in [
-        ("the preset's settings", dialog(), true, false),
-        ("settings over the preset", over, true, true),
-        ("custom flattener options", custom, true, true),
-        ("the bleed link off", dialog(), false, true),
+    for (case, dialog, edit, enabled) in [
+        ("the preset's settings", dialog(), nothing as fn(&mut Shown), false),
+        ("settings over the preset", over, nothing, true),
+        ("custom flattener options", custom, nothing, true),
+        ("the bleed link off", dialog(), unlink, true),
+        ("a password box", dialog(), check_password, true),
     ] {
         let mut shown = Shown::new(dialog, By::Button);
-        if !linked {
-            shown.set("bleedLinked", &json!(linked));
-        }
+        edit(&mut shown);
         let (on, button) = reset_button(&mut shown);
         assert_eq!(on, enabled, "{case}");
         shown.fixture.click(&button).hold(Modifiers::NONE).settle();
