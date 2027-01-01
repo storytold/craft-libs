@@ -14,6 +14,8 @@
 //! assert!(parse("MIT OR").is_err());
 //! ```
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use std::fmt;
 
 /// Deepest parenthesis nesting the parser follows (real expressions use one or two levels).
@@ -304,7 +306,8 @@ mod tests {
             "Zlib OR Apache-2.0 OR MIT",
             "Unlicense/MIT",
         ] {
-            assert!(parse(e).is_ok(), "{e}");
+            let read = parse(e);
+            assert!(read.is_ok(), "{e}: {read:?}");
         }
     }
 }

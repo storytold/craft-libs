@@ -1008,8 +1008,6 @@ publish-net = ["publish", "craft-publish/net"]
 
 qcow2 = ["dep:craft-qcow2"]
 
-spdx = ["dep:craft-spdx"]
-
 qmp = ["dep:craft-qmp"]
 
 quit = ["dep:craft-quit"]
@@ -1085,6 +1083,8 @@ snappy = ["dep:craft-snappy"]
 sniff = ["dep:craft-sniff"]
 
 sourcemap = ["dep:craft-sourcemap"]
+
+spdx = ["dep:craft-spdx"]
 
 sqlite = ["dep:craft-sqlite"]
 
