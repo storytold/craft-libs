@@ -141,7 +141,8 @@ fn every_text_bar_face_can_paint_a_short_label() {
     }
 }
 
-/// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.
+/// A context request identifies the part, survives input-free passes while its menu is open, and expires on close. It
+/// runs no command, as a primary click on the item does.
 #[trial]
 fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     let menu = Rc::new(RefCell::new(None::<ContextMenuRequest<CommandRef>>));
@@ -161,9 +162,12 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
             ui.ctx().request_discard("context menus must survive a second pass without repeating input");
         }
     });
+    // The commands fired since the last look.
+    let fired = |fixture: &Fixture| -> Vec<CommandRef> { take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect() };
     fixture.settle();
     let strip = owner.get().expect("the strip is shown");
     let second = fixture.part(strip, PartKey::new("item").at(1)).expect("the second item is shown");
+    take_output(fixture.ctx());
     fixture.frame(vec![pointer::moved(second.center()), pointer::secondary(second.center(), true)]);
     twice.set(true);
     fixture.frame(vec![pointer::secondary(second.center(), false)]);
@@ -174,6 +178,8 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     fixture.settle();
     assert_eq!(*menu.borrow(), Some(asked.clone()), "the open menu keeps its item without another input event");
     assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the request opens a real context menu");
+    let ran = fired(&fixture);
+    assert!(ran.is_empty(), "the secondary click runs no command: {ran:?}");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(menu.borrow().is_none(), "the request expires after Escape closes the menu");
     assert!(fixture.by_role(Role::MENU_ITEM).is_empty(), "Escape closes the menu");
@@ -188,6 +194,9 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the keyboard request opens the menu");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(menu.borrow().is_none(), "the keyboard request expires when its menu closes");
+
+    fixture.click(&second).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(EditCommands::Redo)], "a primary click runs the item's command once");
 }
 
 /// An item of a strip with a context menu offers that menu on its own node, so automation and assistive technology

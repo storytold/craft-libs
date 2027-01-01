@@ -84,6 +84,18 @@ enum Read {
     Image(FilterResult<'static>),
 }
 
+/// Craft patch: what `call`, a call into the decoder, returns, or `None` when the decoder panics. A
+/// panic is caught with the `std` feature, where panics unwind.
+#[cfg(feature = "std")]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
+}
+
+#[cfg(not(feature = "std"))]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    Some(call())
+}
+
 /// [`decode_within`], or with `headers_only` whether the image it returns has an alpha.
 fn read(
     data: &[u8],
@@ -147,11 +159,11 @@ fn read(
     let retyped = if premultiplied.is_empty() { None } else { Some(with_opacity_at(data, premultiplied)?) };
     let data = retyped.as_deref().unwrap_or(data);
     let repaired;
-    let (source, full) = match hayro_jpeg2000::Image::new(data, &full_resolution) {
+    let (source, full) = match guarded(|| hayro_jpeg2000::Image::new(data, &full_resolution))? {
         Ok(image) => (data, image),
         Err(_) => {
             repaired = without_refused_enumerated_colour(data)?;
-            let image = hayro_jpeg2000::Image::new(&repaired, &full_resolution).ok()?;
+            let image = guarded(|| hayro_jpeg2000::Image::new(&repaired, &full_resolution))?.ok()?;
             (repaired.as_slice(), image)
         }
     };
@@ -168,7 +180,7 @@ fn read(
                 bookkeeping.least_target(full.height()).max(height),
             );
             let reduced = DecodeSettings { target_resolution: Some(target), ..settings };
-            hayro_jpeg2000::Image::new(source, &reduced).ok()?
+            guarded(|| hayro_jpeg2000::Image::new(source, &reduced))?.ok()?
         }
         None => full,
     };
@@ -314,7 +326,7 @@ fn read(
     bitmap.try_reserve_exact(len).ok()?;
     bitmap.resize(len, 0);
     let mut context = hayro_jpeg2000::DecoderContext::default();
-    image.decode_into(&mut bitmap, &mut context).ok()?;
+    guarded(|| image.decode_into(&mut bitmap, &mut context))?.ok()?;
     // Free the coefficients before another decode.
     drop(context);
     // Craft patch: the bitmap has 8 bits for each sample, which don't tell deeper indices apart.
@@ -686,12 +698,13 @@ fn map_deep_samples<const N: usize>(
     file.extend_from_slice(codestream);
 
     let settings = DecodeSettings { resolve_palette_indices: true, strict: false, target_resolution: None };
-    let image = hayro_jpeg2000::Image::new(&file, &settings).ok()?;
+    let image = guarded(|| hayro_jpeg2000::Image::new(&file, &settings))?.ok()?;
     let len = pixels.checked_mul(N)?;
     let mut values = Vec::new();
     values.try_reserve_exact(len).ok()?;
     values.resize(len, 0);
-    image.decode_into(&mut values, &mut hayro_jpeg2000::DecoderContext::default()).ok()?;
+    let mut context = hayro_jpeg2000::DecoderContext::default();
+    guarded(|| image.decode_into(&mut values, &mut context))?.ok()?;
     Some(values)
 }
 
@@ -1827,6 +1840,35 @@ mod tests {
         decode(image, &ImageDecodeParams::default(), usize::MAX, 1 << 28).is_none()
     }
 
+    /// The decoder panics as it decodes the samples of the first image, and as it reads the headers
+    /// of the second one. The second panic is an overflow. A build without overflow checks has an
+    /// error in its place.
+    #[cfg(feature = "std")]
+    #[test]
+    fn an_image_that_makes_the_decoder_panic_is_refused() {
+        // Three packets for a component with one decomposition level and one with none, and `extra`
+        // bytes, in which the decoder looks for a packet of the level that isn't there.
+        let uneven_levels = |extra: usize| {
+            let mut image = codestream_with([64, 64, 0, 0, 64, 64, 0, 0], &[[1, 1]; 2], 1);
+            let tile = segment_at(&image, &[0xff, 0x90, 0, 10], 0);
+            // With a length of zero, the tile part goes on to the end of the data.
+            image[tile + 6..tile + 10].fill(0);
+            image.truncate(tile + 14);
+            image.resize(tile + 14 + 3 + extra, 0);
+            // A COC segment for the second component, after the COD segment.
+            let coding = segment_at(&image, &[0xff, 0x52, 0, 12], 0) + 14;
+            image.splice(coding..coding, [0xff, 0x53, 0, 9, 1, 0, 0, 4, 4, 0, 1]);
+            image
+        };
+        assert!(!refused(&uneven_levels(0)));
+        assert!(refused(&uneven_levels(5)));
+
+        // 254 colors and an opacity, which the decoder counts on top of 255 colors in 8 bits.
+        let mut channels: [[u8; 2]; 255] = core::array::from_fn(|channel| [0, channel as u8 + 1]);
+        channels[254] = [1, 0];
+        assert!(refused(&channels_jp2(&[8; 255], None::<u8>, &[(b"cdef", &definitions(&channels))])));
+    }
+
     /// The header of a file of about a hundred bytes can ask for hundreds of megabytes of tiles,
     /// layers or precincts for an image of a few megabytes. The same images are accepted with
     /// ordinary values.
@@ -2044,7 +2086,7 @@ mod tests {
     /// The contents of a channel definition box: the type and association of each channel.
     fn definitions(channels: &[[u8; 2]]) -> Vec<u8> {
         let mut out = alloc::vec![0, channels.len() as u8];
-        for (channel, &[kind, association]) in (0u8..).zip(channels) {
+        for (channel, &[kind, association]) in (0..=u8::MAX).zip(channels) {
             out.extend_from_slice(&[0, channel, 0, kind, 0, association]);
         }
         out

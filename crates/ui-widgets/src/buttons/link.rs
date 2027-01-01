@@ -1,11 +1,13 @@
 //! `Link`: text in the accent colour, underlined unless the app's `LinkLook` says not, that reports a click.
 
-use super::ButtonOutput;
-use crate::contract::{Access, Common, Component, Cx, InBar, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
+use super::{ButtonOutput, LinkLook};
+use crate::contract::{
+    Access, Common, Component, Cx, InBar, LinkLabelLook, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _,
+};
 use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PartRef, PointerButton, PressPhase, Proposal, Sense};
 use craft_theme::States;
 use craft_theme::variant::Tone;
@@ -37,8 +39,13 @@ pub struct LinkStyle {
     /// paragraph's.
     #[style(text)]
     pub text: TextLook,
-    /// A link standing alone is underlined (`LinkLook::Underlined`); one in a sentence always is.
+    /// Enables the underline for a standalone link. Sentence links get their underline separately, and
+    /// [`Self::drops_underline`] applies to disabled links in either case.
     pub underline: bool,
+    /// Whether a link standing alone shows its underline only under the pointer or with the focus ring. This applies
+    /// under `LinkLook::Hovered` for an ordinary link or `LinkLabelLook::Hovered` for a link that labels a control,
+    /// except at high contrast and on the inverse surface.
+    pub hides_underline: bool,
     /// Whether a disabled link shows no underline, wherever it stands: at high contrast, where its color alone stands only a
     /// small step from an enabled one's.
     pub drops_underline: bool,
@@ -69,6 +76,8 @@ struct LaidLine {
 
 /// A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue
 /// (`LinkLook::Plain` drops the underline of a link standing alone).
+/// [`LinkLook::Hovered`] shows the underline of such a link only under the pointer or with the focus ring; its docs name
+/// the exceptions. A link shown `as_label` takes its look from [`LinkLabelLook`].
 /// A click, Enter or Space opens the URL in the same tab; a middle click, or a click with a modifier held, opens it in a new tab. The caller can also act on `clicked()`. AccessKit reports the role `Link`, with the URL when
 /// it has one; in a sentence the node is the paragraph, and the link is a `Link` node below each run it covers.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -100,6 +109,12 @@ pub struct Link {
     #[style_key]
     #[prop(flag)]
     on_inverse: bool,
+    /// The link labels a control and opens its options ("Stroke:", "Character:"), as a field's label shown as a link
+    /// does: its underline follows the app's `LinkLabelLook` in place of its `LinkLook`. An enabled link in a sentence
+    /// or on the inverse surface stays underlined.
+    #[style_key]
+    #[prop(flag)]
+    as_label: bool,
     /// The kind of popup the link opens: AccessKit reports it.
     #[prop(into)]
     popup: Option<PopupKind>,
@@ -136,6 +151,7 @@ impl Link {
             tone: None,
             shade: None,
             on_inverse: false,
+            as_label: false,
             popup: None,
             expanded: None,
             muted_sentence: false,
@@ -183,13 +199,17 @@ impl Link {
         if self.sentence.is_some() { Wrap::Wrap } else { self.wrap }
     }
 
-    /// The run: the link span alone, underlined unless `style` says not, or the paragraph `before` + link + `after`
-    /// (empty stretches left out), the link always underlined. One that is not `enabled` at high contrast is not
-    /// underlined.
-    fn run<'a>(&self, style: &LinkStyle, enabled: bool, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
+    /// Whether to lay out an underline. Sentence links get one regardless of the standalone style, and disabled links
+    /// drop it at high contrast.
+    fn lined(&self, style: &LinkStyle, enabled: bool) -> bool {
+        (style.underline || self.sentence.is_some()) && (enabled || !style.drops_underline)
+    }
+
+    /// The run: the link span alone, or the paragraph `before` + link + `after` (empty stretches left out). The link is
+    /// underlined when it is `lined`.
+    fn run<'a>(&self, style: &LinkStyle, lined: bool, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
         let link = if self.keeps_together() { Span::new(label.replace(' ', NO_BREAK_SPACE)) } else { Span::new(label) }.link();
-        let bare = !enabled && style.drops_underline;
-        let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
+        let link = if lined { link.underline() } else { link };
         let around = |text: &'a str| if self.muted_sentence { Span::new(text).muted() } else { Span::new(text) };
         let spans = [around(before), link, around(after)];
         TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).look(&self.text_look(style)).wrap(self.fit())
@@ -291,10 +311,19 @@ impl Component for Link {
             None => cx.link_look(true),
         };
         text.role = key.role;
+        // A link that labels a control follows the app's look for those, any other one its look for links.
+        let look = if !key.as_label {
+            cx.env::<LinkLook>()
+        } else if cx.env::<LinkLabelLook>() == LinkLabelLook::Hovered {
+            LinkLook::Hovered
+        } else {
+            LinkLook::Underlined
+        };
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
-        let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
-        let drops_underline = cx.contrast() == craft_theme::Contrast::High;
-        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline, drops_underline }
+        let underline = key.on_inverse || look != LinkLook::Plain;
+        let high_contrast = cx.contrast() == craft_theme::Contrast::High;
+        let hides_underline = look == LinkLook::Hovered && !key.on_inverse && !high_contrast;
+        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline, hides_underline, drops_underline: high_contrast }
     }
 
     /// A middle click opens the link in a new tab. In a sentence the node only hovers: its parts take the click.
@@ -312,7 +341,8 @@ impl Component for Link {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.style, cx.resolved.enabled, cx.resolved.label, stretches(&around));
+        // An underline that shows only under the pointer keeps its room at rest.
+        let run = self.run(cx.style, self.lined(cx.style, cx.resolved.enabled), cx.resolved.label, stretches(&around));
         // At its least a link that elides is at its readable least.
         if cx.proposal == Proposal::Min && self.cut_first() {
             let least = cx.least(&run);
@@ -333,7 +363,7 @@ impl Component for Link {
         self.laid = Laid::default();
         let around = self.around(|label| cx.env.resolve(label));
         let Some((before, label)) = around.as_ref().map(|(before, _)| (before.as_str(), cx.resolved.label)) else { return };
-        let run = self.run(cx.style, cx.resolved.enabled, label, stretches(&around));
+        let run = self.run(cx.style, self.lined(cx.style, cx.resolved.enabled), label, stretches(&around));
         let layout = cx.layout_at(&run, cx.content_rect.width());
         // A line break has no glyph in any row.
         let glyphs = |text: &str| text.chars().filter(|c| *c != '\n').count();
@@ -447,9 +477,18 @@ impl Component for Link {
         let draw = ui.draw();
         let around = self.around(|label| cx.env.resolve(label));
         // The face of a disabled host is disabled in its state alone.
-        let run = self.run(cx.style, !cx.state().is_disabled(), cx.resolved.label, stretches(&around)).link_color(color.egui());
-        let layout = draw.layout(&run, cx.content_rect.width());
-        draw.galley(origin(cx.content_rect, &cx.flow, &layout), &layout);
+        let enabled = !cx.state().is_disabled();
+        let lined = self.lined(cx.style, enabled);
+        let reached = enabled && (cx.hover().over || cx.state().flags.contains(Flags::FOCUS_VISIBLE));
+        let shown = lined && (self.sentence.is_some() || !cx.style.hides_underline || reached);
+        let layout = |underlined: bool| {
+            let run = self.run(cx.style, underlined, cx.resolved.label, stretches(&around)).link_color(color.egui());
+            draw.layout(&run, cx.content_rect.width())
+        };
+        // The text stands where it stands over its line, so it stays in place when the line appears.
+        let measured = layout(lined);
+        let at = origin(cx.content_rect, &cx.flow, &measured);
+        draw.galley(at, &if shown == lined { measured } else { layout(shown) });
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ButtonOutput {

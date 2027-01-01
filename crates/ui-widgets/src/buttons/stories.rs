@@ -893,6 +893,19 @@ fn link_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A link underlined only while the pointer is over it or it shows the focus ring (`LinkLook::Hovered`).
+#[story(Link, covers = [], title = "Hovered")]
+fn link_hovered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Hovered);
+        },
+        |ui| Link::new("Source code on the web").url("https://example.com/source").show(ui),
+    )
+    .into()
+}
+
 /// A plain link in the muted text shade (`Link::shade`), as a status bar's language readout opens its setting.
 #[story(Link, covers = [], title = "Muted shade")]
 fn link_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

@@ -27,8 +27,11 @@ use craft_ui::style::DataColor;
 ///   [`SliceRules::square_shorter`]) and Alt draws it from the centre. Under [`SliceRules::space_moves`] Space held
 ///   moves the slice being drawn: every move while Space is down moves the press point by the pointer's motion, and
 ///   letting Space go resumes sizing.
-/// - Fixed Ratio keeps the ratio ([`fixed_ratio_pixels`]). Fixed Size is exactly its pixels, made by a click and
-///   previewed from the press. Neither takes these keys.
+/// - Fixed Ratio keeps the ratio ([`fixed_ratio_pixels`]). Neither it nor Fixed Size takes these keys.
+/// - Fixed Size is its Width and Height in whole pixels, a fraction dropped (2.5 is 2, at least 1): a click makes it
+///   with its top left on the press's pixel, a drag right or down moves it with the pointer (its top left on the
+///   pointer's pixel), and the preview during the drag is the slice the release makes. Dragged left or up of the press
+///   it stays where it was pressed, ending at the far edge of the press's pixel.
 /// - The pointer snaps by the canvas's snapping, the press included.
 /// - While the drag draws a slice, the readout beside the pointer shows the W and H the release would commit, in the
 ///   canvas's ruler units.
@@ -82,6 +85,15 @@ struct Drag {
     /// The part of the pointer's motion under a whole document pixel that a Space move has not applied yet.
     carry: Vec2,
     mods: Mods,
+}
+
+/// A Fixed Size side in the whole pixels a slice has: the fraction dropped, at least one pixel. A side a unit conversion
+/// left a hair off a whole number (0.29 in at 100 ppi is 28.999999999999996 px) is that number. Only floating-point
+/// error counts as a hair: a fraction a user can type, such as 299999.9999, is dropped.
+pub(super) fn fixed_size_pixels(side: f64) -> f64 {
+    let nearest = side.round();
+    let whole = if (side - nearest).abs() <= 1e-12 * nearest.abs().max(1.0) { nearest } else { side.trunc() };
+    whole.max(1.0)
 }
 
 impl SliceTool {
@@ -140,15 +152,16 @@ impl SliceTool {
     /// The new slice from `start` to `at` under the settings and `mods`.
     fn new_rect(&self, start: Point, at: Point, mods: Mods) -> Rect {
         match self.settings.style {
-            // The slice sits on the pixel the press is in and grows the way the drag points, so it holds that pixel; a
-            // slice drawn left or up ends at the pixel's far edge.
+            // Whole pixels, a fraction dropped. Each axis on its own: at or past the press (right, down, a click) the box
+            // starts on the pointer's pixel, so it moves with the pointer; before the press (left, up) it ends at the far
+            // edge of the press's pixel and stays there.
             Constraint::Size(w, h) => {
-                let (w, h) = (w.round().max(1.0), h.round().max(1.0));
-                let sign = |d: f64| if d < 0.0 { -1.0 } else { 1.0 };
-                let (dx, dy) = (sign(at.x - start.x), sign(at.y - start.y));
-                let corner =
-                    Point::new(if dx < 0.0 { start.x.ceil() } else { start.x.floor() }, if dy < 0.0 { start.y.ceil() } else { start.y.floor() });
-                marquee_pixels(corner, Point::new(corner.x + dx * w, corner.y + dy * h))
+                let side = |start: f64, at: f64, size: f64| {
+                    let size = fixed_size_pixels(size);
+                    if at < start { (start.ceil() - size, start.ceil()) } else { (at.floor(), at.floor() + size) }
+                };
+                let ((x0, x1), (y0, y1)) = (side(start.x, at.x, w), side(start.y, at.y, h));
+                Rect::new(x0, y0, x1, y1)
             }
             Constraint::Ratio(w, h) => fixed_ratio_pixels(start, at, (w, h)),
             _ => {
