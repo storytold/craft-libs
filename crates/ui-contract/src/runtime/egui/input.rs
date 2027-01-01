@@ -337,7 +337,18 @@ pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) ->
         Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::WindowFocused(false) => {
             event
         }
-        Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
+        Event::Key { .. }
+        | Event::Text(_)
+        | Event::Ime(_)
+        | Event::Copy
+        | Event::Cut
+        | Event::Paste(_)
+        | Event::PasteImage(_)
+        | Event::ModifiersChanged(_)
+            if keys =>
+        {
+            event
+        }
         _ => return None,
     })
 }
@@ -392,7 +403,7 @@ pub(crate) enum KeyEvent {
     Clip { command: craft_behavior::EditCommand, pasted: Option<ClipContent>, mods: craft_keymap::Mods },
     /// A pointer press, which ends keyboard modality.
     PointerPress,
-    /// A wheel turn or a touch, which keeps keyboard modality but makes a held Alt no lone Alt.
+    /// A wheel turn, a pinch, a rotation or a touch, which keeps keyboard modality but makes a held Alt no lone Alt.
     PointerUse,
     /// An AccessKit action request.
     Access(Action),
@@ -475,7 +486,7 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
-        Event::MouseWheel { .. } | Event::Touch { .. } => KeyEvent::PointerUse,
+        Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::Touch { .. } => KeyEvent::PointerUse,
         Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
@@ -1097,7 +1108,7 @@ impl WheelSide {
 }
 
 /// Whether `event` moves a wheel turn: a wheel event, a pinch step or a rotation.
-fn turns_wheel(event: &Event) -> bool {
+pub(crate) fn turns_wheel(event: &Event) -> bool {
     matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))
 }
 
@@ -1501,10 +1512,39 @@ fn wheel_lines(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32) -> Vec2 
     if lines.is_finite() { lines } else { Vec2::ZERO }
 }
 
-/// Removes the events a modal layer in another viewport blocks: button and key presses, wheel, text, clipboard and
-/// touch. Pointer moves and releases stay, so the pointer position stays right and no press or key sticks down. The
-/// events `keep` admits stay too (the canvas the modal leaves open, `runtime::sampler`); `pointer` is where the pointer
-/// stood before `events`.
+/// Whether `event` is input that a modal layer in another viewport blocks: button and key presses, the wheel, pinches
+/// and rotations, text, the clipboard and touch. Pointer moves and releases are not, so the pointer position stays right
+/// and no press or key sticks down. An input method's events were the earlier IME stage's. Every kind is named here, so
+/// one that egui adds is sorted before it builds.
+fn blocked_by_modal(event: &Event) -> bool {
+    match event {
+        Event::PointerButton { pressed, .. } | Event::Key { pressed, .. } => *pressed,
+        Event::MouseWheel { .. }
+        | Event::Zoom(_)
+        | Event::Rotate(_)
+        | Event::Text(_)
+        | Event::Copy
+        | Event::Cut
+        | Event::Paste(_)
+        | Event::PasteImage(_)
+        | Event::MiddleClickPaste { .. }
+        | Event::Touch { .. } => true,
+        Event::PointerMoved(_)
+        | Event::MouseMoved(_)
+        | Event::PointerGone
+        | Event::ModifiersChanged(_)
+        | Event::Ime(_)
+        | Event::ImeResetCompleted { .. }
+        | Event::ImeResetRetired { .. }
+        | Event::WindowFocused(_)
+        | Event::SystemTheme(_)
+        | Event::AccessKitActionRequest(_) => false,
+    }
+}
+
+/// Removes the events a modal layer in another viewport blocks (`blocked_by_modal`). The events `keep` admits stay (the
+/// canvas of this viewport that the modal leaves open, `runtime::sampler`); `pointer` is where the pointer stood before
+/// `events`.
 pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> DroppedUnderModal {
     let before = events.len();
     let mut dropped = DroppedUnderModal::default();
@@ -1512,25 +1552,16 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
     events.retain(|Arrived { event, .. }| {
         match event {
             Event::PointerMoved(pos) | Event::PointerButton { pos, .. } => at = Some(*pos),
+            Event::PointerGone => at = None,
             _ => {}
         }
-        let blocked = matches!(
-            event,
-            Event::PointerButton { pressed: true, .. }
-                | Event::MouseWheel { .. }
-                | Event::Key { pressed: true, .. }
-                | Event::Text(_)
-                | Event::Copy
-                | Event::Cut
-                | Event::Paste(_)
-                | Event::Touch { .. }
-        );
-        let admitted = !blocked || keep.is_some_and(|hole| hole.admits(event, at));
+        let admitted = !blocked_by_modal(event) || keep.is_some_and(|hole| hole.admits(event, at));
         if let Event::PointerButton { button, pressed: true, .. } = event {
             dropped.press = true;
             dropped.buttons.extend((!admitted).then_some(*button));
         }
-        dropped.wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
+        // What marks a turn a modal holds in its own viewport (`wheel::begin`): a wheel event or a pinch step.
+        dropped.wheel |= !admitted && matches!(event, Event::MouseWheel { .. } | Event::Zoom(_));
         admitted
     });
     dropped.any = events.len() != before;
@@ -1546,7 +1577,7 @@ pub(crate) struct DroppedUnderModal {
     pub(crate) press: bool,
     /// The buttons of the presses that went.
     pub(crate) buttons: Vec<egui::PointerButton>,
-    /// Whether a wheel event went.
+    /// Whether a wheel event or a pinch step went.
     pub(crate) wheel: bool,
 }
 

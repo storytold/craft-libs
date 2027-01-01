@@ -2241,6 +2241,85 @@ fn a_typed_value_past_the_range_commits_the_end_and_reports_it_once() {
     assert_eq!(alerts.borrow().len(), 3, "a value in range, keys, the wheel and a scrub report nothing: {:?}", alerts.borrow());
 }
 
+/// A field where a typed fraction is an invalid entry (photocraft#26903) cuts it toward zero and reports it as one,
+/// not as a number past the range; a number past the range is clamped and reported as before, fraction or not.
+#[trial]
+fn a_field_with_invalid_fractions_cuts_a_fraction_and_reports_an_invalid_entry() {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+
+    type Seen = Rc<RefCell<Vec<RangeAlert>>>;
+    type Ran = (Vec<RangeAlert>, Vec<RangeAlert>, Option<f64>);
+    let run_with = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>, own_codec: bool| -> Ran {
+        let value = Rc::new(Cell::new(Some(*range.start())));
+        let (ranges, invalids): (Seen, Seen) = Default::default();
+        let (held, range_seen, invalid_seen) = (value.clone(), ranges.clone(), invalids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // The trial reads its own dot-separator reader, so "50.6" is a number wherever it runs.
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount");
+            let field = if let Some(lengths) = lengths { field.lengths(lengths) } else { field };
+            let field = if own_codec { field.codec(NumberCodec::new(Reader::new(), 0)) } else { field };
+            let out = field.range(range.clone()).invalid_fractions().show(ui);
+            held.set(now);
+            range_seen.borrow_mut().extend(out.out_of_range.clone());
+            invalid_seen.borrow_mut().extend(out.invalid_entry.clone());
+            // Where the focus goes to commit the field.
+            NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&amount).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.click(&other).settle();
+        (ranges.borrow().clone(), invalids.borrow().clone(), value.get())
+    };
+    let run_in = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>| run_with(typed, range, lengths, true);
+    let run = |typed: &str| run_in(typed, -100.0..=100.0, None);
+
+    for (typed, cut) in [("50.6", 50.0), ("-2.5", -2.0)] {
+        let (ranges, invalids, kept) = run(typed);
+        assert_eq!(kept, Some(cut), "{typed} is cut toward zero");
+        assert!(ranges.is_empty(), "{typed} is no number past the range");
+        assert_eq!(invalids.len(), 1, "{typed} is one invalid entry");
+        assert_eq!((invalids[0].kept, invalids[0].whole), (cut, true), "the entry names the kept value and whole numbers");
+        assert_ne!(invalids[0].typed, invalids[0].kept, "and the fraction typed");
+    }
+    let (ranges, invalids, kept) = run("150.5");
+    assert_eq!(kept, Some(100.0), "a number past the range takes the nearest end");
+    assert_eq!((ranges.len(), invalids.len()), (1, 0), "with the range report alone");
+    // Also in a range that holds no whole number, where cutting first would land on the other end.
+    let (ranges, invalids, kept) = run_in("1.9", 1.2..=1.8, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(1.8), 1, 0), "a fraction past the range takes the end it passed");
+    let (ranges, invalids, kept) = run_in("0.45", 0.2..=0.4, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(0.4), 1, 0), "also where rounding it would pass the other end");
+    let (ranges, invalids, kept) = run("60");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(60.0), 0, 0), "a whole number in range commits silently");
+    // The field's own codec reads a bare number as the shown unit, whatever unit its lengths name for bare numbers:
+    // nothing was converted, so the fraction is an invalid entry here too.
+    let bare_elsewhere = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Millimetres);
+    let (ranges, invalids, kept) = run_in("12.5", 1.0..=100.0, Some(bare_elsewhere));
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the field's own codec read unconverted is cut and reported");
+    // So does the length reader where the unit named for bare numbers is no length: it reads them as shown. A bare
+    // unit it does convert rounds quietly: 2 mm at 72 pixels to the inch is 5.7 px. (The field starts at 1, so the
+    // typed number must differ from it to be an edit.)
+    let no_length = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Percent);
+    let (ranges, invalids, kept) = run_with("12.5", 1.0..=100.0, Some(no_length), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the length reader read unconverted is cut and reported");
+    let (ranges, invalids, kept) = run_with("2", 1.0..=100.0, Some(bare_elsewhere), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(6.0), 0, 0), "a converted bare number rounds with no report");
+    // An expression's whole result is no fraction for the rounding error its arithmetic leaves.
+    let (ranges, invalids, kept) = run("0.29*100");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(29.0), 0, 0), "0.29*100 is 29, with no report");
+    // A fraction typed after a number so large that its rounding error is as large is still a fraction.
+    let (ranges, invalids, kept) = run_in("281474976710656.5", -1e15..=1e15, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(281_474_976_710_656.0), 0, 1), "a half typed after 2^48 is cut and reported");
+}
+
 /// A whole-number field that promises to keep its value (photocraft#12501's Opacity): a typed fraction is not
 /// committed - the field keeps the value it held and the range alert answers the typing, as an out-of-range
 /// number's does. The same field without the promise rounds the fraction to the nearest whole and says nothing,

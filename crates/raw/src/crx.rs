@@ -1394,7 +1394,10 @@ mod tests {
 
     #[test]
     fn optional_cc0_samples_match_external_oracle() {
-        let Some(directory) = std::env::var_os("LIGHTCRAFT_CR3_CORPUS") else { return };
+        let Some(directory) = std::env::var_os("LIGHTCRAFT_CR3_CORPUS") else {
+            eprintln!("SKIPPED: set LIGHTCRAFT_CR3_CORPUS to the folder of the CR3 files of this test");
+            return;
+        };
         let mut checked = 0;
         for (name, expected) in [
             ("cr3-canon-r100-raw.cr3", 0xcbe5299ab9c52630u64),
