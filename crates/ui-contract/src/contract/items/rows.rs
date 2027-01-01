@@ -259,19 +259,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let from = self.lead.key.clone().map(|key| CellAt::new(key, self.lead.column as u32));
             let direction = cell_direction(mv, mods);
             let (moved, active, head) = self.with_cell_space(comp, layout, |space| {
-                if mods.extend
-                    && cells.anchor_cell().is_none()
-                    && let Some(from) = from
-                {
-                    cells.select(from, space);
-                }
+                // The move starts at the lead's cell when the row of the active cell left, and when it extends an empty
+                // selection.
+                let lost = cells.active().is_some() && cells.active_at(space).is_none();
+                let starts = lost || (mods.extend && cells.anchor_cell().is_none());
+                let started = starts && from.is_some_and(|from| cells.select(from, space));
                 let moved = match (direction, mods.extend) {
+                    // With no cell to start at, the move selects the cell it goes to.
+                    _ if lost && !started => cells.select(target, space),
                     (Some(direction), true) => cells.extend(direction, space),
                     (Some(direction), false) => cells.step(direction, space),
                     (None, true) => cells.extend_to(target, space),
                     (None, false) => cells.select(target, space),
                 };
-                (moved, cells.active().and_then(|active| space.place(active)), cells.head(space))
+                (moved || (lost && started), cells.active_at(space), cells.head(space))
             });
             if let Some(active) = active {
                 (at, across) = (active.row as usize, active.column as usize);
@@ -322,14 +323,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// The flags of the visible cells of the row `at`: `SELECTED` for a selected cell and `LEAD` for the lead
     /// cell while the collection has focus. `columns` are the column positions of the row's cells in order, `placed`
-    /// the selection of the pass.
-    pub(super) fn cell_flag_list(&self, placed: &PlacedSelection, at: usize, columns: &[u64], focused: bool) -> Vec<(u64, Flags)> {
+    /// the selection of the pass and `fitted` its [`fitted_active_cell`](Self::fitted_active_cell).
+    pub(super) fn cell_flag_list(
+        &self,
+        placed: &PlacedSelection,
+        fitted: Option<CellAt<usize>>,
+        at: usize,
+        columns: &[u64],
+        focused: bool,
+    ) -> Vec<(u64, Flags)> {
         let lead = self.lead.key.as_ref() == Some(&self.source.key(at));
         columns
             .iter()
             .filter_map(|&column| {
                 let mut flags = Flags::empty();
-                flags.set(Flags::SELECTED, placed.holds_cell(at, column as u32));
+                flags.set(Flags::SELECTED, placed.holds_cell(at, column as u32) || fitted == Some(CellAt::new(at, column as u32)));
                 flags.set(Flags::LEAD, lead && focused && column as usize == self.lead.column);
                 (!flags.is_empty()).then_some((column, flags))
             })
@@ -339,6 +347,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Whether the collection selects cells.
     pub(super) fn selects_cells(comp: &C) -> bool {
         Self::select_mode(comp) == SelectMode::Cells
+    }
+
+    /// The cell that shows as selected in place of an active cell whose own column the sheet lost
+    /// (`CellSelection::fitted_active`), though no stored range holds it.
+    pub(super) fn fitted_active_cell(&self, comp: &C, layout: &C::ItemLayout) -> Option<CellAt<usize>> {
+        let cells = self.selection.cells().filter(|_| Self::selects_cells(comp))?;
+        let cell = self.with_cell_space(comp, layout, |space| cells.fitted_active(space))?;
+        Some(CellAt::new(cell.row as usize, cell.column))
+    }
+
+    /// Where the rules place the active cell of a sheet's selection (`CellSelection::active_at`): the position of its
+    /// row, and the cell by its row key. `None` for the empty selection, for a row that the source does not hold and in a
+    /// collection that selects rows.
+    pub(super) fn active_cell(&self, comp: &C, layout: &C::ItemLayout) -> Option<(usize, CellAt<C::Key>)> {
+        let cells = self.selection.cells().filter(|_| Self::selects_cells(comp))?;
+        let active = self.with_cell_space(comp, layout, |space| cells.active_at(space))?;
+        let at = active.row as usize;
+        Some((at, CellAt::new(self.source.key(at), active.column)))
     }
 
     /// Whether the rows stack one per line down the collection: a list or tree laid out vertically whose selection is

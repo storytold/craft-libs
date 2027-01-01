@@ -12,6 +12,8 @@
 //!   `CellSelection::extend`;
 //! - Tab and Shift-Tab: `CellSpace::next_in_reading_order` from the active cell, wrapping to the next row; `None` past
 //!   the last cell, where the app adds a row (InDesign, Word);
+//! - an edit that removes rows or columns: `CellSelection::fit`, which keeps the active cell in a table that has a row
+//!   left;
 //! - Esc toggles between the cells and the first cell's text (the app's text tool).
 
 use craft_behavior::{CellAt, CellRange, CellSelection, Metrics, Sense};

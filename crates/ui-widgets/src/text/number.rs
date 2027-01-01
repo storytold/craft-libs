@@ -672,6 +672,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// default.
     #[prop]
     refuse_typed_letters: bool,
+    /// Typing takes no letter at all: a typed letter, the product signs `x` and `X` included, never reaches the text,
+    /// so it neither replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Nothing else is refused:
+    /// digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
+    /// separator the locale does not write reads as on any field instead of losing its separator ("12.7" does not
+    /// become 127), unlike with [`refuse_typed_letters`](Self::refuse_typed_letters). Pasted and composed text is
+    /// unchanged. Off by default.
+    #[prop]
+    refuse_every_typed_letter: bool,
     /// A typed number with a fraction stays a draft until it is committed: the field keeps the last whole number typed
     /// ("5,5" holds 5 while typing). With [`whole_only`](Self::whole_only) the commit then rounds it and reports it in
     /// [`NumberOutput::out_of_range`]. Off by default.
@@ -945,6 +953,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             refuse_typed_letters: false,
+            refuse_every_typed_letter: false,
             commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
@@ -1608,6 +1617,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
+            refuse_every_typed_letter: self.refuse_every_typed_letter,
             fractions_wait: self.commit_fractions,
             clamp_display: self.clamp_display,
             numeric_only,
@@ -2426,7 +2436,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || refuses_letters;
+        self.options.refuse_keys =
+            self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || self.refuse_every_typed_letter || refuses_letters;
         self.options.steps_draft = self.applies_on_commit;
         let enter = cx.env.get::<NumberEnter>();
         self.options.submits |= enter == NumberEnter::Commits;
