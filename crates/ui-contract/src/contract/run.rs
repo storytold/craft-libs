@@ -1321,6 +1321,18 @@ fn register_own_wheel(e: &mut dyn ErasedPass<'_>, ui: &mut Ui, env: &Env, facts:
     steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
 }
 
+/// Records what of the component `id` is a control that takes no press now (`pointer::record_idle_control`): the
+/// component itself where it is `idle`, and each inactive one of its `parts` that takes none, such as a disabled item of
+/// a toolbar.
+fn record_idle_controls(ctx: &Context, id: Id, idle: bool, parts: &[sensing::PartDecl]) {
+    if idle {
+        crate::runtime::pointer::record_idle_control(ctx, id);
+    }
+    for part in parts.iter().filter(|part| part.inactive && !part.sense.takes_press()) {
+        crate::runtime::pointer::record_idle_control(ctx, access::sub_node_id(id, part.part_ref()));
+    }
+}
+
 /// Steps 6 to 8b: place, parts, sense and the text part. `None` when the pass stops before 8b: a sizing pass, or an
 /// inert component.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
@@ -1401,13 +1413,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let decls = parts.decls.parts();
     let enabled = resolved.enabled && !inert;
     if !inert {
-        if !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
-            crate::runtime::pointer::record_idle_control(&ctx, id);
-        }
-        // An inactive part that takes no press (a disabled item of a toolbar) is such a control by itself.
-        for part in decls.iter().filter(|part| part.inactive && !part.sense.takes_press()) {
-            crate::runtime::pointer::record_idle_control(&ctx, access::sub_node_id(id, part.part_ref()));
-        }
+        let idle = !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS));
+        record_idle_controls(&ctx, id, idle, decls);
     }
     // A control that draws only its mark senses over its own label too: indicator, gap and label are one target.
     let label = if facts.labelled_after && !inert { scope::claim(&ctx) } else { None };
