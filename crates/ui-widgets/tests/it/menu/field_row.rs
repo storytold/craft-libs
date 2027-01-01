@@ -119,22 +119,28 @@ fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
         fixture.settle();
         fixture.key(Key::Enter, Modifiers::NONE).settle();
         let field = field.get().unwrap_or_else(|| panic!("value row {in_row}, {case}: the menu shows the field"));
+        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
+        // Enter opens the menu on its first row, which is the value row when the field sits in one.
+        let value_row = focused(&fixture).filter(|_| in_row);
+        if in_row {
+            assert!(value_row.is_some_and(|row| row != opener && row != field), "{case}: the menu opens on its value row: {value_row:?}");
+        }
         focus::request(fixture.ctx(), FocusTarget::Id(field));
         fixture.settle();
-        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
         assert_eq!(focused(&fixture), Some(field), "value row {in_row}, {case}: the field has the focus");
         fixture.key(Key::A, Modifiers::COMMAND);
         for events in frames {
             fixture.frame(events);
         }
         fixture.settle();
-        let stop = focused(&fixture);
-        assert!(stop.is_some() && stop != Some(field), "value row {in_row}, {case}: Down leaves the field: {stop:?}");
         assert_eq!(*suffix.borrow(), TYPED, "value row {in_row}, {case}: the value of the field");
-        rows.get().iter().position(|&row| row == stop)
+        let [png, exr, jpeg] = rows.get();
+        let stops = [("the value row", value_row), ("Export PNG", png), ("Export EXR", exr), ("Export JPEG", jpeg), ("the field", Some(field))];
+        let stop = focused(&fixture).unwrap_or_else(|| panic!("value row {in_row}, {case}: nothing has the focus"));
+        let at = stops.iter().find(|(_, id)| *id == Some(stop));
+        at.unwrap_or_else(|| panic!("value row {in_row}, {case}: the focus is outside the menu: {stop:?}")).0
     };
-    // The place of the focus among the rows after the field: none while it is on the value row that holds the field.
-    for (in_row, down, repeated) in [(true, None, Some(0)), (false, Some(0), Some(1))] {
+    for (in_row, down, repeated) in [(true, "the value row", "Export PNG"), (false, "Export PNG", "Export EXR")] {
         assert_eq!(play(in_row, steps[..2].to_vec(), "no repeat"), down, "value row {in_row}: where Down goes");
         assert_eq!(play(in_row, steps.to_vec(), "a frame each"), repeated, "value row {in_row}: where its repeat goes");
         assert_eq!(play(in_row, vec![steps.concat()], "one frame"), repeated, "value row {in_row}: where both go in one frame");
