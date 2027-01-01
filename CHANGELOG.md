@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
+
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
+  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
+  page returned an error.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
