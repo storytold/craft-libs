@@ -375,7 +375,9 @@ impl Stream {
         };
         let decoded = self.decode_chain(max, decode);
         let (Ok((_, spent)) | Err((_, spent))) = &decoded;
-        crate::cos::read_work::note(self.raw.len().saturating_add(*spent));
+        // A filter stopped at the limit has made that much, which `spent` leaves out.
+        let stopped = if let Err((crate::filters::FilterError::LimitExceeded(limit), _)) = &decoded { *limit } else { 0 };
+        crate::cos::read_work::note(self.raw.len().saturating_add(*spent).saturating_add(stopped));
         decoded.map(|(v, _)| v).map_err(|(e, _)| CosError::Filter(e.to_string()))
     }
 

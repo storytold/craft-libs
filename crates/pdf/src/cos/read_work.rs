@@ -45,10 +45,17 @@ mod tests {
     /// A file whose object 5 is in the object stream 4, after `space` spaces. It has no object 2,
     /// though it lists one.
     fn file(space: usize) -> Vec<u8> {
-        let text = format!("5 0 {}null ", " ".repeat(space));
+        file_storing(space, "", |text| text)
+    }
+
+    /// [`file`] with its object stream stored as `store` gives it, under the entry `filter`.
+    fn file_storing(space: usize, filter: &str, store: impl Fn(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+        let text = store(format!("5 0 {}null ", " ".repeat(space)).into_bytes());
         let mut file = b"%PDF-1.5\n1 0 obj\n<</Type/Catalog>>\nendobj\n".to_vec();
         let stream_at = u8::try_from(file.len()).unwrap_or(0);
-        file.extend(format!("4 0 obj\n<</Type/ObjStm/N 1/First 4/Length {}>>\nstream\n{text}\nendstream\nendobj\n", text.len()).bytes());
+        file.extend(format!("4 0 obj\n<</Type/ObjStm/N 1/First 4/Length {}{filter}>>\nstream\n", text.len()).bytes());
+        file.extend(text);
+        file.extend(b"\nendstream\nendobj\n");
         let table_at = file.len();
         file.extend(b"6 0 obj\n<</Type/XRef/Size 6/W[1 1 1]/Index[1 2 4 2]/Root 1 0 R/Length 12>>\nstream\n");
         file.extend([1, 9, 0, 1, 90, 0, 1, stream_at, 0, 2, 4, 0]);
@@ -71,6 +78,15 @@ mod tests {
         let doc = Document::open_with_limits(file(5000).into(), None, &limits).unwrap();
         let (object, read) = measured(|| doc.try_get(5));
         assert!(object.is_err() && read > 5000, "{read} for 5,000 bytes that are too many");
+    }
+
+    #[test]
+    fn a_decoding_stopped_at_the_limit_counts_what_it_made() {
+        let limits = OpenLimits { stream_bytes: 4000, ..OpenLimits::default() };
+        let stored = file_storing(5000, "/Filter/FlateDecode", |text| crate::filters::encode_flate(&text));
+        let doc = Document::open_with_limits(stored.into(), None, &limits).unwrap();
+        let (object, read) = measured(|| doc.try_get(5));
+        assert!(object.is_err() && read >= 4000, "{read} for a decoding stopped at 4,000 bytes");
     }
 
     #[test]
