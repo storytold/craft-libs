@@ -74,7 +74,9 @@ impl Document {
     }
     /// Coordinates are points, converted to the text designer's twips. None selects the form.
     pub fn set(&mut self, control: Option<usize>, key: &str, value: Value) -> Result<(), String> {
-        let text_value = control.and_then(|i| self.form.controls.get(i)).is_some_and(|c| matches!(c.kind.as_str(), "TextBox" | "ComboBox"));
+        let kind = control.and_then(|i| self.form.controls.get(i)).map(|c| c.kind.as_str());
+        let text_value = matches!(kind, Some("TextBox" | "ComboBox"));
+        let combo_value = kind == Some("ComboBox") && matches!(key, "Text" | "Value");
         let raw = match key {
             "Value" if text_value => {
                 let text = value.as_str().filter(|s| s.len() <= 65536 && !s.contains(['\r', '\n', '\0'])).ok_or("Invalid property text")?;
@@ -130,6 +132,11 @@ impl Document {
         let endline = if self.source.contains("\r\n") { "\r\n" } else { "\n" };
         let replacement = format!(" {}{key} = {raw}{endline}", if control.is_some() { " " } else { "" });
         let at = found.unwrap_or(block.body.end..block.body.end);
+        // Later list/style properties can reset ComboBox text. Apply the edit last and retain untouched bytes.
+        if combo_value && at.end < block.body.end {
+            let tail = self.source.get(at.end..block.body.end).ok_or("Invalid designer span")?;
+            return self.replace(at.start..block.body.end, &format!("{tail}{replacement}"));
+        }
         self.replace(at, &replacement)
     }
     pub fn geometry(&mut self, index: usize, rect: [f32; 4]) -> Result<(), String> {
@@ -198,6 +205,28 @@ impl Document {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn combo_value_edits_follow_properties_that_reset_the_value() {
+        for reset in ["ListIndex = -1", "Style = 2"] {
+            for property in ["Text", "Value"] {
+                let source = format!(
+                    "Begin VB.UserForm Entry\r\n Begin MSForms.ComboBox Input\r\n  Value = \"Retail\"\r\n  {reset}\r\n  Tag = \"keep\"\r\n End\r\nEnd\r\nPrivate Sub Input_Change()\r\nEnd Sub\r\n"
+                );
+                let mut d = Document::parse(source).unwrap();
+                assert_eq!(d.form().controls[0].value, Value::Null);
+                d.set(Some(0), property, json!("Wholesale")).unwrap();
+                assert_eq!(d.form().controls[0].value, json!("Wholesale"));
+                assert_eq!(d.form().controls[0].list.value(), json!("Wholesale"));
+                assert_eq!(d.form().controls[0].tag, "keep");
+                assert!(d.source().contains(&format!("  {reset}\r\n  Tag = \"keep\"\r\n")));
+                assert!(d.source().ends_with("Private Sub Input_Change()\r\nEnd Sub\r\n"));
+                assert!(!d.source().replace("\r\n", "").contains('\n'));
+                d.set(Some(0), property, json!("Updated")).unwrap();
+                assert_eq!(d.form().controls[0].value, json!("Updated"));
+                assert_eq!(d.form().controls[0].list.value(), json!("Updated"));
+            }
+        }
+    }
     #[test]
     fn edits_replace_the_effective_text_or_value_alias() {
         for kind in ["TextBox", "ComboBox"] {
