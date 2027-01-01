@@ -78,7 +78,7 @@ pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint
     shown
 }
 
-/// Shows `d`; only the portal's Save dialog reads `hint`.
+/// Shows `d`. The portal's Save dialog reads `hint`, and the Windows Save dialog uses a valid `hint.filter` as its starting file type.
 fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
     let _ = hint;
