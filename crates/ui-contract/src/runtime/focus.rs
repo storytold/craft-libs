@@ -1728,7 +1728,8 @@ pub fn is_focused(ctx: &Context, id: Id) -> bool {
 
 /// What moved focus onto a stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FocusOrigin {
+#[non_exhaustive]
+pub enum FocusOrigin {
     /// A pointer press on the stop.
     Press,
     /// The keyboard (Tab, arrows, Page keys) or a focus request.
@@ -1783,6 +1784,14 @@ pub(crate) fn facts(ctx: &Context, id: Id) -> Facts {
 pub(crate) fn origin(ctx: &Context, rec: &StopRec) -> Option<FocusOrigin> {
     let key = rec.stop.key();
     with(ctx, |state| state.arrived.filter(|(_, arrived, _)| *arrived == key).map(|(.., origin)| origin))
+}
+
+/// What moved focus onto the component `id` or one of its parts, for as long as focus stays there; `None` when focus
+/// is elsewhere or the focus service did not move it there. A dialog field tells the user's arrival (a press, Tab) from
+/// the focus the dialog put on it when it opened.
+pub fn arrival(ctx: &Context, id: Id) -> Option<FocusOrigin> {
+    let rec = focused_rec(ctx).filter(|rec| rec.stop.id == id)?;
+    origin(ctx, &rec)
 }
 
 /// Whether the user reached the focused stop `rec` by a press: the press focused it, or it had the focus already, or a
@@ -2424,8 +2433,11 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     })?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
-    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
-        && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
+    let on_top = match crate::runtime::overlay::entry(ctx, id) {
+        Some(entry) => crate::runtime::overlay::escape_reaches(ctx, id) && (!modal || entry.rank.is_modal() || policy.holds_edits),
+        // A bare dialog is the window's content. Its own popup still gets the first Escape.
+        None => crate::runtime::overlay::top(ctx).is_none() && (!modal || policy.holds_edits || policy.escape_keeps_typing),
+    };
     on_top.then_some(policy)
 }
 

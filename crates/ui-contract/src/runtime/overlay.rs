@@ -193,6 +193,8 @@ pub struct OpenEntry {
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
     /// layer is shown for it.
     pub(crate) window: bool,
+    /// The backdrop of a dialog in another viewport blocks its document only.
+    document_only: bool,
     /// The entry stands in its opener's stack for a layer shown in a popup window of its own (with `window`): the
     /// family, the anchor and the presses in the opener's window are judged here, and the popup's own stack holds the
     /// layer, so the entry blocks nothing here.
@@ -264,6 +266,7 @@ impl OpenEntry {
             closes_under_modal: true,
             takes_unfocused_escape: false,
             window: false,
+            document_only: false,
             popup: false,
             region: None,
             place: None,
@@ -1410,6 +1413,23 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
     }
 }
 
+/// A dialog host shows a modal dialog in an OS window of its own: for this pass nothing in the running viewport, the
+/// window the dialog was opened from, takes the pointer, and its document commands stay behind the same block, which
+/// leaves the dialog's viewport usable. In the pass a drag begins there, returns where its press went down, so the
+/// host can still move the window by a caption area.
+#[doc(hidden)]
+pub fn block_behind_window(ctx: &Context, place: usize) -> Option<Pos2> {
+    // A modal above this opening in the document already blocks the document. Covering it again would block the child too.
+    if with_pass(ctx, |pass| pass.current.iter().any(|entry| entry.place.is_some_and(|p| p > place) && entry.blocks_window() && !entry.exiting)) {
+        return None;
+    }
+    let (layer, press) = areas::show_window_block(ctx);
+    let mut entry = OpenEntry::new(layer.id, Rank::modal(Backdrop::None), OwnerClass::Dialog, ctx.content_rect(), layer);
+    entry.document_only = true;
+    record(ctx, entry);
+    press
+}
+
 /// Records the layer shown in this pass, parent first: a layer is recorded once its body ran, after the layers opened
 /// from inside it, so it goes in front of them, and every layer then stacks above the layer it was opened from. A
 /// layer shown again in a discarded pass replaces its entry. A replay of the run that showed the layer records the
@@ -1621,8 +1641,9 @@ pub(crate) fn end_pass(ctx: &Context) {
                 persist.stack.push(member.id);
             }
         }
-        let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
-        let modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
+        let mut modals = current.iter().rev().filter(|entry| entry.blocks_window() && !entry.exiting);
+        let top = modals.clone().next();
+        let modal = modals.find(|entry| !entry.document_only).map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
         let top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
         let frame_changed = std::mem::replace(&mut persist.modal, modal) != modal;
         let modal_changed = frame_changed || persist.top_modal.map(|entry| entry.id) != top_modal.map(|entry| entry.id);

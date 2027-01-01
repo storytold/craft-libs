@@ -723,6 +723,23 @@ pub(crate) fn set_modal_layer(ctx: &Context, layer: LayerId) {
     ctx.memory_mut(|memory| memory.set_modal_layer(layer));
 }
 
+/// Blocks the running viewport behind a dialog that stands in an OS window of its own: a clear layer over the content
+/// rect, on top, takes every pointer hit and is the modal layer of the pass. Returns the layer and, in the pass a drag
+/// begins on it, where that drag's press went down: the host moves the window when it went down on a caption area.
+pub(crate) fn show_window_block(ctx: &Context) -> (LayerId, Option<Pos2>) {
+    let screen = ctx.content_rect();
+    let block = egui::Area::new(crate::runtime::egui::memory::unique(("craft_windowed_modal", ctx.viewport_id())))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| ui.allocate_rect(screen, Sense::CLICK | Sense::DRAG))
+        .inner;
+    move_to_top(ctx, block.layer_id);
+    set_modal_layer(ctx, block.layer_id);
+    // The press is read here, before the host looks up the caption areas: that takes the context's lock, which `input` holds.
+    let press = ctx.input(|input| input.pointer.press_origin());
+    (block.layer_id, press.filter(|_| block.drag_started()))
+}
+
 /// The layer id an overlay layer named `id` has in `tier`.
 pub(crate) fn layer_of(tier: Tier, id: Id) -> LayerId {
     LayerId::new(tier.order(), id)
