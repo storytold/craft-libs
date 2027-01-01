@@ -491,6 +491,23 @@ mod system_panel_tests {
         }
     }
 
+    #[cfg(not(all(target_os = "macos", feature = "appkit")))]
+    #[test]
+    fn systems_without_native_menus_do_not_hold_or_wake_a_panel() {
+        let edit = Menu::new("Edit", MenuKind::Plain, vec![Node::Platform { kind: Platform::Paste, title: "Paste".into() }]);
+        assert!(!system_panel_active());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake: Wake = {
+            let wakes = wakes.clone();
+            Arc::new(move || {
+                wakes.fetch_add(1, Ordering::AcqRel);
+            })
+        };
+        assert!(begin_system_panel(&AppMenu::english("Sample"), &edit, wake).is_none());
+        assert!(!system_panel_active());
+        assert_eq!(wakes.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn last_guard_wakes_once_even_when_released_on_a_worker() {
         let open = Arc::new(AtomicUsize::new(2));
