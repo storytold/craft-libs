@@ -382,12 +382,10 @@ mod imp {
             let root = crate::tests::temp("stopped-list");
             let _remove = crate::tests::RemoveOnDrop(root.clone());
             let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
-            let names = ["StopAa", "StopBb", "StopCc"];
-            let stored = names.map(|name| root.join(format!("{name}.ttf")));
-            for (file, name) in stored.iter().zip(names) {
-                std::fs::write(file, test_font(name)).unwrap();
+            for name in ["StopAa", "StopBb", "StopCc"] {
+                std::fs::write(root.join(format!("{name}.ttf")), test_font(name)).unwrap();
             }
-            collection.load_fonts_from_paths(&stored);
+            load_store(&mut collection, &root);
             let asked = std::cell::Cell::new(0);
             let once = || {
                 asked.set(asked.get() + 1);
