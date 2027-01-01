@@ -34,6 +34,22 @@ fn mixed_arabic_latin_numbers_and_brackets() {
 }
 
 #[trial]
+fn either_character_of_a_mirrored_pair_gives_the_other() {
+    // Pairs of Unicode's BidiMirroring.txt: its first and its last one, and others. Each of the last two
+    // pairs here has characters of two blocks.
+    let pairs =
+        [('(', ')'), ('｢', '｣'), ('«', '»'), ('≤', '≥'), ('≪', '≫'), ('∼', '∽'), ('⊢', '⊣'), ('\u{2215}', '\u{29F5}'), ('\u{221F}', '\u{2BFE}')];
+    for (first, second) in pairs {
+        assert_eq!((mirror(first), mirror(second)), (Some(second), Some(first)), "{first} {second}");
+    }
+    // Letters and digits have no pair. Only a glyph of the font mirrors a sum sign or a mathematical partial
+    // differential, which is outside the Basic Multilingual Plane.
+    for c in ['A', 'ש', '7', '∑', '\u{1D6DB}', '\0', '\u{FFFF}', char::MAX] {
+        assert_eq!(mirror(c), None, "{c:?}");
+    }
+}
+
+#[trial]
 fn hostile_text_never_panics() {
     // Explicit embeddings, isolates, unmatched pops, marks with no base, deep nesting.
     let rlo = "\u{202E}".repeat(200);

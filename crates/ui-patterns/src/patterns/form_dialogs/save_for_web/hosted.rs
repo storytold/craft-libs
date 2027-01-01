@@ -403,7 +403,7 @@ impl HostedSaveForWeb {
     }
 
     /// Drops the edits of the generated table when the field changes the palette's reduction.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
         if self.options.reduction() != before {
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
@@ -662,6 +662,19 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.resolve_matte(self.foreground, self.background);
                 Ok(())
             }
+            // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
+            "colors" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.auto_colors = false;
+                self.restore_if_reduced(before);
+                Ok(())
+            }
+            "colorTable" => {
+                let table = parsed(field, &value)?;
+                self.options.pick_color_table(table);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             _ => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
@@ -671,13 +684,14 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
-    /// Sets every field or none. The default undoes a refused batch by writing the old fields back one by one, which
-    /// does not give the old state here: replaying the old format can apply a preset, a matte colour written back
-    /// makes the entry Other, an entry the list does not offer now (one the host's settings came with) is refused, a
-    /// width written back turns a percentage into an exact size, and the path takes no value for "no path". So this
-    /// puts the typed state back instead. What the batch queued for the dialog's next pass and for the host (inputs,
-    /// table edits, a press of Output Settings…), which [`json_fields`](StackDialog::json_fields) does not list, is
-    /// dropped, so a refused batch starts nothing; what was queued before the batch stays.
+    /// Sets every field or none. A refused batch leaves the options, the path, the table events and the queued inputs
+    /// as they were, and the presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields)
+    /// lists or not. They are put back wholesale, not field by field: putting fields back one by one would run each
+    /// field's side effect again (a count turns the automatic count off, a reduction change files a Restore, replaying
+    /// the old format can apply a preset, a matte colour written back makes the entry Other, a width written back turns
+    /// a percentage into an exact size), cannot put back "no path" (replaying an unset destination is refused), and
+    /// takes back no input. What the batch queued for the dialog's next pass and for the host (inputs, table edits, a
+    /// press of Output Settings…) is dropped, so a refused batch starts nothing; what was queued before the batch stays.
     ///
     /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
     /// refused when the entry stands for another colour, which would be lost.
