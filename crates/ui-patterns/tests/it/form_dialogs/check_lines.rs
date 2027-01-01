@@ -2,8 +2,8 @@
 
 use craft_ui::contract::{Bind, LabelScheme, ShowContainer as _};
 use craft_ui::layout_components::Stack;
-use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamRows};
-use craft_ui::runtime::env::Direction;
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamRows};
+use craft_ui::runtime::env::{Direction, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
 use std::cell::RefCell;
@@ -62,6 +62,28 @@ fn check_boxes_on_a_line_take_one_indent() {
             }
         }
     }
+}
+
+/// A dialog as wide as its rows, with a line of check boxes before the row with the widest caption, comes to rest and runs
+/// one pass a frame.
+#[trial]
+fn a_dialog_with_a_line_of_check_boxes_before_its_widest_caption_comes_to_rest() {
+    let rows = vec![
+        Param::number("angle", "Angle", 0.0, 1.0, 3).unit(UnitKind::Degrees),
+        check("Transform Objects"),
+        check("Transform Patterns").beside_previous(),
+        check("Copy (make a transformed copy)"),
+        Param::separator("guides"),
+        check("Angle Ticks While Rotating"),
+        Param::number("step", "Angle Tick Step", 5.0, 1.0, 0).unit(UnitKind::Degrees),
+    ];
+    let mut values = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("rotate", "Rotate", rows.clone()).previews(true).values(Bind::bound(&mut values)).show(ui);
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    let passes: Vec<usize> = (0..6).map(|_| fixture.frame(Vec::new()).passes()).collect();
+    assert_eq!(passes, [1; 6], "the dialog is at rest");
 }
 
 /// A line too long for the form goes on under its first check box, in the control column.

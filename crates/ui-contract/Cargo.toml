@@ -68,6 +68,8 @@ craft-window = { workspace = true, features = ["ui"] }
 craft-quit = { workspace = true }
 # `appearance::SystemReader`, the OS appearance the root's `System` choices resolve from.
 craft-platform = { workspace = true, features = ["appearance", "clipboard"] }
+# `check_palette`, before a PNG app icon is decoded.
+craft-png = { workspace = true }
 craft-i18n = { workspace = true, features = ["collate"] }
 # `alt_code_char`, which the raw-input step decodes Alt+numpad codes with.
 

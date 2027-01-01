@@ -16,6 +16,110 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
 - One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
 
+### craft-table: Escape in a sheet closes the dialog around it
+
+- `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes
+  the key only while a cell is edited, an edge or a range is dragged, a copied range is marked or End mode is on.
+- `Cx::pass_on_cancel` lets a component with an editor part pass on an Escape that its editor has no use for.
+
+### craft-ui-contract: the rows of a narrow form are as high as what they show
+
+- Rows that share columns (the fields of a form, the cells of a grid) are measured until they agree on the widths of the
+  columns, up to four times. Before, they were measured at most twice. In some rooms a number field then got the height
+  of a row with its caption beside it and showed the caption above it, and the caption of the next row covered most of
+  the field.
+- A dialog or form as wide as its content comes to rest when a field in it holds a row of controls, such as two check
+  boxes on a line. Before, it ran a second pass in every third frame, also with nothing changed.
+
+### craft-ui: a toolbar docked above or below the canvas is as tall as its buttons
+
+- A tool rail (`DockGrid::rail`) that the host shows alone in a group above or below its neighbor lies flat when its
+  tools take more columns than rows: its row is as tall as its buttons, with the grip at the start of the row. Before,
+  the row took the height of its split and showed an empty strip over the buttons. A rail with at least as many rows as
+  columns keeps its grip on top and its split's height, from one row to the height of its content. A rail that the dock
+  shows keeps the layout of a group with tabs. The host's `group_view` is asked for `GroupAt::Measure` at the row's
+  width.
+- A docked host view, or one in a flyout, is measured in the scope it shows in, also where its panel is the app's own
+  egui code (`PanelSpec::host_body`), so state it keeps under its ids counts in the measured height.
+- `RailRow`, `PanelSpec::rail_row`, `rail_heights` and `rail_grid`, `FrameRules::rail_heights`, `stacked_leaves`,
+  `DockGrid::lies_flat` and `Draw::grip_ticks_along` are new.
+- A popup opened in a palette window is measured in the monitor's work area, where it is placed. Before, a
+  `PopupRegion` of the main window cut a long submenu to a few rows.
+
+### craft-ui-contract, craft-ui-widgets: a panel scroll no longer changes a number field it brings under the pointer
+
+- In `WheelScope::Free`, and for the controls that `WheelScope::Bar` frees, a value control that a scroll or another
+  layout change brings under a still pointer takes the wheel only after the pointer moves or presses. Until then the
+  wheel goes on scrolling the panel. Before, the first turn after a pause of 0.3 seconds changed the control's value. A
+  focused control takes the wheel as before.
+- A wheel gesture that changes a number field without the keyboard focus announces the field's name and final value to
+  assistive technology once, when the gesture ends. Before, nothing was announced.
+- A wheel turn that starts in the same pass as a binding refuses the turn before it stays an edit of its own. Before, it
+  was dropped without a commit or a cancel, and its value stayed even when the binding refused it.
+
+### craft-metafile: a WMF keeps the picture that only its embedded EMF has
+
+- A WMF that carries the EMF it was converted from is drawn from that EMF when the conversion left out a picture with
+  alpha. Word processors save such a WMF for a file embedded as an icon. Before, only the caption was drawn. The WMF's
+  own drawing stays when the EMF is cut short, reaches a limit or has records or images that cannot be read.
+- An EMF drawn in place of a WMF without a placeable header fills the WMF's window. Before, a WMF that draws nothing
+  itself gave the size in points where its `UnitFacts` say logical units. An EMF that states no size in points fills a
+  placeable WMF in the same way.
+
+### craft-design-lint: `test-lint` checks sockets, PNG palettes, areas of polygons and vendored copies
+
+- New rule `socket/unbounded-connect`: a connection to a Unix socket that waits with no limit while the server's queue is
+  full.
+- New rule `image/unchecked-palette`: a PNG or ICO file decoded in a function that has not called
+  `craft_png::check_palette`. The decoders panic on a palette that ends inside a color.
+- New rule `geometry/area-from-origin`: a polygon's area summed from points that are measured from the origin.
+- New rule `vendor/unlisted-patch`: a patched file of a copy in `vendor` that its `README.craft.md` does not name.
+- The first three rules read code outside tests. A marker such as `// image/unchecked-palette: allow(<reason>)` exempts a
+  line.
+
+### craft-unix-connect, craft-ipp, craft-print, craft-wayland: a connection to a Unix socket ends at a time limit
+
+- New crate `craft-unix-connect`: `connect_unix(path, limit)` gives up with a `TimedOut` error when the server's queue of
+  connections stays full. On Linux, `UnixStream::connect` waits there with no limit.
+- `craft-ipp` waits at most 3 seconds and `craft-print` at most 1 second for the print server, the limits that both have
+  for TCP. `compositor_offers_tablet` of `craft-wayland` waits at most 5 seconds and then returns `Some(false)`.
+- `craft-ipc` connects with the new crate and keeps its limits. Only its tests need `socket2` directly.
+
+### craft-behavior, craft-pages, craft-ui-contract: a heading without a name is reported
+
+- `role_violations` asks for a name on `Role::Heading`, as it does for a button.
+- New `SubNode::read_by_text` is for a node whose words are the text runs below it, such as a heading of a document. That
+  node needs no name. The page view uses it.
+
+### craft-behavior, craft-draw, craft-mesh-ops, craft-raster3d, craft-review, craft-trace, craft-ui-contract: small shapes far from the origin keep their winding
+
+- `geometry::quad::outset`, `fill_polygon`, the transform box, the shape presets, focus rings, cloud borders, 3D
+  triangles, traced outlines and torus checks measure a polygon's area from one of its corners. Before, rounding could
+  give the area of a small shape far from the origin the wrong sign, and `outset` then moved its sides inward.
+
+### craft-platform, craft-ui-contract: the palette of a clipboard picture and of an app icon is checked before it is decoded
+
+- The decoder of clipboard bitmaps and PNG files checks the palette itself, and so does the decoder of a PNG app icon. A
+  palette that ends inside a color still gives no picture, now without a panic inside the icon's decoder.
+
+### craft-ui-contract, craft-ui-widgets, craft-automation: narrow forms and list rows keep their columns
+
+- A form in which a label wraps in the shared label column comes to rest. Before, the form measured itself a second time
+  in every third frame, also with nothing changed.
+- Captioned `LinkedFields` in a `FieldGroup` now line up with the other fields in narrow forms. The shared label column
+  leaves room for the link toggle, and in the `Columns` layout it fits one of the two columns of fields. Before, the
+  fields started at another place in the widths where the column fit the form and not the cell. In those widths the
+  labels of the other fields now wrap in a narrower column. Linked fields whose own cell cannot hold a caption beside its
+  number box no longer narrow the column.
+- The link of `LinkedFields` keeps its width where a style or a rect makes the fields higher than their content, and it
+  stays centered. Before, it grew with the lines, and a form around the fields could measure itself again in every frame.
+- New `ColumnLead::cells(count, past)` says that a composite shows its labels in cells narrower than itself.
+  `MeasureCx::label_column_with_control_min` takes a `ColumnLead` or a number of points as its lead.
+- A `ListRow` with columns measures its wrapped lines and its label field beside the trailing items that fit its label
+  column. Before, a row could come out too high where an optional trailing item fit the whole row only.
+- New `ListRow::level_indent()` keeps the same indent for rows whose names are cut, as long as the trailing items fit
+  beside it. The Actions panel sets it so the name of the action that records starts where the other names do.
+
 ### craft-print: a printer driver's options are complete and have readable names
 
 - `parse_ppd` reads the options that a PPD opens with `*JCLOpenUI`, which drivers use for options sent as printer
@@ -5447,6 +5551,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   front is listed before them.
 - `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
   `screen_color`, which reads a pixel of the screen.
+
+### craft-ui-contract: the buttons in a dock group's header show their focus ring
+
+- The focus ring of a container's own part (a dock group's drag band, Float, collapse and Panel Menu buttons) is drawn
+  over the container's content. The header's band covered it, so Tab reached these buttons with no ring to see. The
+  same holds for a dock's dividers, its column arrows and the icons of a collapsed column.
 
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
