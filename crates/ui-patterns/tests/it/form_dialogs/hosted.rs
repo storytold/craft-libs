@@ -240,6 +240,16 @@ fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
     fixture.idle(1);
     let tree = fixture.tree();
     assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the first Tab enters the dimensions");
+
+    // Fit To is visually above Width, but must remain reachable in the cycle when Width enters first.
+    let width_stop = fixture.focused_stop();
+    let fit = fixture.by_label("Fit To").expect("the Fit To selector");
+    let reached_fit = (0..24).any(|_| {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.tree().focused_key() == fit.node
+    });
+    assert!(reached_fit && fixture.focused_stop() != width_stop, "the keyboard reaches Fit To without displacing the first Tab");
+
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     assert!(!host.borrow().is_open::<HostedImageSize>());
 }

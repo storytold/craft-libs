@@ -172,6 +172,8 @@ pub struct LinkedSize {
     multiple_sides_edited: bool,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
+    /// Only Fit To retains its unrounded pixels and fitting resolution, before dividing into inches.
+    fitted_paper: Option<([Option<f64>; 2], f64)>,
 }
 
 impl LinkedSize {
@@ -239,6 +241,7 @@ impl LinkedSize {
             edited_side: None,
             multiple_sides_edited: false,
             paper: None,
+            fitted_paper: None,
         }
     }
 
@@ -248,6 +251,17 @@ impl LinkedSize {
     #[must_use]
     pub fn paper(mut self, inches: Option<[f64; 2]>) -> Self {
         self.paper = inches;
+        self.fitted_paper = None;
+        self
+    }
+
+    /// Retains Fit To's exact pixel fit so dividing into inches cannot move a half-pixel rounding boundary.
+    pub(crate) fn paper_from_fit(mut self, pixels: [f64; 2]) -> Self {
+        if !self.ppi.is_finite() || self.ppi <= 0.0 || pixels.iter().any(|side| !side.is_finite() || *side <= 0.0) {
+            return self.paper(None);
+        }
+        self.paper = Some([pixels[0] / self.ppi, pixels[1] / self.ppi]);
+        self.fitted_paper = Some(([Some(pixels[0]), Some(pixels[1])], self.ppi));
         self
     }
 
@@ -263,7 +277,26 @@ impl LinkedSize {
             Side::Width => width,
             Side::Height => height,
         };
-        ((inches * self.ppi).round() == pixels_along(self.current, side)).then_some(inches)
+        (self.paper_pixels(side, self.ppi)?.round() == pixels_along(self.current, side)).then_some(inches)
+    }
+
+    /// Projects only a retained fit through its original pixel scale; ordinary paper keeps its existing conversion.
+    fn paper_pixels(&self, side: Side, ppi: f64) -> Option<f64> {
+        let paper = self.paper?;
+        let along = |[width, height]: [f64; 2]| match side {
+            Side::Width => width,
+            Side::Height => height,
+        };
+        Some(match self.fitted_paper {
+            Some((pixels, fitted_ppi)) => {
+                let retained = match side {
+                    Side::Width => pixels[0],
+                    Side::Height => pixels[1],
+                }?;
+                retained * (ppi / fitted_ppi)
+            }
+            None => along(paper) * ppi,
+        })
     }
 
     /// The resolution the document opens with, in pixels per inch, limited to `PPI_RANGE`. A value that is not a
@@ -395,6 +428,31 @@ impl LinkedSize {
         self.ppi
     }
 
+    /// Fits the opening aspect inside a fixed pixel box without rotating it. The two sides round
+    /// from the same scale; the returned fractional pixels can retain an exact physical paper size.
+    /// Resample-off and invalid/empty sources are refused without changing the model.
+    pub(crate) fn fit_inside(&mut self, bounds: [f64; 2]) -> Option<[f64; 2]> {
+        if !self.resampling
+            || self.original.width == 0
+            || self.original.height == 0
+            || bounds.iter().any(|side| !side.is_finite() || *side <= 0.0 || *side > MAX_DOCUMENT_SIDE)
+        {
+            return None;
+        }
+        let width = f64::from(self.original.width);
+        let height = f64::from(self.original.height);
+        let scale = (bounds[0] / width).min(bounds[1] / height);
+        let fitted = [width * scale, height * scale];
+        self.current = PixelSize::new(clamp_pixels(fitted[0], self.original.width), clamp_pixels(fitted[1], self.original.height));
+        self.lock = true;
+        self.typed = None;
+        self.edited_side = None;
+        self.multiple_sides_edited = false;
+        self.paper = None;
+        self.fitted_paper = None;
+        Some(fitted)
+    }
+
     /// The width or height typed last, while the pixel size it made stands and its field still shows the unit it was
     /// typed in. A value typed in a physical unit also needs the resolution it was typed at; one in pixels or percent
     /// stands through a resolution change, which leaves the pixels. `None` once another field, the unit, Resample or
@@ -519,7 +577,9 @@ impl LinkedSize {
         let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
-            let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
+            let pixels = |side: Side| {
+                self.paper_side(side).and_then(|_| self.paper_pixels(side, ppi)).unwrap_or_else(|| pixels_along(self.current, side) * ppi / old)
+            };
             let (width, height) = (pixels(Side::Width), pixels(Side::Height));
             self.current.width = clamp_pixels(width, self.current.width);
             self.current.height = clamp_pixels(height, self.current.height);
@@ -595,6 +655,28 @@ impl LinkedSize {
         }
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         let Some(pixels) = self.unit_pixels(side, value, original, self.relative) else { return };
+        if self.fitted_paper.is_some() {
+            // The other axis can retain a fit after an unlinked edit. Only an
+            // intact edited axis owns this no-op; an invalidated one must scale.
+            if self.paper_pixels(side, self.ppi).is_some() && value == self.shown(side) {
+                self.remember(side, value, false);
+                return;
+            }
+            // A genuine edit owns the side it changes. Unlinked edits leave the other side's exact fit intact.
+            if self.sides_scale_together() || !self.resampling {
+                self.paper = None;
+                self.fitted_paper = None;
+            } else if let Some((pixels, _)) = &mut self.fitted_paper {
+                match side {
+                    Side::Width => pixels[0] = None,
+                    Side::Height => pixels[1] = None,
+                }
+                if pixels.iter().all(Option::is_none) {
+                    self.paper = None;
+                    self.fitted_paper = None;
+                }
+            }
+        }
         if self.edited_side.is_some_and(|edited| edited != side) {
             self.multiple_sides_edited = true;
         }

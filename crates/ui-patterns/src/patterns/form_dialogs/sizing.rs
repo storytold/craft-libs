@@ -37,6 +37,25 @@ craft_ui::words! {
         /// `{size}` is the new file size, `{old}` the one the dialog opened with.
         size_was: template "sizing.sizeWas" = "{size} (was {old})";
         dimensions: "sizing.dimensions" = "Dimensions";
+        fit_to: "sizing.fitTo" = "Fit To";
+        original_size: "sizing.originalSize" = "Original Size";
+        auto_resolution: "sizing.autoResolution" = "Auto Resolution…";
+        fit_960: "sizing.fit960" = "960 × 640 px 144 ppi";
+        fit_1024: "sizing.fit1024" = "1024 × 768 px 72 ppi";
+        fit_1136: "sizing.fit1136" = "1136 × 640 px 144 ppi";
+        fit_1366: "sizing.fit1366" = "1366 × 768 px 72 ppi";
+        fit_a4: "sizing.fitA4" = "A4 210 × 297 mm 300 dpi";
+        fit_a6: "sizing.fitA6" = "A6 105 × 148 mm 300 dpi";
+        fit_legal: "sizing.fitLegal" = "Legal 8.5 × 14 in 300 dpi";
+        fit_letter: "sizing.fitLetter" = "Letter 8.5 × 11 in 300 dpi";
+        fit_4x6: "sizing.fit4x6" = "4 × 6 in 300 dpi";
+        fit_5x7: "sizing.fit5x7" = "5 × 7 in 300 dpi";
+        fit_8x10: "sizing.fit8x10" = "8 × 10 in 300 dpi";
+        fit_11x14: "sizing.fit11x14" = "11 × 14 in 300 dpi";
+        load_preset: "sizing.loadPreset" = "Load Preset…";
+        save_preset: "sizing.savePreset" = "Save Preset…";
+        delete_preset: "sizing.deletePreset" = "Delete Preset…";
+        custom: "sizing.custom" = "Custom";
         /// `{width}` and `{height}` are the sides with their unit.
         dimensions_value: template "sizing.dimensionsValue" = "{width} × {height}";
         current_size: "sizing.currentSize" = "Current Size";
@@ -439,13 +458,14 @@ impl Kit {
     }
 
     /// The width and height rows, with the chain bracketed to them when the model draws one.
-    pub(super) fn sides(&self, ui: &mut Ui, size: &mut LinkedSize) {
+    pub(super) fn sides(&self, ui: &mut Ui, size: &mut LinkedSize) -> bool {
+        let mut edited = false;
         let chain = size.has_chain();
         let row = if chain { Row::new().bracket(if size.is_linked() { Bracket::Linked } else { Bracket::Unlinked }) } else { Row::new() };
         row.show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
-                self.row(ui, size, Dimension::Width);
-                self.row(ui, size, Dimension::Height);
+                edited |= self.row(ui, size, Dimension::Width);
+                edited |= self.row(ui, size, Dimension::Height);
             });
             if chain {
                 let toggle = link_toggle(self.link.clone(), Bind::given(size.is_linked())).enabled(size.is_resampling()).id_salt("link").show(ui);
@@ -454,15 +474,16 @@ impl Kit {
                 }
             }
         });
+        edited
     }
 
-    /// The resolution row.
-    pub(super) fn resolution(&self, ui: &mut Ui, size: &mut LinkedSize) {
-        self.row(ui, size, Dimension::Resolution);
+    /// The resolution row; whether a numeric edit was applied (unit-only picks do not count).
+    pub(super) fn resolution(&self, ui: &mut Ui, size: &mut LinkedSize) -> bool {
+        self.row(ui, size, Dimension::Resolution)
     }
 
     /// One number with its unit, over the model.
-    fn row(&self, ui: &mut Ui, size: &mut LinkedSize, which: Dimension) {
+    fn row(&self, ui: &mut Ui, size: &mut LinkedSize, which: Dimension) -> bool {
         let words = &self.words;
         let widths = if size.columns().is_some() { &self.widths } else { &self.lengths };
         let (name, unit_name, value, range, unit, entries, salt) = match which {
@@ -494,29 +515,35 @@ impl Kit {
         if !editable {
             field = field.tooltip(words.resample_off.clone());
         }
-        field.show(ui, |ui, _| {
-            let shown = UnitSelect::new(name.clone(), Bind::given(Some(value)), Bind::given(unit), entries)
-                .range(range.clone())
-                .unit_label(unit_name.clone())
-                .number_enabled(editable)
-                .refuse_letters(self.refuse_letters)
-                .sizing(Sizing::Content)
-                .id_salt("field")
-                .show(ui);
-            if let Some(number) = shown.edit.value().copied().flatten() {
-                match which {
-                    Dimension::Width => size.set_width(number),
-                    Dimension::Height => size.set_height(number),
-                    Dimension::Resolution => size.set_resolution(number),
+        field
+            .show(ui, |ui, _| {
+                let shown = UnitSelect::new(name.clone(), Bind::given(Some(value)), Bind::given(unit), entries)
+                    .range(range.clone())
+                    .unit_label(unit_name.clone())
+                    .number_enabled(editable)
+                    .refuse_letters(self.refuse_letters)
+                    .sizing(Sizing::Content)
+                    .id_salt("field")
+                    .show(ui);
+                let number = shown.edit.value().copied().flatten();
+                let edited = number.is_some();
+                if let Some(number) = number {
+                    match which {
+                        Dimension::Width => size.set_width(number),
+                        Dimension::Height => size.set_height(number),
+                        Dimension::Resolution => size.set_resolution(number),
+                    }
                 }
-            }
-            if let Some(kind) = shown.unit.value().copied() {
-                match which {
-                    Dimension::Width => size.set_width_unit(kind),
-                    Dimension::Height => size.set_unit(kind),
-                    Dimension::Resolution => size.set_resolution_unit(kind),
-                };
-            }
-        });
+                if let Some(kind) = shown.unit.value().copied() {
+                    match which {
+                        Dimension::Width => size.set_width_unit(kind),
+                        Dimension::Height => size.set_unit(kind),
+                        Dimension::Resolution => size.set_resolution_unit(kind),
+                    };
+                }
+                edited
+            })
+            .inner
+            .unwrap_or(false)
     }
 }

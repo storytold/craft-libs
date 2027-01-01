@@ -17,6 +17,9 @@ use egui::Ui;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+mod fit;
+use fit::FitTo;
+
 craft_ui::words! {
     struct NoiseWords {
         reduce_noise: "sizing.reduceNoise" = "Reduce Noise";
@@ -64,6 +67,7 @@ pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
+    fit_to: FitTo,
     noise: Option<u8>,
     physical: LastPhysical,
 }
@@ -171,6 +175,7 @@ impl ImageSizeValues {
             size: LinkedSize::new(size),
             method: Resample::Automatic,
             scale_styles: true,
+            fit_to: FitTo::OriginalSize,
             noise: None,
             physical: LastPhysical::new(UnitKind::Inches),
         }
@@ -332,10 +337,14 @@ impl<'a> ImageSize<'a> {
                 // Without resampling the pixel dimensions cannot change, so their line is greyed.
                 kit.readout_enabled(ui, &words.dimensions, kit.dimensions(now), tone, state.size.is_resampling());
                 kit.refusal(ui, now);
+                show_fit_to(ui, words, state);
                 focus::fill_slot(&ui.ctx().clone(), fields, || {
-                    kit.sides(ui, &mut state.size);
+                    let edited_sides = kit.sides(ui, &mut state.size);
                     state.note_unit();
-                    kit.resolution(ui, &mut state.size);
+                    let edited_resolution = kit.resolution(ui, &mut state.size);
+                    if edited_sides || edited_resolution {
+                        state.fit_to = FitTo::Custom;
+                    }
                 });
 
                 if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
@@ -347,6 +356,7 @@ impl<'a> ImageSize<'a> {
                             let offered = |method: &Resample| entries.iter().any(|entry| entry.value() == Some(method));
                             if let Some(method) = method.filter(|method| state.size.is_resampling() && offered(method)) {
                                 state.method = method;
+                                state.fit_to = FitTo::Custom;
                             }
                         }
                     }
@@ -356,6 +366,7 @@ impl<'a> ImageSize<'a> {
                     let on = Checkbox::new(Bind::given(state.size.is_resampling())).label(words.resample.clone()).id_salt("resample").show(ui);
                     if let Some(on) = on.value().copied() {
                         state.size.check_resampling(on, state.physical.get());
+                        state.fit_to = FitTo::Custom;
                     }
                     // Greyed, not hidden, while Resample is off: it keeps the method it returns to.
                     let resampling = state.size.is_resampling();
@@ -365,6 +376,7 @@ impl<'a> ImageSize<'a> {
                         .show(ui);
                     if let (true, Some(method)) = (resampling, picked.value().copied()) {
                         state.method = method;
+                        state.fit_to = FitTo::Custom;
                     }
                 });
                 if let Some(noise) = state.active_noise() {
@@ -383,6 +395,19 @@ impl<'a> ImageSize<'a> {
             },
             ImageSizeValues::result,
         )
+    }
+}
+
+fn show_fit_to(ui: &mut Ui, words: &super::SizingWords, state: &mut ImageSizeValues) {
+    use crate::form::Field;
+    let entries = FitTo::entries(words, state.size.is_resampling());
+    let choice = Field::new(words.fit_to.clone())
+        .show(ui, |ui, _| Select::new(words.fit_to.clone(), Bind::given(state.fit_to), &entries).id_salt("fit-to").show(ui))
+        .inner
+        // Browsing proposes a row, but Escape must leave every size setting intact.
+        .and_then(|output| output.events.ended().and_then(|event| event.value()).copied());
+    if let Some(choice) = choice {
+        state.set_fit_to(choice);
     }
 }
 
@@ -531,6 +556,7 @@ impl StackDialog for HostedImageSize {
         fields.insert("resample".into(), json!(values.size.is_resampling().then_some(values.method)));
         fields.insert("constrain".into(), json!(values.size.is_linked()));
         fields.insert("scaleStyles".into(), json!(values.scale_styles));
+        fields.insert("fitTo".into(), json!(values.fit_to));
         if let Some(noise) = values.active_noise() {
             fields.insert("noise".into(), json!(noise));
         }
@@ -545,11 +571,20 @@ impl StackDialog for HostedImageSize {
         let methods = (self.build)(Bind::bound(&mut self.values)).methods;
         let values = &mut self.values;
         if let Some(done) = set_size_json(&mut values.size, field, &value) {
+            if done.is_ok() && matches!(field, "width" | "height") {
+                values.fit_to = FitTo::Custom;
+            }
             values.note_unit();
             return done;
         }
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
+            "fitTo" => {
+                let fit = serde_json::from_value::<FitTo>(value.clone()).map_err(|_| rejects())?;
+                if !values.set_fit_to(fit) {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+            }
             "noise" if values.noise.is_some() => {
                 if values.active_noise().is_none() {
                     return Err(FieldRefusal::Inactive.message(field));
@@ -560,6 +595,7 @@ impl StackDialog for HostedImageSize {
             "resolution" => {
                 let number = value.as_f64().ok_or_else(rejects)?;
                 values.size.set_resolution(number);
+                values.fit_to = FitTo::Custom;
             }
             "resolutionUnit" => {
                 let kind = serde_json::from_value::<UnitKind>(value.clone()).map_err(|_| rejects())?;
@@ -567,7 +603,10 @@ impl StackDialog for HostedImageSize {
                     return Err(rejects());
                 }
             }
-            "resample" if value.is_null() => values.size.resampling(false),
+            "resample" if value.is_null() => {
+                values.size.resampling(false);
+                values.fit_to = FitTo::Custom;
+            }
             "resample" => {
                 let method = serde_json::from_value::<Resample>(value.clone()).map_err(|_| rejects())?;
                 if !methods.is_empty() && !methods.contains(&method) {
@@ -575,6 +614,7 @@ impl StackDialog for HostedImageSize {
                 }
                 values.size.resampling(true);
                 values.method = method;
+                values.fit_to = FitTo::Custom;
             }
             "constrain" => {
                 let on = value.as_bool().ok_or_else(rejects)?;
