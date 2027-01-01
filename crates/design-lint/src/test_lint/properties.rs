@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::{Block, Macro};
+use syn::parse::ParseStream;
+use syn::{Block, Expr, Macro, Pat, Token, Type};
 
 use crate::time_bounds::FunctionLines;
 
@@ -21,6 +22,8 @@ pub(super) struct Property {
     pub(super) lines: FunctionLines,
     /// `None` when its body does not parse.
     pub(super) block: Option<Block>,
+    /// The patterns of its parameters. Empty when the parameters do not parse.
+    pub(super) parameters: Vec<Pat>,
 }
 
 /// Whether a macro is a `proptest!`. Its functions are tests, as one with `#[test]` is anywhere.
@@ -36,6 +39,7 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
     let mut parts = Vec::new();
     // The first token of the function after its doc comments, the first one after its attributes, and its `fn`.
     let (mut start, mut signature, mut keyword) = (None, None, None);
+    let mut patterns = None;
     // The first token that no part has, and the current one.
     let (mut unread, mut at) = (0, 0);
     while let Some(token) = tokens.get(at) {
@@ -57,18 +61,44 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
         if matches!(token, TokenTree::Ident(word) if word == "fn") {
             keyword.get_or_insert(span);
         }
-        if let (TokenTree::Group(group), Some(keyword_span)) = (token, keyword)
-            && group.delimiter() == Delimiter::Brace
-        {
-            let lines = FunctionLines::between(start.unwrap_or(first), first, keyword_span, group.span_close());
-            let block = syn::parse2(token.clone().into()).ok();
-            parts.push(part(unread..at, Some(Property { lines, block })));
-            unread = at;
-            (start, signature, keyword) = (None, None, None);
+        if let (TokenTree::Group(group), Some(keyword_span)) = (token, keyword) {
+            match group.delimiter() {
+                Delimiter::Parenthesis => {
+                    patterns.get_or_insert_with(|| syn::parse::Parser::parse2(parameters, group.stream()).unwrap_or_default());
+                }
+                Delimiter::Brace => {
+                    let lines = FunctionLines::between(start.unwrap_or(first), first, keyword_span, group.span_close());
+                    let block = syn::parse2(token.clone().into()).ok();
+                    let parameters = patterns.take().unwrap_or_default();
+                    parts.push(part(unread..at, Some(Property { lines, block, parameters })));
+                    unread = at;
+                    (start, signature, keyword) = (None, None, None);
+                }
+                _ => {}
+            }
         }
     }
     parts.push(part(unread..tokens.len(), None));
     parts
+}
+
+/// Reads the parameters of a property, such as `v in 0..9` and `v: u8`, and keeps their patterns.
+fn parameters(input: ParseStream<'_>) -> syn::Result<Vec<Pat>> {
+    let mut patterns = Vec::new();
+    while !input.is_empty() {
+        patterns.push(input.call(Pat::parse_single)?);
+        if input.peek(Token![in]) {
+            input.parse::<Token![in]>()?;
+            input.parse::<Expr>()?;
+        } else {
+            input.parse::<Token![:]>()?;
+            input.parse::<Type>()?;
+        }
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    Ok(patterns)
 }
 
 /// Whether the brackets of an attribute hold a doc comment.

@@ -275,8 +275,9 @@
 //!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A test
 //!   passes when it checks something between the condition and the `return`, when it has done all of its checks before, and
 //!   for a variable that its file gives a child process with `.env(..)` or in a field `env`. A line or a check in an `if`
-//!   with no `else` before the `return` does not count, since it may not run. What a method or a function outside test code
-//!   asks is not seen, and a text with the word counts as printed wherever that code has it;
+//!   or a `match` before the `return` counts only when each branch has one, apart from a branch that returns itself. What a
+//!   method or a function outside test code asks is not seen, and a text with the word counts as printed wherever that code
+//!   has it;
 //! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
 //!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
 //!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
@@ -1720,8 +1721,9 @@ impl Walk<'_> {
             self.findings.extend(outcomes::check(block));
             let mut body = Body::default();
             body.visit_block(block);
+            let parameters = property.parameters.iter().collect();
             let (_, ends) =
-                silent_skip::Function { block, sig: None, is_test: true, owner: None, calls: &body.calls, given: &self.facts.given }.read();
+                silent_skip::Function { block, parameters, is_test: true, owner: None, calls: &body.calls, given: &self.facts.given }.read();
             self.ends.extend(ends);
         }
     }
@@ -1775,7 +1777,8 @@ impl Walk<'_> {
             body.resolve_self(owner);
         }
         let owner = self.owner.as_deref();
-        let (skips, ends) = silent_skip::Function { block, sig: Some(sig), is_test, owner, calls: &body.calls, given: &self.facts.given }.read();
+        let parameters = sig.inputs.iter().filter_map(|arg| if let syn::FnArg::Typed(input) = arg { Some(&*input.pat) } else { None }).collect();
+        let (skips, ends) = silent_skip::Function { block, parameters, is_test, owner, calls: &body.calls, given: &self.facts.given }.read();
         body.skips = skips;
         self.ends.extend(ends);
         if let Some(declared) = &self.facts.limits {

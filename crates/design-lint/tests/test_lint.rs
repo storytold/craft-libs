@@ -251,6 +251,22 @@ fn a_silent_skip_tells_a_variable_from_the_helper_of_its_name() {
     }
 }
 
+/// A property's parameters are variables, even when a helper of the file has the same name.
+#[test]
+fn a_silent_skip_tells_a_property_parameter_from_the_helper_of_its_name() {
+    let src = "fn input() -> bool { std::env::var_os(\"TOOL\").is_none() }\n\nproptest! {\n    #[test]\n    fn t(PARAMETERS) {\n        if CONDITION { return Ok(()); }\n        prop_assert!(works());\n    }\n}\n";
+    for (parameters, condition, silent) in [
+        ("input in any::<bool>()", "is_empty(input)", false),
+        ("mut input in any::<bool>()", "is_empty(input)", false),
+        ("(input, v) in pairs()", "is_empty(input)", false),
+        ("v in 0..9, input: bool,", "is_empty(input)", false),
+        ("v in 0..9", "is_empty(input())", true),
+    ] {
+        let src = src.replace("PARAMETERS", parameters).replace("CONDITION", condition);
+        assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 6)] } else { Vec::new() }, "{parameters} / {condition}");
+    }
+}
+
 /// A test that checks something or prints the line before it returns passes, unless a condition can leave that out too.
 #[test]
 fn a_silent_skip_can_have_a_check_or_a_line_that_does_not_always_run() {
@@ -265,7 +281,18 @@ fn a_silent_skip_can_have_a_check_or_a_line_that_does_not_always_run() {
         ("if slow() { same(3); } else { same(4); }", false),
         ("if std::env::var_os(\"REQUIRED\").is_some() { panic!(\"no tool\"); }", true),
         ("if slow() { eprintln!(\"SKIPPED: no tool\"); }", true),
-        ("if slow() { note(); } else { eprintln!(\"SKIPPED: no tool\"); }", false),
+        ("if slow() { note(); } else { eprintln!(\"SKIPPED: no tool\"); }", true),
+        ("if slow() { eprintln!(\"SKIPPED: slow\"); } else { eprintln!(\"SKIPPED: no tool\"); }", false),
+        ("if slow() { same(3); } else { eprintln!(\"SKIPPED: no tool\"); }", false),
+        ("if slow() { if fast() { same(3); } } else { same(4); }", true),
+        ("if slow() { return Err(slow()); } else { same(3); }", false),
+        ("if slow() { panic!(\"slow\"); } else { same(3); }", false),
+        ("match made() { Some(a) => same(a), None => {} }", true),
+        ("match made() { Some(a) => same(a), None => eprintln!(\"SKIPPED: no tool\") }", false),
+        ("loop { match made() { Some(_) => break, None => continue } }", true),
+        ("for a in made() { if a > 3 { same(a); } }", false),
+        ("let Some(a) = made() else { eprintln!(\"SKIPPED: none\"); return; };", true),
+        ("let a = if slow() { eprintln!(\"SKIPPED: slow\"); 1 } else { 2 };", true),
         ("if slow() { note(); } eprintln!(\"SKIPPED: no tool\");", false),
     ] {
         assert_eq!(hits(&src.replace("CODE", code), &[]), if silent { vec![(SILENT_SKIP, 9)] } else { Vec::new() }, "{code}");
@@ -324,7 +351,7 @@ fn a_silent_skip_of_a_part_needs_a_line_outside_it() {
     }
 }
 
-/// `craft_fonts_cover` of the test kit answers a question and prints nothing.
+/// The test kit's `craft_fonts_cover` prints nothing. A file's own `skip` counts when it prints the line.
 #[test]
 fn a_silent_skip_tells_the_functions_of_the_test_kit_apart() {
     for (call, silent) in
@@ -341,6 +368,11 @@ fn a_silent_skip_tells_the_functions_of_the_test_kit_apart() {
     let call = src.replace("GUARD {", "if std::env::var_os(\"TOOL\").is_none() {\n        skip(\"no tool\", REQUIRED_VAR);");
     assert_eq!(hits(&local, &[]), [(SILENT_SKIP, 6)]);
     assert_eq!(hits(&call, &[]), []);
+
+    let src = "fn skip() -> bool { LINE std::env::var_os(\"TOOL\").is_none() }\n\n#[test]\nfn t() {\n    if skip() { return; }\n    assert_eq!(version(), 3);\n}\n";
+    for (line, silent) in [("", true), ("eprintln!(\"SKIPPED: no tool\");", false)] {
+        assert_eq!(hits(&src.replace("LINE", line), &[]), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{line}");
+    }
 }
 
 /// A test that has done its checks may return without a line. It may not when a check is left, or when it has none.
@@ -349,12 +381,15 @@ fn a_silent_skip_can_follow_the_last_check() {
     let src = "fn same() {\n    assert_eq!(version(), 3);\n}\n\n#[test]\nfn t() {\n    BEFORE\n    let Some(file) = std::env::var_os(\"DUMP\") else { return };\n    std::fs::write(file, dump()).unwrap();\n    AFTER\n}\n";
     let check = "assert_eq!(version(), 3);";
     let in_loop = "for part in parts() { assert_eq!(part, 3); if std::env::var_os(\"ALL\").is_none() { return; } }";
-    let cases: [(&str, &str, &[usize]); 7] = [
+    let cases: [(&str, &str, &[usize]); 10] = [
         (check, "", &[]),
         ("same();", "", &[]),
         (check, check, &[8]),
         (check, "same();", &[8]),
         ("if slow() { same(); }", "", &[8]),
+        ("if slow() { same(); } else { note(); }", "", &[8]),
+        ("if slow() { same(); } else { same(); }", "", &[]),
+        ("{ assert_eq!(version(), 3); if std::env::var_os(\"ALL\").is_none() { return; } note(); }", "", &[]),
         ("", "", &[8]),
         (in_loop, "", &[7]),
     ];
@@ -364,8 +399,8 @@ fn a_silent_skip_can_follow_the_last_check() {
     }
 }
 
-/// An unlabeled `continue` leaves out the rest of its turn. For a labeled one, the search for the remaining checks starts
-/// in the function body.
+/// A `continue` leaves out checks in the rest of the turn of its loop, which a label can name. Checks before the condition
+/// or after that loop still run, and a condition around the loop is no reason for the `continue`.
 #[test]
 fn a_silent_skip_of_a_turn_goes_by_its_remaining_checks() {
     let failed = "std::os::unix::fs::symlink(\"a\", \"b\").is_err()";
@@ -381,6 +416,15 @@ fn a_silent_skip_of_a_turn_goes_by_its_remaining_checks() {
             "'outer: for part in parts() { while ready() { CHECK if FAILED { continue 'outer; } work(part); } CHECK }",
         ),
         ("loop { CHECK if FAILED { continue; } work(); break; }", "loop { if FAILED { continue; } work(); break; }"),
+        (
+            "CHECK 'outer: for part in parts() { for item in part { if FAILED { continue 'outer; } work(item); } } CHECK",
+            "'outer: for part in parts() { for item in part { if FAILED { continue 'outer; } work(item); } CHECK }",
+        ),
+        ("for part in parts() { if FAILED { continue; } work(part); } CHECK", "for part in parts() { if FAILED { continue; } work(part); }"),
+        (
+            "if FAILED { eprintln!(\"SKIPPED: no link\"); } else { for part in parts() { if part > 3 { continue; } CHECK } }",
+            "'outer: for part in parts() { if FAILED { for item in part { if item > 3 { continue 'outer; } } } CHECK }",
+        ),
     ] {
         assert_eq!(found(checked), [], "{checked}");
         assert_eq!(found(silent), [(SILENT_SKIP, 3)], "{silent}");
