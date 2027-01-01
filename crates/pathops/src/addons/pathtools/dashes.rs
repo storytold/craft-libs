@@ -143,8 +143,15 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     };
     let (dash, gap) = (dash * scale, gap * scale);
     // What is left past `end` is no piece of its own: the length measured and the sum of many pieces are not exact. A
-    // fitted pattern leaves no rest but the rounding of that sum. A run or a dash shorter than the rest still makes a piece.
-    let shortest = if fit { TINY } else { SAME_LENGTH };
+    // fitted pattern leaves no rest but the rounding of that sum. A run, a dash or a gap that is very short itself still
+    // makes a piece.
+    let shortest = if fit {
+        TINY
+    } else if gap > TINY {
+        SAME_LENGTH.min(gap / 2.0)
+    } else {
+        SAME_LENGTH
+    };
     let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0);
     let most = (end / (dash + gap)).ceil() * if gap > 0.0 { 2.0 } else { 1.0 };
     if !(most.is_finite() && most <= room as f64) {
@@ -299,6 +306,20 @@ mod tests {
             let pieces = divide_dashes(&line(len), None, DashSpec { dash, ..EXACT }, 100).unwrap();
             assert_eq!(pieces.len(), count, "{len} by {dash}");
             assert_eq!(pieces[count - 1].0.anchors.last().unwrap().p, Point::new(len, 0.0), "{len} by {dash}");
+        }
+    }
+
+    /// A gap shorter than a ten-thousandth of a point is a piece also at the end of a run. Less than half of it is a part
+    /// of the dash before it.
+    #[test]
+    fn a_very_short_gap_at_the_end_of_a_run_is_a_piece() {
+        let gap = 5e-5;
+        for (rest, count) in [(gap, 2), (0.6 * gap, 2), (0.4 * gap, 1)] {
+            let len = 10.0 + rest;
+            let pieces = divide_dashes(&line(len), None, DashSpec { gap, ..EXACT }, 100).unwrap();
+            let kinds: Vec<Piece> = pieces.iter().map(|(_, kind)| *kind).collect();
+            assert_eq!(kinds, [Piece::Dash, Piece::Gap][..count], "a rest of {rest}");
+            assert_eq!(pieces[count - 1].0.anchors.last().unwrap().p, Point::new(len, 0.0), "a rest of {rest}");
         }
     }
 

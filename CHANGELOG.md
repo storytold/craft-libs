@@ -351,7 +351,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `divide_dashes` without `fit` gives a rest shorter than 0.0001 pt at the end of a run to the piece before it. Before, a
   dash cut from a curve could measure a few millionths of a point more than the dash length, and dividing it again cut a
   piece of that length off its end.
-- A dash length below 0.0002 pt still divides a run into dashes: only a rest shorter than half a dash joins the last one.
+- A dash or a gap shorter than 0.0002 pt is still a piece of its own, also at the end of a run: only a rest shorter than
+  half a dash and half a gap joins the piece before it.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
