@@ -656,7 +656,7 @@ const EVICT_TO_BYTES: usize = BUDGET_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct TextMemo {
-    /// Keyed by [`LayoutQuery::content_hash`], which is a hash already.
+    /// Keyed by [`LayoutQuery::bucket`], which is a hash already.
     entries: FastMap<u64, Vec<CachedText>>,
     /// The sum of the entries' `bytes`.
     bytes: usize,
@@ -721,8 +721,17 @@ impl LayoutQuery<'_> {
         self.run.role.hash(&mut hash);
         self.tokens.hash(&mut hash);
         self.direction.hash(&mut hash);
-        self.width.hash(&mut hash);
         self.scale.hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Fold in the room separately: looking up both the natural width and a cut need only hash the text once.
+    fn bucket(&self) -> u64 {
+        if self.width == f32::INFINITY.to_bits() {
+            return self.hash;
+        }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.hash, self.width).hash(&mut hash);
         hash.finish()
     }
 
@@ -792,7 +801,7 @@ impl TextMemo {
     /// The entry for `key`, marked as used in this pass.
     fn get(&mut self, key: &LayoutQuery<'_>) -> Option<&CachedText> {
         let pass = self.pass;
-        let entry = self.entries.get_mut(&key.hash)?.iter_mut().find(|entry| key.matches(&entry.key))?;
+        let entry = self.entries.get_mut(&key.bucket())?.iter_mut().find(|entry| key.matches(&entry.key))?;
         entry.used = pass;
         Some(entry)
     }
@@ -802,7 +811,7 @@ impl TextMemo {
         if key.run.spans.len() > 1024 || key.run.spans.iter().fold(0usize, |len, span| len.saturating_add(span.text.len())) > 16 * 1024 {
             return;
         }
-        let hash = key.hash;
+        let hash = key.bucket();
         let pass = self.pass;
         if let Some(entry) = self.entries.get_mut(&hash).and_then(|bucket| bucket.iter_mut().find(|entry| key.matches(&entry.key))) {
             if layout.is_some() {
@@ -908,12 +917,30 @@ impl TextRun<'_> {
         if let Some(run) = self.with_usable_type(ctx) {
             return run.layout(ctx, env, max_width);
         }
-        let key = self.layout_key(ctx, env, max_width);
-        let (cached, generation) = with_memo(ctx, |memo| (memo.get(&key).and_then(|entry| entry.layout.clone()), memo.generation));
+        let mut key = self.layout_key(ctx, env, max_width);
+        let (cached, generation) = with_memo(ctx, |memo| {
+            // An eliding label takes its natural layout whenever that fits. During resize every such
+            // room (and the least-width measurement) can use the same galley and spans.
+            if self.wrap.cuts() && max_width.is_finite() {
+                key.width = f32::INFINITY.to_bits();
+                let room = max_width + measure_tolerance(f32::from_bits(key.scale));
+                if let Some(layout) = memo.get(&key).and_then(|entry| entry.layout.as_ref())
+                    && !layout.elided
+                    && layout.size().x <= room
+                {
+                    return (Some(layout.clone()), memo.generation);
+                }
+                key.width = max_width.to_bits();
+            }
+            (memo.get(&key).and_then(|entry| entry.layout.clone()), memo.generation)
+        });
         if let Some(layout) = cached {
             return (*layout).clone();
         }
-        let layout = self.layout_uncached(ctx, env, max_width);
+        let (layout, whole) = self.layout_uncached(ctx, env, max_width);
+        if whole {
+            key.width = f32::INFINITY.to_bits();
+        }
         with_memo(ctx, |memo| {
             if memo.generation == generation {
                 memo.put(&key, Some(Arc::new(layout.clone())), None);
@@ -922,22 +949,22 @@ impl TextRun<'_> {
         layout
     }
 
-    /// Builds a layout without consulting or writing the framework memo.
-    fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+    /// Builds a layout and reports whether an eliding label used its unbounded layout.
+    fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> (TextLayout, bool) {
         if self.in_capitals() {
-            let mut layout = self.capitalized(Env::folder_of(ctx)).layout_uncached(ctx, env, max_width);
+            let (mut layout, whole) = self.capitalized(Env::folder_of(ctx)).layout_uncached(ctx, env, max_width);
             // A tooltip and assistive technology get the text without capitals a look sets; those of a role stay.
             if self.role.letter_case() != LetterCase::Upper {
                 layout.full = Some(self.spans.iter().map(|span| span.text.as_ref()).collect::<String>().into());
             }
-            return layout;
+            return (layout, whole);
         }
         let order = self.reading_order(env);
         // Only a custom cut needs the joined text: other jobs already own the full text.
         let full = self.wrap.cuts().then(|| self.full_text_cow());
         // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
         // readable characters.
-        let (galley, flags) = match &full {
+        let ((galley, flags), whole) = match &full {
             Some(full) => self.layout_cut(ctx, env, &order, full, max_width),
             None => {
                 let (mut job, flags) = self.job(ctx, env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
@@ -954,7 +981,7 @@ impl TextRun<'_> {
                     job.wrap.break_anywhere = true;
                     galley = text_layout::layout_paragraphs(ctx, job, &order);
                 }
-                (galley, flags)
+                ((galley, flags), false)
             }
         };
         let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
@@ -966,7 +993,7 @@ impl TextRun<'_> {
         layout.order = Some(order).filter(|order| !self.wrap.cuts() && matches!(order, ReadingOrder::Each(_)));
         layout.rotation = self.rotation;
         layout.flags = flags;
-        layout
+        (layout, whole)
     }
 
     /// The run's width on one line in the scope of `cx`: a host keeps the room for a text another component draws.
@@ -988,7 +1015,7 @@ impl TextRun<'_> {
             (layout, least, memo.generation)
         });
         let missing_layout = cached_layout.is_none();
-        let whole = cached_layout.map_or_else(|| self.layout_uncached(ctx, env, f32::INFINITY), |layout| (*layout).clone());
+        let whole = cached_layout.map_or_else(|| self.layout_uncached(ctx, env, f32::INFINITY).0, |layout| (*layout).clone());
         let width = cached_least.unwrap_or_else(|| self.compute_least_width(ctx, env, whole.size().x));
         if missing_layout || cached_least.is_none() {
             with_memo(ctx, |memo| {
@@ -1102,7 +1129,7 @@ impl TextRun<'_> {
     /// The run on one row, cut where its wrap says with one ellipsis. A whole run fits within `max_width` plus the
     /// measuring tolerance. Start and middle cuts with a line break before trailing breaks cut even when the first
     /// row fits, since that row shows only the first paragraph. These cuts also use the measuring tolerance.
-    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> Cut {
+    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> (Cut, bool) {
         let width_with_tolerance = max_width + measure_tolerance(ctx.pixels_per_point());
         let cut_paragraphs =
             matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle) && full[without_last_breaks(full, 0..full.len())].contains('\n');
@@ -1110,11 +1137,11 @@ impl TextRun<'_> {
             let (job, flags) = self.job(ctx, env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
             let whole = text_layout::layout_paragraphs(ctx, job, order);
             if whole.size().x <= width_with_tolerance {
-                return (whole, flags);
+                return ((whole, flags), true);
             }
         }
         let max_width = if cut_paragraphs { width_with_tolerance } else { max_width };
-        Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width)
+        (Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width), false)
     }
 
     /// Lays out `pieces` of `full` in the direction `order` gives the paragraph the first kept piece starts in, which
@@ -2292,6 +2319,30 @@ pub(crate) mod memo_tests {
             }
             assert_eq!(entries(ctx), before + 3, "a wrapping run keeps one entry per room");
         });
+    }
+
+    #[trial]
+    fn resizing_an_eliding_label_reuses_only_a_whole_layout_that_fits() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        for wrap in [Wrap::Elide, Wrap::ElideStart, Wrap::ElideMiddle, Wrap::ElidePath] {
+            let run = TextRun::new("workspace/header/inspector").wrap(wrap);
+            pass(&ctx, |ctx| {
+                let initial = run.layout(ctx, &env, 500.0);
+                let full = initial.size().x;
+                let before = entries(ctx);
+                for more in 1..30 {
+                    let room = full + more as f32;
+                    assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, room).galley));
+                }
+                assert_eq!(entries(ctx), before, "fitting rooms share a single entry");
+                let narrow = run.layout(ctx, &env, full * 0.5);
+                assert!(narrow.elided && narrow.size().x < full);
+                assert_eq!(narrow.full(), initial.full());
+                assert!(!run.layout(ctx, &env, full).elided, "growing restores the full name");
+            });
+        }
     }
 
     #[trial]
