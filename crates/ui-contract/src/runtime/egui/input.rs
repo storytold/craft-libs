@@ -1775,6 +1775,9 @@ pub(crate) struct RawState {
     control_click: ControlClick,
     /// The Alt+numpad entry in progress.
     alt_code: super::alt_code::AltCodeEntry,
+    /// The entry as it would be without an injected step whose events wait for a later frame, for a cancel of that step
+    /// ([`forget_alt_code_step`]).
+    alt_code_without: Option<(super::injected::StepId, super::alt_code::AltCodeEntry)>,
     /// An Alt release in this hook's input ended an Alt code: the key stage takes it (`take_alt_code_ended`) in the
     /// same hook call, so it never carries to another pass.
     alt_code_ended: bool,
@@ -1814,12 +1817,14 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput, appended: Option<&mut
     // A chord the key target claims or a capture holds goes to its owner before Alt-code entry, except a keypad digit
     // under `AltCodeKeys::Keypad`.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
+    let held_steps = crate::runtime::frame::held_steps(ctx, input.viewport_id);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
         // A hold whose digits the host took out ends a code the host composed, on every platform.
-        let folded =
-            !macos && fold_alt_codes(events, appended, |events| super::alt_code::fold(&mut state.alt_code, events, pages, keys, os, &claimed));
+        state.alt_code_without.take_if(|(step, _)| !held_steps.contains(step));
+        let fold = |entry: &mut _, events: &mut _| super::alt_code::fold(entry, events, pages, keys, os, &claimed);
+        let folded = !macos && fold_alt_codes(&mut state.alt_code, &mut state.alt_code_without, events, appended, fold);
         state.alt_code_ended = super::alt_code::host_hold_ended(&mut state.host_alt_code, events) || folded;
     });
     cap_text(&mut input.events);
@@ -1828,14 +1833,21 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput, appended: Option<&mut
 }
 
 /// Runs `fold` over `events`, keeping `appended`'s range on the injected step's own events: the events before the step,
-/// the step's and those after it are folded in turn. The fold carries its state between calls, so the parts fold as the
-/// whole does.
+/// the step's and those after it are folded in turn. The fold carries its state in `entry` between calls, so the parts
+/// fold as the whole does. `without` follows `entry` past every event but the step's.
 fn fold_alt_codes(
+    entry: &mut super::alt_code::AltCodeEntry,
+    without: &mut Option<(super::injected::StepId, super::alt_code::AltCodeEntry)>,
     events: &mut Vec<Event>,
     appended: Option<&mut super::injected::AppendedStep>,
-    mut fold: impl FnMut(&mut Vec<Event>) -> bool,
+    fold: impl Fn(&mut super::alt_code::AltCodeEntry, &mut Vec<Event>) -> bool,
 ) -> bool {
-    let Some(step) = appended else { return fold(events) };
+    let Some(step) = appended else {
+        if let Some((_, without)) = without {
+            fold(without, &mut events.clone());
+        }
+        return fold(entry, events);
+    };
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
     let (mut owned, mut other, mut part) = (0usize, 0usize, 0usize);
     let place = |at: usize, own: &Range<usize>| usize::from(at >= own.start) + usize::from(at >= own.end);
@@ -1853,14 +1865,30 @@ fn fold_alt_codes(
         }
         parts[part].push(event);
     }
-    let mut ended = false;
-    let [before, own, _] = parts.each_mut().map(|part| {
-        ended |= fold(part);
-        part.iter().filter(|event| super::injected::other_record(event)).count()
-    });
-    step.others = before..before + own;
-    events.extend(parts.into_iter().flatten());
+    let [mut before, mut own, mut after] = parts;
+    let mut ended = fold(entry, &mut before);
+    let mut other_entry = entry.clone();
+    let released = fold(entry, &mut own);
+    fold(&mut other_entry, &mut after.clone());
+    // A code the step's own Alt release ended stays ended: brought back, a later release would type the character of a
+    // cancelled request.
+    *without = (!released).then(|| (step.id(), other_entry));
+    ended |= released;
+    ended |= fold(entry, &mut after);
+    let others = |part: &[Event]| part.iter().filter(|event| super::injected::other_record(event)).count();
+    step.others = others(&before)..others(&before) + others(&own);
+    events.extend(before.into_iter().chain(own).chain(after));
     ended
+}
+
+/// The injected `step` was cancelled and none of its events arrived in `viewport`: its digits leave the Alt code under
+/// way, which stays as the other input typed it.
+pub(crate) fn forget_alt_code_step(ctx: &Context, viewport: ViewportId, step: super::injected::StepId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| {
+        if let Some((_, without)) = state.alt_code_without.take_if(|(of, _)| *of == step) {
+            state.alt_code = without;
+        }
+    });
 }
 
 /// For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input

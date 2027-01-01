@@ -1200,7 +1200,8 @@ pub(crate) fn withdraw(ctx: &Context, viewport: ViewportId) {
 /// Drops every queue and step in flight, and the keys held with no event; true when anything was pending. The buttons
 /// and keys the delivered steps hold stay held until a release. Events of a step in flight that are held for the next
 /// frame (behind a real press, H0) are dropped too, so a cancelled key or text never arrives; what a wholly undelivered
-/// step held is let go. Held pointer records still arrive, with their injected origin.
+/// step held is let go, and its digits leave the Alt code under way. Held pointer records still arrive, with their
+/// injected origin.
 pub(crate) fn cancel(ctx: &Context) -> bool {
     let (pending, flights) = Service::<Injected>::run(ctx, |injected| {
         let pending = injected.lanes.values().any(|lane| lane.flight.is_some() || !lane.queue.is_empty());
@@ -1214,6 +1215,7 @@ pub(crate) fn cancel(ctx: &Context) -> bool {
     for (viewport, flight) in flights.into_iter().filter(|(_, flight)| !flight.step.has_pointer()) {
         let dropped = crate::runtime::frame::take_held_step(ctx, viewport, flight.step.id());
         if dropped > 0 && dropped == flight.prepared {
+            super::input::forget_alt_code_step(ctx, viewport, flight.step.id());
             undelivered.push((viewport, flight.before));
         }
     }

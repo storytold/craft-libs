@@ -23,6 +23,7 @@ pub(crate) enum DigitOwner {
 }
 
 /// Linux can send text alongside an Alt+digit key press. A code owns its text, and a hold owns just the one digit.
+#[derive(Clone)]
 enum DigitText {
     Entry,
     Hold(char),
@@ -38,7 +39,7 @@ impl DigitText {
 }
 
 /// The Alt+numpad entry in progress in one viewport.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AltCodeEntry {
     /// The digits typed while Alt is held.
     code: String,
@@ -59,6 +60,7 @@ pub(crate) struct AltCodeEntry {
 }
 
 /// The character an Alt code typed, kept until the next key or pointer press or a focus loss.
+#[derive(Clone)]
 struct Echo {
     typed: String,
     /// The code names a byte of the code pages (1–255): the platform's own character for it wins over ours, since it

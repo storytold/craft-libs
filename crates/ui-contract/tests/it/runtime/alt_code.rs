@@ -1105,3 +1105,47 @@ fn a_cancelled_alt_digit_holds_nothing() {
     let released = seen.borrow().iter().any(|event| matches!(event, Event::Key { .. } | Event::ModifiersChanged(_)));
     assert!(!released, "ending the session has nothing to release: {:?}", seen.borrow());
 }
+
+/// A cancelled Alt+digit press of which nothing arrived leaves the Alt code too: the next code is only its own digits,
+/// whether or not the input session ended in between.
+#[trial]
+fn a_cancelled_alt_digit_is_not_in_the_next_code() {
+    for ended in [false, true] {
+        let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+        let mut show = session.show();
+        let host = WindowHost::of(&session.frames.ctx);
+        host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num6, craft_keymap::Mods::ALT, true);
+        cancel_held(&mut session);
+        if ended {
+            host.end_injection();
+        }
+        session.frames.frame(vec![craft_ui::testing::pointer::release(AT.center())], &mut show);
+        session.frames.idle(3, &mut show);
+        host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num5, craft_keymap::Mods::ALT, false);
+        session.frames.idle(4, &mut show);
+        assert_eq!(*session.typed.borrow(), "♣", "session ended: {ended}");
+    }
+}
+
+/// A cancelled injected digit leaves the code the user is typing as the user typed it, digits typed while the
+/// injected one was held included.
+#[trial]
+fn a_cancelled_alt_digit_keeps_the_users_own_code() {
+    use craft_ui::testing::pointer::{press, release};
+    let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+    let mut show = session.show();
+    for events in [vec![alt(true)], digit('0'), digit('2')] {
+        session.frames.frame(events, &mut show);
+    }
+    let host = WindowHost::of(&session.frames.ctx);
+    host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num9, craft_keymap::Mods::ALT, true);
+    // One press arrives in each frame, so the step behind the third is still held after the next frame.
+    let at = AT.center();
+    session.frames.frame(vec![press(at), release(at), press(at), release(at), press(at)], &mut show);
+    session.frames.frame(digit('3'), &mut show);
+    assert!(host.cancel_injected(), "the step was still pending");
+    session.frames.frame(digit('3'), &mut show);
+    session.frames.frame(vec![release(at), alt(false)], &mut show);
+    session.frames.idle(3, &mut show);
+    assert_eq!(*session.typed.borrow(), "é");
+}
