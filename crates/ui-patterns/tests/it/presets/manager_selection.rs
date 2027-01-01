@@ -3,10 +3,10 @@
 
 use craft_ui::contract::{Entry, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
-use craft_ui::patterns::presets::{HostedPresetManager, PresetRow};
+use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, vec2};
+use egui::{Key, Modifiers, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -105,6 +105,32 @@ fn a_shift_range_starts_at_a_selected_preset_after_its_start_became_a_group() {
     fixture.idle(2);
     click(&mut fixture, "Preset 4", Modifiers::SHIFT);
     assert_eq!(with(&host, |manager| manager.selected()), [2, 3], "the range runs from Preset 3, not from the group");
+}
+
+/// The keyboard enters the list at a preset that is still selected when the last selected one became a group.
+#[trial]
+fn delete_targets_a_selected_preset_after_the_initial_lead_became_a_group() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let mut manager = Manager::new("Preset Manager", vec![Entry::new(0, "Contours"), Entry::new(1, "Tools")], 0);
+    manager.names(names());
+    manager.select(SelectMode::Multi);
+    manager.set_json_field(fixture.ctx(), "selected", serde_json::json!([0, 2])).expect("two rows are taken");
+    manager.rows(rows_with_groups(&[2]));
+    host.borrow_mut().open(manager);
+
+    fixture.room(vec2(640.0, 520.0)).settle();
+    for _ in 0..4 {
+        if fixture.focused_role().is_some_and(|role| role.deletes) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert!(fixture.focused_role().is_some_and(|role| role.deletes), "the preset list has keyboard focus");
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    let deletes: Vec<_> = with(&host, |manager| manager.take().events).into_iter().filter(|event| matches!(event, PresetEvent::Delete(_))).collect();
+    assert_eq!(deletes, [PresetEvent::Delete(0)], "Delete names the selected preset, not the group");
 }
 
 #[trial]

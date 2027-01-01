@@ -706,14 +706,14 @@ impl<G: Value> HostedPresetManager<G> {
         self.names(rows.iter().map(|row| row.label.clone()).collect());
         // The list selects presets only, and equal names don't tell a preset from a group.
         let selectable = |at: &usize| !rows.get(*at).is_some_and(PresetRow::is_group);
-        let Selection { items, lead, anchor, .. } = &mut self.selection;
-        items.retain(selectable);
-        // A Shift range starts at the anchor, so it moves to a preset that is still selected.
-        if anchor.is_some_and(|at| !selectable(&at)) {
-            *anchor = items.first().copied();
+        self.selection.items.retain(selectable);
+        // A Shift range starts at the anchor, and the list takes its initial keyboard position from the lead.
+        // When either row becomes a group, start from a preset that is still selected.
+        if self.selection.anchor.is_some_and(|at| !selectable(&at)) {
+            self.selection.anchor = self.selection.items.first().copied();
         }
-        if lead.is_some_and(|at| !selectable(&at)) {
-            *lead = items.last().copied();
+        if self.selection.lead.is_some_and(|at| !selectable(&at)) {
+            self.selection.lead = self.selection.items.last().copied();
         }
         self.queued.retain_pressed(selectable);
         let shown_groups = &self.shown_groups;
