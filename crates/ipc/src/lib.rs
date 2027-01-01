@@ -19,6 +19,7 @@ pub mod ids;
 pub mod launch;
 pub mod moniker;
 pub mod payload;
+pub mod picture;
 pub mod record;
 pub mod refresh;
 pub mod server;

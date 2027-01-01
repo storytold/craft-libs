@@ -8,10 +8,12 @@ use egui::{Context, Id, IdMap, Rect, Response, Vec2};
 
 /// The style of a footer slot: no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted cell as large as the footer the container draws in it")]
 #[non_exhaustive]
 pub struct FooterSlotStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The cell where a container whose footer stands in its body (`FooterPlace::Body`) draws that footer: a dialog's

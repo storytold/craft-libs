@@ -17,6 +17,7 @@ synth = []
 [dependencies]
 # `ByteSource`, for files read by ranges.
 craft-media = { workspace = true }
+craft-png = { workspace = true }
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Originals embedded in a document: pixel layers read JPEG and PNG, overlays any format below.
@@ -24,6 +25,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+craft-png = { workspace = true, features = ["test-support"] }
 # The pinned public corpus is checked against its manifest before a test reads it.
 craft-testkit = { workspace = true, features = ["corpus"] }
 proptest = { workspace = true }

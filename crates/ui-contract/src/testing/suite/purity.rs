@@ -1,7 +1,8 @@
 //! The purity case: drawing code changes no state and sends nothing. The case's fixtures run under the purity probe
 //! ([`Fixture::probe_purity`]): each story's `show` runs in a measuring run before every real pass and state is
 //! compared around the later passes of a frame. The case drives each story as the `values` case does and reports what
-//! the fixture saw.
+//! the fixture saw. The stories show in a scope that changes components (`contract::PROBE`), so a component measured
+//! before its changes ran fails the case too.
 
 use super::drive::{Plan, for_input, plan, run, variants};
 use super::{ANY, Case, Subject};
@@ -25,7 +26,9 @@ fn first_violation(story: &str, fixture: &Fixture) -> Option<String> {
 
 /// A fixture of `story` under the purity probe, settled for the drives it takes.
 fn probed(story: &Story) -> Fixture {
-    let mut fixture = Fixture::story(story);
+    let mut fixture = Fixture::story_scoped(story, |scope| {
+        scope.change(&crate::contract::PROBE);
+    });
     fixture.probe_purity();
     for_input(fixture)
 }

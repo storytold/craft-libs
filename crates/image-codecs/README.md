@@ -55,7 +55,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | OpenEXR | yes | yes | F16, F32 | Y, YA, RGB, RGBA | yes | no | no | no | no | no | no | `exr` |
 | Radiance HDR | yes | yes | F32 | RGB | no | no | no | no | no | no | yes (RGBE) | `image` |
 | FITS | yes | yes | U8, U16, F32 | Gray, RGB | no | no | no | no | no | yes (header cards) | no | built in |
-| JPEG XL (.jxl) | **no** (see #2868) | yes | U8, U16 | Gray, RGB, RGBA (GrayA expands to RGBA) | yes | no (bare codestream) | no | no | no | no | no | `zune-jpegxl` |
+| JPEG XL (.jxl) | **no** (needs the `jxl` feature) | yes | U8, U16 | Gray, RGB, RGBA (GrayA expands to RGBA) | yes | no (bare codestream) | no | no | no | no | no | `zune-jpegxl` |
 | DPX | yes | yes | U8, U16 (10/12-bit code values read and written exactly through U16) | Gray, RGB, RGBA | yes | no | no | no | no | DPX header fields only (creator, project, copyright, creation time, transfer, colorimetric, frame position, frame rate, time code) | no | built in |
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
@@ -135,14 +135,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
 
 * **JPEG XL export.** Writes lossless 8/16-bit bare codestreams with `zune-jpegxl`.
   Native layouts are Gray, RGB and RGBA. GrayA is expanded to RGBA at the
-  original depth. For 16-bit RGBA (including expanded GrayA), we correct
-  zune-jpegxl 0.5.2's extra-channel header, which otherwise describes the
-  16-bit alpha samples as 8-bit. This preserves alpha precision; the independent
-  jxl-oxide decoder test checks the actual gray and alpha samples. The expansion
-  is not a native GrayA layout. No ICC, EXIF, XMP or DPI container boxes are written; the
+  original depth; the independent jxl-oxide decoder test checks the actual gray
+  and alpha samples. The expansion is not a native GrayA layout. No ICC, EXIF,
+  XMP or DPI container boxes are written; the
   document pipeline converts tagged images to sRGB and reports metadata loss.
-  Reading remains in the separate #2868 PR. The `ASYMMETRIC_EXCEPTIONS`
-  entry stays until import is merged.
+  The `jxl` feature, which is off by default, adds reading. The
+  `ASYMMETRIC_EXCEPTIONS` entry covers builds that have only one of `jxl` and
+  `jxl-encode`.
 
 * **DDS** (through [`craft-dds`](../dds/README.md), whose `DdsCompression` and `DdsOptions` are
   re-exported). The top mip level of a 2D texture: uncompressed pixels described by channel masks
@@ -311,10 +310,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   RATIONAL values in place, ResolutionUnit set to 2, an entry that can't be rewritten removed
   from IFD0 without moving any other data. IFD1 (the thumbnail's) is left as it is.
 * **Resolution without decoding** (module `resolution_probe`): `file_resolution(bytes)` reads
-  the pixels per inch a JPEG, PNG, WebP, BMP or classic TIFF records from its headers alone, for
-  placing a picture at its physical size before (or without) decoding it. JPEG, PNG, WebP and
-  TIFF answer as `decode` would; BMP reads the info header's pixels per metre. Values outside
-  1–100 000 ppi count as none.
+  pixels per inch from the metadata of a JPEG, PNG, WebP, BMP, TIFF or BigTIFF without decoding
+  pixels, so you can place a picture at its physical size. JPEG uses the same sources as `decode`.
+  PNG reads `pHYs` or falls back to `eXIf`, which it can also find after the image data. WebP
+  reads `EXIF`. The probe skips XMP in both PNG and WebP. TIFF reads the page that `decode`
+  opens, and BMP reads the info header's pixels per meter. The axes are those of the upright image. Values
+  outside 1–100 000 ppi count as none. For an image decoded with your own `Limits`, call
+  `file_resolution_with(bytes, &limits)`: the WebP decoder leaves out an `EXIF` chunk over
+  `max_alloc` and does not turn the image by it.
 * **JPEG**
   * 8-bit only. Neither decoder backend supports 12-bit.
   * A file cut off inside its image data decodes leniently (a baseline JPEG's missing rows come
@@ -352,6 +355,7 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
     `tiff_default_page` gives that page's index and directory offset without reading the
     directories after it, or the first directory's when `tiff_info` lists no full-resolution page
     with a size. `tiff_directory_resolution` reads the resolution of the directory at an offset.
+    A directory without a readable YResolution has its XResolution on both axes.
   * Banded decoding: the image is allocated once at its final size and each strip or row of
     tiles is decoded straight into it, in parallel on native targets, with at most one
     strip/tile-sized scratch buffer per worker (30 MP RGB8: Deflate 345 → 32 ms, LZW 428 → 43

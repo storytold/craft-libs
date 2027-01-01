@@ -460,7 +460,7 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
         pieces.clear();
         pieces.extend(starts.zip(ends).map(|(start, end)| c.subsegment(start..end)));
         if sp.segment_is_line(seg) {
-            added.insert(seg, pieces.iter().skip(1).map(|q| Anchor::corner(q.p0)).collect());
+            added.insert(seg, ts.iter().map(|&t| Anchor::corner(sp.segment_point(seg, t))).collect());
             continue;
         }
         let made = pieces.windows(2).filter_map(|w| match w {

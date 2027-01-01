@@ -89,8 +89,9 @@ pub fn enforce_mode(path: &Path, mode: u32) -> Result<(), LinkError> {
 pub(crate) fn current_euid() -> Result<u32, LinkError> {
     #[cfg(target_os = "linux")]
     {
-        let text = std::fs::read_to_string("/proc/self/status")?;
-        for line in text.lines() {
+        // The first line has the program's name, whose bytes need not be UTF-8.
+        let status = std::fs::read("/proc/self/status")?;
+        for line in String::from_utf8_lossy(&status).lines() {
             let Some(rest) = line.strip_prefix("Uid:") else { continue };
             let mut fields = rest.split_whitespace();
             let _real = fields.next();
@@ -414,6 +415,18 @@ mod tests {
         assert_eq!(macos_runtime_path(Some(OsStr::new("relative")), 5), PathBuf::from("/tmp/craft-5"));
         assert_eq!(macos_runtime_path(None, 9), PathBuf::from("/tmp/craft-9"));
         assert_ne!(macos_runtime_path(None, 5), macos_runtime_path(None, 6));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_uid_is_read_for_a_process_whose_name_is_no_text() {
+        std::fs::write("/proc/self/comm", b"\xff").unwrap();
+        let status = std::fs::read("/proc/self/status").unwrap();
+        assert!(status.starts_with(b"Name:\t\xff\n"), "the test needs a name that is not UTF-8");
+        let dir = scratch("uid-name");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(current_euid().unwrap(), probe_euid(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

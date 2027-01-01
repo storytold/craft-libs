@@ -45,6 +45,12 @@ pub(crate) struct State {
     last_hosted: IdMap<(egui::ViewportId, usize)>,
     /// The last-pressed gated control while the pointer has stayed inside it since.
     armed: Option<Id>,
+    /// Where the pointer was in the last pass, and the value controls it was over.
+    pointer: Option<Pos2>,
+    over_values: SmallVec<[Id; 2]>,
+    /// The value controls that came under the pointer while it stood still (`note_brought`). Until it moves or presses,
+    /// they begin a gesture only while focused or armed.
+    brought: SmallVec<[Id; 2]>,
     shares: Vec<(Id, Wheel)>,
     /// Shares left untaken when a discard repeated the pass, kept with their readers until the viewport's next frame.
     handed: Vec<(Id, Wheel, egui::ViewportId)>,
@@ -116,6 +122,9 @@ impl Default for State {
             this_hosted: IdMap::default(),
             last_hosted: IdMap::default(),
             armed: None,
+            pointer: None,
+            over_values: SmallVec::new(),
+            brought: SmallVec::new(),
             shares: Vec::new(),
             handed: Vec::new(),
             recipients: Vec::new(),
@@ -534,6 +543,52 @@ impl State {
         }
     }
 
+    /// Notes the value controls that the last pass's layout moved under a pointer that stood still, `at` in this pass
+    /// (`brought`): a scroll of the panel around a control must not hand it the next turn. `before` holds the takers of
+    /// the pass before the last one. A control that a scroll moves while the pointer stays over it counts too; one that
+    /// its own steps move does not, and neither does one that shows for the first time where nothing scrolled (a dialog
+    /// that opens under the pointer, or a control that shows while the wheel steps another value control or moves a canvas).
+    fn note_brought(&mut self, at: Option<Pos2>, events: &[PointerEvent], before: &[WheelTaker<Id>], hidden: &egui::IdSet) {
+        let acted = at != self.pointer
+            || events.iter().any(|event| match event {
+                PointerEvent::Moved { at, .. } => Some(*at) != self.pointer,
+                PointerEvent::Pressed { .. } | PointerEvent::Gone => true,
+                _ => false,
+            });
+        self.pointer = at;
+        let over: SmallVec<[(Id, Rect); 2]> = self
+            .last
+            .iter()
+            .filter(|taker| taker.value && !hidden.contains(&taker.owner) && at.is_some_and(|at| taker.rect.contains(at)))
+            .map(|taker| (taker.owner, taker.rect))
+            .collect();
+        if acted {
+            self.brought.clear();
+        } else {
+            let last = &self.last;
+            // Whether a scroll region under the pointer takes the running gesture, or moved without the wheel (Page Down, a
+            // glide to a row). A region whose content now fits registers no more, so the pass before says which took it.
+            let scrolled = || {
+                before.iter().filter(|old| old.scrolls && at.is_some_and(|at| old.rect.contains(at))).any(|old| {
+                    self.gesture.owner == Some(old.owner)
+                        || last.iter().find(|taker| taker.owner == old.owner).is_some_and(|taker| offset_moved(old.room, taker.room))
+                })
+            };
+            self.brought.retain(|id| over.iter().any(|(owner, _)| *owner == *id));
+            for &(owner, rect) in &over {
+                if self.gesture.owner == Some(owner) || self.brought.contains(&owner) {
+                    continue;
+                }
+                let old = before.iter().find(|taker| taker.owner == owner).map(|taker| taker.rect);
+                let entered = old.is_some() && !self.over_values.contains(&owner);
+                if entered || (old != Some(rect) && scrolled()) {
+                    self.brought.push(owner);
+                }
+            }
+        }
+        self.over_values = over.into_iter().map(|(owner, _)| owner).collect();
+    }
+
     /// What the split takes of `turn` while the gesture of `latched` runs: the takers it may go to, its share of the
     /// wheel and the focus it is split by.
     fn offer(&self, turn: &Turn, over: &Over, hidden: &egui::IdSet, latched: Latched) -> (Vec<WheelTaker<Id>>, Wheel, WheelFocus<Id>) {
@@ -569,6 +624,9 @@ impl State {
             .map(|mut taker| {
                 if hidden.contains(&taker.owner) && latched.continuing != Some(taker.owner) && latched.scroll != Some(taker.owner) {
                     taker.rect = Rect::NOTHING;
+                }
+                if self.brought.contains(&taker.owner) && latched.continuing != Some(taker.owner) {
+                    taker.gated = true;
                 }
                 taker
             })
@@ -815,6 +873,13 @@ impl State {
 /// none: it would hold the wheel over what already shows through it.
 pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>, clip: Option<Rect>) {
     register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), None, None, clip.map(Clip::new));
+}
+
+/// Whether a scroll region's offset changed between two passes that left it the rooms `old` and `new`. Content that grows
+/// or shrinks changes the room past the offset alone: the negative room on y, and one of the two on x, by the flow.
+fn offset_moved(old: Option<WheelRoom>, new: Option<WheelRoom>) -> bool {
+    let (Some(old), Some(new)) = (old, new) else { return false };
+    old.positive.y != new.positive.y || (old.positive.x != new.positive.x && old.negative.x != new.negative.x)
 }
 
 /// Registers a scroll body and the wheel room available at its reset offset. `reader` is the viewport whose pass ran
@@ -1200,10 +1265,12 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 readers.push(reader);
             }
         }
-        state.last = std::mem::take(&mut state.this);
+        let registered = std::mem::take(&mut state.this);
+        let before = std::mem::replace(&mut state.last, registered);
         state.last_layers = std::mem::take(&mut state.this_layers);
         state.last_hosted = std::mem::take(&mut state.this_hosted);
         let hidden = std::mem::take(&mut state.hidden_positions);
+        state.note_brought(hover, &pass_pointer.events, &before, &hidden);
         state.this_reset_rooms.clear();
         state.serials.clear();
         state.notched.clear();

@@ -23,8 +23,9 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CalendarPopoverStyle {
+    /// The padding around the calendar, beside the surface's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a calendar body reads: the value, the precisions and bounds, and the words and dates of its scope.

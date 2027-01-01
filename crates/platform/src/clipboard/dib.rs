@@ -121,6 +121,9 @@ fn promote_alpha(dib: &mut [u8]) {
 /// `bytes` in `format` decoded to at most `limit` bytes of RGBA8, at most [`MAX_SIDE`] pixels a
 /// side. The size is read from the header first, so a bitmap over the limit is never decoded.
 fn decode(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Decoded {
+    if craft_png::check_palette(bytes).is_err() {
+        return Decoded::Unreadable;
+    }
     let reader = || {
         let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = image::Limits::default();
@@ -501,6 +504,12 @@ mod tests {
         assert_eq!(pixels(&image(png_image(&png, 8)).unwrap()), [RED, BLUE]);
         assert!(matches!(png_image(&png, 7), Decoded::TooLarge));
         assert!(matches!(png_image(&png[..20], 8), Decoded::Unreadable));
+    }
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_unreadable() {
+        let png = craft_png::test_support::cut_palette_png(2, 1).unwrap();
+        assert!(matches!(png_image(&png, LIMIT), Decoded::Unreadable));
     }
 
     #[test]

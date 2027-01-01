@@ -43,6 +43,7 @@ struct Config {
     relative: bool,
     length_decimals: Option<fn(UnitKind) -> usize>,
     length_steps: Option<fn(UnitKind) -> f64>,
+    bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
     /// Whether the app keeps the whole row the fields leave, or its box and V skew only.
     keeps_row: bool,
 }
@@ -64,6 +65,7 @@ fn plain() -> Config {
         relative: false,
         length_decimals: None,
         length_steps: None,
+        bare_lengths: None,
         keeps_row: false,
     }
 }
@@ -111,6 +113,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         }
         if let Some(rule) = config.length_steps {
             fields = fields.length_steps(rule);
+        }
+        if let Some(rule) = config.bare_lengths {
+            fields = fields.bare_lengths(rule);
         }
         let output = fields.show(ui);
         events.extend(output.events);
@@ -1154,6 +1159,57 @@ fn a_length_step_leaves_a_percentage_alone() {
     let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
     let percent = h.stepped("Width", "50", Key::ArrowUp, Modifiers::NONE);
     assert!(close(percent, 1.0), "{percent}");
+}
+
+/// Picas across and millimeters down in a document of points, for the rulers and for W and H, with `bare_lengths`; `bar`
+/// shows the bar form.
+fn picas_by_millimeters(bar: bool, bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>) -> Harness {
+    let ruler = |per_doc: f64, kind| RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)), kind);
+    let (picas, mm) = (ruler(1.0 / 12.0, UnitKind::Picas), ruler(25.4 / 72.0, UnitKind::Millimetres));
+    let rulers = Some(CanvasRulers::new(picas, mm, Point::ZERO));
+    let config = Config { linked: false, bar, rulers, size_unit: SizeUnit::length(picas, mm), bare_lengths, ..plain() };
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    // Wide enough that the whole bar is in view.
+    h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+    h
+}
+
+/// With a rule that reads bare numbers as points in picas, a bare number typed into X or W is in points, one after an
+/// operator included, and a typed unit keeps its size. A field in a unit the rule leaves alone, and every field without
+/// the rule, reads its own unit.
+#[trial]
+fn a_hosts_bare_unit_reads_a_number_typed_without_a_unit() {
+    let points_for_picas = |shown: UnitKind| (shown == UnitKind::Picas).then_some(UnitKind::Points);
+    for bar in [false, true] {
+        let mut h = picas_by_millimeters(bar, Some(points_for_picas));
+        for label in ["X position", "Width"] {
+            for (text, picas) in [("30", 2.5), ("4 pica", 4.0), ("1 pica + 6", 1.5), ("36 pt", 3.0)] {
+                h.type_into(label, text);
+                let shown = h.number(label);
+                assert!(close(shown, picas), "{label} (bar: {bar}), {text}: {shown} picas");
+            }
+        }
+        h.type_into("Height", "20");
+        assert!(close(h.number("Height"), 20.0), "millimeters keep their own unit (bar: {bar}): {}", h.number("Height"));
+        h.type_into("Angle", "20");
+        assert!(close(h.number("Angle"), 20.0), "the angle does not ask the rule (bar: {bar}): {}", h.number("Angle"));
+
+        let mut h = picas_by_millimeters(bar, None);
+        h.type_into("X position", "30");
+        assert!(close(h.number("X position"), 30.0), "without the rule X reads picas (bar: {bar}): {}", h.number("X position"));
+    }
+}
+
+/// A rule that names a unit that is neither pixels nor a length leaves the field's unit, and a percentage W reads percent.
+#[trial]
+fn a_bare_unit_that_is_no_length_and_a_percentage_keep_the_fields_unit() {
+    let mut h = picas_by_millimeters(false, Some(|_| Some(UnitKind::Degrees)));
+    h.type_into("X position", "30");
+    assert!(close(h.number("X position"), 30.0), "{}", h.number("X position"));
+    let config = Config { bare_lengths: Some(|_| Some(UnitKind::Points)), ..plain() };
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    h.type_into("Width", "50");
+    assert!(close(h.number("Width"), 50.0), "{}", h.number("Width"));
 }
 
 /// A step the field cannot show moves it by the last decimal it shows instead of leaving it stuck, and a step that is

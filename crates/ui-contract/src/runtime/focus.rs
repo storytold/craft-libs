@@ -10,7 +10,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
+pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
 
@@ -103,6 +103,8 @@ pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
     pub(crate) parent: Option<Id>,
     pub(crate) label: Option<Arc<str>>,
+    /// For a pane: its rank in the F6 order (`order_pane`), which the panes inside it without one share.
+    pub(crate) pane_order: Option<u16>,
     /// The stop that held focus when the scope was first pushed, or for a scope that does not trap the stop focus last
     /// entered it from, which `restore` returns to.
     pub(crate) opener: Option<StopKey>,
@@ -113,6 +115,8 @@ pub(crate) struct ScopeRec {
     pub(crate) entering: Option<bool>,
     /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
     pub(crate) windows: Option<Arc<PaneWindows>>,
+    /// The pane keeps its own place in the F6 order: it takes no rank from a pane around it (`mark_pane_boundary`).
+    pub(crate) pane_boundary: bool,
 }
 
 /// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
@@ -139,6 +143,22 @@ pub(crate) struct PaneWindows {
     pub(crate) owner: Id,
     pub(crate) windows: Vec<PaneWindow>,
     pub(crate) shown: u64,
+}
+
+/// Marks an open pane as one that keeps its own place in the F6 order inside a ranked pane (`order_pane`), including when
+/// only its header is shown.
+#[doc(hidden)]
+pub fn mark_pane_boundary(ctx: &Context, id: Id) {
+    if !crate::runtime::measure::effect(ctx, "focus::mark_pane_boundary") {
+        return;
+    }
+    with(ctx, |state| {
+        if state.open.iter().any(|(open, _)| *open == id)
+            && let Some(scope) = state.scopes.get_mut(&id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane)
+        {
+            scope.pane_boundary = true;
+        }
+    });
 }
 
 /// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
@@ -169,6 +189,19 @@ pub fn take_brought(ctx: &Context, owner: Id) -> Option<u64> {
         }
         _ => None,
     })
+}
+
+/// A move of the window cycle that landed on a window which did not show yet.
+#[derive(Clone, Debug)]
+pub(crate) struct PaneMove {
+    /// The pane that holds the window, and the owner's key of the window.
+    pub(crate) pane: Id,
+    pub(crate) window: u64,
+    /// What is announced once the focus is in the window.
+    pub(crate) label: Option<String>,
+    pub(crate) forward: bool,
+    /// The places of the cycle that the move has not tried yet.
+    pub(crate) left: usize,
 }
 
 /// What the end hook recorded for the next input hook, which reads only `RawInput` and records.
@@ -343,7 +376,12 @@ pub(crate) struct State {
     pub(super) brought: Option<(Id, u64)>,
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
     /// end of the pass, once the window shows.
-    pub(super) enter_pane: Option<Id>,
+    pub(super) enter_pane: Option<PaneMove>,
+    /// The window cycle of the running pass that brought a window with no stop forward: the next pass goes on from it.
+    pub(super) pane_left: Option<PaneMove>,
+    /// The stop that the rest of the last pass's window cycle landed on, with the name of its pane or window, for the
+    /// announcement at the end of the running pass.
+    pub(super) pane_reached: Option<(Id, String)>,
     /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
     /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
     pub(super) tab_into: Option<(Id, StopKey)>,
@@ -1177,7 +1215,7 @@ pub(crate) fn push_scope_from(
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false, pane_order: None });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));
@@ -1221,6 +1259,37 @@ pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
     with(ctx, |state| state.open.last().map(|(id, _)| *id))
+}
+
+/// Set the enclosing pane's F6 position for this pass. Unranked panes retain their relative
+/// order and come after ranked panes. Panes with the same rank keep their registration order.
+/// Call once from the pane's own body or shell slot, outside any optional or lazily shown content.
+/// An unranked pane inside a ranked one shares its rank and stays an F6 stop of its own. A nested dock group
+/// keeps its own place in the cycle.
+pub fn order_pane(ui: &egui::Ui, order: u16) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || crate::runtime::measure::active(ctx) {
+        return;
+    }
+    let pane = with(ctx, |state| {
+        state
+            .open
+            .iter()
+            .rev()
+            .find_map(|(id, _)| state.scopes.get(id).filter(|scope| scope.policy.kind == craft_behavior::ScopeKind::Pane).map(|_| *id))
+    });
+    if let Some(pane) = pane {
+        crate::runtime::replay::journal(ctx, || (pane, order), |ctx, &(pane, order)| set_pane_order(ctx, pane, order));
+        set_pane_order(ctx, pane, order);
+    }
+}
+
+fn set_pane_order(ctx: &Context, pane: Id, order: u16) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&pane) {
+            scope.pane_order = Some(order);
+        }
+    });
 }
 
 /// Closes the innermost open scope. A scope pushed for the first time (or again after a gap of a frame)
@@ -1476,8 +1545,9 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStops {
-    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
-    /// into the region. `None` when the region registered no such stop (a disabled control).
+    /// The first stop that Tab and a request reach, a text entry included, or its roving group's arrival member (a
+    /// radio group's selected option, as Tab arrives): what [`request`] gives the focus to move it into the region.
+    /// `None` when the region registered no such stop (a disabled control).
     pub first: Option<FocusTarget>,
     /// Focus is on one of the region's stops.
     pub focused: bool,
@@ -1490,7 +1560,8 @@ pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStop
     let from = stop_count(ctx);
     let out = content();
     let to = stop_count(ctx);
-    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+    let first = with(ctx, |state| state.arrival_in(from..to).map(|rec| target_of(&rec)));
+    (out, RegionStops { first, focused: focus_in(ctx, from..to) })
 }
 
 /// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
@@ -2215,12 +2286,18 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
-    let (acts, owner, scopes) = with(ctx, |state| {
-        let acts = nav::end(state, focused, on_app_widget, frame);
+    let (acts, entered, owner, scopes, goes_on) = with(ctx, |state| {
+        let (acts, entered) = nav::end(state, focused, on_app_widget, frame);
         let rec = state.stop_of_focus();
         let scopes = rec.as_ref().map(|rec| state.scopes_around(rec.scope)).unwrap_or_default();
-        (acts, rec.map(|rec| rec.stop.keys.owner), scopes)
+        (acts, entered, rec.map(|rec| rec.stop.keys.owner), scopes, state.pane_left.is_some())
     });
+    if let Some(label) = entered {
+        crate::runtime::frame::announce(ctx, label);
+    }
+    if goes_on {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
     // The next pass's keys are routed by this record before the command board reads who owns them (`commands::begin`).
     let present: SmallVec<[OwnerClass; 2]> = owner.into_iter().chain(crate::runtime::overlay::layer_class_at_end(ctx, &scopes)).collect();
     let dialog = craft_behavior::focus::key_owner(false, &present) == craft_behavior::KeyOwner::Class(OwnerClass::Dialog);
@@ -2364,6 +2441,64 @@ pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
             .is_some_and(|scope| matches!(scope.policy.initial, Initial::Keep | Initial::KeyboardControl))
     });
     keeps && focus_in_scope(ctx, layer) == Some(false)
+}
+
+/// What the popup window of an `Initial::KeepAnchor` layer needs the keys for, as its pass leaves the focus in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyNeed {
+    /// The pointer is pressed in the window, or a list opened from inside it is open: what follows decides.
+    Unsettled,
+    /// Nothing is focused, or the collection the layer names for its opener's list keys (`FocusPolicy::list`) is.
+    #[default]
+    None,
+    /// Another control has the focus.
+    Control,
+    /// A text field or a shortcut recorder has the focus.
+    Typing,
+}
+
+/// What the running viewport, the popup window of the `Initial::KeepAnchor` layer `layer`, needs the keys for.
+pub(crate) fn key_need(ctx: &Context, layer: Id) -> KeyNeed {
+    let pointer = crate::runtime::pointer::frame_raw(ctx);
+    if !pointer.buttons.is_empty() {
+        return KeyNeed::Unsettled;
+    }
+    if pointer.press.is_some() || !pointer.releases.is_empty() {
+        // The focus moves to what the pointer pressed at the end of the frame.
+        crate::runtime::egui::repaint::request(ctx);
+        return KeyNeed::Unsettled;
+    }
+    let (nested, list) = with(ctx, |state| {
+        let nested = state
+            .scopes
+            .iter()
+            .any(|(id, scope)| *id != layer && scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener.is_some());
+        (nested, state.scopes.get(&layer).and_then(|scope| scope.policy.list))
+    });
+    if nested {
+        return KeyNeed::Unsettled;
+    }
+    match focused_rec(ctx) {
+        None => KeyNeed::None,
+        Some(rec) if takes_letters(&rec.stop.keys) => KeyNeed::Typing,
+        Some(rec) if list.is_some_and(|list| rec.stop.id == list || rec.stop.arena == Some(list)) && !in_row(ctx, &rec) => KeyNeed::None,
+        Some(_) => KeyNeed::Control,
+    }
+}
+
+/// Whether the stop `rec` is a control inside a collection's row, which takes keys of its own.
+fn in_row(ctx: &Context, rec: &StopRec) -> bool {
+    with(ctx, |state| rec.stop.group.and_then(|group| state.current_group(group)).is_some_and(|group| group.row))
+}
+
+/// Whether the running viewport, the opener's, takes the keys back from a popup window that needs them for `need`. A text
+/// field that keeps its draft through a press on a control of its popup (`KeyUse::holds_drafts`) keeps its typing too.
+pub(crate) fn opener_takes_keys(ctx: &Context, need: KeyNeed) -> bool {
+    match need {
+        KeyNeed::None => true,
+        KeyNeed::Control => focused_rec(ctx).is_some_and(|rec| rec.stop.text && rec.stop.keys.holds_drafts),
+        KeyNeed::Unsettled | KeyNeed::Typing => false,
+    }
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

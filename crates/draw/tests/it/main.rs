@@ -2,6 +2,7 @@
 
 // draw-shape
 pub(crate) mod add_beside;
+pub(crate) mod adjust;
 pub(crate) mod corner;
 pub(crate) mod presses;
 pub(crate) mod shape_cells;
