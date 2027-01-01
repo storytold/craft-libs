@@ -249,3 +249,18 @@ fn copies_of_one_background_are_limited() {
     assert!(!room.cut());
     assert_eq!((shapes(), room.cut()), (0, true));
 }
+
+#[test]
+fn a_diagram_with_too_many_points_is_known_to_be_cut() {
+    let ids: Vec<String> = (0..MAX_NODES).map(|k| format!("b{k}")).collect();
+    let mut pres = vec![ROW[0]];
+    pres.extend(ids.iter().map(|id| (id.as_str(), "box", "n0", "t", "")));
+    let lo = layout(&format!(r#"<dgm:alg type="lin"/><dgm:shape/>{BOX}"#));
+    let cut = |pres: &[_]| {
+        let (d, room) = (data(&["A"], pres), Room::default());
+        let shown = Layout::open(&d, &lo, &room).unwrap().nodes.len();
+        (shown, room.cut())
+    };
+    assert_eq!(cut(&pres[..MAX_NODES]), (MAX_NODES, false));
+    assert_eq!(cut(&pres), (MAX_NODES, true));
+}

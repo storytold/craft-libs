@@ -153,3 +153,14 @@ fn the_text_drawn_over_all_the_charts_has_one_limit() {
     let last = charts[9].drawing.as_ref().unwrap();
     assert_eq!(last.children().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Arrow"], "what has no text is still drawn");
 }
+
+/// Shapes cut from the last part read are told of as well, and once however many parts are cut.
+#[test]
+fn shapes_left_out_over_a_chart_are_told_of() {
+    let told = |boxes: usize, charts: usize| {
+        let many = OVER.replace("</c:userShapes>", &anchored(&BOX.repeat(boxes)));
+        let warnings = craft_pptx::import_report(&pptx_over(&many, charts), &craft_pptx::Plain).unwrap().2;
+        warnings.iter().filter(|w| w.contains("drawn over the charts")).count()
+    };
+    assert_eq!([told(10, 1), told(20_001, 1), told(9_000, 4)], [0, 1, 1]);
+}

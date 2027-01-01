@@ -54,6 +54,8 @@ pub struct Imp<'a> {
     /// `shapes::drawn_on_chart`): many charts can point at one part.
     pub overlay_bytes: usize,
     pub overlay_shapes: usize,
+    /// Something drawn over a chart was left out for want of room.
+    pub overlay_cut: bool,
     /// Room left for the drawings made only to show what the file has no drawing of.
     pub drawn: diagram::Room,
     /// Add-in tags parts, parsed once each, by normalized part name.
@@ -95,6 +97,7 @@ impl<'a> Imp<'a> {
             rejected_kept: HashMap::new(),
             overlay_bytes: 0,
             overlay_shapes: 0,
+            overlay_cut: false,
             drawn: diagram::Room::default(),
             chart_decode_bytes: 0,
             tags_by_part: HashMap::new(),
@@ -484,7 +487,10 @@ fn import_report_with_chart_points(
     p.header_footer = header_footer(&p);
     p.embedded_fonts = read_embedded_fonts(&mut imp, &pres_part, pres_el);
     if imp.drawn.cut() {
-        imp.warn("some SmartArt or text over a chart is too large to show in full; a save keeps all of it".into());
+        imp.warn("some SmartArt or text over a chart is too large to show in full".into());
+    }
+    if imp.overlay_cut {
+        imp.warn("too much is drawn over the charts to show all of it".into());
     }
     p.media = std::mem::take(&mut imp.media);
     p.next_id = imp.next;

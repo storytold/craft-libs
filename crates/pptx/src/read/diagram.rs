@@ -398,6 +398,7 @@ impl<'a> Layout<'a> {
         depth: usize,
     ) {
         if self.nodes.len() >= MAX_NODES || depth > MAX_DEPTH {
+            self.room.cut.set(true);
             return;
         }
         let Some(p) = self.points.get(point) else { return };

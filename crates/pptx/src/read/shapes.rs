@@ -31,6 +31,8 @@ pub struct IdCtx {
     /// Always allocate new ids (shapes pulled in from other parts).
     pub fresh: bool,
     pub count: usize,
+    /// Shapes were left out for being too many or too deep.
+    pub cut: bool,
 }
 
 impl IdCtx {
@@ -61,11 +63,13 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
     let mut out = vec![];
     if depth > MAX_TREE_DEPTH {
         log::warn!("pptx: group nesting too deep in {}", part.name);
+        ctx.cut = true;
         return out;
     }
     for e in tree.elements() {
         if ctx.count >= MAX_SHAPES {
             log::warn!("pptx: too many shapes in {}", part.name);
+            ctx.cut = true;
             break;
         }
         let s = match e.local() {
@@ -662,7 +666,7 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
     let name = imp.pkg.rels(&chart).all("chartUserShapes").find(|r| !r.external)?.target.clone();
     let bytes = imp.overlay_bytes.saturating_add(imp.pkg.get(&name)?.len());
     if bytes > MAX_OVERLAY_BYTES || imp.overlay_shapes >= MAX_SHAPES {
-        imp.warn("too much is drawn over the charts to show all of it; a save keeps it".into());
+        imp.overlay_cut = true;
         return None;
     }
     imp.overlay_bytes = bytes;
@@ -710,6 +714,7 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
         }
     }
     imp.overlay_shapes = sub.count;
+    imp.overlay_cut |= sub.cut;
     if children.is_empty() {
         return None;
     }
