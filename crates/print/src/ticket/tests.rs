@@ -643,8 +643,8 @@ fn a_legacy_v3_drivers_zero_side_falls_back_to_the_requested_paper() {
 }
 
 /// storytold/pdfcraft#9892: a Seagull label driver in Portuguese answers `psk:Vertical` for
-/// Portrait. The driver's settings say which way a name like that turns the paper; a standard
-/// name is believed without them.
+/// Portrait. The driver's settings must confirm such a name; a standard name is believed without
+/// them, and a name no driver is known to use is refused.
 #[trial]
 fn an_orientation_name_the_driver_translated_is_checked_in_its_settings() {
     let label = (40_000, 90_000);
@@ -657,6 +657,9 @@ fn an_orientation_name_the_driver_translated_is_checked_in_its_settings() {
     // Settings that turn the paper the other way, or don't say, are no confirmation.
     assert!(!kept("psk:Horizontal", false, Some(true)));
     assert!(!kept("psk:Vertical", false, None));
+    // The settings can't tell a reversed orientation, so a name that may mean one is refused.
+    assert!(!kept("psk:VerticalInvertida", false, Some(false)));
+    assert!(!kept("psk:Horizontal", false, Some(false)));
     // A standard name for another orientation is a change, whatever the settings say.
     assert!(!kept("psk:Landscape", false, Some(false)));
     assert!(!kept("psk:ReversePortrait", false, Some(false)));

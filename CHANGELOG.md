@@ -4907,9 +4907,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 ### craft-print: a Windows driver that translates the names of the orientations can print
 
 - Some label printer drivers, such as Seagull's in Portuguese, answer `psk:Vertical` and `psk:Horizontal` for Portrait and
-  Landscape. Every job was refused with "the printer's driver changed the orientation". For a name the Print Schema
-  doesn't have, the check now reads the orientation from the driver's own settings (its DEVMODE), and still refuses the
-  job when they turn the paper the other way or don't say.
+  Landscape. Every job was refused with "the printer's driver changed the orientation". These two names are now taken
+  when the driver's own settings (its DEVMODE) have the same orientation. Any other name is still refused.
 
 ### craft-print: list every paper size of a Windows printer
 
