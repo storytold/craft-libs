@@ -5,7 +5,7 @@ use craft_behavior::dock::{DockEdge, Floating, Layout, Node, Workspace};
 use craft_ui::contract::SizeLimits;
 use craft_ui::contract::{Bind, BodyCx, Tracked};
 use craft_ui::contract::{Common, Component, Cx, DropMark, DropOperation, DropTarget, MeasureCx, Pointer as _, Props as _, Role, Show as _, Sizing};
-use craft_ui::docking::{DockConfig, DockPanels, FloatingGroup, FloatingGroupOutput, GroupDrag, WindowColumn};
+use craft_ui::docking::{DockConfig, DockPanels, FloatingGroup, FloatingGroupOutput, GroupDrag, HidePanels, PanelKey, WindowColumn};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::drag::OsFiles;
@@ -15,6 +15,7 @@ use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Frames, pointer, trial};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -234,6 +235,7 @@ fn files_over(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) -> 
     marked
 }
 
+/// A floating window stays over a maximized frame and still covers what lies under it; a hidden one covers nothing.
 #[trial]
 fn a_floating_panel_over_a_drop_target_takes_its_drops_and_a_hidden_one_does_not() {
     let layout = Layout::new(Some(Node::tabs(vec![WELL_PANEL], 0)), vec![Floating::single(100, vec![FLOAT_PANEL], 0, FLOAT_AT)]);
@@ -241,12 +243,17 @@ fn a_floating_panel_over_a_drop_target_takes_its_drops_and_a_hidden_one_does_not
     let specs = Tracked::new(Numbered);
     let well = Rc::new(Cell::new(Rect::NOTHING));
     let maximized = Cell::new(false);
+    let hidden = Cell::new(false);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&WELL_PANEL)]));
     let mut panels = WellPanels { well: Rc::clone(&well) };
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let mut area = DockArea::new("Drop dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().native_windows(false));
         if maximized.get() {
             area = area.maximized(WELL_PANEL);
+        }
+        if hidden.get() {
+            area = area.hide(HidePanels::Except(&keep));
         }
         area.show(ui);
     };
@@ -257,10 +264,14 @@ fn a_floating_panel_over_a_drop_target_takes_its_drops_and_a_hidden_one_does_not
     assert!(!files_over(&mut frames, COVERED, &mut show), "the target under the floating window takes no drop");
     assert!(files_over(&mut frames, OPEN, &mut show), "the target clear of the window takes the drop");
 
-    // Maximizing the docked frame hides the floating windows (`docking::frame::maximize`).
     maximized.set(true);
     frames.idle(4, &mut show);
     assert!(well.get().contains(COVERED), "the maximized body still lies under the point: {:?}", well.get());
+    assert!(!files_over(&mut frames, COVERED, &mut show), "the floating window stays over the maximized frame");
+    assert!(files_over(&mut frames, OPEN, &mut show), "the maximized frame takes a drop clear of the window");
+
+    hidden.set(true);
+    frames.idle(4, &mut show);
     assert!(files_over(&mut frames, COVERED, &mut show), "a hidden floating window covers nothing");
 }
 
