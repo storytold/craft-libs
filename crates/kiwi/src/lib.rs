@@ -256,9 +256,18 @@ impl<'b> Reader<'b> {
     }
 
     fn string(&mut self) -> Result<String, KiwiError> {
+        Ok(String::from_utf8_lossy(self.string_bytes()?).into_owned())
+    }
+
+    fn pass_string(&mut self) -> Result<(), KiwiError> {
+        self.string_bytes().map(|_| ())
+    }
+
+    /// The bytes of a string, its NUL read past.
+    fn string_bytes(&mut self) -> Result<&'b [u8], KiwiError> {
         let rest = self.data.get(self.pos..).unwrap_or_default();
         let len = rest.iter().position(|b| *b == 0).ok_or_else(|| KiwiError("unterminated string".into()))?;
-        let s = String::from_utf8_lossy(self.take(len)?).into_owned();
+        let s = self.take(len)?;
         self.pos += 1;
         Ok(s)
     }
@@ -337,15 +346,51 @@ impl Schema {
 
     /// [`Self::decode_message`] within `budget` values.
     pub fn decode_message_within<'s>(&'s self, root: usize, data: &[u8], budget: usize) -> Result<Kv<'s>, KiwiError> {
-        let mut d = Decoder { schema: self, r: Reader { data, pos: 0 }, budget, ids: vec![None; self.defs.len()] };
+        self.decoder(data, budget).def(root, 0)
+    }
+
+    /// [`Self::decode_message_within`], leaving out every field `skip` names (called once for each
+    /// field of each struct and message definition): what a caller never reads is read past in
+    /// place instead of being built. `budget` counts the values kept, so it bounds the memory the
+    /// tree takes; those read past are bounded by the size of `data` (four for each of its bytes),
+    /// and are checked as the others are.
+    pub fn decode_message_without_fields<'s>(
+        &'s self,
+        root: usize,
+        data: &[u8],
+        budget: usize,
+        skip: impl Fn(&Def, &Field) -> bool,
+    ) -> Result<Kv<'s>, KiwiError> {
+        let mut d = self.decoder(data, budget);
+        d.skip = self.defs.iter().map(|def| def.fields.iter().map(|f| def.kind != Kind::Enum && skip(def, f)).collect()).collect();
         d.def(root, 0)
     }
+
+    fn decoder<'s, 'b>(&'s self, data: &'b [u8], budget: usize) -> Decoder<'s, 'b> {
+        Decoder {
+            schema: self,
+            r: Reader { data, pos: 0 },
+            budget,
+            passes: data.len().saturating_mul(PASSED_VALUES_PER_BYTE),
+            ids: vec![None; self.defs.len()],
+            skip: Vec::new(),
+        }
+    }
 }
+
+/// Values read past in skipped fields for each byte of the message. A value takes a byte or more
+/// and a struct counts one besides its fields, so real files stay well under; only structs without
+/// fields, which take no bytes, get past it.
+const PASSED_VALUES_PER_BYTE: usize = 4;
 
 struct Decoder<'s, 'b> {
     schema: &'s Schema,
     r: Reader<'b>,
     budget: usize,
+    /// Values that may still be read past in skipped fields.
+    passes: usize,
+    /// Per definition, whether each of its fields is left out; empty when none is.
+    skip: Vec<Vec<bool>>,
     /// Per definition, the index of the first field with each id (message field ids, enum
     /// values), built the first time the definition is decoded: a message can carry many tags
     /// against a wide definition, and a scan per tag would multiply the two.
@@ -358,8 +403,18 @@ impl<'s> Decoder<'s, '_> {
         Ok(())
     }
 
-    /// The first field of definition `i` with id (or enum value) `id`.
-    fn field_by_id(&mut self, i: usize, id: u32) -> Option<&'s Field> {
+    fn pass(&mut self, n: usize) -> Result<(), KiwiError> {
+        self.passes = self.passes.checked_sub(n).ok_or_else(|| KiwiError("message: skipped fields hold too many values for its size".into()))?;
+        Ok(())
+    }
+
+    /// Whether field `j` of definition `i` is left out.
+    fn skips(&self, i: usize, j: usize) -> bool {
+        self.skip.get(i).and_then(|fields| fields.get(j)).copied().unwrap_or(false)
+    }
+
+    /// The first field of definition `i` with id (or enum value) `id`, and its index.
+    fn field_by_id(&mut self, i: usize, id: u32) -> Option<(usize, &'s Field)> {
         let fields = &self.schema.defs.get(i)?.fields;
         let ids = self.ids.get_mut(i)?.get_or_insert_with(|| {
             let mut m = HashMap::with_capacity(fields.len());
@@ -368,7 +423,8 @@ impl<'s> Decoder<'s, '_> {
             }
             m
         });
-        fields.get(*ids.get(&id)?)
+        let j = *ids.get(&id)?;
+        Some((j, fields.get(j)?))
     }
 
     fn def(&mut self, i: usize, depth: usize) -> Result<Kv<'s>, KiwiError> {
@@ -381,12 +437,16 @@ impl<'s> Decoder<'s, '_> {
         match d.kind {
             Kind::Enum => {
                 let v = self.r.var_uint()?;
-                Ok(self.field_by_id(i, v).map_or(Kv::Uint(u64::from(v)), |f| Kv::Enum(f.name.as_str())))
+                Ok(self.field_by_id(i, v).map_or(Kv::Uint(u64::from(v)), |(_, f)| Kv::Enum(f.name.as_str())))
             }
             Kind::Struct => {
                 let mut out = Vec::with_capacity(d.fields.len());
-                for f in &d.fields {
-                    out.push((f.name.as_str(), self.field(f, depth)?));
+                for (j, f) in d.fields.iter().enumerate() {
+                    if self.skips(i, j) {
+                        self.pass_field(f, depth)?;
+                    } else {
+                        out.push((f.name.as_str(), self.field(f, depth)?));
+                    }
                 }
                 Ok(Kv::Object(out))
             }
@@ -399,8 +459,12 @@ impl<'s> Decoder<'s, '_> {
                         out.shrink_to_fit();
                         return Ok(Kv::Object(out));
                     }
-                    let f = self.field_by_id(i, id).ok_or_else(|| KiwiError(format!("message: {} has no field {id}", d.name)))?;
-                    out.push((f.name.as_str(), self.field(f, depth)?));
+                    let (j, f) = self.field_by_id(i, id).ok_or_else(|| KiwiError(format!("message: {} has no field {id}", d.name)))?;
+                    if self.skips(i, j) {
+                        self.pass_field(f, depth)?;
+                    } else {
+                        out.push((f.name.as_str(), self.field(f, depth)?));
+                    }
                 }
             }
         }
@@ -445,6 +509,65 @@ impl<'s> Decoder<'s, '_> {
             Type::Uint64 => Kv::Uint(self.r.var_uint64()?),
             Type::Def(i) => self.def(i, depth + 1)?,
         })
+    }
+
+    /// Read past field `f` ([`Self::field`] without building it).
+    fn pass_field(&mut self, f: &Field, depth: usize) -> Result<(), KiwiError> {
+        let ty = f.ty.ok_or_else(|| KiwiError("message: untyped field".into()))?;
+        if !f.array {
+            return self.pass_value(ty, depth);
+        }
+        let n = self.r.var_uint()? as usize;
+        if n > self.r.left() {
+            return err("message: array longer than the data");
+        }
+        self.pass(1)?;
+        if ty == Type::Byte {
+            self.r.take(n)?;
+            return Ok(());
+        }
+        for _ in 0..n {
+            self.pass_value(ty, depth)?;
+        }
+        Ok(())
+    }
+
+    fn pass_value(&mut self, ty: Type, depth: usize) -> Result<(), KiwiError> {
+        self.pass(1)?;
+        match ty {
+            Type::Bool | Type::Byte => _ = self.r.byte()?,
+            Type::Int | Type::Uint => _ = self.r.var_uint()?,
+            Type::Float => _ = self.r.var_float()?,
+            Type::Str => self.r.pass_string()?,
+            Type::Int64 | Type::Uint64 => _ = self.r.var_uint64()?,
+            Type::Def(i) => self.pass_def(i, depth + 1)?,
+        }
+        Ok(())
+    }
+
+    fn pass_def(&mut self, i: usize, depth: usize) -> Result<(), KiwiError> {
+        if depth > MAX_DEPTH {
+            return err("message: nested too deeply");
+        }
+        let schema = self.schema;
+        let d = schema.defs.get(i).ok_or_else(|| KiwiError("message: missing definition".into()))?;
+        match d.kind {
+            Kind::Enum => _ = self.r.var_uint()?,
+            Kind::Struct => {
+                for f in &d.fields {
+                    self.pass_field(f, depth)?;
+                }
+            }
+            Kind::Message => loop {
+                let id = self.r.var_uint()?;
+                if id == 0 {
+                    break;
+                }
+                let (_, f) = self.field_by_id(i, id).ok_or_else(|| KiwiError(format!("message: {} has no field {id}", d.name)))?;
+                self.pass_field(f, depth)?;
+            },
+        }
+        Ok(())
     }
 }
 
