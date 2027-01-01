@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a panel menu row can have its own label and its own shortcut text
+
+- New `PanelRow::LabelledShortcut(label, command, keys)`: a command row under the caller's label that shows the caller's
+  shortcut text in place of the command's chord. Before, a row could have one of the two. Existing rows are unchanged.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
