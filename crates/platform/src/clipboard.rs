@@ -28,7 +28,7 @@
 
 mod backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"), any(test, feature = "clipboard-system")))]
-mod bounded;
+pub(crate) mod bounded;
 mod convert;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, test)))]
 mod dib;

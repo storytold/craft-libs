@@ -205,6 +205,43 @@ fn a_request_in_a_press_pass_keeps_the_focus_from_the_press() {
     assert_eq!(egui_focused(&frames.ctx), Some(editor), "the request of the press's pass holds");
 }
 
+/// An accessibility client can move focus without pressing a key. Show where it moved, even after a
+/// pointer click, without making an accessibility activation look like keyboard navigation.
+#[trial]
+fn an_accessibility_focus_request_shows_the_ring_after_a_click() {
+    use craft_behavior::Sense;
+    use craft_ui::testing::focus::{AccessActionKind, access_request, focus_visible, is_focused, named_id};
+    use craft_ui::testing::pointer::click;
+
+    let first = RefCell::new(Seen::default());
+    let second = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        let sense = Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS;
+        Probe::new(&first).id_salt("first").sense(sense).show(ui);
+        Probe::new(&second).id_salt("second").sense(sense).show(ui);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let a = first.borrow().id.expect("the first control ran");
+    let b = second.borrow().id.expect("the second control ran");
+    let at = first.borrow().rect.center();
+    click(&mut frames, at, &mut show);
+    assert!(is_focused(&frames.ctx, a));
+    assert!(!focus_visible(&frames.ctx, a), "the pointer leaves the ring hidden");
+
+    frames.frame(vec![access_request(AccessActionKind::Focus, named_id("gone"))], &mut show);
+    assert!(!focus_visible(&frames.ctx, a), "a stale request cannot show a ring on the current control");
+
+    frames.frame(vec![access_request(AccessActionKind::Focus, b)], &mut show);
+    assert!(is_focused(&frames.ctx, b));
+    assert!(focus_visible(&frames.ctx, b), "an explicit focus request shows the destination");
+    assert_eq!(second.borrow().activations, 0);
+
+    frames.frame(vec![access_request(AccessActionKind::Click, a)], show);
+    assert!(is_focused(&frames.ctx, a));
+    assert!(!focus_visible(&frames.ctx, a), "a click is still a click");
+}
+
 /// A Cmd chord shows the focus ring of a shortcut recorder focused by a pointer press.
 #[trial]
 fn a_cmd_chord_shows_focus_on_a_shortcut_recorder() {
@@ -272,9 +309,12 @@ fn a_stop_in_a_layer_that_fades_out_loses_the_focus_at_once() {
     use craft_behavior::overlay::{Align, Side};
     use craft_ui::contract::overlay::{Anchor, Place};
     use craft_ui::contract::{Mount, Overlay, Sizing};
+    use craft_ui::testing::focus::{AccessActionKind, access_request, focus_visible, is_focused};
+    let next = RefCell::new(Seen::default());
     let seen = RefCell::new(Seen::default());
     let (close, drawn) = (Cell::new(false), Cell::new(0u32));
     let mut show = |ui: &mut Ui| {
+        Probe::new(&next).id_salt("next").show(ui);
         let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(Rect::from_min_size(ORIGIN, VIEW)), Side::Below, Align::Start));
         Slab::new(ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content)).id_salt("flyout").show(ui, |ui, cx| {
             drawn.set(drawn.get() + 1);
@@ -297,4 +337,10 @@ fn a_stop_in_a_layer_that_fades_out_loses_the_focus_at_once() {
     frames.idle(1, &mut show);
     assert!(drawn.get() > 0, "the layer still draws its fade");
     assert_eq!(craft_ui::testing::focus::egui_focused(&frames.ctx), None, "the fading layer's stop has no focus");
+
+    let target = next.borrow().id.expect("the next stop ran");
+    request(&frames.ctx, FocusTarget::Id(target));
+    frames.frame(vec![access_request(AccessActionKind::Focus, list)], show);
+    assert!(is_focused(&frames.ctx, target), "a stale request cannot return focus to the fading layer");
+    assert!(!focus_visible(&frames.ctx, target), "the stale request cannot show a ring elsewhere");
 }

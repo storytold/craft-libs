@@ -6,3 +6,19 @@ kind = "probe"
 rule = "probe/exempt/rtl"
 path = "crates/ui-widgets/src/pickers/reference_point.rs"
 reason = "The nine points are positions in a box, not reading order: the left point stays on the left."
+
+[[exception]]
+name = "select-face-host-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/pickers/face.rs"
+reason = "The face takes the look a host's text shows in: the role is its style key, and `text_look` adds the case, weight and size. Its icon and chevron take the role alone, as glyphs have no case or weight."
+count = 3
+
+[[exception]]
+name = "select-face-host-look-setter"
+kind = "marker"
+rule = "style/instance-setter"
+path = "crates/ui-widgets/src/pickers/face.rs"
+reason = "`SelectFace::set_in` is crate-private: a host passes the look of its own text, which its style holds, so an app's `Adjust` of the host reaches it."
+count = 1

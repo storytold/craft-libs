@@ -79,7 +79,7 @@ pub use crate::options::{
 };
 pub use crate::orientation::{OrientSteps, exif_orientation, upright_exif, upright_xmp};
 pub use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
-pub use crate::resolution_probe::file_resolution;
+pub use crate::resolution_probe::{file_resolution, file_resolution_with};
 pub use crate::source_settings::jpeg_quality;
 #[cfg(feature = "webp")]
 pub use crate::source_settings::{WebpEncoding, webp_encoding};
@@ -323,8 +323,8 @@ pub fn decode_png_rows<E: From<CodecError>>(
     png::decode_rows(bytes, &opts.limits, group, begin, rows)
 }
 
-/// The upright pixel size [`decode`] would return, read from the file's header without decoding
-/// pixels, for PNG, JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
+/// The upright pixel size [`decode`] would return, read from the file's header and metadata without decoding
+/// pixels, for PNG (its `eXIf` may follow the image data), JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
 /// `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same header reads and size
 /// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
 /// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
@@ -337,10 +337,9 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     }
     let l = &Limits::default();
     let (w, h, exif) = match format {
-        Format::Png => png::probe(bytes, l)?,
         Format::Jpeg => jpeg::probe(bytes, l)?,
-        Format::Tiff => {
-            let (w, h, o) = tiff::probe(bytes, l)?;
+        Format::Png | Format::Tiff => {
+            let (w, h, o) = if format == Format::Png { png::probe(bytes, l)? } else { tiff::probe(bytes, l)? };
             return Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
         }
         Format::WebP => gated!("webp", format, webp::probe(bytes, l))?,
@@ -462,8 +461,9 @@ pub fn tiff_default_page(bytes: &[u8]) -> Result<TiffDefaultPage, CodecError> {
 /// [`TiffDefaultPage::ifd_offset`]) in pixels per inch, horizontal then vertical, along the stored
 /// pixels' axes: what [`Metadata::dpi`] holds for that page when it is decoded with
 /// [`DecodeOptions::keep_orientation`], before it is rounded to `f32`. An absent or unreadable
-/// ResolutionUnit means inches. `None` when the directory cannot be read, lacks an XResolution or
-/// YResolution that is positive and finite as an `f32`, or gives them without an absolute unit.
+/// ResolutionUnit means inches, and an absent or unreadable YResolution takes the value of
+/// XResolution. `None` when the directory or its XResolution cannot be read, when either value is not
+/// positive and finite as an `f32`, or when the unit is not an absolute one.
 pub fn tiff_directory_resolution(bytes: &[u8], ifd_offset: u64) -> Option<(f64, f64)> {
     let file = tiff_ifd::File::parse(bytes)?;
     tiff_ifd::resolution_of(&file, &file.ifd(ifd_offset)?)

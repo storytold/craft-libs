@@ -1,6 +1,7 @@
 //! The integration tests of craft-timeline, folded into the lib's test target: the screen tests, and with
 //! the `xml` and `otio` features the interchange round trips.
 
+pub(crate) mod adjust;
 pub(crate) mod angles;
 pub(crate) mod cell_cursor;
 pub(crate) mod clip_handles;

@@ -49,9 +49,27 @@ pub(super) fn open_now(comp: &mut dyn ContainerView, stage: &mut MemoryStage, id
         }
         None => match opener_of(props) {
             Some(opener) => crate::contract::overlay::opener_open(stage, id, opener),
-            None => *open_slot(stage, id, props.save.as_ref()).0.get_or_insert(initially_open),
+            None => kept_open(stage, id, props, initially_open),
         },
     }
+}
+
+/// The open state the container `id` keeps itself, `initially_open` until something stored one. One that does not
+/// collapse is open until something closes it, so before that it notes the state only while it is shown: a session slot
+/// would stay after it is gone. When it starts to collapse while it is shown, it stays open.
+fn kept_open(stage: &mut MemoryStage, id: Id, props: &ContainerProps, initially_open: bool) -> bool {
+    let slot = session_open_slot(id);
+    if props.save.is_some() {
+        return *open_slot(stage, id, props.save.as_ref()).0.get_or_insert(initially_open);
+    }
+    if let Some(open) = stage.recall_session::<OpenState>(slot).0 {
+        return open;
+    }
+    if props.collapse.is_none() {
+        return *stage.shown::<OpenState>(slot).0.get_or_insert(initially_open);
+    }
+    let open = stage.recall::<OpenState>(slot).0.unwrap_or(initially_open);
+    *open_slot(stage, id, None).0.get_or_insert(open)
 }
 
 /// Whether the layer-like container `id` shows nothing this pass: closed, past its exit fade, with no close waiting

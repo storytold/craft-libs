@@ -2,12 +2,12 @@
 
 use crate::overlay::kit::{Leaf, Opened, Opener, Seen};
 use craft_behavior::overlay::MinWidth;
-use craft_behavior::{CanvasTransform, DisplayOrder, EditEvent, ItemSource};
+use craft_behavior::{CanvasTransform, DisplayOrder, EditEvent, ItemSource, keyed};
 use craft_ui::buttons::Button;
-use craft_ui::contract::overlay::opened_from;
+use craft_ui::contract::overlay::{Dismiss, opened_from};
 use craft_ui::contract::{
-    Bind, CollectionEvent, ContainerProps, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    Trigger, clicked, request_rename,
+    Bind, CollectionEvent, ContainerProps, EditResponse, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, Trigger, clicked, request_rename,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -525,4 +525,107 @@ fn enter_that_ends_a_rename_in_a_popup_list_activates_no_row() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let (activated, _) = activated_and_renamed(&events.borrow());
     assert_eq!(activated, [2], "Enter with no rename running activates the lead row");
+}
+
+/// The rows a list's events moved its lead to.
+fn led_to(events: &[CollectionEvent<usize, RowEvent>]) -> Vec<usize> {
+    events.iter().filter_map(|event| if let CollectionEvent::LeadMoved { key, .. } = event { Some(*key) } else { None }).collect()
+}
+
+/// The field that renames a row of a popup list keeps Home and End for its caret and Enter for the name, as in a list
+/// outside a popup. Down takes the focus out of the field, which commits the typed name with the letter typed in the
+/// frame of the Down, and leads the list to the next row.
+#[trial]
+fn a_rename_in_a_popup_list_keeps_its_keys() {
+    use craft_ui::testing::input::{key_press, text};
+    let (mut fixture, open, events, list) = renaming_popup();
+    let rename = |fixture: &mut Fixture| {
+        request_rename(fixture.ctx(), list, &1_usize);
+        fixture.settle();
+        events.borrow_mut().clear();
+    };
+    rename(&mut fixture);
+    fixture.key(Key::Home, Modifiers::NONE).type_text("A").key(Key::End, Modifiers::NONE).type_text("B").settle();
+    assert!(led_to(&events.borrow()).is_empty(), "Home and End do not lead the list: {:?}", events.borrow());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let (activated, renamed) = activated_and_renamed(&events.borrow());
+    assert_eq!(renamed, ["ARow 1B"], "Home and End move the caret, and Enter commits the name");
+    assert!(activated.is_empty(), "Enter picks no row: {activated:?}");
+
+    rename(&mut fixture);
+    fixture.type_text("Rename").frame(vec![text("d"), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    let (_, renamed) = activated_and_renamed(&events.borrow());
+    assert_eq!((renamed, led_to(&events.borrow())), (vec!["Renamed".to_owned()], vec![2]), "Down commits the name and leads the list");
+    assert!(open.get(), "the popup stays open");
+}
+
+/// The texts that the fields of a popup committed.
+type Texts = Rc<RefCell<Vec<String>>>;
+
+/// An open popup list with a text field in each row ("Note 0" and on), one in the body below the rows ("Below") and one in
+/// a popover that a button of the popup opens ("Filter"), after a click on the field `name`: the fixture, whether the popup
+/// is open, what the list reported after the click and the texts the fields committed. An empty field shows its name.
+fn popup_list_field(name: &str) -> (Fixture, Rc<Cell<bool>>, Events, Texts) {
+    let (open, events, texts) = (Rc::new(Cell::new(false)), Events::default(), Texts::default());
+    let (held, seen, committed) = (Rc::clone(&open), Rc::clone(&events), Rc::clone(&texts));
+    let id = Id::NULL.with("rows with fields");
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show_at(ui, OPENER);
+        let mut shown = held.get() || clicked(&opener);
+        let field = |name: &str| TextField::new(name.to_owned(), Bind::kept()).placeholder(name.to_owned());
+        let keep = |shown: EditResponse<String>| {
+            committed.borrow_mut().extend(shown.events.into_iter().filter_map(|event| match event {
+                EditEvent::Commit { after, .. } => Some(after),
+                _ => None,
+            }));
+        };
+        let popup = PopupList::new("Rows", Bind::bound(&mut shown)).opened_by(&opener).list(id);
+        popup.overlay(|overlay| overlay.dismiss(Dismiss::new())).show(ui, |ui, _| {
+            let more = Button::new("More").show(ui);
+            let popover = Popover::new("Options", Bind::kept()).overlay(|overlay| overlay.opened_by(&more, Trigger::Click));
+            popover.show(ui, |ui, _| keep(field("Filter").show(ui)));
+            let rows = keyed(&[0_usize, 1, 2], |key| *key);
+            let list = List::<usize>::options("Rows").id(id).tail_body(|ui| keep(field("Below").show(ui)));
+            let out = list.show_items(ui, &rows, &mut |at, _| ListRow::new(row(*at)).trailing_field(field(&format!("Note {at}")), keep).option());
+            seen.borrow_mut().extend(out.events);
+        });
+        held.set(shown);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let buttons: &[&str] = if name == "Filter" { &["Open", "More"] } else { &["Open"] };
+    for button in buttons {
+        let button = fixture.by_label(button).expect("the button shows");
+        fixture.click(&button).settle();
+    }
+    let at = fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect.center()).expect("the empty field shows its name");
+    fixture.click_at(at).settle();
+    events.borrow_mut().clear();
+    (fixture, open, events, texts)
+}
+
+/// A field of a popup list keeps its keys, as in a list outside a popup, whether it is in a row, in the body below the rows
+/// or in a popover opened from inside the popup: Home and End move its caret and Enter commits its text, and the list
+/// neither moves its lead nor activates a row.
+#[trial]
+fn a_field_inside_a_popup_list_keeps_its_keys() {
+    for name in ["Note 1", "Below", "Filter"] {
+        let (mut fixture, _, events, texts) = popup_list_field(name);
+        fixture.type_text("B").key(Key::Home, Modifiers::NONE).type_text("A").key(Key::End, Modifiers::NONE).type_text("C").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*texts.borrow(), ["ABC"], "{name}: Home and End move the caret, and Enter commits the text");
+        let (activated, _) = activated_and_renamed(&events.borrow());
+        assert_eq!((led_to(&events.borrow()), activated), (vec![], vec![]), "{name}: the keys neither lead the list nor activate a row");
+    }
+}
+
+/// Alt+Up closes a popup list from a field in one of its rows, from one in the body below them and from one in a popover
+/// opened from inside the popup, as it does from the button that opened the popup.
+#[trial]
+fn alt_up_in_a_field_of_a_popup_list_closes_the_popup() {
+    for name in ["Note 1", "Below", "Filter"] {
+        let (mut fixture, open, _, _) = popup_list_field(name);
+        assert!(open.get(), "{name}: a click on the field leaves the popup open");
+        fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
+        assert!(!open.get(), "{name}: Alt+Up closes the popup");
+    }
 }

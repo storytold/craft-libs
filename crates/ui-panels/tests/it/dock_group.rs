@@ -3,10 +3,12 @@
 use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
-use craft_ui::docking::{DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles};
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::docking::{DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{Adjust, ComponentStyle, RuleLook, RuleWidth, StyleColor, StyleCx};
+use craft_ui::tabs::PanelTabLook;
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use egui::{Pos2, Rect, Response, Vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -34,6 +36,63 @@ fn a_minimized_group_runs_no_body() {
     let (runs, found) = body(false);
     assert!(runs > 0 && found, "an expanded group shows its body: {runs} runs, node {found}");
     assert_eq!(body(true), (0, false), "a minimized group runs no body and leaves no node");
+}
+
+#[trial]
+fn a_minimized_group_keeps_its_tabs_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).minimized() } else { group.minimized().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |_, _| {});
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Color").is_some(), "the tab shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+#[trial]
+fn a_headless_group_has_no_reveal_mark_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).headless() } else { group.headless().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Body button").is_some(), "the body shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+/// The top of the body's button in a group that `with` changes: under the header, or at the group's own top.
+fn body_top(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Option<f32> {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = with(DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key));
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+            Button::new("Body button").show(ui);
+        });
+    });
+    fixture.settle();
+    fixture.by_label("Body button").map(|button| button.rect.top())
+}
+
+/// The last `tabs_hidden` counts: a group hidden and then shown has its header back, and one hidden before its titled
+/// header or its tab look is set stays hidden.
+#[trial]
+fn a_group_whose_tabs_are_shown_after_hiding_them_has_its_header() {
+    let shown = body_top(|group| group);
+    let hidden = body_top(|group| group.tabs_hidden(true));
+    assert!(hidden.is_some() && hidden < shown, "the body takes the header's room: {hidden:?}, {shown:?}");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tabs_hidden(false)), shown, "the header is back");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).titled()), hidden, "a titled header stays hidden");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tab_look(PanelTabLook::Pill)), hidden, "a look brings no header");
 }
 
 // A panel's count follows its name on its tab and in the tab's name; the shown panel's caption sits in the header
@@ -1226,6 +1285,62 @@ fn a_titled_groups_end_tools_wider_than_the_header_wrap_inside_it_and_push_the_b
     }
 }
 
+static RULED: Adjust<DockGroupStyle> = Adjust::new("test.ruled", |style, _| {
+    style.rule = Some(RuleLook { color: Color32::RED, width: RuleWidth::Points(4.0) });
+    style.current = StyleColor(Color32::BLUE);
+});
+
+// An app's rule stands under the last line of the group's header, and none shows without a header. The current group shows
+// its own rule there, with nothing of the app's thicker one under it.
+#[trial]
+fn one_rule_stands_under_the_last_line_of_a_groups_header() {
+    use craft_ui::docking::HeaderPlace;
+    const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
+    for (headless, tools, current, expected) in [
+        (false, 1, false, vec![Color32::RED]),
+        (false, TOOLS.len(), false, vec![Color32::RED]),
+        (false, TOOLS.len(), true, vec![Color32::BLUE]),
+        (true, 0, false, Vec::new()),
+    ] {
+        let case = format!("headless: {headless}, {tools} tools, current: {current}");
+        let panels = tabs_of(&[1], &["Piano roll"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().header_place(HeaderPlace::end(0.5));
+            let group = if headless { group.headless() } else { group };
+            let group = if current { group.current() } else { group };
+            let group = group.extra(move |ui, _| {
+                for tool in &TOOLS[..tools] {
+                    Button::new(*tool).show(ui);
+                }
+            });
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(&RULED),
+                |ui| {
+                    let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 300.0)), |ui, _| {
+                        Button::new("Body button").show(ui);
+                    });
+                },
+            );
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let (colors, tops): (Vec<Color32>, Vec<f32>) = fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == Color32::RED => Some((stroke.color, points[0].y - stroke.width / 2.0)),
+                egui::Shape::Rect(rect) if rect.fill == Color32::BLUE => Some((rect.fill, rect.rect.top())),
+                _ => None,
+            })
+            .unzip();
+        assert_eq!(colors, expected, "{case}");
+        let bottom = |label: &&str| fixture.by_label(label).expect("the tool shows").rect.bottom();
+        let last = TOOLS[..tools].iter().map(bottom).fold(0.0, f32::max);
+        let body = fixture.by_label("Body button").expect("the body shows").rect.top();
+        assert!(tops.iter().all(|top| (last - 0.5..=body).contains(top)), "{case}: the rule at {tops:?} lies between {last} and {body}");
+    }
+}
+
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
 // window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
 // the point); outside both, none.
@@ -1250,7 +1365,7 @@ fn a_panel_at_a_point_is_the_top_layers_active_panel() {
         let _ = window.show_group(ui, move |ui, _| {
             let members = [3usize, 4];
             let group = DockGroup::new(3usize, Titles::from_content(floating.clone()), PanelKey::of(&3usize));
-            let group = group.members(&members).dock(dock).in_window();
+            let group = group.members(&members).dock(dock).zones(ZoneRule::Window);
             let _ = group.show(ui, |_, _| ());
         });
     });

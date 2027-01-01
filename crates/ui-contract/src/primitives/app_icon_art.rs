@@ -196,13 +196,14 @@ fn png_at(bytes: &[u8], side: u32) -> Option<ColorImage> {
 }
 
 /// How many times `art`'s PNG master was decoded.
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) fn master_decodes(art: &AppIconArt) -> usize {
     art.master_decodes.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The PNG `bytes` decoded; `None` when they do not decode.
 fn decoded(bytes: &[u8]) -> Option<tiny_skia::Pixmap> {
+    craft_png::check_palette(bytes).ok()?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tiny_skia::Pixmap::decode_png(bytes).ok())).ok().flatten()
 }
 

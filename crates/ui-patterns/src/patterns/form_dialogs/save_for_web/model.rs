@@ -14,6 +14,7 @@ use egui::Context;
 use egui::load::SizedTexture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Loads both sides in pixels without changing the unit shown in the fields.
 pub(super) fn set_pixels(link: &mut LinkedSize, size: PixelSize) {
@@ -186,8 +187,18 @@ pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.
 pub enum ColorTableEdit {
     /// Locks the colours.
     Lock,
+    /// Unlocks the colours.
+    Unlock,
+    /// Unlocks every colour.
+    UnlockAll,
     /// Makes the colours transparent.
     Transparent,
+    /// Makes the transparent colours opaque again.
+    Unmap,
+    /// Makes every transparent colour opaque again.
+    UnmapAll,
+    /// Adds a colour to the table; the host picks it. `colors` are the selected colours.
+    New,
     /// Shifts the colours to their web-safe colours.
     WebShift,
     /// Shifts the colours to the colour `to`, the colour the palette answered with.
@@ -238,8 +249,10 @@ pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
     /// The selected colors, so the host skips those the shown table no longer has.
-    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
-    /// whole table.
+    /// Empty for the edits that apply to the whole table, not to a selection: [`ColorTableEdit::UnlockAll`],
+    /// [`ColorTableEdit::UnmapAll`], [`ColorTableEdit::UnshiftAll`], [`ColorTableEdit::Sort`],
+    /// [`ColorTableEdit::Restore`], [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`].
+    /// The host applies the All edits to every colour that carries the mark.
     pub colors: Vec<[u8; 3]>,
 }
 
@@ -256,6 +269,9 @@ pub struct TableMarks {
     /// Web-shifted colours, identified by the same RGB entries the host supplies in the palette.
     /// `None` keeps separate Shift and Unshift controls for a host that does not report this state.
     pub web_shifted: Option<Vec<[u8; 3]>>,
+    /// The order the table is sorted in, which the table menu marks. `None` marks no order, for a host that does not
+    /// report it.
+    pub order: Option<TableOrder>,
 }
 
 /// What the dialog is for: a raster document or a vector one.
@@ -646,12 +662,24 @@ pub struct WebPreset {
     pub options: SaveForWebOptions,
     /// A built-in preset is not renamed or deleted.
     pub built_in: bool,
+    /// Switching the Format list from one of these formats to the preset's own format applies the preset, as picking
+    /// it does. When several presets name the same switch, the first of the host's list applies.
+    pub switched_from: Vec<WebFormat>,
 }
 
 impl WebPreset {
     /// A preset named `name`.
     pub fn new(name: impl Into<String>, options: SaveForWebOptions) -> Self {
-        WebPreset { name: name.into(), options, built_in: false }
+        WebPreset { name: name.into(), options, built_in: false, switched_from: Vec::new() }
+    }
+
+    /// Switching the Format list from one of `formats` to the preset's own format applies the preset; a switch from
+    /// any other format changes only the format. When several presets name the same switch, the first of the host's
+    /// list applies.
+    #[must_use]
+    pub fn switched_from(mut self, formats: impl IntoIterator<Item = WebFormat>) -> Self {
+        self.switched_from = formats.into_iter().collect();
+        self
     }
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
@@ -689,17 +717,19 @@ pub struct WebVariant {
     pub proxy: bool,
     /// The palette the encode used, as red, green and blue, when it is an indexed format.
     pub palette: Option<Vec<[u8; 3]>>,
+    /// The encoded pixels the readout under the pointer reads; without them the readout shows no values for this pane.
+    pub pixels: Option<WebPixels>,
 }
 
 impl WebVariant {
     /// The encoded pane `index` of `revision`, shown from `texture`.
     pub fn new(index: usize, revision: u64, texture: SizedTexture, bytes: u64) -> Self {
-        WebVariant { index, revision, picture: Ok(texture), bytes, colors: None, proxy: false, palette: None }
+        WebVariant { index, revision, picture: Ok(texture), bytes, colors: None, proxy: false, palette: None, pixels: None }
     }
 
     /// The pane `index` of `revision` whose encode failed with `message`.
     pub fn failed(index: usize, revision: u64, message: impl Into<Label>) -> Self {
-        WebVariant { index, revision, picture: Err(message.into()), bytes: 0, colors: None, proxy: false, palette: None }
+        WebVariant { index, revision, picture: Err(message.into()), bytes: 0, colors: None, proxy: false, palette: None, pixels: None }
     }
 
     /// The palette size of an indexed format.
@@ -722,6 +752,79 @@ impl WebVariant {
         self.proxy = proxy;
         self
     }
+
+    /// The encoded pixels, for the readout of the pixel under the pointer.
+    #[must_use]
+    pub fn pixels(mut self, pixels: WebPixels) -> Self {
+        self.pixels = Some(pixels);
+        self
+    }
+}
+
+/// The pixels of an encoded pane as the file decodes, which the readout under the pointer reads: the reduced colours,
+/// not the document's. They may be those of a reduced proxy; the readout scales the pointer to them.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct WebPixels {
+    /// The width in pixels.
+    pub width: u32,
+    /// The height in pixels.
+    pub height: u32,
+    /// Red, green, blue and alpha of each pixel, row by row from the top left.
+    pub rgba: Arc<[u8]>,
+    /// The colour table entry of each pixel, in the same order, for an indexed format.
+    pub indices: Option<Arc<[u8]>>,
+}
+
+impl std::fmt::Debug for WebPixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebPixels").field("width", &self.width).field("height", &self.height).field("indexed", &self.indices.is_some()).finish()
+    }
+}
+
+impl WebPixels {
+    /// `width` by `height` pixels, four bytes (red, green, blue, alpha) each, row by row.
+    pub fn new(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Self {
+        WebPixels { width, height, rgba: rgba.into(), indices: None }
+    }
+
+    /// The colour table entry of each pixel, for an indexed format.
+    #[must_use]
+    pub fn indices(mut self, indices: impl Into<Arc<[u8]>>) -> Self {
+        self.indices = Some(indices.into());
+        self
+    }
+
+    /// The pixel at column `x` and row `y`; `None` outside the pixels or past the end of a short buffer.
+    pub fn at(&self, x: u32, y: u32) -> Option<WebPixel> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let at = (y as usize).checked_mul(self.width as usize)?.checked_add(x as usize)?;
+        let start = at.checked_mul(4)?;
+        let rgba: [u8; 4] = self.rgba.get(start..start.checked_add(4)?)?.try_into().ok()?;
+        let index = self.indices.as_ref().and_then(|indices| indices.get(at).copied());
+        Some(WebPixel { rgba, index })
+    }
+
+    /// The pixel under `point` of a picture drawn `drawn` units large (a pane's picture point and its texture size).
+    pub(super) fn under(&self, point: egui::Pos2, drawn: egui::Vec2) -> Option<WebPixel> {
+        if !(drawn.x > 0.0 && drawn.y > 0.0) || self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let column = |at: f32, length: f32, count: u32| ((at / length * count as f32).floor().max(0.0) as u32).min(count - 1);
+        self.at(column(point.x, drawn.x, self.width), column(point.y, drawn.y, self.height))
+    }
+}
+
+/// One encoded pixel as the readout shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WebPixel {
+    /// Red, green, blue and alpha, 0 to 255.
+    pub rgba: [u8; 4],
+    /// Its colour table entry, for an indexed format.
+    pub index: Option<u8>,
 }
 
 /// A pane the dialog wants encoded.

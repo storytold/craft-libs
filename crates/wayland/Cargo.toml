@@ -17,6 +17,8 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }
 # The pen reader's bounded wait on the connection's socket, the shared memory of its fallback cursor, and the clipboard's non-blocking pipes.
 rustix = { version = "1", features = ["event", "fs", "net", "pipe"] }
+# The time limit of the connection that asks whether the compositor offers the tablet protocol.
+craft-unix-connect = { workspace = true }
 
 # The bounded read of a clipboard owner's pipe and the copy through data control, which the BSDs use too.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]

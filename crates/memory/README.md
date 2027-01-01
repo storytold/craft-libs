@@ -1,11 +1,13 @@
 # craft-memory
 
-`craft-memory` reads three figures in bytes, on Linux, macOS and Windows:
+`craft-memory` reads these figures in bytes, on Linux, macOS and Windows:
 
 - `available()`: the physical memory that a program can still take.
 - `held()`: the physical memory that this process holds.
+- `held_by(id)`: the physical memory that the process `id` holds, by the same measure.
 - `held_beyond_available()`: the part of `held()` to add to `available()` for the memory that this
   process could have in all.
+- `installed()`: the physical memory of the computer.
 
 All return `None` on other systems, the web among them, and when the system gives no reading.
 

@@ -1,5 +1,6 @@
 //! The screen tests of craft-imaging, folded into the lib's test target.
 
+pub(crate) mod adjust_children;
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
@@ -50,7 +51,9 @@ pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;
 pub(crate) mod momentary_zoom;
 pub(crate) mod perspective_warp;
+pub(crate) mod photo_filter_dialog_labels;
 pub(crate) mod pin_warp;
+pub(crate) mod posterize_levels_text;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;
@@ -64,6 +67,7 @@ pub(crate) mod select;
 pub(crate) mod select_mask;
 pub(crate) mod selection;
 pub(crate) mod threshold;
+pub(crate) mod threshold_level_input;
 pub(crate) mod transform_preview;
 pub(crate) mod vanishing_point;
 pub(crate) mod warp;
