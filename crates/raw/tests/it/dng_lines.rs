@@ -2,7 +2,7 @@
 //! and the hand-built variants produce reads to the same samples, and the layouts the bounded reader
 //! does not take are refused with a reason.
 
-use super::dng::{base_ifd, chunk_samples, dng, layout_image, pack_msb, pattern, synthetic, u16_bytes};
+use super::dng::{base_ifd, chunk_samples, dng, gray_lossy_dng, layout_image, pack_msb, pattern, synthetic, u16_bytes};
 use craft_raw::dng_lines::{self, Error};
 use craft_raw::dngwrite::{DngImage, write_lossy_dng};
 use craft_raw::{Cfa, DngCompression, DngWriteOptions, RawData, RawError, decode, write_dng};
@@ -103,6 +103,25 @@ fn lossy_jpeg_tiles_read_like_the_full_reader() {
     bad.set(t::COMPRESSION, Value::Short(vec![34892]));
     bad.set_image(ImageData::Tiles { tile_width: 16, tile_height: 16, tiles: vec![vec![0x55; 512]] });
     assert!(matches!(lines(&dng(bad, ByteOrder::Little)), Err(Error::Malformed(_) | Error::Unsupported(_))));
+}
+
+/// zune-jpeg 0.5.15 panics on a scan for each component when the first one has the smaller sampling factors. Another
+/// release can read this frame.
+#[test]
+fn a_lossy_jpeg_that_makes_the_decoder_panic_is_refused() {
+    let gray = vec![128; 8 * 8 * 3];
+    let ordinary = gray_lossy_dng([0x22, 0x11, 0x11], &[&[1, 2, 3]]);
+    assert_eq!(full(&ordinary), gray);
+    assert_eq!(lines(&ordinary).unwrap().data, gray);
+
+    let small_first = gray_lossy_dng([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    let (in_full, in_lines) = (decode(&small_first).map(|img| img.data), lines(&small_first).map(|img| img.data));
+    if in_full.is_ok() {
+        assert_eq!((in_full, in_lines), (Ok(RawData::U16(gray.clone())), Ok(gray)));
+    } else {
+        let refused = RawError::Corrupt("lossy JPEG tile: the decoder failed on this frame".into());
+        assert_eq!((in_full, in_lines), (Err(refused), Err(Error::Malformed("lossy JPEG tile"))));
+    }
 }
 
 fn refused(edit: impl FnOnce(&mut craft_tiff::IfdBuilder), cpp: usize, cfa: bool) -> Error {

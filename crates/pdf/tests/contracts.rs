@@ -177,6 +177,47 @@ fn a_soft_mask_drawing_the_form_it_masks_draws_it_whole() {
     assert!(blue > r.bytes().len() / 4 / 2, "the white mask shows the blue cover");
 }
 
+/// A page that draws the RGB image `data`, `side` pixels wide and high, on its left half, and then a blue rectangle on its
+/// right half. `data` is in hexadecimal digits.
+#[cfg(panic = "unwind")]
+fn image_page(filter: &str, side: usize, data: &str) -> Arc<Vec<u8>> {
+    let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
+    assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /{filter}] /Length {} >>\nstream\n{data}>\nendstream",
+            data.len() + 1
+        ),
+    ])
+}
+
+/// A JPEG on which the decoder panics is left out and reported, and what the page draws after it is there.
+#[cfg(panic = "unwind")]
+#[test]
+fn a_page_is_drawn_without_a_jpeg_that_makes_the_decoder_panic() {
+    // 8x8 pixels whose samples are all 128. In both Huffman tables, the only code is one zero bit, for the symbol 0.
+    let jpeg = |factors: [&str; 3], scans: &str| {
+        let [first, second, third] = factors;
+        let (ones, zeros) = ("01".repeat(64), "00".repeat(16));
+        format!("ffd8ffdb004300{ones}ffc0001108000800080301{first}0002{second}0003{third}00ffc400140001{zeros}ffc400141001{zeros}{scans}ffd9")
+    };
+    let ordinary = jpeg(["22", "11", "11"], "ffda000c03010002000300003f000000");
+    // zune-jpeg 0.5.15 panics on a scan for each component when the first one has the smaller sampling factors. Another
+    // release can read this frame.
+    let small_first = jpeg(["11", "22", "11"], &["01", "02", "03"].map(|component| format!("ffda000801{component}00003f000000")).concat());
+    for (data, can_fail) in [(ordinary, false), (small_first, true)] {
+        let (r, _) = render_with_coverage_budget(image_page("DCTDecode", 8, &data), None);
+        let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
+        let failed = r.diagnostics.image_decode_failed;
+        assert!(can_fail || !failed);
+        assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] });
+        assert_eq!(pixel(30), [0, 0, 255, 255]);
+    }
+}
+
 /// A JPEG 2000 image on which the decoder panics is left out and reported, and what the page draws
 /// after it is there.
 #[cfg(panic = "unwind")]
@@ -196,20 +237,8 @@ fn a_page_is_drawn_without_a_jpeg_2000_image_that_makes_the_decoder_panic() {
         // SOT with a length of zero, for a tile part that goes on to the end of the data. SOD.
         "ff90000a0000000000000001ff93",
     );
-    let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
     for (extra, failed) in [("", false), ("0000000000", true)] {
-        let data = format!("{header}0000000000{extra}>");
-        let bytes = assemble(&[
-            "<< /Type /Catalog /Pages 2 0 R >>".into(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-            format!(
-                "<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode] /Length {} >>\nstream\n{data}\nendstream",
-                data.len()
-            ),
-        ]);
-        let (r, _) = render_with_coverage_budget(bytes, None);
+        let (r, _) = render_with_coverage_budget(image_page("JPXDecode", 64, &format!("{header}0000000000{extra}")), None);
         let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
         assert_eq!(r.diagnostics.image_decode_failed, failed);
         assert_eq!(pixel(10) == [255; 4], failed, "{:?}", pixel(10));

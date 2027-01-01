@@ -272,7 +272,7 @@
 //!   `CARGO_BIN_EXE_name` with `var` or `var_os`, which can have the built path as its last choice. The rule does not
 //!   follow a lookup in another function.
 //!
-//! In code that ships, four more:
+//! In code that ships, five more:
 //!
 //! - `socket/unbounded-connect`: `connect` or `connect_addr` of `std::os::unix::net::UnixStream`, called or passed on, and
 //!   `connect_sync` on options with no `wait_mode`, or with `ConnectWaitMode::Unbounded`. On Linux they wait with no
@@ -281,6 +281,11 @@
 //!   `png::Decoder` when its transformations expand palettes, in a function that has not called `craft_png::check_palette`
 //!   or `check_icon_palettes` before. A check in another branch does not count, and one in an `if` counts after it. The
 //!   rule does not compare the bytes. A decoder that another function configured is not seen;
+//! - `image/uncaught-panic`: `hayro_jpeg2000::Image::new`, and `decode` or a `decode_..` function other than
+//!   `decode_headers` of such an image or of a `zune_jpeg::JpegDecoder`, outside a closure that is given to
+//!   `catch_unwind` or to a helper named `guarded`. The closure can also be a local that the function uses only there.
+//!   Both decoders panic on some files. This rule also reads the copies in `vendor`. A decoder that a field holds or
+//!   that another function returns is not seen;
 //! - `geometry/area-from-origin`: a sum, through `sum()`, `fold`, `+=`, `-=` or `area = area + ..`, of the cross products of
 //!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
 //!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;
@@ -303,6 +308,7 @@ mod area_sum;
 mod built_path;
 mod connect_wait;
 mod copied_samples;
+mod decoder_panic;
 mod feature_off;
 mod fixture_text;
 mod freebsd_lint;
@@ -431,6 +437,8 @@ pub const COPIED_SAMPLES: &str = "image/copied-samples";
 pub const UNBOUNDED_CONNECT: &str = "socket/unbounded-connect";
 /// Rule id of a file decoded by a decoder that panics on a PNG palette that ends inside a color.
 pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
+/// Rule id of a call into an image decoder that panics on some files, where nothing catches the panic.
+pub const UNCAUGHT_PANIC: &str = "image/uncaught-panic";
 /// Rule id of a polygon's area measured from the origin.
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
 /// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
@@ -443,7 +451,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 35] = [
+const FORMS: [MarkerForm; 36] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -475,13 +483,14 @@ const FORMS: [MarkerForm; 35] = [
     MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
     MarkerForm { prefix: "socket/unbounded-connect: allow", rule: TEST_MARKER, covers: "socket/unbounded-connect finding" },
     MarkerForm { prefix: "image/unchecked-palette: allow", rule: TEST_MARKER, covers: "image/unchecked-palette finding" },
+    MarkerForm { prefix: "image/uncaught-panic: allow", rule: TEST_MARKER, covers: "image/uncaught-panic finding" },
     MarkerForm { prefix: "geometry/area-from-origin: allow", rule: TEST_MARKER, covers: "geometry/area-from-origin finding" },
     MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
     MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 35] = [
+const RULES: [&str; 36] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -513,6 +522,7 @@ const RULES: [&str; 35] = [
     SOCKET_WAIT,
     UNBOUNDED_CONNECT,
     UNCHECKED_PALETTE,
+    UNCAUGHT_PANIC,
     AREA_FROM_ORIGIN,
     LOST_ERROR,
     EITHER_OUTCOME,
@@ -534,7 +544,8 @@ const USAGE: &str = "usage:
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
       path on the computer that built them, files of /proc with a process's name read as UTF-8, connections to Unix
-      sockets that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured
+      sockets that wait with no limit, PNG files decoded with no check of the palette, calls into an image decoder
+      that panics on some files where nothing catches the panic, also in <root>/vendor, areas of polygons measured
       from the origin, patched files of a copy in <root>/vendor that its README.craft.md does not name, and crates
       whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
@@ -603,7 +614,8 @@ fn usage() -> ExitCode {
 }
 
 /// Checks every `.rs` file under `<root>/crates`, except those in `fixtures` folders, and returns the findings with
-/// paths relative to `root`. It also reads the Cargo manifests and `.github/workflows/freebsd.yml`.
+/// paths relative to `root`. It also reads the Cargo manifests and `.github/workflows/freebsd.yml`, and for
+/// `image/uncaught-panic` alone, the copies in `<root>/vendor` that name a decoder of that rule.
 /// A Rust file that does not parse is a `parse` finding.
 pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let Sources { texts, targets, mut report } = Sources::read(root)?;
@@ -629,6 +641,11 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
     packages.retain(|folder, _| folder.parent() == Some(Path::new("crates")));
     report.findings.extend(freebsd_lint::check(root, &packages, &differences)?);
     report.findings.extend(vendored_patch::check(root)?);
+    let vendored = decoder_panic::vendored_sources(root, &mut report)?;
+    report.files += vendored.len();
+    let vendored =
+        scan_files(&vendored, &Targets::default(), &|_| false, &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
+    scans.extend(vendored.into_iter().map(|scan| scan.only(UNCAUGHT_PANIC)));
     for scan in scans {
         report.markers += scan.markers.iter().map(Vec::len).sum::<usize>();
         let path = scan.path.clone();
@@ -901,6 +918,14 @@ impl FileScan {
         Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd, gated }
     }
 
+    /// The scan with the findings and the markers of `rule` alone.
+    fn only(mut self, rule: &str) -> Self {
+        self.findings.retain(|finding| finding.rule == rule);
+        self.silent.clear();
+        self.markers.iter_mut().zip(RULES).filter(|(_, other)| *other != rule).for_each(|(markers, _)| markers.clear());
+        self
+    }
+
     /// The findings after the markers, when `asserting` names the helpers that assert.
     fn finish(self, asserting: &Asserting) -> Vec<Finding> {
         let silent = self.silent.into_iter().filter(|(_, calls)| !calls.iter().any(|call| asserting.covers(&self.path, call)));
@@ -934,6 +959,9 @@ fn shipped_code_rules(src: &str, tree: &syn::File) -> Vec<Finding> {
     }
     if png_palette::applies(src) {
         findings.extend(png_palette::check(tree));
+    }
+    if decoder_panic::applies(src) {
+        findings.extend(decoder_panic::check(tree));
     }
     if area_sum::applies(src) {
         findings.extend(area_sum::check(tree));

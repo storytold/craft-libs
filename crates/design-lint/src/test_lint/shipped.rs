@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ImplItemFn, Item, ItemFn, ItemMod, Pat, Stmt, TraitItemFn, UseTree};
+use syn::{Block, Expr, ImplItemFn, Item, ItemFn, ItemMod, Pat, Signature, Stmt, TraitItemFn, UseTree};
 
 use super::for_tests;
 use crate::time_bounds::item_attrs;
@@ -14,6 +14,8 @@ pub(super) type Imports = HashMap<String, String>;
 
 /// The body of a function.
 pub(super) struct Body<'ast> {
+    /// The signature of the function, with the types of its parameters.
+    pub(super) sig: &'ast Signature,
     pub(super) block: &'ast Block,
     /// What the module around it imports.
     pub(super) imports: Rc<Imports>,
@@ -36,8 +38,8 @@ struct Functions<'ast> {
 }
 
 impl<'ast> Functions<'ast> {
-    fn add(&mut self, block: &'ast Block) {
-        self.bodies.push(Body { block, imports: Rc::clone(&self.module) });
+    fn add(&mut self, sig: &'ast Signature, block: &'ast Block) {
+        self.bodies.push(Body { sig, block, imports: Rc::clone(&self.module) });
     }
 }
 
@@ -56,13 +58,13 @@ impl<'ast> Visit<'ast> for Functions<'ast> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast ItemFn) {
-        self.add(&f.block);
+        self.add(&f.sig, &f.block);
         visit::visit_item_fn(self, f);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast ImplItemFn) {
         if !for_tests(&f.attrs) {
-            self.add(&f.block);
+            self.add(&f.sig, &f.block);
             visit::visit_impl_item_fn(self, f);
         }
     }
@@ -70,7 +72,7 @@ impl<'ast> Visit<'ast> for Functions<'ast> {
     fn visit_trait_item_fn(&mut self, f: &'ast TraitItemFn) {
         if !for_tests(&f.attrs) {
             if let Some(block) = &f.default {
-                self.add(block);
+                self.add(&f.sig, block);
             }
             visit::visit_trait_item_fn(self, f);
         }

@@ -12,6 +12,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   page returned an error.
 - Where a panic aborts, as on wasm32, it still ends the program.
 
+### craft-pdf, craft-raw: a JPEG that makes the decoder panic is refused
+
+- A PDF page is drawn without a JPEG image on which the decoder panics, such as some whose first color component has
+  fewer samples than another one. Before, rendering the page returned an error.
+- Reading a DNG file with such a JPEG returns an error. Before, the panic reached the caller.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-design-lint: `test-lint` checks that the panics of two image decoders are caught
+
+- New rule `image/uncaught-panic`: a call of `hayro_jpeg2000` or `zune_jpeg` that reads an image outside a closure given
+  to `catch_unwind` or to a helper named `guarded`. Both decoders panic on some files.
+- The rule reads code outside tests, and the copies in `vendor` too. A marker
+  `// image/uncaught-panic: allow(<reason>)` exempts a line.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during

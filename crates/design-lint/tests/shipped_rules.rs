@@ -1,11 +1,13 @@
-//! Integration tests of the rules of `test-lint` for sockets, PNG palettes, areas of polygons and vendored copies. Each
-//! has code that the rule reports and the nearest code that it lets pass.
+//! Integration tests of the rules of `test-lint` for sockets, PNG palettes, panics of decoders, areas of polygons and
+//! vendored copies. Each has code that the rule reports and the nearest code that it lets pass.
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::path::{Path, PathBuf};
 
-use craft_design_lint::{AREA_FROM_ORIGIN, TEST_MARKER, UNBOUNDED_CONNECT, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests};
+use craft_design_lint::{
+    AREA_FROM_ORIGIN, Report, TEST_MARKER, UNBOUNDED_CONNECT, UNCAUGHT_PANIC, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests,
+};
 
 /// The rule and line of every finding in a file that ships.
 fn hits(src: &str) -> Vec<(&'static str, usize)> {
@@ -258,6 +260,87 @@ fn palette_bindings_follow_their_scope_and_outer_readers_keep_their_configuratio
 }
 
 #[test]
+fn a_panic_of_a_decoder_that_nothing_catches_is_found() {
+    let decoders = "use hayro_jpeg2000::Image; use std::panic::{AssertUnwindSafe, catch_unwind}; use zune_jpeg::JpegDecoder;";
+    reports(
+        UNCAUGHT_PANIC,
+        decoders,
+        &[
+            "JpegDecoder::new(file).decode()",
+            "Image::new(file, &settings)",
+            "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.decode_into(&mut out)?;",
+            "let mut d = JpegDecoder::new(file); files.map(|file| d.decode())",
+            "let mut d: JpegDecoder<_> = open(file); d.decode()",
+            "if let Some(mut d) = file.map(JpegDecoder::new) { d.decode(); }",
+            "match file.map(JpegDecoder::new) { Some(mut d) => d.decode(), None => return }",
+            "for mut d in files.map(JpegDecoder::new) { d.decode(); }",
+            "while let Some(mut d) = files.next().map(JpegDecoder::new) { d.decode(); }",
+            "let open = || JpegDecoder::new(file); open().decode()",
+            "decode_all(files, JpegDecoder::decode)",
+            "check!(JpegDecoder::new(file).decode());",
+            "other(|| JpegDecoder::new(file).decode())",
+            "let read = || JpegDecoder::new(file).decode(); read()",
+            "let read = || JpegDecoder::new(file).decode(); catch_unwind(read); read()",
+            "let read = || JpegDecoder::new(file).decode(); { let read = other; catch_unwind(read); }",
+            // What makes the argument runs before the guard does.
+            "guarded(JpegDecoder::new(file).decode())",
+            "guarded(other(|| JpegDecoder::new(file).decode()))",
+            "guarded(files.map(|file| JpegDecoder::new(file).decode()))",
+            "guarded({ let read = || JpegDecoder::new(file).decode(); read(); other })",
+        ],
+    );
+    reports(UNCAUGHT_PANIC, "", &["hayro_jpeg2000::Image::new(file, &settings)", "zune_jpeg::JpegDecoder::new(file).decode()"]);
+    reports(UNCAUGHT_PANIC, "use other::run as guarded;", &["guarded(|| zune_jpeg::JpegDecoder::new(file).decode())"]);
+    let parameter = "fn f(d: &mut zune_jpeg::JpegDecoder<Cursor>) {\nd.decode_into(out);\n}";
+    assert_eq!(hits(parameter), [(UNCAUGHT_PANIC, 2)]);
+    passes(
+        decoders,
+        &[
+            "catch_unwind(|| JpegDecoder::new(file).decode())",
+            "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| JpegDecoder::new(file).decode()))",
+            "let image = guarded(|| Image::new(file, &settings))?; guarded(|| image.decode_into(&mut out, &mut context))?;",
+            "let read = || JpegDecoder::new(file).decode(); catch_unwind(read)",
+            "let read = AssertUnwindSafe(|| JpegDecoder::new(file).decode()); catch_unwind(read)",
+            "let read = || JpegDecoder::new(file).decode(); guarded(|| read())",
+            "guarded({ let read = || JpegDecoder::new(file).decode(); read })",
+            "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.info()",
+            "let d = JpegDecoder::new(file); { let d = other; d.decode(); }",
+            "let d = other; while let Some(d) = files.next().map(JpegDecoder::new) { d.info(); } d.decode()",
+            "#[cfg(test)] let shown = JpegDecoder::new(file).decode();",
+            "match kind { #[cfg(test)] Kind::Test => JpegDecoder::new(file).decode(), Kind::Other => other }",
+        ],
+    );
+    passes("use std::panic::catch_unwind as run; use zune_jpeg::JpegDecoder;", &["run(|| JpegDecoder::new(file).decode())"]);
+    passes("use image::Image; use zune_jpeg::errors::DecodeErrors;", &["Image::new(file, &settings)?.decode()"]);
+}
+
+/// Code of a vendored copy ships unless a declaration in another file makes it test code. The other rules and their
+/// markers do not count there.
+#[test]
+fn a_panic_of_a_decoder_in_a_vendored_copy_is_found() {
+    let decode = "fn f() {\n    zune_jpeg::JpegDecoder::new(file).decode();\n}\n";
+    let connect = "fn f() {\n    std::os::unix::net::UnixStream::connect(path);\n}\n// test/sleep: allow()\n";
+    let marked = "fn f() {\n    // image/uncaught-panic: allow(a reason)\n    zune_jpeg::JpegDecoder::new(file).decode();\n}\n";
+    let tree = Tree::new(
+        "decoders",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
+            ("crates/x/src/lib.rs", ""),
+            ("vendor/jpeg/src/lib.rs", "mod decode;\nmod marked;\n#[cfg(test)]\nmod checks;\nmod connect;\n"),
+            ("vendor/jpeg/src/decode.rs", decode),
+            ("vendor/jpeg/src/marked.rs", marked),
+            ("vendor/jpeg/src/checks.rs", decode),
+            ("vendor/jpeg/src/connect.rs", connect),
+            ("vendor/jpeg/tests/it.rs", decode),
+            ("vendor/other/src/lib.rs", "a file that is not Rust"),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    assert_eq!(found(&report), [(UNCAUGHT_PANIC, "vendor/jpeg/src/decode.rs".to_owned(), 2)]);
+}
+
+#[test]
 fn an_area_measured_from_the_origin_is_found() {
     reports(
         AREA_FROM_ORIGIN,
@@ -312,8 +395,8 @@ fn an_area_measured_from_the_origin_is_found() {
 struct Tree(PathBuf);
 
 impl Tree {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir().join(format!("craft-design-lint-shipped-rules-{}", std::process::id()));
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("craft-design-lint-shipped-rules-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (rel, src) in files {
             let path = root.join(rel);
@@ -330,27 +413,34 @@ impl Drop for Tree {
     }
 }
 
+/// The rule, the path and the line of each finding.
+fn found(report: &Report) -> Vec<(&'static str, String, usize)> {
+    report.findings.iter().map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line)).collect()
+}
+
 #[test]
 fn a_patched_file_that_the_readme_of_a_copy_does_not_name_is_found() {
     let sources = r#"{ "files": [
         { "path": "src/a.rs", "source_sha256": "1", "sha256": "2" },
         { "path": "src/b.rs", "source_sha256": "1", "sha256": "1" }
     ] }"#;
-    let tree = Tree::new(&[
-        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
-        ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
-        ("crates/x/src/lib.rs", ""),
-        ("vendor/listed/SOURCE.json", sources),
-        ("vendor/listed/README.craft.md", "# listed\n\nThe patched file is `src/a.rs`.\n"),
-        ("vendor/missing/SOURCE.json", sources),
-        ("vendor/missing/README.craft.md", "# missing\n\nThe patched file is `src/b.rs`.\n\n## Changes\n\n`src/a.rs`\n"),
-        ("vendor/no-list/SOURCE.json", "{}"),
-        ("vendor/no-list/README.craft.md", "# no-list\n"),
-        ("vendor/no-readme/SOURCE.json", sources),
-        ("vendor/no-sources/README.craft.md", "# no-sources\n"),
-    ]);
+    let tree = Tree::new(
+        "patches",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
+            ("crates/x/src/lib.rs", ""),
+            ("vendor/listed/SOURCE.json", sources),
+            ("vendor/listed/README.craft.md", "# listed\n\nThe patched file is `src/a.rs`.\n"),
+            ("vendor/missing/SOURCE.json", sources),
+            ("vendor/missing/README.craft.md", "# missing\n\nThe patched file is `src/b.rs`.\n\n## Changes\n\n`src/a.rs`\n"),
+            ("vendor/no-list/SOURCE.json", "{}"),
+            ("vendor/no-list/README.craft.md", "# no-list\n"),
+            ("vendor/no-readme/SOURCE.json", sources),
+            ("vendor/no-sources/README.craft.md", "# no-sources\n"),
+        ],
+    );
     let report = check_tests(&tree.0).unwrap();
-    let found: Vec<_> = report.findings.iter().map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line)).collect();
     let expected = [("vendor/missing/README.craft.md", 3), ("vendor/no-list/README.craft.md", 1)];
-    assert_eq!(found, expected.map(|(path, line)| (UNLISTED_PATCH, path.to_owned(), line)));
+    assert_eq!(found(&report), expected.map(|(path, line)| (UNLISTED_PATCH, path.to_owned(), line)));
 }
