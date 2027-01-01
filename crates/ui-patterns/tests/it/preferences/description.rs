@@ -659,7 +659,7 @@ fn clearing_the_description_forgets_its_scroll_position() {
     assert!(caption_offset(&fixture, &text).abs() < 1.0, "the description starts at the top after clearing");
 }
 
-/// AccessKit focus announces the description once while the line keeps following the pointer.
+/// AccessKit focus announces the description once, and the line goes to the row whose focus ring it shows.
 #[trial]
 fn access_focus_announces_the_row_description() {
     let (mut fixture, _) = window(true, true);
@@ -672,7 +672,8 @@ fn access_focus_announces_the_row_description() {
     assert_eq!(fixture.tree().focused_key(), snap.node);
     let said = take_output(fixture.ctx()).announcements;
     assert_eq!(said.iter().filter(|text| text.contains(SNAP)).count(), 1, "the description is announced once: {said:?}");
-    assert!(painted(&fixture, OFF), "the line still shows the description of the row under the pointer");
+    assert!(painted(&fixture, SNAP), "the line shows the description of the row with the focus ring");
+    assert!(!painted(&fixture, OFF), "the line no longer shows the description of the row under the pointer");
 }
 
 /// The live region announces the row's description, and the check box keeps its help as its accessible description.
