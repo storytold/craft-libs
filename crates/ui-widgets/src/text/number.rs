@@ -55,6 +55,18 @@ pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, Rang
 #[derive(Clone, Default)]
 struct SteppedDraft(Option<(String, f64)>);
 
+/// The typed text that a step meets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepOver {
+    /// A number, or no typed text. The step starts from the value, or from the text of a field that applies on commit.
+    Number,
+    /// Deleted text. The step starts from blank, also where the value cannot be blank.
+    Deleted,
+    /// Text that is no number. The step starts from the value, and the typing's edit commits before it: a number that
+    /// was typed before that text stays.
+    NoNumber,
+}
+
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
 const DEFAULT_STEP: f64 = 1.0;
 
@@ -644,8 +656,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
     /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
     /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
-    /// starts from the applied value. After each key step the whole text is selected, so typing replaces it. Page keys,
-    /// the wheel, AccessKit steps and the step halves are unchanged.
+    /// starts from the applied value. A step that the binding refuses leaves the draft. After each key step the whole
+    /// text is selected, so typing replaces it. Page keys, the wheel, AccessKit steps and the step halves are unchanged.
     #[prop(flag)]
     step_from_typed: bool,
     /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
@@ -1830,17 +1842,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise: with `as_is` from the value as it is ([`Rule::added`]) unless the
-    /// field round-trips `f32`, else as [`ruled_step`](Self::ruled_step) does; with `from_blank`, from blank whatever the
+    /// field round-trips `f32`, else as [`ruled_step`](Self::ruled_step) does; over deleted text, from blank whatever the
     /// applied value. A wheel run commits first and the step starts from the value it showed. A field that applies on
     /// commit and has the focus steps its text instead: from the draft when it reads as a number, and the value stays
-    /// until the text commits. Whether it set a value.
-    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool, as_is: bool) -> bool {
+    /// until the text commits. Whether the field took the step: one that the field or its binding refuses leaves the
+    /// typed text and its edit open.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, over: StepOver, as_is: bool) -> bool {
         self.stepped = true;
         self.step_ran = true;
         if cx.in_wheel_run() {
             self.note_wheel_end(cx);
             cx.commit();
         }
+        let from_blank = over == StepOver::Deleted;
         let rule = self.rule();
         let drafts = self.applies_on_commit && cx.is_focused();
         let typed = if drafts && !from_blank { self.drafted.or_else(|| self.pending_number(cx)) } else { None };
@@ -1854,22 +1868,29 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             None if as_is && !self.round_trip_f32 => Some(rule.added(from, notches, scale)),
             None => Some(self.ruled_step(&rule, from, notches, scale)),
         };
-        let next = next.and_then(|next| self.write_number(self.store_landing(next)));
-        if let Some(next) = next {
-            if drafts {
-                self.put_draft(cx, next);
-            } else {
-                self.set_over_draft(cx, V::of_number(next));
-            }
+        let Some(next) = next.and_then(|next| self.write_number(self.store_landing(next))) else { return false };
+        if drafts {
+            self.put_draft(cx, next);
+            return true;
         }
-        next.is_some()
+        let next = V::of_number(next);
+        let accepted = self.accepts(cx, &next);
+        if accepted && over == StepOver::NoNumber {
+            cx.commit();
+        }
+        self.set_over_draft(cx, next);
+        accepted
+    }
+
+    /// Whether the field takes edits and its binding does not refuse `value`.
+    fn accepts(&mut self, cx: &Cx<'_, Self>, value: &V) -> bool {
+        cx.resolved.enabled && !cx.resolved.read_only && hover_preview::accepted(&mut self.value, value.clone()).is_some()
     }
 
     /// Sets `value` for an edit that is not typing: a step, a picked preset or an accessibility edit. An open draft ends
     /// with it ([`end_draft`](Self::end_draft)), unless the field or its binding refuses the value.
     fn set_over_draft(&mut self, cx: &mut Cx<'_, Self>, value: V) {
-        let editable = cx.resolved.enabled && !cx.resolved.read_only;
-        if Self::has_draft(cx) && editable && hover_preview::accepted(&mut self.value, value.clone()).is_some() {
+        if Self::has_draft(cx) && self.accepts(cx, &value) {
             Self::end_draft(cx);
         }
         cx.set(value);
@@ -2029,7 +2050,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.stepper = stepper;
             // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
-            self.wheeled |= next.is_some();
             match (drafting, next) {
                 (true, next) => {
                     if let Some(next) = next.as_ref().and_then(NumberValue::number) {
@@ -2038,11 +2058,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     cx.wheel_run(wheel.phase, None);
                 }
                 (false, next) => {
-                    let stepped = next.is_some();
+                    let proposed = next.clone();
                     cx.wheel_run(wheel.phase, next);
+                    // The notches that Escape left in a canceled run's wheel gesture propose nothing.
+                    self.wheeled |= proposed.is_some() && cx.value() == proposed.as_ref();
                     // A notch during a drag on an options bar's label adds to the drag (photocraft#27194), from the
                     // value the binding's check leaves it, which the field shows from this pass on.
-                    if self.label_scrub_focuses() && stepped {
+                    if self.label_scrub_focuses() && proposed.is_some() {
                         let checked = cx.value().map(|value| match self.value.reborrow().validity(value) {
                             Validity::Fix(fixed) => fixed,
                             _ => value.clone(),
@@ -2078,7 +2100,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The step moves of the pass: arrows, Page keys and AccessKit Increment and Decrement (the Forward and Back no Left
     /// or Right key gave). A draft that is no number refuses them, except the Up and Down of a field that steps from
     /// typed text: those step from blank over an empty draft, even of a value that holds no blank, and from the applied
-    /// value over other text, and drop the draft; each of them selects the whole text.
+    /// value over other text, and drop the draft unless the binding refuses the step; each of them selects the whole
+    /// text.
     fn step_moves(&mut self, cx: &mut Cx<'_, Self>, fine_shows: bool) {
         // Whether a step of this pass dropped the draft: the text outcome still reports it until the next pass, so the
         // later moves of the pass step on from the value that step set.
@@ -2091,7 +2114,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if bar && cx.intents().take(Intent::Close) {
             let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
             if !invalid {
-                self.step_by(cx, 1, 1.0, false, true);
+                self.step_by(cx, 1, 1.0, StepOver::Number, true);
             }
         }
         while let Some((mv, mods, keyed, pressed)) = cx.intents().take_pressed_move() {
@@ -2126,22 +2149,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 let of = if whole_popup { whole_step(of) } else { of };
                 scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / of;
             }
-            if from_typed && invalid && !empty {
-                // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
-                // dropping the draft below ends the run without putting back the value from before it. Over empty text
-                // the field has that value again, and the step cancels the edit.
-                cx.commit();
-            }
+            let over = match (from_typed && invalid, empty) {
+                (false, _) => StepOver::Number,
+                (true, true) => StepOver::Deleted,
+                (true, false) => StepOver::NoNumber,
+            };
             let adds_ten = self.shift_adds_ten && mods.extend && plain;
             let as_is = ((bar || self.dialog_step_keys) && vertical) || adds_ten || own.is_some();
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
+            let stepped = self.step_by(cx, notches, scale, over, as_is);
             if from_typed {
-                // A draft that is no value goes: the step starts from blank or the applied value, and its text
-                // replaces the draft.
-                if invalid && stepped {
-                    cx.set_draft(None);
-                    dropped = true;
-                }
+                dropped |= invalid && stepped;
                 cx.select_all_text();
             }
         }
@@ -2189,7 +2206,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Whether the text is deleted and the field holds the value from before the typing, as the binding's check leaves
     /// it. A step, the wheel, the popup slider, a picked preset and an accessibility edit give the field a value in a
     /// pass in which the text part still has the empty draft, also where that value is the one from before the typing.
-    /// An edit that the field or its binding refuses gives it none.
+    /// A step, a preset and an accessibility edit that the field or its binding refuses give it none. The wheel and the
+    /// slider preview a value that the binding refuses, and the end of their gesture takes it back.
     fn has_empty_draft(&mut self, cx: &Cx<'_, Self>, events: &EditEvents<V>) -> bool {
         let Some(start) = cx.text(&text_part::<V>()).and_then(|outcome| outcome.blank.as_ref()) else { return false };
         if self.wheeled || self.slid || self.drafted.is_some() || events.committed().is_some() {
@@ -2731,7 +2749,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (now, elapsed) = frame::running(&ctx).map_or((start.time, 0.0), |facts| (facts.now, facts.elapsed));
             let scale = key_scale(MoveMods::new(press.mods.shift, false, Granularity::Unit).fine(press.mods.alt), fine_shows);
             for _ in 0..if first { 1 } else { hold.due(now, elapsed) } {
-                self.step_by(cx, notches, scale, false, false);
+                self.step_by(cx, notches, scale, StepOver::Number, false);
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }

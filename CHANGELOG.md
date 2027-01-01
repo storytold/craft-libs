@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior, craft-color-ui, craft-draw, craft-pages, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
 
 - `EditEvent::filter_map_or_cancel` and `EditEvents::filter_map_or_cancel` map an edit to a type that cannot hold every
   value and keep its gesture complete. A `Commit` that the function gives no value for ends the gesture as a `Cancel`
@@ -14,7 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before.
 - Enter in a number field of a panel, a bar or a dialog whose text is deleted ends the edit as a cancel. Before, many of
   these fields committed the number that they showed, and an app wrote it to every item of the selection. In other
-  fields the edit did not end.
+  fields the edit did not end. A dash or gap field of `StrokeEditor` after the first still ends the pattern there when
+  its length is deleted.
 - A number row of `ParamRows` that is left empty keeps its number, and `ParamRowsOutput::events` ends the edit as a
   cancel. Before, these events had no end of the edit, and a row whose text was deleted in the same frame as Enter kept
   the deleted number.
@@ -33,6 +34,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   for Enter, also where the number stays the same or the value was mixed. Where the text is deleted, the typing ends in
   the same pass as a cancel with `CancelReason::Unchanged`, before the new number. Before, the text stayed open, and
   Enter committed it over that edit.
+- That text stays open when the field or its binding refuses the number, except that a refused preset ends the text of a
+  field with `commit_typed`. Before, an Up or Down key with a refused number dropped the text of a field with
+  `step_from_typed` and committed its edit.
+- As before, an arrow key applies deleted text first in a field that can be blank and has neither presets nor a popup
+  slider. In a field that cannot be blank, an arrow key and an assistive step do nothing over deleted text, except for
+  the Up and Down keys of a field with `step_from_typed`.
 - While the text of a field of `LinkedFields` is deleted, every field of the group has its value from before the typing.
   Before, `LinkMode::Equal` set every field to the value of the empty one.
 - Enter in a blank dash or gap field of `StrokeEditor` whose typed number is deleted ends the edit as a cancel. Before,

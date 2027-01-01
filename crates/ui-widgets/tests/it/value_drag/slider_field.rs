@@ -252,7 +252,7 @@ fn a_slider_field_reports_typed_text_that_is_no_number_before_enter() {
 /// empty, also in the pass whose edit puts that value back. A step of the slider in that time is the slider's edit.
 #[trial]
 fn a_slider_field_reports_a_deleted_number() {
-    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 
     let value = Rc::new(Cell::new(0.5));
     let (is_empty, edit_is_empty) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
@@ -281,7 +281,10 @@ fn a_slider_field_reports_a_deleted_number() {
 
     type_and_delete(&mut fixture);
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
-    fixture.access(AccessActionKind::Increment, &slider).settle();
+    // The step moves the focus to the slider. The focus returns in the same frame, so the number field stays in its
+    // edit.
+    let step = access_request_on(AccessActionKind::Increment, &slider);
+    fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &field)]).settle();
     assert!(value.get() > 0.5, "the slider steps from the value before the typing: {}", value.get());
     assert!(!edit_is_empty.get(), "the step is the slider's edit");
 }

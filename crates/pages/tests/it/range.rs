@@ -4,7 +4,7 @@ use craft_pages::ui::{PageRangeChoices, PageRangeField, PageRangeOptions};
 use craft_pages::{PageRange, PageScope, Subset};
 use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamRows, set_param_field};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -185,7 +185,9 @@ fn a_last_page_set_while_the_first_is_typed_stays() {
     let from = fields.next().expect("the From field");
     let to = fields.next().expect("the To field");
     fixture.click(&from).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
-    fixture.access(AccessActionKind::SetValue(12.0), &to).settle();
+    // Setting To moves the focus to it. The focus returns to From in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(12.0), &to);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &from)]).settle();
     assert_eq!(range(), PageRange { from: 9, to: Some(12), ..start });
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(range(), PageRange { to: Some(12), ..start });

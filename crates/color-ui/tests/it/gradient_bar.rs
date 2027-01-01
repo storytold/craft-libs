@@ -191,8 +191,6 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
 
 #[trial]
 fn a_held_payload_that_stops_matching_loses_the_gradient_drop_mark() {
-    use std::cell::Cell;
-
     use craft_behavior::IconId;
     use craft_ui::buttons::IconButton;
     use craft_ui::contract::{DragPreview, DropMark, Props as _, Show as _};
@@ -592,7 +590,10 @@ fn a_number_that_is_given_back_keeps_what_another_field_changed() {
             } else {
                 assert_eq!(rig.stops.borrow().color[0].color.a, 0.4, "the typed opacity applies");
             }
-            rig.fixture.access(AccessActionKind::Increment, &other).settle();
+            // The step moves the focus to the other field. The focus returns in the same frame, so the typing stays open.
+            let back = rig.marker(name);
+            let step = access_request_on(AccessActionKind::Increment, &other);
+            rig.fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &back)]).settle();
 
             let changed = rig.stops.borrow().clone();
             let index = changed.color.iter().position(|stop| stop.tag == 1).expect("the edited stop");
@@ -676,7 +677,7 @@ fn two_number_fields_that_report_in_the_same_pass_both_change_the_stop() {
     }
 }
 
-/// A number that is being typed stays on its stop when the host selects another stop or the first stop is removed.
+/// A number that is being typed stays on its stop when the host selects another stop or removes the first stop.
 /// Escape changes no stop, including when both stops show the same number. The next number applies to the selected stop.
 #[trial]
 fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
@@ -685,12 +686,7 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
         ColorStop::new(0.5, Srgba { a: 0.5, ..BLUE }).with_tag(2),
         ColorStop::new(1.0, Srgba::BLACK).with_tag(3),
     ]);
-    let cases = [
-        ("Location", StopFields::Opacity, "Delete stop"),
-        ("Opacity", StopFields::Opacity, "Delete stop"),
-        ("Transparency", StopFields::Transparency, "Remove stop"),
-    ];
-    for (name, fields, delete) in cases {
+    for (name, fields) in [("Location", StopFields::Opacity), ("Opacity", StopFields::Opacity), ("Transparency", StopFields::Transparency)] {
         for removed in [false, true] {
             let case = format!("{name}, the first stop is removed: {removed}");
             let stops = Rc::new(RefCell::new(start.clone()));
@@ -717,13 +713,13 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
             fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
             assert_ne!(stop(1), Some(start.color[0]), "{case}: the typed number applies");
             if removed {
-                let button = fixture.by_label(delete).unwrap_or_else(|| panic!("the button {delete}"));
-                fixture.access(AccessActionKind::Click, &button).settle();
-                assert_eq!(stop(1), None, "{case}: the button removes the first stop");
+                // The selection keeps its index, which is the second stop's now.
+                let gone = stops.borrow_mut().color.remove(0);
+                assert_eq!(gone.tag, 1, "{case}: the host removes the first stop");
             } else {
                 *selected.borrow_mut() = Some(StopRef::Color(1));
-                fixture.settle();
             }
+            fixture.settle();
 
             let turned = stops.borrow().clone();
             fixture.key(Key::Escape, Modifiers::NONE).settle();

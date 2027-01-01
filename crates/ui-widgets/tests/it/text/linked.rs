@@ -11,6 +11,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::Adjust;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout};
@@ -313,17 +314,17 @@ fn a_field_left_empty_leaves_the_other_field_alone() {
 /// that a field has a number.
 #[trial]
 fn a_step_of_another_field_is_not_the_edit_of_the_empty_one() {
-    use craft_ui::testing::focus::AccessActionKind;
-
     let values: Values = Rc::new(Cell::new(same(50.0, 80.0)));
-    let edits = Rc::new(RefCell::new(Vec::new()));
-    let (shown, seen) = (values.clone(), edits.clone());
+    // What the output says in the passes with an edit, and in the last pass.
+    let (edits, is_empty) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (shown, seen, said) = (values.clone(), edits.clone(), is_empty.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut current = shown.get();
         let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
         if !out.events.is_empty() {
             seen.borrow_mut().push(out.empty_draft);
         }
+        said.set(out.empty_draft);
         shown.set(current);
     });
     fixture.settle();
@@ -332,8 +333,11 @@ fn a_step_of_another_field_is_not_the_edit_of_the_empty_one() {
     fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
     assert_eq!(edits.borrow().last(), Some(&true), "the first field is empty");
 
-    fixture.access(AccessActionKind::Increment, &fields[1]).settle();
+    // The step moves the focus to the other field. The focus returns in the same frame, so the first text stays empty.
+    let step = access_request_on(AccessActionKind::Increment, &fields[1]);
+    fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &fields[0])]).settle();
     assert_eq!(edits.borrow().last(), Some(&false), "the step is the other field's edit");
+    assert!(is_empty.get(), "the first field is still empty after the step");
     let [first, second] = numbers(values.get());
     assert!(second > 80.0, "the other field stepped: {second}");
     assert_eq!(first, 50.0, "the empty field keeps its value");
