@@ -1,7 +1,7 @@
 //! The drawing model's entities: common properties, geometry, text, hatches, dimensions.
 
 use craft_dxf::model::text::{MTextColumns, decode_contents, decode_line, encode_contents, encode_line, map_text_groups};
-use craft_dxf::model::{Color, Document, Entity, EntityKind, HatchEdge, HatchPath, Lineweight, Transparency, entity_records, records};
+use craft_dxf::model::{Color, Document, Entity, EntityKind, HatchEdge, HatchPath, Lineweight, Transparency, entity_groups, entity_records, records};
 use craft_dxf::{Tag, parse};
 
 fn tags(text: &str) -> Vec<Tag> {
@@ -409,14 +409,62 @@ fn an_attributes_vertical_alignment_is_group_74_not_the_field_length() {
 
 #[test]
 fn entity_groups_written_after_the_entitys_own_marker() {
-    // An AcDbEntity subclass without a layer: the run of entity codes after the LINE's own marker
+    // An AcDbEntity subclass without a layer: the run of entity codes after the MTEXT's own marker
     // is the entity's.
-    let c = one("0|LINE|5|2A|100|AcDbEntity|100|AcDbLine|8|Walls|62|1|370|50|10|1.0|20|2.0|48|9.0").common;
+    let c = one("0|MTEXT|5|2A|100|AcDbEntity|100|AcDbMText|8|Walls|62|1|370|50|10|1.0|20|2.0|48|9.0").common;
     assert_eq!((c.layer.as_str(), c.color, c.lineweight), ("Walls", Color::Index(1), Lineweight::Hundredths(50)));
     assert_eq!(c.ltscale, 1.0, "the run ends at the entity's own first group");
     // With a layer in AcDbEntity, nothing after the entity's marker is taken.
     let c = one("0|MTEXT|100|AcDbEntity|8|A|100|AcDbMText|62|3|48|7.0").common;
     assert_eq!((c.layer.as_str(), c.color, c.ltscale), ("A", Color::ByLayer, 1.0));
+}
+
+#[test]
+fn entity_groups_anywhere_in_a_record_that_cannot_reuse_their_codes() {
+    let common = "62|3|370|50|6|DASHED|48|2.0|390|B";
+    let point = "10|0.0|20|0.0|30|0.0";
+    for (kind, markers, own) in [
+        ("LINE", ["AcDbLine", "AcDbLine"], "11|1.0|21|1.0"),
+        ("CIRCLE", ["AcDbCircle", "AcDbCircle"], "40|1.0"),
+        ("ARC", ["AcDbCircle", "AcDbArc"], "40|1.0|50|0.0|51|90.0"),
+        ("TEXT", ["AcDbText", "AcDbText"], "40|1.0|1|A"),
+        ("INSERT", ["AcDbBlockReference", "AcDbBlockReference"], "2|B"),
+        ("INSERT", ["AcDbMInsertBlock", "AcDbMInsertBlock"], "2|B|70|2|44|5.0"),
+        ("LWPOLYLINE", ["AcDbPolyline", "AcDbPolyline"], "90|1|70|0"),
+    ] {
+        let [first, second] = markers;
+        for record in [
+            format!("0|{kind}|100|AcDbEntity|100|{first}|{point}|{own}|100|{second}|8|Walls|{common}"),
+            format!("0|{kind}|100|AcDbEntity|8|Walls|100|{first}|{common}|{point}|{own}"),
+        ] {
+            let c = one(&record).common;
+            assert_eq!(
+                (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_deref(), c.ltscale, c.plot_style),
+                ("Walls", Color::Index(3), Lineweight::Hundredths(50), Some("DASHED"), 2.0, Some(0xB)),
+                "{record}"
+            );
+        }
+    }
+    let c = one("0|LINE|100|AcDbEntity|8|A|62|3|380|1|100|AcDbLine|420|255|380|0|390|B").common;
+    assert_eq!((c.color, c.plot_style), (Color::Index(3), None), "what AcDbEntity sets wins over a later group");
+    // An embedded object ends the record's own groups, and an application's are not among them.
+    let c = one("0|TEXT|100|AcDbEntity|8|A|100|AcDbText|102|{APP|62|5|102|}|101|Embedded Object|62|6").common;
+    assert_eq!(c.color, Color::ByLayer);
+}
+
+#[test]
+fn entity_groups_copy_only_a_record_with_late_ones() {
+    use std::borrow::Cow;
+    for (record, copied) in [
+        ("100|AcDbEntity|8|A|62|3|100|AcDbLine|10|0.0|11|1.0", false),
+        ("8|A|62|3|10|0.0|11|1.0", false),
+        ("100|AcDbEntity|8|A|100|AcDbLine|10|0.0|62|3", true),
+        // One subclass that may reuse the codes is enough to leave them to the entity.
+        ("100|AcDbEntity|8|A|100|AcDbText|62|3|100|AcDbAttributeDefinition|2|T", false),
+    ] {
+        let t = tags(record);
+        assert_eq!(matches!(entity_groups(&t), Cow::Owned(_)), copied, "{record}");
+    }
 }
 
 #[test]

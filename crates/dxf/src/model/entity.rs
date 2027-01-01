@@ -44,8 +44,27 @@ pub struct Common {
 /// The AcDbEntity group codes a writer can put after the entity's own subclass marker instead
 /// (DXF Reference, Common Group Codes for Entities): paper space, layout, layer, linetype,
 /// material, colour, lineweight, linetype scale, visibility, true colour, colour name,
-/// transparency, plot style and shadow mode.
-const ENTITY_CODES: [i32; 14] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 440, 390, 284];
+/// transparency, plot style (also 380, ByBlock) and shadow mode.
+const ENTITY_CODES: [i32; 15] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 440, 380, 390, 284];
+
+/// Subclasses whose own data uses none of [`ENTITY_CODES`]. In a record made only of these (and
+/// AcDbEntity) such a code can only mean the common property, wherever it stands.
+const PLAIN_SUBCLASSES: [&str; 14] = [
+    "AcDbArc",
+    "AcDbBlockReference",
+    "AcDbCircle",
+    "AcDbEllipse",
+    "AcDbFace",
+    "AcDbLine",
+    "AcDbMInsertBlock",
+    "AcDbPoint",
+    "AcDbPolyline",
+    "AcDbRay",
+    "AcDbSpline",
+    "AcDbText",
+    "AcDbTrace",
+    "AcDbXline",
+];
 
 /// The groups of the AcDbEntity subclass: the record up to the entity's own subclass marker (all
 /// of it in files without markers, and in records with no AcDbEntity marker, whose layer and
@@ -53,22 +72,42 @@ const ENTITY_CODES: [i32; 14] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 
 /// the codes: an MTEXT's column width is 48. Markers inside an application-defined group do not
 /// count.
 ///
-/// Some writers leave the AcDbEntity subclass without a layer and put its groups right after the
-/// entity's own marker. Every entity has a layer, so its absence marks that layout, and the run
-/// of [`ENTITY_CODES`] that starts after the marker is read too. The run ends at the first other
-/// code, so the entity's own groups that reuse a code are not taken for it. Only such a record
-/// pays for the copy.
-fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
-    let is_entity = |t: &Tag| t.str_ref().is_some_and(|s| s == "AcDbEntity");
-    let marked = outside_app(tags).any(|(_, t)| t.code == 100 && is_entity(t));
-    let end = outside_app(tags).find(|(_, t)| (marked && t.code == 100 && !is_entity(t)) || t.code == 101).map_or(tags.len(), |(i, _)| i);
+/// Some writers put these groups after the entity's own marker. In a record whose own subclasses
+/// never use the codes (a LINE, a CIRCLE, a TEXT, an INSERT and the like) they are read wherever
+/// they stand, as the DXF Reference asks of a reader ("Do not write programs that rely on the order
+/// given here"). A colour index (62) or a ByBlock plot style (380) inside AcDbEntity wins over a
+/// later true colour (420) or plot style (390), which would override it if both were read.
+///
+/// Any other record may reuse the codes, so only one whose AcDbEntity subclass has no layer is
+/// read further: every entity has a layer, so its absence marks that layout. Only the run of entity
+/// codes that starts right after the marker is read then; it ends at the first other code, and at a
+/// 380. Only a record with such groups pays for the copy.
+///
+/// The result may still hold application-defined groups: read it through [`Groups`] or
+/// [`outside_app`].
+pub fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
+    let is = |t: &Tag, name: &str| t.str_ref().is_some_and(|s| s == name);
+    let marked = outside_app(tags).any(|(_, t)| t.code == 100 && is(t, "AcDbEntity"));
+    let end = outside_app(tags).find(|(_, t)| (marked && t.code == 100 && !is(t, "AcDbEntity")) || t.code == 101).map_or(tags.len(), |(i, _)| i);
     let groups = tags.get(..end).unwrap_or(tags);
     let after_own_marker = marked && tags.get(end).is_some_and(|t| t.code == 100);
-    if !after_own_marker || outside_app(groups).any(|(_, t)| t.code == 8) {
+    if !after_own_marker {
         return Cow::Borrowed(groups);
     }
-    let run = outside_app(tags.get(end + 1..).unwrap_or_default()).map(|(_, t)| t).take_while(|t| ENTITY_CODES.contains(&t.code));
-    Cow::Owned(groups.iter().chain(run).cloned().collect())
+    let own = || outside_app(tags.get(end..).unwrap_or_default()).map(|(_, t)| t).take_while(|t| t.code != 101);
+    let has = |code| outside_app(groups).any(|(_, t)| t.code == code);
+    let late: Vec<&Tag> = if own().filter(|t| t.code == 100).all(|t| PLAIN_SUBCLASSES.iter().any(|name| is(t, name))) {
+        let (indexed, by_block) = (has(62), has(380));
+        own().filter(|t| ENTITY_CODES.contains(&t.code) && !(indexed && t.code == 420) && !(by_block && matches!(t.code, 380 | 390))).collect()
+    } else if has(8) {
+        Vec::new()
+    } else {
+        own().skip(1).take_while(|t| t.code != 380 && ENTITY_CODES.contains(&t.code)).collect()
+    };
+    if late.is_empty() {
+        return Cow::Borrowed(groups);
+    }
+    Cow::Owned(groups.iter().chain(late).cloned().collect())
 }
 
 impl Common {

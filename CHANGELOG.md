@@ -47,6 +47,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GradientRamp::colors` also samples that place, so the bar draws the turn in the ramp.
 - `sample` centers a midpoint that is not a number. Before, it gave a color that was not a number.
 
+### craft-dxf: entity properties written after an entity's own groups are read
+
+- `Common::read` reads an entity's layer, colour, linetype, lineweight, linetype scale, visibility, transparency and
+  plot style wherever they stand in a LINE, CIRCLE, ARC, ELLIPSE, TEXT, INSERT, POINT, LWPOLYLINE, SPLINE, SOLID, TRACE,
+  3DFACE, RAY or XLINE, whose own groups never use those codes. It read them after the entity's own marker only
+  when the AcDbEntity subclass had no layer, and only up to the first other group. A colour index or a ByBlock plot
+  style inside AcDbEntity wins over a later true colour or plot style.
+- New: `model::entity_groups` gives those groups, for an application that reads the properties itself.
+
 ### craft-image-codecs: the resolution of a TIFF with only an XResolution, and of the page that opens
 
 - `decode`, `decode_tiff_page` and `tiff_directory_resolution` use a TIFF directory's XResolution for both axes when its
