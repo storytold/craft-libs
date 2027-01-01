@@ -101,18 +101,16 @@ pub struct FileDialog {
     pub format_label: Option<String>,
 }
 
-/// How the portal's Save dialog shows a request ([`Dialogs::ask_save`]): in a sandbox, and when the
-/// service asks again for a name the document portal did not grant. The default shows a request as
-/// [`FileDialog`] alone describes it.
+/// How the Windows and portal Save dialogs show a request ([`Dialogs::ask_save`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SaveHint {
-    /// The dialog shows `file_name` with its extension instead of the stem: the document portal
-    /// grants only the exact name the dialog answers.
+    /// The portal dialog shows `file_name` with its extension instead of the stem. The document
+    /// portal grants only the exact name the dialog answers.
     pub keeps_extension: bool,
-    /// The index of the filter the dialog starts on. When no valid index is given, `picked_type`
-    /// starts on the filter with the longest matching suffix, with the first filter winning ties.
-    /// Without `picked_type`, the first matching filter is used. If none match, the dialog starts
-    /// on the first offered filter.
+    /// The index of the filter the dialog starts on. With no valid index, Windows starts on the
+    /// first offered filter. The portal uses the longest matching suffix with `picked_type`, with
+    /// the first filter winning ties. Without `picked_type`, it uses the first matching filter.
+    /// If none match, it starts on the first offered filter.
     pub filter: Option<usize>,
     /// The recipient can settle an offered suffix removed from the portal's suggested name.
     pub picked_type: bool,
@@ -256,7 +254,7 @@ pub enum Answer {
     /// The chosen files or folder.
     Paths(Vec<PathBuf>),
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
-    /// current filter, or the macOS panel's Format menu; rfd reports `None`).
+    /// current filter, the macOS panel's Format menu, or the Windows Save dialog's file type; rfd reports `None`).
     Saved {
         /// The name as typed. The macOS panel keeps only the last part of an extension with a dot in
         /// it: `backup` saved as a `tar.gz` type is `backup.gz` here, and `backup.tar.gz` from

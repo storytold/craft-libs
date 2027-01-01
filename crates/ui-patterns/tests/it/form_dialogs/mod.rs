@@ -37,6 +37,7 @@ pub(crate) mod preview_width;
 pub(crate) mod properties;
 pub(crate) mod save_for_web;
 pub(crate) mod save_for_web_format_order;
+pub(crate) mod save_for_web_four_up;
 pub(crate) mod save_for_web_pixel_readout;
 pub(crate) mod save_for_web_reduction_list;
 pub(crate) mod scale_styles_menu;

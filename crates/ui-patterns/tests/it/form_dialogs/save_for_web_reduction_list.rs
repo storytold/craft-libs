@@ -369,12 +369,17 @@ fn a_colour_answered_after_the_reduction_left_and_came_back_within_one_pass_leav
 /// gets the event each time. Guards against an edit that changes nothing making the table Custom.
 #[trial]
 fn unshift_all_makes_the_table_custom_only_where_it_can_change_a_colour() {
-    for (web_shifted, switches) in [(Some(Vec::new()), false), (Some(vec![[0, 0, 255]]), true), (None, true)] {
+    for (web_shifted, switches) in [(Some(vec![[1, 2, 3]]), false), (Some(vec![[0, 0, 255]]), true), (None, true)] {
         let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif()).color_tables(REFERENCE_LIST.to_vec()));
         let mut marks = TableMarks::default();
         marks.web_shifted = web_shifted.clone();
         with_web(&host, |web| web.set_marks(marks));
         show_palette(&host, &mut fixture);
+        if web_shifted.is_none() {
+            // Without the host's web-shift state, the entry needs a selection to be on.
+            with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorSelection", serde_json::json!(["#ff0000"]))).expect("a selection");
+            fixture.settle();
+        }
         let before = with_web(&host, |web| web.current().color_table);
         let _ = table_events(&host);
         let menu = fixture.by_label("Color Table Menu").expect("the table menu button");

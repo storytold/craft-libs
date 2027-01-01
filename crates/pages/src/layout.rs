@@ -248,7 +248,8 @@ impl PagedLayout {
     /// [`white_space_pad`](PageSpacing::white_space_pad) shows, a [`seam`](PageSpacing::seam)
     /// between pages. The first page keeps its top and the last its bottom. Rects keep the full
     /// page size, so page coordinates still map as `(p - rect.min) / scale`; neighbouring rects
-    /// overlap in the hidden margins. The pad scales with `scale` (page points), the seam does not
+    /// overlap in the hidden margins. A band that reaches the bottom records the moved rect's own
+    /// height, so it still compares as uncut despite rounding. The pad scales with `scale` (page points), the seam does not
     /// (WordCraft's `WHITE_SPACE_PAD` times the scale, `SEAM` as is). Only for one column and more than one page; otherwise the
     /// layout is unchanged.
     // wordcraft: crates/ui-egui/src/canvas/geometry.rs:28 `collapse_white_space` (its
@@ -270,8 +271,12 @@ impl PagedLayout {
             let top = if i == 0 { 0.0 } else { (finite(body_top, 0.0) * scale - pad).clamp(0.0, height) };
             let bottom = if i + 1 == count { height } else { (finite(body_bottom, 0.0) * scale + pad).clamp(top, height) };
             let y = cursor - top;
-            rects.push(Rect::from_origin_size(Point::new(rect.x0, y), rect.size()));
-            bands.push((top, bottom));
+            let moved = Rect::from_origin_size(Point::new(rect.x0, y), rect.size());
+            // Moving the rect can change its height by a rounding error; an uncut bottom is
+            // recorded as the moved rect's own height, so it still compares as untrimmed.
+            let recorded = if bottom == height { moved.height() } else { bottom };
+            rects.push(moved);
+            bands.push((top, recorded));
             cursor = y + bottom + spacing.seam;
         }
         self.rects = rects;
