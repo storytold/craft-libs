@@ -14,9 +14,9 @@
 //! records no identifier, or whose resolved file has none, is refused, because nothing then shows it is the same file.
 //!
 //! Refusals are reported as follows. An open-documents event whose list is longer than [`MAX_ITEMS`] gets an error in its
-//! reply (`-50`, paramErr, with a message). Every other refusal is silent: a bookmark that does not resolve to its file, a
-//! path that is no file (which the caller checks), and an event with no direct object. The reply has already gone when
-//! the caller drains the queue, so a silent refusal cannot be reported to the sender.
+//! reply (`-50`, paramErr, with a message). An event with no direct object and a bookmark that cannot be matched to its
+//! recorded file are refused silently. The caller checks the resolved bookmark's path and decides which plain file
+//! URLs to open. The reply has already gone when the caller drains the queue.
 //!
 //! [`DocumentEvents`] unregisters the two handlers when it is dropped, whether or not another handler has since replaced
 //! them: NSAppleEventManager keeps no record of which handler is set, so nothing here can check. An app that sets its own

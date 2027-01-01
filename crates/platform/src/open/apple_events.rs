@@ -39,9 +39,9 @@ struct Listening {
 /// GetURL is not taken. The system gives that event to the process's one handler, so a listener that takes it would
 /// discard the links of every scheme the app declares. An app with its own URL schemes needs a handler for its links.
 ///
-/// An open request that names more than 4096 items is refused with an error in its reply. Other refusals are silent, and
-/// send no reply error: a bookmark that does not resolve to the file it recorded, a bookmark that resolves to no existing
-/// file, and a path that is not a file.
+/// An open request that names more than 4096 items is refused with an error in its reply. A bookmark is silently
+/// refused if it cannot be resolved to the recorded file, including when the target is missing or a directory.
+/// Plain file URLs pass their paths to the app even when the path is missing or names something other than a file.
 pub fn install(sender: IntakeSender) -> AppleEvents {
     let Some((events, inbox)) = DocumentEvents::install() else {
         return AppleEvents { _listening: None };

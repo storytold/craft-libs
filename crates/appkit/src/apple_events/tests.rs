@@ -143,6 +143,29 @@ fn a_moved_bookmark_opens_the_file_where_it_now_is() {
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
+/// Foundation may return the old name even while the original file still exists at its new name. Both forms of the
+/// event must either open the original document or refuse the bookmark.
+#[test]
+fn a_moved_bookmark_never_opens_the_replacement_at_its_old_name() {
+    let directory = scratch("replaced");
+    let original = directory.join("original");
+    let moved = directory.join("moved");
+    std::fs::write(&original, b"original").expect("create the original");
+    let direct = bookmark(&original);
+    std::fs::rename(&original, &moved).expect("move the original");
+    std::fs::write(&original, b"replacement").expect("reuse the old name");
+
+    for descriptor in [list(&[&direct]), direct] {
+        let opened = items(&descriptor).expect("within the bound");
+        let [item] = opened.as_slice() else { panic!("expected one item, got {opened:?}") };
+        assert!(item.bookmark);
+        if let Some(path) = &item.path {
+            assert_eq!(path, &moved);
+        }
+    }
+    std::fs::remove_dir_all(&directory).expect("clean up");
+}
+
 /// A bookmark that records no file identifier cannot show that its file is the one Foundation resolved it to, so it is
 /// refused even though its file exists where it resolves.
 #[test]
