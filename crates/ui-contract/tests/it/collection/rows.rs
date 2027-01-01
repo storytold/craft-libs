@@ -1086,6 +1086,8 @@ struct SheetRig {
     docked: bool,
     /// Let a secondary click pick cells and move the keyboard lead.
     secondary_picks: bool,
+    /// The position of a hidden row. The sheet has no frozen column then.
+    hidden_row: Option<u32>,
     /// The cells that the last pass showed, each with its whole rect.
     shown: Vec<(CellAt<usize>, Rect)>,
 }
@@ -1108,6 +1110,7 @@ impl SheetRig {
             rtl: false,
             docked: false,
             secondary_picks: false,
+            hidden_row: None,
             shown: Vec::new(),
         };
         rig.idle(3);
@@ -1128,7 +1131,7 @@ impl SheetRig {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, shown, .. } = self;
+        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, .. } = self;
         let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
         log.selected_cells.borrow_mut().clear();
         frames.frame(events, |ui| {
@@ -1136,6 +1139,7 @@ impl SheetRig {
             let mut held = selection.clone();
             in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
                 let mut sheet = Sheet::new().column_total(*columns).merges(merges.as_slice()).selection(Bind::bound(&mut held)).id_salt("sheet");
+                sheet.hidden_row = *hidden_row;
                 if bound.is_some() {
                     sheet.items = sheet.items.keyboard_lead(*bound);
                 }
@@ -1149,8 +1153,8 @@ impl SheetRig {
                     let mut row = ProbeRow::new(*key, log);
                     row.cells = item.cells().iter().map(|(_, rect)| *rect).collect();
                     shown.extend(item.cells().iter().map(|(column, rect)| {
-                        let column = COLUMNS.iter().position(|name| ColumnKey::new(name) == *column).expect("a column of the sheet");
-                        (CellAt::new(*key, column as u32), *rect)
+                        let named = |at: &u32| *column == ColumnKey::new(COLUMNS[*at as usize]) || *column == ColumnKey::index(*at);
+                        (CellAt::new(*key, (0..COLUMNS.len() as u32).find(named).expect("a column of the sheet")), *rect)
                     }));
                     row
                 }));
@@ -1525,6 +1529,64 @@ fn check_lead_on_a_shown_row(click: fn(Pos2) -> [egui::Event; 2]) {
         frames.frame(vec![event], &mut show);
     }
     assert_eq!(log.leads().last(), Some(&1));
+}
+
+/// 17.7: the lead stays on the first part of a merged cell that shows after the press on it, so a key goes on from there.
+/// It follows a selection that the host changes afterwards.
+#[trial]
+fn the_lead_stays_on_the_shown_part_of_a_merged_cell() {
+    let pressed = || {
+        let mut rig = SheetRig::new(0..8, CellAt::new(5, 4));
+        (rig.hidden_row, rig.merges) = (Some(0), vec![CellRange::cells(CellAt::new(0, 0), CellAt::new(2, 1))]);
+        rig.idle(2);
+        rig.click(Vec2::new(1.5 * CELL_W, 1.5 * ROW_H));
+        rig.idle(2);
+        assert_eq!(rig.active(), CellAt::new(0, 0), "premise: the press in row 2 selected the merged cell");
+        assert_eq!(rig.log.leads().last(), Some(&1), "the lead is on the first row that shows");
+        rig
+    };
+    let mut rig = pressed();
+    rig.press(Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(rig.log.leads().last(), Some(&2), "Ctrl+Down moves the lead alone from row 1");
+    let mut rig = pressed();
+    rig.press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(1, 2), "Right leaves the merged cell along a row that shows");
+    let mut rig = pressed();
+    rig.select(CellAt::new(4, 2));
+    rig.press(Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(rig.log.leads().last(), Some(&5), "the lead went to the cell that the host selected");
+}
+
+/// 17.7: a click on a part of a merged cell that the view cuts off scrolls by what shows the merged cell whole. One that
+/// does not fit the view stays where it is while the clicked part shows, and so does one that starts in a frozen column.
+#[trial]
+fn a_click_on_a_part_of_a_merged_cell_shows_all_that_fits() {
+    let (top, right, low) = (CellAt::new(0, 0), CellAt::new(1, 4), CellAt::new(20, 1));
+    for rtl in [false, true] {
+        let forward = if rtl { Key::ArrowLeft } else { Key::ArrowRight };
+        for (what, start, key, merge, click, scrolled) in [
+            ("the last column is cut", top, None, ((3, 2), (3, 3)), (2.5, 3.5), (0.3, 0.0)),
+            ("the first column is cut", right, Some(forward), ((3, 3), (3, 4)), (2.2, 3.5), (2.0, 0.0)),
+            ("wider than the view", top, None, ((3, 1), (3, 5)), (2.5, 3.5), (0.0, 0.0)),
+            ("from the frozen column", right, Some(forward), ((3, 0), (3, 1)), (0.5, 3.5), (2.3, 0.0)),
+            ("the last row is cut", top, None, ((8, 1), (9, 1)), (1.5, 8.5), (0.0, 0.5)),
+            ("the first row is cut", low, Some(Key::ArrowDown), ((12, 1), (14, 1)), (1.5, 1.0), (0.0, 12.0)),
+            ("higher than the view", top, None, ((2, 1), (20, 1)), (1.5, 4.5), (0.0, 0.0)),
+        ] {
+            let mut rig = SheetRig::cut_off(start, rtl);
+            if let Some(key) = key {
+                rig.press(key, Modifiers::NONE);
+            }
+            let ((first_row, first_column), (last_row, last_column)) = merge;
+            let first = CellAt::new(first_row, first_column);
+            rig.merges = vec![CellRange::cells(first, CellAt::new(last_row, last_column))];
+            rig.idle(1);
+            rig.click(Vec2::new(click.0 * CELL_W, click.1 * ROW_H));
+            assert_eq!(rig.active(), CellAt::new(first_row as usize, first_column), "{what}, right to left {rtl}");
+            let wanted = Vec2::new(scrolled.0 * CELL_W, scrolled.1 * ROW_H);
+            assert!((rig.scrolled() - wanted).length() < SAME, "{what}, right to left {rtl}: {:?}, not {wanted:?}", rig.scrolled());
+        }
+    }
 }
 
 /// 17.7: a press on any part of a merged cell leaves the lead at its first cell, where Page Down starts. Ctrl+click takes

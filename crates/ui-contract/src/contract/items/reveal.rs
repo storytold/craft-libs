@@ -239,7 +239,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     ) -> Vec<usize> {
         let mut measured = Vec::new();
         // The rows measured ahead are those up to the revealed row, or every row in view above the body.
-        let (last, tail, column) = match self.revealing.take() {
+        let (mut last, tail, column) = match self.revealing.take() {
             Some(Revealing::Spot(Spot { row, column })) => (row.filter(|&at| layout.shown(at)), None, column),
             Some(Revealing::Tail(span)) => (None, Some(span), None),
             None => return measured,
@@ -247,12 +247,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let ctx = ui.ctx().clone();
         let (striped, tree) = (comp.items().striped, matches!(layout.nav(), craft_behavior::NavShape::Tree));
         let height_key = layout.height_cache_key();
+        let center = last.is_some_and(|at| comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at)));
+        // A merged cell that fits the view shows whole: its first or last row and column stand in for those of its part.
+        let merged = last.zip(column).filter(|_| self.sheet).and_then(|(at, column)| self.merged_ends(comp, layout, at, column));
+        if let (Some(at), Some([rows, _])) = (last.filter(|_| !center), merged) {
+            let place = |row| {
+                let rect = layout.rect(row, ScrollPos { x: 0.0, y: self.offset });
+                Some(f64::from(rect.min.y)..f64::from(rect.max.y))
+            };
+            last = Some(line_to_show(at, rows, place, f64::from(layout.frozen_band(at))..f64::from(view.height())));
+        }
         loop {
             if last.is_none() && tail.is_none() {
                 break;
             }
             if let Some(at) = last {
-                let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
                 self.aim_reveal(layout, at, view.height(), center);
             }
             if let Some(span) = tail {
@@ -316,9 +325,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             self.take_extent(comp, &ctx, id, &**layout);
         }
-        if let Some(column) = column {
+        if let Some(mut column) = column {
             // Measuring the revealed rows can make the docked bar appear or disappear.
             let clear = if comp.items().docked_bar { self.clear_of_bar(view, bar_look(&self.scroll_look(), true).lane(), false) } else { view };
+            if let (Some([_, columns]), Some((_, begin))) = (merged, self.column_place(layout, column)) {
+                let place = |column| self.column_place(layout, column).map(|(place, _)| place);
+                column = line_to_show(column, columns, place, begin..f64::from(clear.width()));
+            }
             self.aim_column(layout, column, clear.width(), view.width());
         }
         measured
@@ -380,5 +393,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     pub(super) fn tail_top(&self, comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> f32 {
         let empty = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, ctx, id)).max(0.0) } else { 0.0 };
         (layout.content_size().y as f32).max(empty)
+    }
+}
+
+/// The line to scroll to, so that a merged cell which fits `room` shows whole there: its `first` line while its start is
+/// cut off, else its `last` one. `place` gives where a line stands. The line `at` for a merged cell that does not fit.
+fn line_to_show(at: usize, (first, last): (usize, usize), place: impl Fn(usize) -> Option<Range<f64>>, room: Range<f64>) -> usize {
+    match (place(first), place(last)) {
+        (Some(start), Some(end)) if end.end - start.start <= room.end - room.start => {
+            if start.start < room.start {
+                first
+            } else {
+                last
+            }
+        }
+        _ => at,
     }
 }

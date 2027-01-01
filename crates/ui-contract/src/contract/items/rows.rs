@@ -241,10 +241,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// The row and the column for the lead after a press on row `at` at `column` that leaves the selection in place: the
-    /// first cell of the merged cell there, or the pressed cell while the row of that first cell is hidden.
+    /// first shown part of the merged cell there, or the pressed cell where a press selects nothing.
     pub(super) fn cell_landing(&self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize) -> (usize, usize) {
         let target = CellAt::new(self.source.key(at), column as u32);
-        let landing = self.with_cell_space(comp, layout, |space| space.landing(&target)).filter(|cell| layout.shown(cell.row as usize));
+        let landing = self.with_cell_space(comp, layout, |space| space.landing(&target).and_then(|cell| space.shown_part(cell)));
         landing.map_or((at, column), |cell| (cell.row as usize, cell.column as usize))
     }
 
@@ -252,8 +252,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// computed from the lead (from the head while the range extends). The selection follows unless the lead moves
     /// alone (Ctrl): a one-cell arrow runs the collection's cell rules as an arrow (`step`, or `extend` with Shift),
     /// any other move as a click on the target (`select`, or `extend_to` with Shift). The lead goes to where the
-    /// rules put the active cell. Returns what to bring into view: the lines of the head while the range extends
-    /// (`CellSelection::head_lines`), else the lead's cell.
+    /// rules put the active cell, or to the first shown part of a merged one. Returns what to bring into view: the lines
+    /// of the head while the range extends (`CellSelection::head_lines`), else the lead's cell.
     pub(super) fn cell_move(&mut self, comp: &C, layout: &C::ItemLayout, mv: NavMove, row: usize, column: usize, mods: MoveMods) -> Spot {
         let Some(mut cells) = self.selection.cells().cloned() else {
             if self.lead.key.as_ref() != Some(&self.source.key(row)) {
@@ -287,7 +287,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     (None, true) => cells.extend_to(target, space),
                     (None, false) => cells.select(target, space),
                 };
-                (moved || (lost && started), cells.active_at(space), cells.head_lines(head, space))
+                let active = cells.active_at(space).map(|active| space.shown_part(active).unwrap_or(active));
+                (moved || (lost && started), active, cells.head_lines(head, space))
             });
             if let Some(active) = active {
                 (at, across) = (active.row as usize, active.column as usize);
@@ -309,8 +310,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// A press on row `at` at `column`: the selection follows the modifiers, and the caller moves the lead. A press
     /// selects the cell, Shift extends from the anchor cell, and Cmd/Ctrl adds a range at an unselected cell or
     /// takes a selected one out. A cell that the view cuts off scrolls into it, unless the press cannot select it.
-    /// Returns the row and the column for the lead: the pressed cell, or the first cell of a merged cell that the press
-    /// selects or takes out.
+    /// Returns the row and the column for the lead: the pressed cell, or the first shown part of a merged cell that the
+    /// press selects or takes out.
     pub(super) fn cell_press(&mut self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize, mods: craft_keymap::Mods) -> (usize, usize) {
         let (extend, toggle) = (mods.shift, mods.cmd);
         let by = PickBy::Pointer(mods);
@@ -325,7 +326,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return (at, column);
         };
         let target = CellAt::new(key, column as u32);
-        let (changed, landing) = self.with_cell_space(comp, layout, |space| {
+        let (changed, lands, shown) = self.with_cell_space(comp, layout, |space| {
             let landing = space.landing(&target);
             let changed = if toggle {
                 cells.toggle(target, space)
@@ -334,17 +335,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             } else {
                 cells.select(target, space)
             };
-            (changed, landing)
+            (changed, landing.is_some(), landing.and_then(|cell| space.shown_part(cell)))
         });
         if changed {
             self.change_by(cells.change(), by);
         }
         let extends = extend && !toggle;
-        if extends || landing.is_some() {
+        if extends || lands {
             self.reveal_inside(layout, Spot::cell(at, column));
         }
-        let lead = landing.filter(|cell| !extends && layout.shown(cell.row as usize));
-        lead.map_or((at, column), |cell| (cell.row as usize, cell.column as usize))
+        shown.filter(|_| !extends).map_or((at, column), |cell| (cell.row as usize, cell.column as usize))
     }
 
     /// The flags of the visible cells of the row `at`: `SELECTED` for a selected cell and `LEAD` for the lead
@@ -391,14 +391,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some(CellAt::new(cell.row as usize, cell.column))
     }
 
-    /// Where the rules place the active cell of a sheet's selection (`CellSelection::active_at`): the position of its
-    /// row, and the cell by its row key. `None` for the empty selection, for a row that the source does not hold and in a
-    /// collection that selects rows.
+    /// Where the rules place the active cell of a sheet's selection (`CellSelection::active_at`), or the first shown part
+    /// of it in a merged cell whose first row or column is hidden: the position of its row, and the cell by its row key.
+    /// `None` for the empty selection, for a row that the source does not hold and in a collection that selects rows.
     pub(super) fn active_cell(&self, comp: &C, layout: &C::ItemLayout) -> Option<(usize, CellAt<C::Key>)> {
         let cells = self.selection.cells().filter(|_| Self::selects_cells(comp))?;
-        let active = self.with_cell_space(comp, layout, |space| cells.active_at(space))?;
+        let active = self.with_cell_space(comp, layout, |space| {
+            let active = cells.active_at(space)?;
+            Some(space.shown_part(active).unwrap_or(active))
+        })?;
         let at = active.row as usize;
         Some((at, CellAt::new(self.source.key(at), active.column)))
+    }
+
+    /// The first and the last shown row, and the first and the last shown column, of the merged cell of a sheet that the
+    /// cell at row `at` and column `column` is a part of. Lines on the other side of the frozen panes' edge do not count.
+    /// `None` for a cell that is not merged.
+    pub(super) fn merged_ends(&self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize) -> Option<[(usize, usize); 2]> {
+        let merge = self.with_cell_space(comp, layout, |space| space.merge_at(CellAt::new(at as u32, column as u32)))?;
+        let rows = shown_ends(merge.rows(), at, layout.first_navigable(), |row| layout.shown(row))?;
+        let columns = shown_ends(merge.column_span(), column, layout.frozen_columns(), |column| layout.column_shown(column))?;
+        Some([rows, columns])
     }
 
     /// Whether the rows stack one per line down the collection: a list or tree laid out vertically whose selection is
@@ -409,6 +422,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && !cells
             && self.layout.as_ref().is_some_and(|layout| matches!(layout.nav(), craft_behavior::NavShape::Flat | craft_behavior::NavShape::Tree))
     }
+}
+
+/// The first and the last of `lines` that `shown` tells to show and that are, as the line `at`, among the first `frozen`
+/// lines or after them.
+fn shown_ends(lines: std::ops::RangeInclusive<u32>, at: usize, frozen: usize, shown: impl Fn(usize) -> bool) -> Option<(usize, usize)> {
+    let mut lines = lines.map(|line| line as usize).filter(|&line| (line < frozen) == (at < frozen) && shown(line));
+    let first = lines.next()?;
+    Some((first, lines.next_back().unwrap_or(first)))
 }
 
 /// Whether the move is the one that enters a row's children.

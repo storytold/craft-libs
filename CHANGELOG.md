@@ -9,8 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A key that moves the active cell of a `CellGrid`, or of another collection that selects cells, scrolls the sheet
   sideways as well as up and down until the cell shows beside the frozen columns. Before, the sheet stayed where it was
   sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
-- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole, or the clicked part of a merged
-  cell. What is around the sheet stays where it is.
+- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. In a merged cell that is larger
+  than the view, the clicked part shows whole. What is around the sheet stays where it is.
 - Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
   Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
 - `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead
@@ -30,7 +30,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   returned false when it ended a run of Tabs alone, and `advance` when only the current range changed.
 - `CellSpace::landing`, the cell that a click makes active, `CellSpace::is_whole_rows`, `CellSpace::is_whole_columns`,
   `CellRange::top_left` and `PlacedSelection::removed_cell` are new.
-- A press on any part of a merged cell leaves the lead of a collection that selects cells at the first cell of it.
+- A press on any part of a merged cell leaves the lead of a collection that selects cells at the first cell of it, or at
+  the first part that shows when that cell is hidden. An arrow leaves such a merged cell. Before, it went nowhere along a
+  hidden row or column. `CellSpace::shown_part` is new and gives that part.
 - A range of a `CellGrid` that is dragged by its border stays in the sheet as a whole, and `GridEdit::MoveCells` names a
   place where all of it fits. Before, the place could be past the last row or column.
 - A press or a drag on the headers of a `CellGrid` without cells starts no selection.

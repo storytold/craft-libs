@@ -528,7 +528,8 @@ impl CellGrid<'_> {
             let (row, column) = selection.head_lines(before.head(&space), &space).unwrap_or_default();
             self.reveal_lines(row, column);
         } else if let Some(active) = selection.active().copied().filter(|active| Some(active) != before.active()) {
-            self.reveal_lines(Some(active.row), (reveal != KeyReveal::Row).then_some(active.column));
+            let shown = self.space(&order, &hidden_rows, &hidden_columns).shown_part(active).unwrap_or(active);
+            self.reveal_lines(Some(shown.row), (reveal != KeyReveal::Row).then_some(shown.column));
         }
         let (pointer_edits, swapped, clicked) =
             self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);

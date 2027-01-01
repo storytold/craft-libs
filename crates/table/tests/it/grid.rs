@@ -588,6 +588,18 @@ fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
     rig.fixture.idle(2);
     assert_eq!(rig.active(), Some(CellAt::new(0, 1)), "premise: Tab moved the active cell in the pass of the arrow");
     assert!(rig.shows(CellAt::new(0, 99)), "Tab and an extending arrow in one pass: {:?}", rig.state.borrow().scroll);
+
+    // The range grows over a merged cell whose last row is hidden.
+    let model = || Short {
+        rows: LineIndex::new(&BTreeMap::from([(1, 0.0)]), ROW, 200),
+        merges: vec![CellRange::cells(CellAt::new(0, 98), CellAt::new(1, 99))],
+        ..Short::new(200, 100)
+    };
+    let mut rig = rig_over(model, a1(), 1.0, |grid| grid);
+    rig.press(key, modifiers);
+    let range = CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 99));
+    assert_eq!(rig.state.borrow().selection.current(), Some(&range), "premise: the range ends in the hidden row");
+    assert!(rig.shows(CellAt::new(0, 99)), "the end in a hidden row: {:?}", rig.state.borrow().scroll);
 }
 
 /// A key that selects whole lines or the whole sheet in the pass of an arrow that extends the range leaves the sheet where
@@ -651,6 +663,23 @@ fn a_click_on_a_cut_off_cell_shows_it_whole() {
         let after = rig.state.borrow().scroll.x as f32;
         assert!(rig.shows(cut_off) && (after - before - COLUMN / 2.0).abs() < 0.5, "on the border {on_border}: from {before} to {after}");
     }
+}
+
+/// A click on the border over the last part of a merged cell, which shows, scrolls the sheet back to the first part, which
+/// the view cuts off.
+#[trial]
+fn a_click_on_the_border_of_a_merged_cell_shows_it_whole() {
+    let merge = CellRange::cells(CellAt::new(3, 10), CellAt::new(3, 12));
+    let merges = vec![merge.clone()];
+    let mut rig = rig_over(move || Short { merges: merges.clone(), ..Short::new(200, 100) }, CellSelection::range(merge), 1.0, |grid| grid);
+    rig.scroll_to(11.0 * COLUMN, 0.0);
+    let cells = rig.geometry.borrow().as_ref().expect("the grid showed").cells();
+    let at = cells.left_top() + Vec2::new(1.5 * COLUMN, 3.0 * ROW + 1.0);
+    assert!(rig.part_rect(PartKey::new("range_border").at(0)).contains(at), "premise: the border is there");
+    assert!(rig.shows(CellAt::new(3, 12)) && !rig.shows(CellAt::new(3, 10)), "premise: the view cuts off the first part");
+    rig.fixture.click_at(at).idle(2);
+    assert_eq!(rig.active(), Some(CellAt::new(3, 10)));
+    assert!((rig.state.borrow().scroll.x as f32 - 10.0 * COLUMN).abs() < 0.5, "{:?}", rig.state.borrow().scroll);
 }
 
 /// The platform's focus is on the grid while the row of the active cell is hidden.

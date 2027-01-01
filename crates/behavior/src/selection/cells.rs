@@ -285,6 +285,23 @@ impl<'a, K: Value> CellSpace<'a, K> {
         Some(self.first_of(self.place(c)?)).filter(|at| self.is_selectable(*at))
     }
 
+    /// The cell at position `c` while its row and its column show. In a merged cell, a hidden row or column gives way to
+    /// the nearest shown one before it in the merged cell, else to the next one after it. `None` when nothing shows there.
+    pub fn shown_part(&self, c: CellAt<u32>) -> Option<CellAt<u32>> {
+        let (row, column) = self.shown_lines(&self.merge_at(c).unwrap_or_else(|| CellRange::cell(c)), c);
+        Some(CellAt::new(row?, column?))
+    }
+
+    /// The row and the column of `c`, a cell of `range`, each replaced while it is hidden by the nearest shown one before
+    /// it in the range, else by the next one after it. `None` for a way in which the range shows nothing.
+    fn shown_lines(&self, range: &CellRange<u32>, c: CellAt<u32>) -> (Option<u32>, Option<u32>) {
+        let nearest = |hidden: Option<&dyn Fn(u32) -> bool>, at: u32, lines: RangeInclusive<u32>| {
+            let shown = |line: &u32| hidden.is_none_or(|hidden| !hidden(*line));
+            (*lines.start()..=at).rev().find(shown).or_else(|| (at..=*lines.end()).find(shown))
+        };
+        (nearest(self.hidden_rows, c.row, range.rows()), nearest(self.hidden_columns, c.column, range.column_span()))
+    }
+
     /// The cell at position `c`, by its row key.
     pub fn keyed(&self, c: CellAt<u32>) -> CellAt<K> {
         CellAt::new(self.rows.key(c.row as usize), c.column)
@@ -346,9 +363,11 @@ impl<'a, K: Value> CellSpace<'a, K> {
     /// The cell one step from `from` toward `direction`: out of `from`'s merged cell from its far edge, over hidden
     /// rows and columns, onto the merged cell's top-left when it lands in one, and on over cells that aren't
     /// selectable. `None` at the grid's edge, or when no selectable cell lies that way. A `from` past the last row or
-    /// column counts as the [`nearest`](Self::nearest) cell.
+    /// column counts as the [`nearest`](Self::nearest) cell, and the way out of a merged cell starts at a part of it that
+    /// shows ([`shown_part`](Self::shown_part)).
     pub fn neighbour(&self, from: CellAt<u32>, direction: CellDirection) -> Option<CellAt<u32>> {
-        let mut at = self.nearest(from)?;
+        let nearest = self.nearest(from)?;
+        let mut at = self.shown_part(nearest).unwrap_or(nearest);
         if let Some(m) = self.merge_at(at) {
             match direction {
                 CellDirection::Up => at.row = m.top(),
@@ -647,13 +666,15 @@ impl<K: Value> CellSelection<K> {
     /// The row and the column of the [`head`](Self::head) that a view scrolls to after a key extended the current range
     /// from the head `from`. A range of whole rows gives no column while its head stays in the column, and a range of
     /// whole columns gives no row while its head stays in the row: the view shows a part of the range at any scroll that
-    /// way. `None` for the empty selection.
+    /// way. A hidden row or column of the head gives way to the nearest one that the range shows, and there is none when
+    /// the range shows none. `None` for the empty selection.
     pub fn head_lines(&self, from: Option<CellAt<u32>>, space: &CellSpace<'_, K>) -> Option<(Option<u32>, Option<u32>)> {
         let placed = Placed::of(self, space)?;
         let (head, range) = (placed.head(), placed.current());
         let row = !space.is_whole_columns(range) || from.is_none_or(|from| from.row != head.row);
         let column = !space.is_whole_rows(range) || from.is_none_or(|from| from.column != head.column);
-        Some((row.then_some(head.row), column.then_some(head.column)))
+        let shown = space.shown_lines(range, head);
+        Some((shown.0.filter(|_| row), shown.1.filter(|_| column)))
     }
 
     /// A click, or an arrow's landing cell: `c` alone (its merged cell whole, the active cell at the merge's

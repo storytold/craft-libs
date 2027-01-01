@@ -423,6 +423,55 @@ fn a_range_of_whole_lines_names_the_line_that_moved() {
     assert_eq!(CellSelection::default().head_lines(None, &space), None);
 }
 
+// The line of a range's end that a view scrolls to is one that shows: the nearest one before a hidden end, and none in a
+// range that shows none.
+#[test]
+fn a_hidden_end_of_a_range_names_the_nearest_line_that_shows() {
+    let rows = Positions::new(10);
+    let (hidden_rows, hidden_columns) = (|row| (3..=4).contains(&row), |column| column == 6);
+    let space = CellSpace::new(&rows, 8).hidden_rows(&hidden_rows).hidden_columns(&hidden_columns);
+    for (range, lines) in [
+        (r((1, 1), (4, 5)), (Some(2), Some(5))),
+        (r((1, 1), (5, 6)), (Some(5), Some(5))),
+        (r((3, 1), (4, 6)), (None, Some(5))),
+        (r((1, 6), (2, 6)), (Some(2), None)),
+    ] {
+        let sel = CellSelection::range(range.clone());
+        assert_eq!(sel.head_lines(sel.head(&space), &space), Some(lines), "{range:?}");
+    }
+}
+
+// A merged cell with hidden lines is at its nearest part that shows, and an arrow leaves it from there.
+#[test]
+fn a_merged_cell_with_hidden_lines_is_at_a_part_that_shows() {
+    let rows = Positions::new(8);
+    let (hidden_rows, hidden_columns) = (|row| matches!(row, 2 | 5), |column| column == 2);
+    let merges = [r((2, 2), (4, 4)), r((5, 0), (5, 1))];
+    let space = CellSpace::new(&rows, 8).merges(&merges).hidden_rows(&hidden_rows).hidden_columns(&hidden_columns);
+    for (cell, shown) in [(c(2, 2), Some(c(3, 3))), (c(4, 4), Some(c(4, 4))), (c(1, 1), Some(c(1, 1))), (c(2, 1), None), (c(5, 0), None)] {
+        assert_eq!(space.shown_part(cell), shown, "{cell:?}");
+    }
+    for (direction, next) in
+        [(CellDirection::Up, c(1, 3)), (CellDirection::Down, c(6, 3)), (CellDirection::Left, c(3, 1)), (CellDirection::Right, c(3, 5))]
+    {
+        assert_eq!(space.neighbour(c(2, 2), direction), Some(next), "{direction:?}");
+    }
+}
+
+// A merged cell counts as selected by its first cell: where a range holds only a later part of it, Cmd/Ctrl+click adds
+// the merged cell, and the next one takes it out.
+#[test]
+fn a_toggle_goes_by_the_first_cell_of_a_merged_cell() {
+    let rows = Positions::new(4);
+    let merges = [r((0, 1), (0, 2))];
+    let space = CellSpace::new(&rows, 4).merges(&merges);
+    let mut sel = CellSelection::range(space.whole_columns(2, 2).unwrap());
+    assert!(sel.toggle(c(0, 2), &space));
+    assert_eq!((sel.active(), sel.current(), sel.toggled()), (Some(&c(0, 1)), Some(&merges[0]), [].as_slice()));
+    assert!(sel.toggle(c(0, 2), &space));
+    assert_eq!(sel.toggled(), [c(0, 1)]);
+}
+
 /// Numbers that look random and are the same in every run (xorshift64).
 struct Numbers(u64);
 
