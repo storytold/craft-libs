@@ -183,6 +183,13 @@ pub(crate) fn drawing_within<R>(
     draw()
 }
 
+/// Craft patch (omission reports): a page starts with its whole scan allowance and no cut
+/// reported. Nested contexts of the page don't call this; they share the page's.
+pub(crate) fn reset_page_reports() {
+    PAINT_SCAN_LEFT.with(|left| left.set(MAX_PAINT_SCAN));
+    CUT_REPORTED.with(|reported| reported.set(false));
+}
+
 /// Craft patch (omission reports): the page has reported `ContentTruncated` for a cut of its own,
 /// or its content budget ran out, so another cut adds nothing to say.
 pub(crate) fn cut_reported() -> bool {
@@ -396,8 +403,7 @@ impl<'a> Context<'a> {
         NESTED_PAINTS.with(|n| n.set(0));
         CONTENT_LEFT.with(|c| c.set(MAX_PAGE_CONTENT));
         CONTENT_TRUNCATED.with(|truncated| truncated.set(false));
-        PAINT_SCAN_LEFT.with(|left| left.set(MAX_PAINT_SCAN));
-        CUT_REPORTED.with(|reported| reported.set(false));
+        reset_page_reports();
         // PdfCraft patch (89): no form of another page is being drawn.
         FORMS_DRAWING.with(|forms| forms.borrow_mut().clear());
         // PdfCraft patch (73): and fresh JBIG2 decoding, which every image of it shares.

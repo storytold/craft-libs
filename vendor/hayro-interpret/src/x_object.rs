@@ -35,8 +35,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lost {
     /// Nothing to show (a zero-sized image, a subtype that paints nothing, a form with no box and
-    /// nothing to paint), or a loss already reported where it happened (the page's content budget).
+    /// nothing to paint).
     Nothing,
+    /// A form's content that can't be decoded within the page's budget. `decode_content` marks the
+    /// page, and the end of the stream being interpreted reports it; an annotation appearance has
+    /// no such end, so `report_lost_appearance` reports it.
+    Cut,
     /// A picture that can't be read: reported as `ImageDecodeFailure`.
     Picture,
     /// A form that can't be read: reported as `ContentTruncated`.
@@ -46,7 +50,7 @@ pub(crate) enum Lost {
 impl Lost {
     pub(crate) fn warning(self) -> Option<InterpreterWarning> {
         match self {
-            Self::Nothing => None,
+            Self::Nothing | Self::Cut => None,
             Self::Picture => Some(InterpreterWarning::ImageDecodeFailure),
             Self::Content => Some(InterpreterWarning::ContentTruncated),
         }
@@ -109,10 +113,21 @@ pub(crate) fn report_lost_appearance(lost: Lost, dict: &Dict<'_>, rect: Option<R
     let Some(rect) = rect.filter(|r| r.is_finite() && r.width() > 0.0 && r.height() > 0.0) else {
         return;
     };
-    if misses_view(rect, Affine::IDENTITY, context) {
+    let lost = if lost == Lost::Cut { Lost::Content } else { lost };
+    if !has_area_in_view(rect, context) {
         return;
     }
     report_lost(lost, dict, context);
+}
+
+/// Craft patch (omission reports): whether `rect`, placed by the current matrix, overlaps the
+/// area in force over a positive area. Unlike the cull's, no pixel is added; a position that is
+/// not finite counts as inside.
+fn has_area_in_view(rect: Rect, context: &Context<'_>) -> bool {
+    let device = context.get().ctm.transform_rect_bbox(rect);
+    let view = context.bbox();
+    let finite = [device.x0, device.y0, device.x1, device.y1, view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite());
+    !finite || (device.x1.min(view.x1) > device.x0.max(view.x0) && device.y1.min(view.y1) > device.y0.max(view.y0))
 }
 
 /// Craft patch (omission reports): whether a painting operator is in `content`. A stream of
@@ -197,12 +212,12 @@ impl<'a> FormXObject<'a> {
 
     /// Craft patch (omission reports): a form with no readable `/BBox` is `Lost::Content` when its
     /// content paints, and `Lost::Nothing` when it holds nothing to draw; one the page's content
-    /// budget can't hold was reported by `decode_content`.
+    /// budget can't hold is `Lost::Cut`.
     pub(crate) fn try_new(stream: &Stream<'a>) -> Result<Self, Lost> {
         let dict = stream.dict();
 
         // PdfCraft patch: see `context::MAX_PAGE_CONTENT`.
-        let decoded = crate::context::decode_content(stream).ok_or(Lost::Nothing)?;
+        let decoded = crate::context::decode_content(stream).ok_or(Lost::Cut)?;
         // PdfCraft patch: retain absence; present malformed dictionaries stay local-empty.
         let resources = dict
             .contains_key(RESOURCES)
@@ -779,14 +794,10 @@ impl<'a> ImageXObject<'a> {
         // PdfCraft patch (80): an Indexed space with no lookup table at all (missing, or not a
         // string or a stream that decodes) leaves nothing to draw: the image is skipped, and
         // reported. Upstream drew it in DeviceGray.
-        if image_cs
-            .as_ref()
-            .is_some_and(ColorSpace::is_tableless_indexed)
-        {
-            if let Some(sink) = extended_warning_sink {
-                sink(ExtendedWarning::MalformedIndexedImage);
-            }
-            return Err(Lost::Picture);
+        // Craft patch (omission reports): unless the image has no area, which is never reported.
+        let tableless = image_cs.as_ref().is_some_and(ColorSpace::is_tableless_indexed);
+        if tableless && let Some(sink) = extended_warning_sink {
+            sink(ExtendedWarning::MalformedIndexedImage);
         }
 
         let interpolate = dict
@@ -794,11 +805,16 @@ impl<'a> ImageXObject<'a> {
             .or_else(|| dict.get::<bool>(INTERPOLATE))
             .unwrap_or(false);
 
-        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH)).ok_or(Lost::Picture)?;
-        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT)).ok_or(Lost::Picture)?;
-
-        if width == 0 || height == 0 {
+        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH));
+        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT));
+        if width == Some(0) || height == Some(0) {
             return Err(Lost::Nothing);
+        }
+        let (Some(width), Some(height)) = (width, height) else {
+            return Err(Lost::Picture);
+        };
+        if tableless {
+            return Err(Lost::Picture);
         }
 
         if malformed_indexed && let Some(sink) = extended_warning_sink {
@@ -1088,19 +1104,19 @@ impl<'a> ImageXObject<'a> {
         self.selects_opacity_in_data() || self.has_mask_stream() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
     }
 
-    /// Craft patch (omission reports): whether the dictionary names a mask: an `/SMask` or
-    /// `/Mask` stream, a colour key array, or a reference to an object that isn't there (reported
-    /// as a choice; the file means a mask). `/SMask /None` and a `null` entry name none.
+    /// Craft patch (omission reports): whether the dictionary names a mask: an `/SMask` or `/Mask`
+    /// stream, a colour key array, or an entry that is not a stream and is not read as one (a
+    /// missing object, an array or a name other than `/None` for `/SMask`); the file means a
+    /// mask. `/SMask /None` and a `null` entry name none.
     fn declares_mask(&self) -> bool {
         let dict = self.stream.dict();
         let unreadable = |key| {
             dict.contains_key(key)
                 && dict.get::<Stream<'_>>(key).is_none()
-                && dict.get::<Array<'_>>(key).is_none()
-                && dict.get::<Name<'_>>(key).is_none()
                 && dict.get::<hayro_syntax::object::Null>(key).is_none()
+                && dict.get::<Name<'_>>(key).is_none_or(|name| name.as_ref() != b"None")
         };
-        self.has_mask_stream() || dict.get::<Array<'_>>(MASK).is_some() || unreadable(SMASK) || unreadable(MASK)
+        self.has_mask_stream() || unreadable(SMASK) || unreadable(MASK)
     }
 
     /// `/BitsPerComponent`, also by its short name in an inline image.
