@@ -2,7 +2,7 @@
 //! search and stepping through every page, OK and Cancel as before, the steps keyed under the window. The page list
 //! of a short window scrolls on its own, in the classic layout and in the default paged one.
 
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
@@ -128,6 +128,31 @@ fn a_short_paged_window_scrolls_its_categories_without_scrolling_the_page() {
 #[trial]
 fn a_paged_window_at_twice_the_interface_scale_scrolls_its_categories() {
     scrolls_its_categories(PreferencesLayout::Paged, None, 2.0, egui::vec2(720.0, 450.0));
+}
+
+/// On a screen too narrow for the page list beside the page, a select above the page lists the pages, and the arrow
+/// keys in the search field step it as they step the list.
+#[trial]
+fn a_narrow_window_lists_its_pages_in_a_select_the_search_field_steps() {
+    let (mut fixture, _, state) = laid_out("general", PreferencesLayout::Paged);
+    assert!(fixture.by_label("Tools").is_some(), "the list shows the pages in a wide window");
+    fixture.window(egui::vec2(360.0, 500.0)).settle();
+    assert!(fixture.by_label("Tools").is_none(), "the other pages wait in the select's menu");
+    let select = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the page select");
+    let page = fixture.by_label("Snap").expect("the page's row").rect;
+    assert!(select.rect.bottom() <= page.top(), "the select stands above the page: {:?} {page:?}", select.rect);
+
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert_eq!(state.borrow().selected, "tools", "the arrow key steps to the next page");
+    fixture.key(egui::Key::ArrowUp, egui::Modifiers::NONE).settle();
+    assert_eq!(state.borrow().selected, "general", "and back");
+
+    fixture.click(&select).settle();
+    let row = fixture.by_label("Type").expect("the menu lists the pages");
+    fixture.click(&row).settle();
+    assert_eq!(state.borrow().selected, "type", "a pick in the menu shows the page");
 }
 
 /// A window laid out as `layout`, opened at `size` (its own when `None`) at interface scale `scale` on a screen of

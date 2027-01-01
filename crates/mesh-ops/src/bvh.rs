@@ -9,6 +9,7 @@ use std::collections::TryReserveError;
 
 use glam::{DVec3, Vec3, Vec3A, Vec3Swizzles};
 
+use crate::exact::{Expansion, doubled_area, two_product, two_sum};
 use crate::{GeomError, Mesh};
 
 mod nearest;
@@ -201,7 +202,8 @@ impl Bvh {
     /// The tree over finite triangles `tris`, whose original indices are `ids`.
     fn build(tris: Vec<[Vec3; 3]>, ids: Vec<u32>) -> Result<Bvh, TryReserveError> {
         if tris.is_empty() {
-            return Ok(Bvh { nodes: Vec::new(), tris, order: ids });
+            // Both lists can have room for every triangle that was left out.
+            return Ok(Bvh { nodes: Vec::new(), tris: Vec::new(), order: Vec::new() });
         }
 
         let mut order: Vec<u32> = Vec::new();
@@ -478,7 +480,7 @@ impl Bvh {
         let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
         let edge_permanent = 2.0 * m * m * d.abs().element_sum();
         let edge = |p: DVec3, q: DVec3, p0: DVec3, p1: DVec3| {
-            certain(d.dot(p.cross(q)), edge_permanent).unwrap_or_else(|| exact_sum(&edge_terms(p0, p1, o, d)))
+            certain(d.dot(p.cross(q)), edge_permanent).unwrap_or_else(|| exact_sum(edge_terms(p0, p1, o, d)))
         };
         let opposite = |x: f64, y: f64| (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0);
         // The edge functions opposite vertices a, b and c. The exact sum rounds to a value with
@@ -668,12 +670,6 @@ impl Bvh {
     }
 }
 
-/// `a·b` as an unevaluated sum of two doubles, exact when neither part leaves the `f64` range.
-fn two_product(a: f64, b: f64) -> [f64; 2] {
-    let p = a * b;
-    [p, a.mul_add(b, -p)]
-}
-
 /// A triple product computed in `f64` from `f32` coordinates, when its rounding error is below
 /// 2^-26 of its size. `permanent` is at least the same sum with every product taken as positive;
 /// the differences, products and sums move the value by less than 8 ε of it.
@@ -729,69 +725,21 @@ fn volume([a, b, c]: [DVec3; 3], o: DVec3) -> f64 {
     let (pa, pb, pc) = (a - o, b - o, c - o);
     // With m the largest coordinate of a difference, the sum of absolute products is at most 6·m³.
     let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
-    certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)))
+    certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(volume_terms(a, b, c, o)))
 }
 
 /// The exact sum of `terms`, rounded to one double with its exact sign.
 #[cold]
 #[inline(never)]
-fn exact_sum(terms: &[f64]) -> f64 {
-    let (e, n) = expansion(terms);
-    expansion_value(&e, n)
-}
-
-/// The exact sum of `terms` (at most 48) as `n` non-overlapping components in increasing
-/// magnitude: Shewchuk's grow-expansion (Adaptive Precision Floating-Point Arithmetic, 1997).
-fn expansion(terms: &[f64]) -> ([f64; 48], usize) {
-    let mut e = [0.0_f64; 48];
-    let mut n = 0;
-    for &t in terms {
-        let mut q = t;
-        let mut m = 0;
-        for i in 0..n {
-            let Some(&c) = e.get(i) else { break };
-            let s = q + c;
-            let bv = s - q;
-            let err = (q - (s - bv)) + (c - bv);
-            q = s;
-            if err != 0.0 {
-                if let Some(slot) = e.get_mut(m) {
-                    *slot = err;
-                }
-                m += 1;
-            }
-        }
-        if q != 0.0 {
-            if let Some(slot) = e.get_mut(m) {
-                *slot = q;
-            }
-            m += 1;
-        }
-        n = m.min(e.len());
-    }
-    (e, n)
-}
-
-/// The sign of an expansion: the last nonzero component carries it.
-fn expansion_sign(e: &[f64; 48], n: usize) -> f64 {
-    n.checked_sub(1).and_then(|i| e.get(i)).map_or(0.0, |c| c.signum())
-}
-
-/// An expansion rounded to one double, summing its components from the smallest.
-fn expansion_value(e: &[f64; 48], n: usize) -> f64 {
-    e.iter().take(n).sum()
+fn exact_sum<const N: usize>(terms: [f64; N]) -> f64 {
+    Expansion::<N>::of(terms).value()
 }
 
 /// Whether the triangle `a b c` of `f32` coordinates has no area: every component of
 /// `(b - a) × (c - a) = a × b + b × c + c × a` is exactly zero. Each term is a product of two
 /// `f32` values, which is exact in `f64`.
 fn has_no_area(a: DVec3, b: DVec3, c: DVec3) -> bool {
-    let pairs = [(a, b), (b, c), (c, a)];
-    let component = |f: &dyn Fn(DVec3, DVec3) -> [f64; 2]| {
-        let (e, n) = expansion(pairs.map(|(x, y)| f(x, y)).as_flattened());
-        expansion_sign(&e, n) == 0.0
-    };
-    component(&|x, y| [x.y * y.z, -(x.z * y.y)]) && component(&|x, y| [x.z * y.x, -(x.x * y.z)]) && component(&|x, y| [x.x * y.y, -(x.y * y.x)])
+    [(1, 2), (2, 0), (0, 1)].into_iter().all(|(i, j)| doubled_area([a, b, c].map(|p| [p[i], p[j]])) == 0.0)
 }
 
 /// The terms of `d · ((p0 - o) × (p1 - o))` for coordinates that are `f32` values, whose sign
@@ -1381,9 +1329,7 @@ impl TriangleExpansion {
         let mut count = 0;
         for i in 0..self.len {
             let y = self.get(i);
-            let sum = x + y;
-            let virtual_y = sum - x;
-            let error = (x - (sum - virtual_y)) + (y - virtual_y);
+            let (sum, error) = two_sum(x, y);
             if error != 0.0 {
                 self.set(count, error);
                 count += 1;
@@ -2168,6 +2114,17 @@ mod tests {
         let mut found = 0;
         bvh.query_box(Vec3::splat(-1.0), Vec3::ONE, |_| found += 1);
         assert_eq!(found, 0);
+    }
+
+    #[test]
+    fn a_tree_that_keeps_no_triangle_keeps_no_memory() {
+        let mut m = primitives::plane(2.0, 4);
+        m.positions.fill(Vec3::NAN);
+        let loose = vec![(7, [Vec3::NAN; 3]); 100];
+        for bvh in [Bvh::new(&m), Bvh::try_from_triangles(loose).unwrap()] {
+            assert!(bvh.is_empty());
+            assert_eq!((bvh.nodes.capacity(), bvh.tris.capacity(), bvh.order.capacity()), (0, 0, 0));
+        }
     }
 
     #[test]

@@ -15,6 +15,10 @@ use crate::container;
 /// to just under a per-box cap would otherwise hold N times the cap.
 pub(crate) const BROB_CAP: usize = 8 << 20;
 
+/// Most compressed metadata boxes of one file that may fail to inflate. The decoder can fill a
+/// window of up to 16 MiB before it reports an error, and [`BROB_CAP`] does not count that output.
+const MAX_REFUSED: usize = 8;
+
 /// Whether the Brotli stream header asks for a window of at most 16 MiB. The decoder reserves its
 /// whole ring buffer up front, outside the output cap, so a header that declares a large window
 /// (RFC 7932 §9.1 and the large-window extension) could ask for a gigabyte from a few bytes.
@@ -59,19 +63,18 @@ fn tiff_payload(exif: &[u8]) -> Option<&[u8]> {
 pub(crate) struct Boxed<'a> {
     /// The first Exif box: the offset of the TIFF header, then the payload it counts in.
     exif: Option<Cow<'a, [u8]>>,
-    /// The first XMP box.
+    /// The first valid UTF-8 XMP box, or the first damaged one if none is valid.
     xmp: Option<Cow<'a, [u8]>>,
 }
 
 impl<'a> Boxed<'a> {
-    /// Where the contents of a box of this type go, or `None` when it is not metadata or was found.
-    fn wanted(&mut self, kind: [u8; 4]) -> Option<&mut Option<Cow<'a, [u8]>>> {
-        let slot = match &kind {
-            b"Exif" => &mut self.exif,
-            b"xml " => &mut self.xmp,
-            _ => return None,
-        };
-        slot.is_none().then_some(slot)
+    /// Whether this box can still provide Exif or valid UTF-8 XMP.
+    fn wanted(&self, kind: &[u8; 4]) -> bool {
+        match kind {
+            b"Exif" => self.exif.is_none(),
+            b"xml " => self.xmp.is_none(),
+            _ => false,
+        }
     }
 
     /// Returns the TIFF-structured Exif data and the XMP packet.
@@ -88,40 +91,55 @@ impl<'a> Boxed<'a> {
     }
 }
 
-/// Finds the first Exif and XMP boxes that fit in the remaining `metadata_left` budget.
-/// The `brob` boxes also share an inflation budget of `brotli_left` bytes. A broken or oversized
-/// box is skipped, so a later box of its type can be taken.
+/// Finds the first Exif box with a nonempty payload at its TIFF offset and the first XMP box
+/// with valid UTF-8. A broken or oversized box is skipped. If no UTF-8 XMP fits, the first
+/// damaged XMP that fit is returned as raw bytes.
+/// Retained payloads share `metadata_left`, including any damaged XMP held as a fallback.
+/// The `brob` boxes also share an inflation budget of `brotli_left` bytes, and none is inflated
+/// after [`MAX_REFUSED`] of them failed.
 pub(crate) fn metadata(bytes: &[u8], mut brotli_left: usize, mut metadata_left: usize) -> Boxed<'_> {
     let mut found = Boxed::default();
+    let mut refusals_left = MAX_REFUSED;
+    let mut damaged_xmp: Option<Cow<'_, [u8]>> = None;
     for (kind, payload) in container::payloads(bytes) {
-        if kind != *b"brob" {
-            if payload.len() > metadata_left || (kind == *b"Exif" && tiff_payload(payload).is_none()) {
+        let (kind, payload) = if kind == *b"brob" {
+            let Some((inner, compressed)) = payload.split_first_chunk::<4>() else { continue };
+            let cap = brotli_left.min(metadata_left);
+            if cap == 0 || refusals_left == 0 || !found.wanted(inner) {
                 continue;
             }
-            if let Some(slot) = found.wanted(kind) {
-                metadata_left -= payload.len();
-                *slot = Some(Cow::Borrowed(payload));
-            }
-            continue;
-        }
-        if brotli_left == 0 || metadata_left == 0 {
-            continue;
-        }
-        let Some((inner, compressed)) = payload.split_first_chunk::<4>() else { continue };
-        let Some(slot) = found.wanted(*inner) else { continue };
-        match inflate_capped(compressed, brotli_left.min(metadata_left)) {
-            Ok(inflated) => {
-                brotli_left -= inflated.len();
-                if inner == b"Exif" && tiff_payload(&inflated).is_none() {
+            match inflate_capped(compressed, cap) {
+                Ok(inflated) => {
+                    brotli_left -= inflated.len();
+                    (*inner, Cow::Owned(inflated))
+                }
+                // Charge the inflation budget for skipped output to bound the work across boxes.
+                Err(produced) => {
+                    brotli_left = brotli_left.saturating_sub(produced);
+                    refusals_left -= 1;
                     continue;
                 }
-                metadata_left -= inflated.len();
-                *slot = Some(Cow::Owned(inflated));
             }
-            // Charge the inflation budget for skipped output to bound the work across boxes.
-            Err(produced) => brotli_left = brotli_left.saturating_sub(produced),
-        }
+        } else if found.wanted(&kind) && payload.len() <= metadata_left {
+            (kind, Cow::Borrowed(payload))
+        } else {
+            continue;
+        };
+        let slot = match &kind {
+            b"Exif" if tiff_payload(&payload).is_some() => &mut found.exif,
+            b"xml " if std::str::from_utf8(&payload).is_ok() => {
+                if let Some(damaged) = damaged_xmp.take() {
+                    metadata_left += damaged.len();
+                }
+                &mut found.xmp
+            }
+            b"xml " if damaged_xmp.is_none() => &mut damaged_xmp,
+            _ => continue,
+        };
+        metadata_left -= payload.len();
+        *slot = Some(payload);
     }
+    found.xmp = found.xmp.or(damaged_xmp);
     found
 }
 
@@ -196,6 +214,37 @@ mod tests {
         let file = container(&[brob_of(b"Exif", &EXIF_BR), brob_of(b"xml ", &EXIF_BR)]);
         assert_eq!(metadata(&file, EXIF.len() * 2, usize::MAX), boxed(Some(EXIF), Some(EXIF)));
         assert_eq!(metadata(&file, EXIF.len() * 2 - 1, usize::MAX), boxed(Some(EXIF), None), "the box past the budget is skipped");
+    }
+
+    #[test]
+    fn valid_xmp_replaces_a_damaged_box_within_both_budgets() {
+        let damaged = b"<a\xff/>";
+        let valid = b"<b/>";
+        // The packets above in uncompressed Brotli meta-blocks.
+        let damaged_br = b"\x40\x00\x10<a\xff/>\x03";
+        let valid_br = b"\x30\x00\x10<b/>\x03";
+        let total = damaged.len() + valid.len();
+        let file = container(&[plain_box(b"xml ", damaged), brob_of(b"xml ", valid_br), plain_box(b"xml ", b"<z/>")]);
+        assert_eq!(metadata(&file, valid.len(), total).xmp.as_deref(), Some(valid.as_slice()));
+        assert_eq!(metadata(&file, valid.len(), total - 1).xmp.as_deref(), Some(damaged.as_slice()));
+
+        let file = container(&[brob_of(b"xml ", damaged_br), brob_of(b"xml ", valid_br), plain_box(b"xml ", b"<b\xff/>")]);
+        assert_eq!(metadata(&file, total, usize::MAX).xmp.as_deref(), Some(valid.as_slice()));
+        assert_eq!(metadata(&file, total - 1, usize::MAX).xmp.as_deref(), Some(damaged.as_slice()));
+
+        // The replaced packet no longer counts, so the Exif box fits.
+        let file = container(&[plain_box(b"xml ", damaged), plain_box(b"xml ", valid), plain_box(b"Exif", EXIF)]);
+        assert_eq!(metadata(&file, 0, valid.len() + EXIF.len()), boxed(Some(EXIF), Some(valid)));
+    }
+
+    #[test]
+    fn no_box_is_inflated_after_too_many_failed() {
+        let mut boxes = vec![brob_of(b"Exif", &EXIF_BR[..10]); MAX_REFUSED - 1];
+        boxes.push(brob_of(b"Exif", &EXIF_BR));
+        assert_eq!(metadata(&container(&boxes), BROB_CAP, usize::MAX), boxed(Some(EXIF), None));
+        boxes.insert(0, brob_of(b"Exif", &EXIF_BR[..10]));
+        boxes.push(plain_box(b"xml ", b"<x/>"));
+        assert_eq!(metadata(&container(&boxes), BROB_CAP, usize::MAX), boxed(None, Some(b"<x/>")), "a plain box is still read");
     }
 
     #[test]

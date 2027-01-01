@@ -16,9 +16,9 @@ use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
 };
 use crate::primitives::{FaceRecord, face_id};
-use crate::runtime::access::{Politeness, SetPosition};
+use crate::runtime::access::{Politeness, Role, SetPosition};
 use crate::runtime::commands::{self, ResolvedCommand};
-use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
+use crate::runtime::env::{AppValues, Env, ListItemMotion, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -114,8 +114,8 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 
     /// The output `finish` made.
     #[expect(clippy::expect_used, reason = "`super::run` runs every step, and the last one sets the output")]
-    fn output(self) -> C::Output {
-        self.output.expect("the pipeline finishes every run")
+    fn output(&mut self) -> C::Output {
+        self.output.take().expect("the pipeline finishes every run")
     }
 
     /// The component's `Cx` over the run's `core`, with the value step 4 found.
@@ -167,6 +167,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().common(Internal::new())
     }
 
+    fn note_measured(&mut self, env: &Env) {
+        crate::contract::note_measured(self.comp.get(), env);
+    }
+
     #[inline(never)]
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
@@ -192,6 +196,7 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
         let style = steps::style::<C>(ctx, scx, self.comp.get_ref().style_key());
         self.style = Some(Arc::clone(&style));
+        self.hooks.shared_looks(scx);
         style
     }
 
@@ -233,6 +238,16 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     #[inline(never)]
     fn cut_first(&self) -> bool {
         self.comp.get_ref().cut_first()
+    }
+
+    #[inline(never)]
+    fn wraps_whole(&self) -> bool {
+        self.comp.get_ref().wraps_whole()
+    }
+
+    #[inline(never)]
+    fn takes_input(&self) -> bool {
+        self.comp.get_ref().sense().intersects(Sense::CLICK | Sense::FOCUS)
     }
 
     #[inline(never)]
@@ -340,6 +355,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     #[inline(never)]
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host> {
         self.hooks.host(self.comp.get_ref(), at)
+    }
+
+    #[inline(never)]
+    fn unhosted(&self, ctx: &Context, id: Id) {
+        self.hooks.unhosted(self.comp.get_ref(), ctx, id);
     }
 
     #[inline(never)]
@@ -512,6 +532,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     #[inline(never)]
+    fn feedback_role(&self) -> Role {
+        self.comp.feedback_role()
+    }
+
+    #[inline(never)]
     fn value_flags(&self) -> Flags {
         steps::value_flags(self.comp, self.cx)
     }
@@ -529,14 +554,14 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     #[inline(never)]
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
-            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
         });
     }
 
     #[inline(never)]
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
-            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
         });
     }
 
@@ -680,6 +705,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     #[inline(never)]
+    fn asked_past(&self) -> f32 {
+        self.hooks.asked_past()
+    }
+
+    #[inline(never)]
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }
@@ -734,6 +764,48 @@ fn measure_shape<C: Component>(
     super::measure_shape(&mut Typed::new(Held::Lent(comp), hooks), ui, id, proposal, under, purpose)
 }
 
+/// Runs `show` inside a component tree, as a component's run does, unless one is bound already. A top-level show reads
+/// the pass state in its environment lookup, setup, run and teardown: one hold of it serves them all. Kept out of the
+/// shows, which nest: only the outermost one takes this frame.
+#[inline(never)]
+fn bind_tree<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    crate::runtime::pass_state::with_component_tree(&ctx, || show(ui))
+}
+
+/// Shows a leaf at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_leaf_at<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    tip: Option<TipFn<'_>>,
+) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_leaf_at(slot, ui, at, tip));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
+    show_leaf(slot, ui, (at, place), tip)
+}
+
+/// Shows a container at `at` in `ui`, taking the env it places its children under from `ui`.
+#[inline(never)]
+pub(crate) fn show_container_at<C: Container, R>(
+    slot: &mut Option<C>,
+    ui: &mut Ui,
+    at: ShowAt,
+    body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    tip: Option<TipFn<'_>>,
+) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_at(slot, ui, at, body, tip));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
+    show_container(slot, ui, (at, place), body, tip)
+}
+
 /// Shows a leaf in `ui`, whose children are placed under `place` (the env installed for it).
 #[inline(never)]
 pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
@@ -766,7 +838,11 @@ pub(crate) fn show_container_taking<C: Container, R>(
     rect: Rect,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_container_taking(slot, ui, rect, body));
+    }
     let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let inert = {
         let comp = held(slot);
         let id = next_id(&*comp, ui);
@@ -804,11 +880,18 @@ pub(crate) fn show_container<C: Container, R>(
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
-    let output = typed.output();
+    settled(typed.output(), inner, (ran, popup_run), ui)
+}
+
+/// What a container's show returns once its run is over: its `output` with the body's result `inner`, which settles after
+/// a real run (`ran`). `popup_run` is the run of a popup layer to end (`begin_popup_run`).
+// Kept out of `show_container`: the copies the result is built from would stay on the stack while the body's children run.
+#[inline(never)]
+fn settled<O: crate::contract::Outcome, R>(output: O, inner: Option<R>, (ran, popup_run): (bool, Option<usize>), ui: &Ui) -> Inner<O, R> {
     if let Some(outer) = popup_run {
         overlay::end_popup_run(ui.ctx(), outer);
     }
-    let id = crate::contract::Outcome::response(&output).id;
+    let id = output.response().id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
 }
@@ -882,9 +965,13 @@ pub(crate) fn show_items<'r, C: Collection>(
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
+    if !crate::runtime::pass_state::in_component_tree() {
+        return bind_tree(ui, |ui| show_items(slot, ui, source, item));
+    }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    let place = Env::of(ui);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }
@@ -1003,6 +1090,7 @@ pub(crate) fn paint_face<C: Show>(
     // The face reads its bound command (marked, checked, hint) as a shown component does.
     let mut core = blank_core(env.view(), &resolved, &mut stage, ctx.clone(), env.ink, source.response.clone(), step1.command.clone());
     core.face_mode = true;
+    core.hover_report.over = source.result.hovered;
     core.faded = source.faded;
     core.rect = rect;
     core.content_rect = flow.inset(face.padding(rect, &style));
@@ -1023,8 +1111,28 @@ pub(crate) fn paint_face<C: Show>(
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON) || source.on_look;
+    let button_stage = source.button_stage.filter(|_| C::ROLE == Role::BUTTON);
+    let state = if let Some(stage) = button_stage.filter(|_| env.motion.controls.is_some()) {
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
+        let ([hover, press, checked, focus], keyboard) = driver.child_feedback(
+            targets,
+            part_state.is_disabled() || source.faded,
+            flags.contains(Flags::OPEN),
+            flags.contains(Flags::FOCUS_VISIBLE),
+        );
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).focus_paint(
+            focus,
+            part_state.ring_opacity(),
+            (keyboard, None),
+        )
+    } else {
+        if let Some(stage) = button_stage {
+            crate::runtime::motion::forget_child_feedback(stage, id);
+        }
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
+    };
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
@@ -1040,6 +1148,7 @@ pub(crate) fn paint_face<C: Show>(
             id,
             rect,
             record: &cx.core.paint,
+            button_stage: None,
             results: &results,
             response: source.response,
             active: None,
@@ -1192,6 +1301,7 @@ pub(crate) fn member_show<C: Show>(
     prep: MemberPrep<C>,
     sensed: crate::primitives::sensing::MemberResult,
     node: &MemberNode,
+    collection: &MemoryStage,
 ) -> MemberShown<C::Output> {
     let ctx = ui.ctx().clone();
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
@@ -1246,8 +1356,32 @@ pub(crate) fn member_show<C: Show>(
         shown_before_edits: None,
     };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
-    let on = f32::from(u8::from(flags.intersects(Flags::ON)));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON);
+    let mix = if env.motion.controls.is_some() && ListItemMotion::applies_to(C::ROLE) {
+        let immediate = !enabled
+            || env.motion.mode != craft_behavior::MotionMode::Full
+            || !ListItemMotion::applies_to(item.feedback_role())
+            || env.get::<ListItemMotion>() == ListItemMotion::Immediate;
+        let targets = [hovered, result.pressed(), on, false];
+        // Only animated rows need their lifetime extended across gaps in virtual lists.
+        let row_stage;
+        let stage = if immediate || collection.is_peek() {
+            collection
+        } else {
+            crate::runtime::memory::register_owner(&ctx, id);
+            row_stage = MemoryStage::open_after(&ctx, id, id);
+            &row_stage
+        };
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let ([hover, press, checked, _], _) = driver.child_feedback(targets, immediate, false, false);
+        crate::style::StateMix::new(hover, press, checked)
+    } else {
+        if ListItemMotion::applies_to(C::ROLE) {
+            crate::runtime::motion::forget_child_feedback(collection, id);
+        }
+        crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))
+    };
+    let state = StateSet::new(part_state.state, flags, mix);
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
@@ -1263,8 +1397,8 @@ pub(crate) fn member_show<C: Show>(
     steps::paint_part_layers(ui, env, cx.core);
     ui.set_clip_rect(inside);
     paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
-        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
-        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
+        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);

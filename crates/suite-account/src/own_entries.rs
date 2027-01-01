@@ -79,7 +79,8 @@ impl OwnEntries {
 
     /// Reads the file in `dir`. `Ok(None)` when there is none.
     pub(crate) fn read(dir: &Path) -> Result<Option<OwnEntries>, Error> {
-        let Some(bytes) = accounts::read_capped(&dir.join(FILE), "a list of keychain entries")? else { return Ok(None) };
+        let path = dir.join(FILE);
+        let Some((file, bytes)) = accounts::open_capped(&path, "a list of keychain entries")? else { return Ok(None) };
         let own: OwnEntries = serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{FILE} didn't parse ({e})")))?;
         if own.format != FORMAT {
             return Err(Error::Malformed(format!("{FILE} declares format {}. This build writes and reads only format {FORMAT}.", own.format)));
@@ -87,6 +88,7 @@ impl OwnEntries {
         if own.id.len() != ID_BYTES * 2 || !own.id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Malformed(format!("{FILE} holds no usable id")));
         }
+        let _ = accounts::drop_access_list(&path, &file);
         Ok(Some(OwnEntries { saved: true, ..own }))
     }
 

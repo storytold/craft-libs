@@ -38,6 +38,6 @@ pub(crate) mod trials;
 pub use cursor::{BrushCursor, BrushCursorOptions, PaintingCursor, TipCell, TipCellStyle};
 pub use falloff::{FalloffPreview, FalloffPreviewStyle, TipFalloff};
 pub use resize::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, RESIZE_TRAVEL, ResizeAxes, ResizeChords, ResizeStep};
-pub use source_marker::SourceMarker;
+pub use source_marker::{SourceMarker, SourceMarkerStyle};
 pub use tip::{BrushTip, BrushTipOutline, TipPose, TipRings};
-pub use trail::{CoverageMask, StrokeTrail, TrailTone};
+pub use trail::{CoverageMask, StrokeTrail, StrokeTrailStyle, TrailTone};

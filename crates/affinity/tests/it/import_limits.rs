@@ -4,6 +4,7 @@
 //! accepted schema; no Affinity software or files were used.
 
 use std::io;
+use std::sync::Mutex;
 
 use crate::text_fixture::*;
 use craft_affinity::{
@@ -202,6 +203,63 @@ fn an_unreadable_embedded_entry_fails_the_range_read() {
     assert_eq!(read_from(&broken, limits).unwrap_err(), Error::Io(io::ErrorKind::PermissionDenied));
 }
 
+/// The embedded document has a pixel layer, which takes more memory than the rest of the file.
+#[test]
+fn memory_refused_for_an_embedded_document_ends_the_read() {
+    const PLANE: usize = 1 << 20;
+    const RGBA: usize = 4 * PLANE;
+
+    struct Memory<'a> {
+        bytes: &'a [u8],
+        most: usize,
+        refuse_rgba: Option<usize>,
+        asked: Mutex<Vec<usize>>,
+    }
+
+    impl ByteSource for Memory<'_> {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.bytes.read_at(offset, buf)
+        }
+
+        fn check_memory(&self, bytes: usize) -> io::Result<()> {
+            let mut asked = self.asked.lock().unwrap();
+            let rgba_requests = asked.iter().filter(|&&n| n == RGBA).count();
+            asked.push(bytes);
+            if bytes > self.most || (bytes == RGBA && self.refuse_rgba == Some(rgba_requests)) {
+                return Err(io::ErrorKind::QuotaExceeded.into());
+            }
+            Ok(())
+        }
+    }
+
+    let bitmap = vec![(tag(b"Frmt"), F::Enum(6, 0)), (tag(b"BmpW"), F::I32(1024)), (tag(b"BmpH"), F::I32(1024))];
+    let inner = file(vec![F::Obj(tag(b"Rstr"), vec![(tag(b"Bitm"), F::Obj(tag(b"DyBm"), bitmap))])], &[]);
+    let cache = F::Obj(tag(b"DyBm"), vec![(tag(b"Frmt"), F::Enum(6, 0)), (tag(b"BmpW"), F::I32(2)), (tag(b"BmpH"), F::I32(2))]);
+    let content = F::Obj(tag(b"EmbC"), vec![(tag(b"EmbC"), F::Entry("edc/1".into()))]);
+    let bitmap = F::Obj(tag(b"EmbR"), vec![(tag(b"EmCn"), content), (tag(b"Cach"), cache), (tag(b"ChBB"), F::F64s(vec![0.0, 0.0, 2.0, 2.0]))]);
+    let embed = F::Obj(tag(b"EmbN"), vec![(tag(b"Bitm"), bitmap)]);
+    let cached = read(&file(vec![embed.clone()], &[]), Limits::default()).unwrap();
+    assert!(matches!(cached.spreads[0].nodes[0].kind, Kind::Image(_)));
+    let outer = embedding(&inner, vec![embed]);
+    let open = |most, refuse_rgba| {
+        let source = Memory { bytes: &outer, most, refuse_rgba, asked: Mutex::default() };
+        let result = read_from(&source, Limits::default());
+        (result, source.asked.into_inner().unwrap())
+    };
+    let d = open(RGBA, None).0.unwrap();
+    assert!(matches!(d.spreads[0].nodes[0].children[0].kind, Kind::Image(_)), "{:?}", d.warnings);
+    for (most, refuse_rgba, rgba_requests) in [(RGBA - 1, None, 1), (RGBA, Some(1), 2)] {
+        let (result, asked) = open(most, refuse_rgba);
+        assert_eq!(result.unwrap_err(), Error::Io(io::ErrorKind::QuotaExceeded));
+        assert_eq!(asked.iter().filter(|&&n| n == RGBA).count(), rgba_requests);
+        assert!(asked.ends_with(&[PLANE, RGBA]), "{asked:?}");
+    }
+}
+
 #[test]
 fn damaged_or_missing_embedded_entries_give_no_limit_warning() {
     let inner = file(vec![rect(10.0)], &[]);
@@ -319,6 +377,40 @@ fn truncated_text_still_warns_about_decreasing_run_ends() {
     };
     assert!(invalid([6, 5]));
     assert!(!invalid([5, 6]));
+}
+
+#[test]
+fn truncated_text_still_warns_about_run_ends_past_the_whole_text() {
+    // Whether the text is cut, and whether the end of its run is reported.
+    let warnings = |glyphs: F, end: i32, max_work: usize| {
+        let blk = block(glyphs, vec![run(end, None)], &[]);
+        let story = F::Obj(tag(b"Stry"), vec![(tag(b"Blok"), F::Shared(vec![blk]))]);
+        let limits = Limits { max_chars: 3, max_work, ..Limits::default() };
+        read(&file(vec![artistic(story)], &[]), limits)
+            .map(|d| (warned(&d, "text beyond the characters one document may hold"), warned(&d, "invalid text attribute range")))
+    };
+    let invalid = |glyphs: F, end: i32| {
+        let (cut, invalid) = warnings(glyphs, end, Limits::default().max_work).unwrap();
+        assert!(cut);
+        invalid
+    };
+    // Two segments, the first with an inline field before its characters.
+    let mixed = || {
+        let field = F::Shared(vec![F::Obj(tag(b"FldN"), vec![])]);
+        let segments = vec![vec![(tag(b"Glys"), field), (tag(b"Utf8"), F::Str("é😀".into()))], vec![(tag(b"Utf8"), F::Str("尾本b".into()))]];
+        F::Obj(tag(b"GStr"), vec![(tag(b"Mixd"), F::Objs(tag(b"MixS"), segments))])
+    };
+    for end in [3, 6] {
+        assert!(!invalid(utf8("é😀cdef"), end) && !invalid(mixed(), end), "{end}");
+    }
+    assert!(invalid(utf8("é😀cdef"), 7));
+    assert!(invalid(mixed(), 7));
+    // The lists of the two segments and of the field are scanned only within the work left. The least work reads the
+    // text without the list of the field: 1 more reads that too, and 3 more scan the segments and the field.
+    let least = (0..100).find(|&work| warnings(mixed(), 3, work) == Ok((true, false))).unwrap();
+    assert_eq!(warnings(mixed(), 7, least), Ok((true, false)));
+    assert_eq!(warnings(mixed(), 7, least + 3), Ok((true, false)));
+    assert_eq!(warnings(mixed(), 7, least + 4), Ok((true, true)));
 }
 
 /// Curve records of 18 bytes: x, y, a kind and a role (0 is an anchor).

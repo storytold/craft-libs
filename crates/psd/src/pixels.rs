@@ -377,8 +377,8 @@ impl<'a> Layer<'a> {
         Ok(RgbaImage { left: rect.left, top: rect.top, width: w as u32, height: h as u32, data })
     }
 
-    /// The user mask (channel -3 if present, else -2) as 8-bit gray, with its
-    /// rectangle and default color. `None` if the layer has no mask channel.
+    /// The user mask (channel -3 if it has data, else -2) as 8-bit gray, with its rectangle and
+    /// default color. `None` if the layer has no mask channel, an error if none has data.
     pub fn user_mask(&self) -> Option<Result<GrayImage>> {
         self.user_mask_within(MAX_DECODED_BYTES)
     }
@@ -386,13 +386,8 @@ impl<'a> Layer<'a> {
     /// [`Self::user_mask`] with the caller's limit on the decoded channel and the 8-bit output
     /// together, in place of [`MAX_DECODED_BYTES`].
     pub fn user_mask_within(&self, max_bytes: u64) -> Option<Result<GrayImage>> {
-        let id = if self.record.channel(CHANNEL_REAL_USER_MASK).is_some() {
-            CHANNEL_REAL_USER_MASK
-        } else if self.record.channel(CHANNEL_USER_MASK).is_some() {
-            CHANNEL_USER_MASK
-        } else {
-            return None;
-        };
+        let present = || [CHANNEL_REAL_USER_MASK, CHANNEL_USER_MASK].into_iter().filter_map(move |id| self.record.channel(id));
+        let id = present().find(|c| c.compression.is_some()).or_else(|| present().next())?.id;
         Some((|| {
             let rect: Rect = self.record.channel_rect(id);
             let (w, h) = rect.size()?;
@@ -642,6 +637,31 @@ mod tests {
         });
         let layer = file.iter_layers().last().unwrap();
         assert!(matches!(layer.user_mask(), Some(Err(PsdError::LimitExceeded(_)))));
+    }
+
+    /// A channel -3 without data does not hide channel -2.
+    #[test]
+    fn user_mask_takes_the_channel_that_has_data() {
+        let mut file = crate::testgen::small(Version::Psd, crate::Compression::Raw);
+        let depth = file.header.depth;
+        let encoded = crate::layer::ChannelData::encode(
+            CHANNEL_USER_MASK,
+            crate::Compression::Raw,
+            &vec![255; crate::header::row_bytes(1, depth)],
+            1,
+            1,
+            depth,
+            Version::Psd,
+        );
+        file.layers_mut().push(LayerRecord {
+            channels: vec![crate::layer::ChannelData::new(CHANNEL_REAL_USER_MASK, None, Vec::new()), encoded.unwrap()],
+            mask: crate::layer::MaskData::Mask(crate::layer::LayerMask::new(Rect::from_xywh(3, 4, 1, 1), 7, 0)),
+            ..Default::default()
+        });
+        let mask = file.iter_layers().last().unwrap().user_mask().unwrap().unwrap();
+        assert_eq!((mask.left, mask.top, mask.width, mask.height, mask.default_value), (3, 4, 1, 1, 7));
+        file.layers_mut().last_mut().unwrap().channels.pop();
+        assert!(file.iter_layers().last().unwrap().user_mask().unwrap().is_err());
     }
 
     /// 1-bit expansion is bounded by its packed input and by the decode cap on its 8-bit output.

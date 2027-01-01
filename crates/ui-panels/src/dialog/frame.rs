@@ -6,7 +6,7 @@ use crate::contract::{
     BandFill, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, HeaderRoom, LeastWidth, Pad,
     Props as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
-use crate::contract::{NoValue, Outcome};
+use crate::contract::{NoValue, Outcome, OutlineLevel};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
@@ -52,8 +52,8 @@ impl DialogOutput {
     }
 }
 
-/// The heading level AccessKit reports for a dialog's title.
-const TITLE_LEVEL: usize = 1;
+/// The heading level a screen reader says for a dialog's title.
+const TITLE_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 
 /// What a footer closure reaches: the footer bar's body context, the dialog's, and a request to close the dialog.
 pub struct FooterCx<'a, 'b, 'c> {
@@ -331,6 +331,7 @@ pub fn footer(ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_
 pub(crate) struct FooterLayout {
     pub column: bool,
     pub record_labels: bool,
+    pub button_gap: Option<Gap>,
 }
 
 /// [`footer`], with the buttons in a `column` beside the body when asked: the buttons on top, each as wide as the
@@ -344,7 +345,7 @@ pub(crate) fn footer_in(
     host: FooterHost<'_, '_>,
     layout: FooterLayout,
 ) -> Vec<Label> {
-    let FooterLayout { column, record_labels } = layout;
+    let FooterLayout { column, record_labels, button_gap } = layout;
     let FooterHost { picked, guard, on_pick, settle } = host;
     let mut settled;
     let buttons = match settle.as_mut() {
@@ -378,7 +379,7 @@ pub(crate) fn footer_in(
         // in the place and scope it has under their column, so its controls keep their state and focus.
         let across = cx.footer_across();
         // Their row stays on one line, so it measures as wide as it stands and is not taken when it does not fit.
-        let bar = if across { bar.one_line() } else { bar };
+        let mut bar = if across { bar.one_line() } else { bar };
         *picked = if column {
             bar.column().show_footer(ui).picked
         } else if content.is_some() && !across {
@@ -391,6 +392,9 @@ pub(crate) fn footer_in(
             .0
             .picked
         } else {
+            if let Some(gap) = button_gap {
+                bar = bar.button_gap(gap);
+            }
             bar.show_footer(ui).picked
         };
         if let Some(at) = *picked {
@@ -472,8 +476,9 @@ pub(crate) fn chrome_props() -> ContainerProps {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DialogFrameStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The look of a dialog in the flow of its parent: the dialog surface, a title row, the body and a footer. It has no

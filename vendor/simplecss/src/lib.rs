@@ -63,9 +63,11 @@ use log::warn;
 
 #[cfg(test)]
 mod craft_tests;
+mod index;
 mod selector;
 mod stream;
 
+pub use index::RuleIndex;
 pub use selector::*;
 use stream::Stream;
 
@@ -202,8 +204,8 @@ pub struct Rule<'a> {
 }
 
 // Craft patch (limit of a sheet)
-/// The most rules and declarations a [`StyleSheet`] keeps, each declaration counted once for every
-/// selector of its rule.
+/// The most rules and declarations a [`StyleSheet`] keeps unless it is made with a limit of its own,
+/// each declaration counted once for every selector of its rule.
 const MAX_KEPT: usize = 4_000_000;
 
 /// A style sheet.
@@ -215,6 +217,8 @@ pub struct StyleSheet<'a> {
     /// The length of `rules` when `parse_more` last put them in order.
     ordered: usize,
     // Craft patch (limit of a sheet)
+    /// The most rules and declarations the sheet keeps, counted as for `MAX_KEPT`.
+    limit: usize,
     /// The rules and declarations in `rules`, counted as for `MAX_KEPT`.
     kept: usize,
     /// Whether a text had more rules and declarations than the sheet keeps.
@@ -224,9 +228,18 @@ pub struct StyleSheet<'a> {
 impl<'a> StyleSheet<'a> {
     /// Creates an empty style sheet.
     pub fn new() -> Self {
+        StyleSheet::with_limit(MAX_KEPT)
+    }
+
+    // Craft patch (limit of a sheet)
+    /// Creates an empty style sheet that keeps at most `limit` rules and declarations over all the
+    /// texts it parses, each declaration counted once for every selector of its rule. The other
+    /// constructors set a limit of 4,000,000.
+    pub fn with_limit(limit: usize) -> Self {
         StyleSheet {
             rules: Vec::new(),
             ordered: 0,
+            limit,
             kept: 0,
             truncated: false,
         }
@@ -235,9 +248,10 @@ impl<'a> StyleSheet<'a> {
     // Craft patch (limit of a sheet)
     /// Whether rules are missing because the sheet reached its limit.
     ///
-    /// A sheet keeps at most 4,000,000 rules and declarations over all the texts it parses, each
-    /// declaration counted once for every selector of its rule. The first rule set that does not
-    /// fit is left out whole, and nothing after it is read.
+    /// A sheet keeps at most 4,000,000 rules and declarations over all the texts it parses, or as
+    /// many as [`with_limit`](Self::with_limit) says, each declaration counted once for every
+    /// selector of its rule. The first rule set that does not fit is left out whole, and nothing
+    /// after it is read.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -265,7 +279,7 @@ impl<'a> StyleSheet<'a> {
     /// sorted again. A caller that changes `rules` and leaves their number as it was has to keep
     /// them in order of specificity.
     pub fn parse_more(&mut self, text: &'a str) {
-        self.parse_within(text, MAX_KEPT);
+        self.parse_within(text, self.limit);
     }
 
     // Craft patch (limit of a sheet)

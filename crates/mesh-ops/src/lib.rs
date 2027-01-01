@@ -9,6 +9,7 @@
 
 pub mod bvh;
 pub mod camera;
+mod exact;
 pub mod gbuffer;
 pub mod mesh;
 pub mod outline;

@@ -1,7 +1,14 @@
-//! Read and write plain 8-bit and 16-bit PNGs from packed samples.
+//! Read and write plain 8-bit and 16-bit PNGs from packed samples, and check the palette of a PNG that another decoder
+//! reads ([`check_palette`]).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod palette;
+
 use std::io::{self, BufRead, Seek, Write};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use palette::test_support;
+pub use palette::{PaletteError, check_icon_palettes, check_palette};
 
 /// Stored samples per pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,8 +3,8 @@
 use crate::protocol::CANCELLED;
 
 use super::{
-    App, INSTALLER, JobPhase, Path, PathBuf, Stop, cancelled, installed_package_damaged, msi_command, msi_folder_argument, msi_log, msi_path,
-    process, reinstall_command_ui, turn,
+    App, CHANGED_ERROR, Checked, INSTALLER, JobPhase, Path, PathBuf, Stop, cancelled, installed_package_damaged, msi_command, msi_folder_argument,
+    msi_log, msi_path, process, reinstall_command_ui, turn,
 };
 
 fn msiexec() -> PathBuf {
@@ -22,16 +22,60 @@ fn explain(code: Option<i32>) -> Result<(), String> {
     }
 }
 
-/// Runs an MSI with a progress window and no restart. Windows asks for permission itself.
-pub fn run_msi(msi: &Path, destination: Option<&Path>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
+/// Opens the file at `download`, shared for reading only, and compares it with `sha256` (64
+/// hexadecimal digits) through that handle. Until the returned file, which is at its start, is
+/// closed, other programs can read the download, but not write, rename or delete it.
+pub(crate) fn open_held(download: &Path, sha256: &str) -> Result<std::fs::File, String> {
+    use std::io::Seek;
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ`, without `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`.
+    const SHARE_READ: u32 = 0x1;
+    let failed = |e: std::io::Error| format!("couldn't read {} ({e})", download.display());
+    let mut file = std::fs::File::options().read(true).share_mode(SHARE_READ).open(download).map_err(failed)?;
+    if !crate::http::sha256_open(&mut file).map_err(failed)?.eq_ignore_ascii_case(sha256) {
+        return Err(CHANGED_ERROR.into());
+    }
+    file.rewind().map_err(failed)?;
+    Ok(file)
+}
+
+/// A downloaded MSI that matched its SHA-256 and stays that file: until this value is dropped, other
+/// programs can read it, but not write, rename or delete it.
+#[derive(Debug)]
+pub struct HeldMsi {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl HeldMsi {
+    /// Opens `msi`, shared for reading only, and compares it with `sha256` (64 hexadecimal digits)
+    /// through that handle. It doesn't check that the file is a package, or who signed it.
+    pub fn open(msi: &Path, sha256: &str) -> Result<Self, String> {
+        let file = open_held(msi, sha256)?;
+        // The path of the open file, not of `msi`, whose junctions and links can still be changed.
+        let path = winx::file::get_file_path(&file).map_err(|e| format!("couldn't read {} ({e})", msi.display()))?;
+        Ok(Self { path: dunce::simplified(&path).to_path_buf(), _file: file })
+    }
+
+    /// The file's real path, without junctions and links.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Runs the MSI `download` with a progress window and no restart. Windows asks for permission itself.
+/// A file that is no longer the checked one isn't run, and it can't be changed until the installer
+/// has ended.
+pub fn run_msi(download: &Checked, destination: Option<&Path>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     in_turn(stop, phase, JobPhase::Installing, || {
         use std::os::windows::process::CommandExt;
-        let mut command = msi_command(&msiexec(), msi)?;
+        let msi = HeldMsi::open(&download.file, &download.sha256)?;
+        let mut command = msi_command(&msiexec(), msi.path())?;
         if let Some(dir) = destination {
             command.raw_arg(msi_folder_argument(dir)?);
         }
         let status = command.status().map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-        explain_with_log(status.code(), msi)
+        explain_with_log(status.code(), msi.path())
     })
 }
 
@@ -56,19 +100,19 @@ fn explain_with_log(code: Option<i32>, msi: &Path) -> Result<(), String> {
 /// as [`run_msi`], and waits for it. `context` keeps the installed copy's Windows Installer
 /// context; `folder`, when given, is where it goes. A failure names the installer's log,
 /// which is the only place 1603 is explained.
-pub fn reinstall(msi: &Path, context: &[&str], folder: Option<&Path>) -> Result<(), String> {
+pub fn reinstall(msi: &HeldMsi, context: &[&str], folder: Option<&Path>) -> Result<(), String> {
     reinstall_with_ui(msi, context, folder, false)
 }
 
 /// [`reinstall`]; `quiet` hides the progress window of a per-user install.
-pub(crate) fn reinstall_with_ui(msi: &Path, context: &[&str], folder: Option<&Path>, quiet: bool) -> Result<(), String> {
+pub(crate) fn reinstall_with_ui(msi: &HeldMsi, context: &[&str], folder: Option<&Path>, quiet: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let mut command = reinstall_command_ui(&msiexec(), msi, context, quiet)?;
+    let mut command = reinstall_command_ui(&msiexec(), msi.path(), context, quiet)?;
     if let Some(dir) = folder {
         command.raw_arg(msi_folder_argument(dir)?);
     }
     let status = command.status().map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-    explain_with_log(status.code(), msi)
+    explain_with_log(status.code(), msi.path())
 }
 
 /// Runs `work` once no other Windows Installer job of ours is running (a second one would

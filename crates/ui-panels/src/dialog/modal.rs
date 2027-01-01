@@ -41,8 +41,9 @@ fn default_overlay() -> Overlay {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DialogStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 type GuardFn<'a> = Box<dyn FnMut(&FooterButton, &mut BodyCx<'_>) -> bool + 'a>;
@@ -126,6 +127,7 @@ pub struct Dialog<'a> {
     #[prop(boxed = "FnMut(&FooterButton, &mut BodyCx<'_>) + 'a", name = "on_pick")]
     on_pick: Option<OnPickFn<'a>>,
     buttons: Vec<FooterButton>,
+    button_row_spacing: Option<(Pad, Gap)>,
     /// Whether Enter closes the dialog as its OK.
     enter: bool,
     /// Whether the title row has a close action.
@@ -188,6 +190,7 @@ impl<'a> Dialog<'a> {
             on_pick: None,
             settle: None,
             buttons: Vec::new(),
+            button_row_spacing: None,
             enter: false,
             closable: true,
             place: ButtonPlace::Foot,
@@ -487,6 +490,15 @@ impl<'a> Dialog<'a> {
         self.overlay(|overlay| overlay)
     }
 
+    /// Extra space beside and below a row of dialog buttons, and the gap between them.
+    /// Only applies to a plain button row across the foot. A footer with leading content
+    /// or a column of side buttons keeps its own layout.
+    #[must_use]
+    pub fn button_row_spacing(mut self, inset: Pad, gap: Gap) -> Self {
+        self.button_row_spacing = Some((inset, gap));
+        self
+    }
+
     /// Where the buttons and the footer content stand; across the foot by default.
     #[must_use]
     pub fn button_place(mut self, place: ButtonPlace) -> Self {
@@ -620,6 +632,7 @@ fn free_spans(area: Rect, kept: &[Rect]) -> Vec<Rect> {
 
 /// The style of a modal drag strip: it paints nothing.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted strip that only moves the window under a modal dialog")]
 #[non_exhaustive]
 pub(crate) struct ModalDragStripStyle {
     #[style(metrics)]
@@ -743,6 +756,12 @@ impl Container for Dialog<'_> {
             DialogPlacement::Viewport => self.props.prefer_viewport(),
         }
         frame::adapt_header(&mut self.props, env);
+        if self.place != ButtonPlace::Foot || self.footer.is_some() {
+            self.button_row_spacing = None;
+        }
+        if let (Some((inset, _)), Some(footer)) = (self.button_row_spacing, self.props.footer.as_mut()) {
+            footer.inset = inset;
+        }
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
@@ -817,7 +836,7 @@ impl Container for Dialog<'_> {
             buttons,
             self.enter,
             frame::FooterHost { picked: &mut self.picked, guard: &mut self.guard, on_pick: &mut self.on_pick, settle: &mut self.settle },
-            frame::FooterLayout { column, record_labels: self.place == ButtonPlace::Side },
+            frame::FooterLayout { column, record_labels: self.place == ButtonPlace::Side, button_gap: self.button_row_spacing.map(|(_, gap)| gap) },
         );
         // Side buttons move between a column and a row, so their fit keys on the labels they showed.
         if self.place == ButtonPlace::Side {

@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// Open `path` for reading without waiting on a FIFO. On Unix `follow` false also refuses a
 /// symlink in the last component (the error is not specific, so a caller that must tell a symlink
-/// apart looks at `symlink_metadata` after a failed open). Other platforms open as `File::open`.
+/// apart looks at `symlink_metadata` after a failed open). On Windows `follow` false opens the
+/// link itself. Other platforms open as `File::open`.
 pub(crate) fn open_read(path: &Path, follow: bool) -> std::io::Result<File> {
     #[cfg(unix)]
     {
@@ -18,7 +19,14 @@ pub(crate) fn open_read(path: &Path, follow: bool) -> std::io::Result<File> {
         let flags = if follow { libc::O_NONBLOCK } else { libc::O_NONBLOCK | libc::O_NOFOLLOW };
         std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let flags = if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+        std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = follow;
         File::open(path)
@@ -30,6 +38,11 @@ pub(crate) fn open_read(path: &Path, follow: bool) -> std::io::Result<File> {
 /// file of more than `max` bytes is [`ErrorKind::FileTooLarge`], and no more than one byte past
 /// `max` is read of it.
 pub(crate) fn read_regular(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    open_and_read_regular(path, max).map(|(_, bytes)| bytes)
+}
+
+/// [`read_regular`], with the open file that the bytes came from.
+pub(crate) fn open_and_read_regular(path: &Path, max: u64) -> std::io::Result<(File, Vec<u8>)> {
     let file = open_read(path, true)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -41,8 +54,8 @@ pub(crate) fn read_regular(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     }
     // The file can grow after the check, so the read has the limit too.
     let mut bytes = Vec::new();
-    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max { Err(too_large()) } else { Ok(bytes) }
+    (&file).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max { Err(too_large()) } else { Ok((file, bytes)) }
 }
 
 /// Make a named pipe at `path` and run `read` while another thread offers `bytes` through it.

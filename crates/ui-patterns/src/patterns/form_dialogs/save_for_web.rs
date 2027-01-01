@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -325,6 +325,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
+    Preset(Option<String>),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -354,7 +356,16 @@ struct Live {
     speed: f64,
     /// The Preset row's picker.
     preset: PresetState<String>,
+    /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
+    /// same settings and another color table. `None` once a `Restore` event drops its table.
+    picked_preset: Option<String>,
+    /// The new name of the picked preset after a Rename, until the host lists the preset under it.
+    renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// The name Save Settings… is asking for, while its rows are open.
+    save_settings: Option<options::SettingsDraft>,
+    /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
+    repopulate: bool,
 }
 
 #[derive(Clone)]
@@ -392,7 +403,11 @@ impl Default for Live {
             editing: None,
             speed: OPENING_SPEED,
             preset: PresetState::new(),
+            picked_preset: None,
+            renamed_preset: None,
             optimize: OptimizeRows::default(),
+            save_settings: None,
+            repopulate: false,
         }
     }
 }
@@ -447,7 +462,26 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
+        }
+    }
+
+    /// Tracks the pick and clears any pending variant selection. A pick requests new encodes for its table.
+    fn pick_preset(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.revision += 1;
+        }
+        self.picked_preset = name;
+        self.renamed_preset = None;
+        self.pending_variant = None;
+    }
+
+    /// Keeps the pick on a listed preset: a renamed one goes on under its new name once `names` lists it in place of the
+    /// old one, and a pick that is not listed is dropped.
+    fn follow_pick(&mut self, names: &[String]) {
+        if self.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
+            self.picked_preset = self.renamed_preset.take().filter(|name| names.contains(name));
         }
     }
 
@@ -562,7 +596,8 @@ impl WebPictures {
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
+///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
@@ -629,6 +664,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
     /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
     /// host opens its own settings.
     #[prop(flag)]
@@ -676,6 +715,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
@@ -713,6 +753,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
             output_settings,
             browser_preview,
             optimize_start,
@@ -909,6 +950,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
                         output_settings,
                         has_slices: !slices.is_empty(),
                     };
@@ -933,7 +975,20 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
+            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+                live.picked_preset = None;
+            }
+            if let Some(name) = asked.picked_preset.take() {
+                live.pick_preset(Some(name.clone()));
+                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+            }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+                live.revision += 1;
+            }
+            // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
+            // drops a waiting Four-Up choice, and a held Save or Done with it, so the choice resolves first.
+            if live.repopulate && live.pending_variant.is_none() {
+                live.repopulate = false;
                 live.revision += 1;
             }
             if live.frame != frame_before
@@ -1045,6 +1100,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         path,
         width: size.width,
         height: size.height,
+        table_events: Vec::new(),
         remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
     }
 }
@@ -1126,9 +1182,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG and lossy WebP at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {
@@ -1137,10 +1200,12 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
             }
             WebFormat::Gif | WebFormat::Png8 => {
                 variant.colors = (f64::from(settings.colors) / f64::from(divisor)).round().max(2.0) as u16;
+                variant.auto_colors = false;
             }
             _ => {
                 variant.format = if divisor == 2 { WebFormat::Png8 } else { WebFormat::Gif };
                 variant.colors = 256 / divisor;
+                variant.auto_colors = false;
             }
         }
         variant

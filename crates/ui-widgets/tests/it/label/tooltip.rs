@@ -162,6 +162,66 @@ fn a_control_in_a_field_reports_the_fields_tooltip_as_its_hint() {
     assert_eq!(shown, [TIP], "a rest on a control that takes no press shows the field's tooltip once");
 }
 
+/// A dimmed control in a field with a tooltip shows the field's reason, in place of its own label too. One that says more
+/// than its label keeps its own text, and so does a dimmed control whose field can be used.
+#[trial]
+fn a_dimmed_control_shows_its_fields_reason_unless_it_says_more() {
+    const REASON: &str = "Pick a layer first";
+    const OWN: &str = "Opens the list";
+    let shown = |field_enabled: bool, own: Option<&'static str>| {
+        texts_added_by_hover(move |ui| {
+            let field = Field::new("Layer").tooltip(TooltipSpec::new("The layer to change").disabled_text(REASON)).enabled(field_enabled);
+            let shown = field.show(ui, |ui, _| {
+                let mark = Mark { common: Common::new() }.label("Browse").enabled(false);
+                let mark = match own {
+                    Some(tip) => mark.tooltip(tip.to_owned()),
+                    None => mark,
+                };
+                mark.show(ui).rect
+            });
+            shown.inner.unwrap_or(Rect::NOTHING)
+        })
+    };
+    assert_eq!(shown(false, None), [REASON], "a dimmed field's reason precedes the control's label");
+    assert_eq!(shown(false, Some(OWN)), [OWN], "a tooltip of the control's own stays");
+    assert!(!shown(true, None).contains(&REASON.to_owned()), "a field that can be used gives no reason");
+
+    let mut fixture = Fixture::new(|ui| {
+        let field = Field::new("Layer").tooltip(TooltipSpec::new("The layer to change").disabled_text(REASON)).enabled(false);
+        field.show(ui, |ui, _| Mark { common: Common::new() }.automation_key("inside").show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = *tree.find_key("inside").first().expect("the control is reported");
+    assert!(tree.description_of(node).is_some_and(|text| text.contains(REASON)), "the control describes itself by the reason");
+}
+
+/// A field's caption shows the field's tooltip, unless it has one of its own.
+#[trial]
+fn a_fields_caption_shows_the_fields_tooltip_unless_it_has_its_own() {
+    const TIP: &str = "How far the layer moves";
+    const OWN: &str = "Measured from the page's edge";
+    let shown = |own: Option<&'static str>| {
+        texts_added_by_hover(move |ui| {
+            let side = own.map_or_else(SideLabel::new, |own| SideLabel::new().tooltip(own));
+            Field::new("Offset").side(side).tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui));
+            // The caption sits at the start of the row.
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(8.0, 24.0))
+        })
+    };
+    assert_eq!(shown(None), [TIP]);
+    assert_eq!(shown(Some(OWN)), [OWN]);
+
+    let long = "Offset from the nearest edge of the page";
+    let cut = texts_added_by_hover(move |ui| {
+        ui.allocate_ui(Vec2::new(72.0, 60.0), |ui| {
+            Field::new(long).tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui));
+        });
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(8.0, 24.0))
+    });
+    assert_eq!(cut, [long], "a cut caption shows its whole text");
+}
+
 /// A label the layout cut shows its full text as the tooltip of a rest on it.
 #[trial]
 fn an_elided_label_shows_its_full_text_as_its_tooltip() {
@@ -1037,6 +1097,43 @@ fn typing_leaves_the_validity_message_shown() {
     assert!(!shows(&mut fixture, WRONG), "nothing is wrong yet");
     fixture.type_text("x");
     assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
+}
+
+/// The tooltip that typing hid stays hidden once the reason the typed text was refused goes, while the keyboard is still
+/// on the field: after Escape puts the text back, and after a key takes the wrong letter away.
+#[trial]
+fn a_validity_message_that_goes_does_not_bring_the_controls_tooltip_back() {
+    const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
+    for undo in [Key::Escape, Key::Backspace] {
+        let (text, at) = (RefCell::new(String::from("1")), Rc::new(Cell::new(Rect::NOTHING)));
+        let seen = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = text.borrow_mut();
+            let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+            seen.set(TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui).response.rect);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        let shows = |fixture: &mut Fixture, text: &str| {
+            fixture.advance(DELAY);
+            fixture.settle();
+            fixture.texts().iter().any(|run| run.text == text)
+        };
+        fixture.type_text("5");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: typing hides the control's tooltip");
+        fixture.type_text("x");
+        assert!(shows(&mut fixture, WRONG), "{undo:?}: the message shows");
+        fixture.key(undo, Modifiers::NONE);
+        assert!(!fixture.texts().iter().any(|run| run.text == CONTROL_TIP), "{undo:?}: the message does not fade out as the tooltip");
+        assert!(!shows(&mut fixture, WRONG), "{undo:?}: the message goes with the wrong text");
+        assert!(fixture.focused_stop().is_some(), "{undo:?}: the field keeps the keyboard");
+        assert!(!shows(&mut fixture, CONTROL_TIP), "{undo:?}: the control's tooltip stays hidden");
+        // The typing has ended, so a rest of the pointer that comes to the field shows the tooltip again.
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.frame(vec![moved(at.get().center())]);
+        assert!(shows(&mut fixture, CONTROL_TIP), "{undo:?}: the pointer that comes to the field shows the tooltip");
+    }
 }
 
 /// A select's own tooltip, shown under the face part its list opens from.

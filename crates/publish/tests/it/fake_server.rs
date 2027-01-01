@@ -59,6 +59,7 @@ impl Fake {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 fn handle(stream: TcpStream, server: &mut Server, session: &str) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, XrefEntry, write_full, write_incremental};
+use craft_pdf::cos::{Document, ObjRef, Object, OpenLimits, SaveOptions, XrefEntry, write_full, write_incremental};
 use hayro_syntax::object::{Dict as HayroDict, ObjectIdentifier};
 
 /// Object 3 was reused: only 3 1 R refers to the current value, never 3 0 R.
@@ -639,6 +639,24 @@ fn a_rebuilt_index_keeps_a_reused_number_the_document_reaches() {
     let saved = Arc::new(write_full(&doc, &SaveOptions::default()).unwrap());
     assert_eq!(pages_drawn_by_renderer(saved), [OTHER, COVER]);
     assert!(doc.repair_log().iter().any(|line| line.contains("left out 1 objects") && line.contains("(5 0)")), "{:?}", doc.repair_log());
+}
+
+/// The caller's `followed_references` decides how far a rebuilt file is followed to find the
+/// generation reached: the catalog, its page tree and `4 1 R` are three references.
+#[test]
+fn a_rebuilt_index_follows_as_many_references_as_the_caller_allows() {
+    let bytes = rebuilt_objects(&[
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, 0, "<< /Type /Pages /Kids [] /Count 0 /Value 4 1 R >>"),
+        (4, 0, "40"),
+        (4, 1, "41"),
+    ]);
+    for (followed_references, value, unsettled) in [(3, Object::Int(41), false), (2, Object::Null, true)] {
+        let limits = OpenLimits { followed_references, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert_eq!(*doc.get(ObjRef::new(4, 1)), value, "{followed_references}");
+        assert_eq!(doc.rebuilt_with_unsettled_generations(), unsettled, "{followed_references}");
+    }
 }
 
 /// `4 0 R` and `4 1 R` both drawn: one slot cannot hold both, so the renderer's generation-0

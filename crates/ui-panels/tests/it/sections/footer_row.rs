@@ -3,10 +3,12 @@
 
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
+use craft_ui::buttons::Link;
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::choice::Segmented;
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
+use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::sections::{
@@ -856,6 +858,70 @@ fn dialog_buttons_move_below_a_leading_button_to_keep_its_label_whole() {
         [cancel, ok].iter().all(|rect| (rect.center().y - leading.center().y).abs() < 0.5 && rect.left() >= leading.right()),
         "all three buttons share a line: {leading:?}, {cancel:?}, {ok:?}"
     );
+}
+
+/// Leading controls in a row that wraps by itself, a check box with a long label and a link, leave the dialog buttons
+/// whole at every width, beside them or below them.
+#[trial]
+fn dialog_buttons_stay_whole_beside_leading_controls_that_wrap() {
+    const CHECK: &str = "Show a dot when there is something new";
+    const LINK: &str = "Release Notes";
+    fn leading(ui: &mut Ui) {
+        Row::new().fill_width().center_line().wrap(true).show(ui, |ui, _| {
+            Checkbox::new(Bind::given(true)).label(CHECK).show(ui);
+            Link::new(LINK).show(ui);
+        });
+    }
+    let mut bad = Vec::new();
+    for (labels, in_dialog, rtl) in [
+        (&["Go"][..], true, false),
+        (&["Go"], true, true),
+        (&["Cancel", "Go"], true, false),
+        (&["Go"], false, false),
+        (&["Cancel", "Go"], false, false),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let roles = [DialogRole::Accept, DialogRole::Cancel];
+            let buttons = labels.iter().rev().zip(roles).map(|(label, role)| FooterButton::new(*label, role));
+            if in_dialog {
+                Dialog::new("List").buttons(buttons).footer(|ui, _| leading(ui)).show(ui, |ui, _| {
+                    Text::new("A line of the body that is longer than the controls of the footer beside each other, so it wraps.").show(ui);
+                });
+            } else {
+                FooterBar::buttons(buttons).show_footer_leading(ui, |ui, _| leading(ui));
+            }
+        });
+        if rtl {
+            fixture.direction(craft_ui::runtime::env::Direction::Rtl);
+        }
+        for width in [640.0, 480.0, 400.0, 360.0, 320.0, 290.0, 270.0, 240.0, 180.0] {
+            fixture.window(Vec2::new(width, 400.0)).settle();
+            fixture.advance(1.0).settle();
+            for label in labels {
+                let button = fixture.by_label(label).expect(label);
+                let shown = fixture.texts().iter().find(|run| run.text == *label).map_or(Rect::NOTHING, |run| run.clip);
+                let clear = [CHECK, LINK].iter().all(|other| {
+                    let other = fixture.by_label(other).expect(other).rect;
+                    !other.shrink(0.5).intersects(button.rect)
+                });
+                if !shown.expand(0.5).contains_rect(button.rect) || !clear {
+                    bad.push((in_dialog, labels, width, button.rect, shown));
+                }
+            }
+            let check = fixture.by_label(CHECK).expect(CHECK).rect;
+            let group = labels.iter().map(|label| fixture.by_label(label).expect(label).rect).fold(Rect::NOTHING, Rect::union);
+            let at = format!("{labels:?} at {width}, dialog {in_dialog}, rtl {rtl}: {group:?} with {check:?}");
+            if labels.len() == 2 && width < 200.0 {
+                // The two buttons do not fit one line.
+                assert!(group.top() >= check.bottom() - 0.5, "below the leading controls, {at}");
+                continue;
+            }
+            // The dialog stands in the middle of the window, so the footer's two margins are equal.
+            let (start, end) = if rtl { (width - check.right(), group.left()) } else { (check.left(), width - group.right()) };
+            assert!((end - start).abs() < 2.0, "at the end edge, {at}");
+        }
+    }
+    assert!(bad.is_empty(), "every button is whole: {bad:#?}");
 }
 
 /// A message leading a bar of actions, on one line or wrapped onto more, leaves the actions whole, in a bar given its

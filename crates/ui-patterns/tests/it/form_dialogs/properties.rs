@@ -291,7 +291,13 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")));
     assert!(fixture.by_label("Indent").is_some(), "the dialog shows the tab the field named");
     assert!(set("tab", json!("nope")).is_err(), "an unknown tab key is refused");
+    for refused in [json!(0.5), json!(-1), json!(99)] {
+        assert!(set("tab", refused).is_err(), "no tab has that index");
+    }
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "a refused tab changes nothing");
+    assert_eq!(set("tab", json!(0.0)), Ok(()), "an index with a zero fraction switches the tab");
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("character")));
+    assert_eq!(set("tab", json!(1)), Ok(()));
 
     assert_eq!(set("size", json!(30.0)), Ok(()), "a field of another tab is set");
     assert_eq!(listed(&host, id).get("size"), Some(&json!(30.0)));

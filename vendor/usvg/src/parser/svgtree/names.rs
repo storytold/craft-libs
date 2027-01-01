@@ -160,8 +160,9 @@ impl std::fmt::Display for EId {
 }
 
 /// An attribute ID.
+// Craft patch (loops of references): `Eq` and `Hash`.
 #[allow(missing_docs)]
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AId {
     AlignmentBaseline,
     Amplitude,

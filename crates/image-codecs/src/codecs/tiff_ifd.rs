@@ -635,9 +635,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<File<'_>, CodecError> {
     File::parse(bytes).ok_or_else(|| CodecError::malformed(Format::Tiff, "not a TIFF or BigTIFF header"))
 }
 
-/// A directory's XResolution and YResolution in pixels per inch, in the stored pixels' axes.
-/// `None` unless both are positive and ResolutionUnit is inches (also when it is absent or
-/// unreadable) or centimeters.
+/// A directory's resolution in pixels per inch along the stored axes.
+/// A missing or unreadable YResolution uses XResolution. A missing or unreadable unit means inches.
+/// Both axes must be positive and finite as `f32` values, and the unit must be inches or centimeters.
 pub(crate) fn resolution_of(f: &File<'_>, ifd: &Ifd) -> Option<(f64, f64)> {
     let per_inch = match f.tag_uint(ifd, TAG_RESOLUTION_UNIT).unwrap_or(2) {
         2 => 1.0,
@@ -646,8 +646,18 @@ pub(crate) fn resolution_of(f: &File<'_>, ifd: &Ifd) -> Option<(f64, f64)> {
     };
     // `Metadata::dpi` holds them as `f32`, which has a smaller range.
     let usable = |v: &f64| *v as f32 > 0.0 && (*v as f32).is_finite();
-    let axis = |tag| f.tag_f64(ifd, tag).map(|v| v * per_inch).filter(usable);
-    Some((axis(TAG_X_RESOLUTION)?, axis(TAG_Y_RESOLUTION)?))
+    let axis = |tag| f.tag_f64(ifd, tag).map(|v| v * per_inch);
+    let x = axis(TAG_X_RESOLUTION)?;
+    let y = axis(TAG_Y_RESOLUTION).unwrap_or(x);
+    (usable(&x) && usable(&y)).then_some((x, y))
+}
+
+/// Returns the default page's resolution along the stored axes and its orientation.
+pub(crate) fn default_page_resolution(bytes: &[u8]) -> Option<((f64, f64), u16)> {
+    let f = File::parse(bytes)?;
+    let (_, page) = find_page(&f, None).ok()?;
+    let ifd = f.ifd(page.ifd_offset)?;
+    Some((resolution_of(&f, &ifd)?, orientation_of(&f, &ifd)))
 }
 
 #[cfg(test)]

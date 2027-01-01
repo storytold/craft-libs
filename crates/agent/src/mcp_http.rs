@@ -156,7 +156,7 @@ fn start_waiting(remote: Remote, gate: Gate, token_wait: Duration) -> std::io::R
                 break;
             }
             let stream = match stream {
-                Ok(s) => s,
+                Ok(s) => Arc::new(s),
                 Err(e) => {
                     log::debug!("a connection to the MCP endpoint failed: {e}");
                     continue;
@@ -174,7 +174,8 @@ fn start_waiting(remote: Remote, gate: Gate, token_wait: Duration) -> std::io::R
             let token = accept_token.clone();
             let turn = turn.clone();
             if let Err(e) = std::thread::Builder::new().name("craft-agent-mcp-conn".into()).spawn(move || {
-                connection(stream, &token, &turn, &jobs, &mut seat, Instant::now() + token_wait);
+                connection(&stream, &token, &turn, &jobs, &mut seat, Instant::now() + token_wait);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
             }) {
                 log::warn!("can't start a connection thread: {e}");
             }
@@ -375,14 +376,10 @@ fn while_live<T>(gate: &Gate, stamp: &Arc<Run>, f: impl FnOnce() -> T) -> Option
 /// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
 /// tied to the turn running when it arrived. The first one that shows the token gives the connection
 /// a signed-in `seat`; the connection closes when no such request has started by `token_by`.
-fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>, seat: &mut Seat, token_by: Instant) {
-    let mut out = match stream.try_clone() {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!("can't clone the connection: {e}");
-            return;
-        }
-    };
+/// Requests and answers go through `stream` alone: child processes inherit a `try_clone` of it on
+/// Windows (rust-lang/rust#70719) and would hold the connection open.
+fn connection(stream: &TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>, seat: &mut Seat, token_by: Instant) {
+    let mut out = stream;
     let mut reader = BufReader::new(Deadlined { stream, deadline: None });
     loop {
         let start_by = (!seat.is_signed_in()).then_some(token_by);
@@ -543,12 +540,12 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>, u16> {
 }
 
 /// A connection whose reads end at `deadline`, or wait [`IDLE_WAIT`] each without one.
-struct Deadlined {
-    stream: TcpStream,
+struct Deadlined<'a> {
+    stream: &'a TcpStream,
     deadline: Option<std::time::Instant>,
 }
 
-impl std::io::Read for Deadlined {
+impl std::io::Read for Deadlined<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let wait = match self.deadline {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()),
@@ -564,7 +561,7 @@ impl std::io::Read for Deadlined {
 
 /// The next request: waiting for its first byte until `start_by`, or without one as long as the
 /// program thinks, then at most `time` for the rest of it.
-fn timed_request(reader: &mut BufReader<Deadlined>, start_by: Option<Instant>, time: Duration) -> Result<Option<Request>, u16> {
+fn timed_request(reader: &mut BufReader<Deadlined<'_>>, start_by: Option<Instant>, time: Duration) -> Result<Option<Request>, u16> {
     // The bytes of a request may already be buffered, and those are read without the deadline.
     if start_by.is_some_and(|by| Instant::now() >= by) {
         return Ok(None);
@@ -1065,9 +1062,9 @@ Content-Length: 0
 ",
             );
         });
-        let mut reader = BufReader::new(Deadlined { stream, deadline: None });
+        let mut reader = BufReader::new(Deadlined { stream: &stream, deadline: None });
         let read = timed_request(&mut reader, None, Duration::from_millis(200));
-        drop(reader);
+        drop(stream);
         let _ = trickle.join();
         assert!(read.is_err(), "the trickled request was read whole");
     }
@@ -1131,13 +1128,13 @@ Content-Length: 0
         let peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
         let hang = Duration::from_secs(20);
         peer.set_read_timeout(Some(hang)).expect("timeout");
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = Arc::new(listener.accept().expect("accept").0);
         let connections = Connections::new(1, 2);
         let mut seat = connections.admit_tcp(&stream).expect("a waiting seat");
         let (jobs, inbox) = channel();
         let server = std::thread::spawn(move || {
             let token_by = Instant::now() + Duration::from_secs(3600);
-            connection(stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
         });
 
         let mut peer = BufReader::new(peer);
@@ -1173,7 +1170,7 @@ Content-Length: 0
         let mut peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
         let (stream, _) = listener.accept().expect("accept");
         peer.write_all(b"GET /1 HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\n\r\nGET /3 HTTP/1.1\r\n\r\n").expect("send");
-        let mut reader = BufReader::new(Deadlined { stream, deadline: None });
+        let mut reader = BufReader::new(Deadlined { stream: &stream, deadline: None });
         let far_off = Duration::from_secs(60);
         let first = timed_request(&mut reader, None, far_off).ok().flatten();
         assert_eq!(first.map(|r| r.path), Some("/1".to_string()));
@@ -1187,14 +1184,14 @@ Content-Length: 0
     fn a_connection_that_showed_the_token_outlives_the_wait_for_it() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let mut peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = Arc::new(listener.accept().expect("accept").0);
         let request = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret\r\nContent-Length: 2\r\n\r\n{}";
         peer.write_all(request.as_bytes()).expect("send");
         let (jobs, inbox) = channel::<Job>();
         let token_by = Instant::now() + Duration::from_secs(1);
         std::thread::spawn(move || {
             let mut seat = Connections::new(1, 1).admit_tcp(&stream).expect("a place");
-            connection(stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
         });
         // Only stops a hung test.
         let hang = Duration::from_secs(20);
@@ -1212,17 +1209,51 @@ Content-Length: 0
     fn a_connection_that_starts_no_request_in_time_is_closed() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let _silent = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = Arc::new(listener.accept().expect("accept").0);
         let (ended, end) = channel();
         std::thread::spawn(move || {
             let mut seat = Connections::new(1, 1).admit_tcp(&stream).expect("a place");
             let (jobs, _inbox) = channel();
             // Still ahead when the read starts, so the wait for the first byte runs into it.
             let token_by = Instant::now() + Duration::from_millis(200);
-            connection(stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
             let _ = ended.send(());
         });
         assert!(end.recv_timeout(Duration::from_secs(20)).is_ok(), "the silent connection is still served");
+    }
+
+    /// A child process that starts while the endpoint serves a connection does not keep the
+    /// connection open after the endpoint closed it (#5346).
+    #[test]
+    fn a_child_process_does_not_keep_a_closed_connection_open() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let (remote, _window) = window();
+        let endpoint = start(remote, gate(false, false)).expect("endpoint");
+        let peer = TcpStream::connect(("127.0.0.1", endpoint.port)).expect("connect");
+        // Only stops a hung test.
+        peer.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let (mut out, mut answers) = (&peer, BufReader::new(&peer));
+        out.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").expect("send");
+        let mut line = String::new();
+        // Answered: the endpoint serves the connection when the child starts.
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(answers.read_line(&mut line).expect("an answer"), 0);
+        }
+        // It runs until its input closes.
+        let mut child = Command::new(if cfg!(windows) { "sort" } else { "cat" })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a child process");
+        out.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").expect("send");
+        let ended = answers.read_to_end(&mut Vec::new());
+        assert!(child.try_wait().expect("the child's state").is_none(), "the child process ended first");
+        drop(child.stdin.take());
+        child.wait().expect("the child exited");
+        assert!(ended.is_ok(), "the closed connection stayed open while a child process ran: {ended:?}");
     }
 
     #[test]
