@@ -1862,6 +1862,38 @@ fn render_mbaff(pairs: &[Pair], reference: Option<&Planes3>) -> Planes3 {
     (y, u, v)
 }
 
+/// Field pictures after an MBAFF frame are predicted from it: behind an IDR field pair, an MBAFF
+/// frame of I_PCM field and frame pairs, which a pair of skipped fields repeats.
+#[test]
+fn field_pictures_after_an_mbaff_frame_are_predicted_from_it() {
+    let mut seed = 31;
+    let pairs: Vec<Pair> =
+        (0..PAIRS).map(|i| Pair { field: i % 3 == 0, mbs: Some([random_mb(&mut seed), random_mb(&mut seed)]), top_skip: false }).collect();
+    let skip = vec![None; FIELD_NMB];
+    let field = |idr, frame_num, bottom, mbs| {
+        let poc_lsb = Some(2 * frame_num + u32::from(bottom));
+        slice_nal(&Pic { idr, frame_num, ref_idc: 2, interlaced: true, field: Some(bottom), poc_lsb, mbs, ..Default::default() }, false)
+    };
+    let mut stream = interlaced_sps_with(77, true);
+    stream.extend(pps(false, false));
+    stream.extend(field(true, 0, false, pcm_field(&mut seed)));
+    stream.extend(field(false, 0, true, skip.clone()));
+    stream.extend(mbaff_slice_nal(&Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(2), ..Default::default() }, &pairs, false));
+    stream.extend(field(false, 2, false, skip.clone()));
+    stream.extend(field(false, 2, true, skip));
+    let frame = render_mbaff(&pairs, None);
+    for threads in [1, 3] {
+        let mut dec = Decoder::with_threads(threads);
+        let mut out = dec.decode(&stream, 0).unwrap();
+        out.extend(dec.flush());
+        assert!(dec.take_error().is_none(), "threads={threads}");
+        assert_eq!(out.len(), 3, "threads={threads}");
+        for (i, p) in out.iter().enumerate().skip(1) {
+            assert!((&p.y, &p.u, &p.v) == (&frame.0, &frame.1, &frame.2), "threads={threads}: picture {i}");
+        }
+    }
+}
+
 /// MBAFF frames of I_PCM field and frame macroblock pairs, then P frames whose skipped pairs
 /// (field or frame, inferred from the left pair or the pair above) copy the reference: field
 /// macroblocks with refIdx 0 predict from the field of their own parity. 1 and 3 threads, CAVLC
