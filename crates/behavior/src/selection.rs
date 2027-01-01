@@ -307,6 +307,9 @@ impl<K: Value> SelectionModel<K> for Selection<K> {
 /// The empty selection has no ranges and no active cell. A selection that holds ranges holds an active cell.
 /// A range holds rows by key and places them with the display order of the pass, so the rules check the row of the
 /// active cell against its range when they run, and collapse a selection that fails the check to its active cell.
+/// A table can lose columns while the selection is stored: the rules cut the ranges at the last column and take the
+/// active cell and the anchor to it, or to the first cell of a merged cell there. [`fit`](CellSelection::fit) does the
+/// same to a selection by position, for rows too.
 ///
 /// Stored as `ranges`, `current`, `active`, `anchor`, `tab_run` and, when not empty, `toggled`. `current` absent
 /// means the last range. Loading fails when the ranges are empty but an active cell is given, when `current` is out

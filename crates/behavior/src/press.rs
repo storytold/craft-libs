@@ -405,7 +405,9 @@ impl PressState {
     }
 
     /// Whether the phase is the `Down` of the second press of a double click: true once, false while the button is
-    /// held and for a first press. Every double-click reader uses this, never `clicks >= 2` on a later phase.
+    /// held and for a first press. The click count does not identify what each press went down on, so the first press
+    /// may have been on something else. A target that needs both presses on it asks the runtime's `double_pressed_on`.
+    /// Every double-click reader uses one of the two, never `clicks >= 2` on a later phase.
     pub const fn double_pressed(&self) -> bool {
         match self.phase {
             PressPhase::Down { start } => start.clicks >= 2 && matches!(start.button, PointerButton::Primary),

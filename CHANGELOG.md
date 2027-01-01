@@ -32,6 +32,56 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
   one had the width of the first.
 
+### craft-testkit: suites for every command, writer and scene of an app
+
+- New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
+  and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
+  that is added later is checked without a new test.
+- `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
+  with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
+  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
+  scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+
+### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
+
+- `CellSpace::place` gives `None` for a column past the last one, as it does for a row that left the order. The rules of
+  `CellSelection` that take a cell (`select`, `extend_to`, `add`, `toggle`) refuse such a cell, and those that take a
+  range (`select_range`, `add_range`, `extend_current`) cut it at the last column. Before, they selected cells outside
+  the table, and a table that reads `row[column]` had nothing there.
+- The rules run a stored selection of a table that lost columns from the last column: the active cell and the anchor go
+  to it, or to the first cell of a merged cell there, and the ranges end at it. A merged cell that reaches past the table
+  ends at the last row and column.
+- `CellSelection::fit`, `CellSelection::active_at`, `CellSelection::fitted_active` and `CellSpace::nearest` are new.
+  `fit` moves a selection by position into a table that lost rows or columns. `active_at` is the active cell by position,
+  in the last column when its own is past it. `fitted_active` is the cell that is selected in place of an active cell
+  whose column left, which `toggle` takes out. `nearest` is the cell in the last row or column for a position past it, or
+  the first cell of a merged cell there.
+- `CellGrid` fits the selection of its `GridState` to the model in each pass. An open cell that leaves the sheet closes,
+  and its text is not reported. An arrow moves the reference of a formula on from the last row or column when its own
+  left, and the text of the formula stays as it is until then. A fill, a move or a resize by dragging is canceled with
+  `CancelReason::HostChanged` when the sheet loses its cells or its line. A sheet without rows or columns keeps its
+  selection in the state, shows none and reports no edit of a cell. Cmd/Ctrl+Home goes to the first row or column where
+  all of them are frozen. A merged cell that reaches past the sheet is painted up to the last row and column.
+- In a collection that selects cells, the lead goes with an active cell that the host or the sheet's own keys move. Page
+  Down after Tab stays in the column of the active cell, and a screen reader reads that cell. Before, both used the
+  column of the last arrow key or press. A screen reader is on the row of that cell while its column is scrolled out of
+  the view, and on the collection while its row is hidden.
+- Such a collection shows a selected cell of a column that left in the last column, where the next key starts. The
+  host's selection stays as it is until then.
+- An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
+  moved the lead and selected nothing.
+
+### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
+
+- `voice_pitch` takes out the partials that a higher pitch moves past the Nyquist frequency. Before, they folded back
+  into the band: at 48 kHz and +24 semitones, a partial at 11.5 kHz came out at 2 kHz with nearly its full level.
+- A sustained tone keeps its level when a shift starts and when it goes back to 0. Before, two copies of the tone could
+  cancel for some milliseconds.
+- The period of a tone with a strong upper partial is read right. Before, such a tone could come out up to 37 cents off.
+- With Keep Formants on, the formants follow the pitch while a shift comes in. Before, they moved by the whole shift at
+  once, up to 10 ms ahead of the pitch.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
@@ -4604,6 +4654,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. A streamed entry whose data
+  descriptor is missing, damaged or ambiguous refuses the archive too. It keeps nothing it unpacks, has its own size
+  limit, reports progress and can be stopped. Reads are unchanged.
+
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 
 - When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
@@ -6651,6 +6708,18 @@ default, and without them everything is drawn as before.
 - `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
   on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
   than the work area, its title bar included. A window laid across displays keeps its size as before.
+
+### craft-ui-patterns: Save for Web's automatic color count and a greyed dither amount
+
+- `SaveForWebOptions` gains `auto_colors` (serde `autoColors`, default off) and `automatic_colors()`: with the
+  Restrictive table the color count can be automatic, and the Colors field then reads Auto instead of a number.
+  Picking Restrictive turns it on (also while Restrictive is held), a typed count turns it off once it is committed,
+  and a cleared field with Restrictive turns it back on. Picking another table turns it off again. A preset matches
+  the settings by what they show: the count is left out while it is automatic. Hosts that read it keep only the
+  table's colors the image uses.
+- Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic and a count
+  turns that off. 4-Up's half and quarter panes always carry a count.
+- The dither Amount slider of GIF and PNG-8 greys with No Dither and keeps its value.
 
 ### craft-ui-patterns, craft-automation: the preferences search lists every match in a results panel
 
