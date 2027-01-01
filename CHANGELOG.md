@@ -3644,6 +3644,20 @@ Each is off, or as before, unless the app sets it.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
 
+### craft-imaging, craft-ui-widgets: Photo Filter in the Properties panel writes "Filter:", "Color:" and "Density:"
+
+- In the Properties context `PhotoFilterEditor` names its radios, its preset select and its Density field "Filter:",
+  "Color:" and "Density:", the preset select reaches the row's end, "%" stands after the Density field and not inside
+  it, and the swatch is named "Photo Filter Color", which titles its colour picker. In a dialog the editor is unchanged.
+- A preset pick's edit is still labelled "Filter" and a Density edit "Density" in both contexts.
+- New words `adjust.photoFilterFilter`, `adjust.photoFilterColor`, `adjust.photoFilterDensity`,
+  `adjust.photoFilterSwatch` and `adjust.percentSign`. The shared `adjust.filter`, `adjust.color` and `adjust.density`
+  are unchanged.
+- New option `SliderField::unit_beside` (and `AdjustField::unit_beside`): the stacked layout writes the unit after the
+  number field, at the end of the caption line, and the field draws none but still reports the unit with its value to
+  assistive technology. Beside a blank or mixed field the unit is not written. A unit the caption line has no room for
+  stays on one line, cut with an ellipsis and shown whole in a tooltip. The inline layout ignores it.
+
 ### craft-font-info: the numeric Windows IDs of languages convert to tags and back
 
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
