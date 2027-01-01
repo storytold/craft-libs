@@ -69,7 +69,7 @@ impl<V: Value> FormReset<V> {
         if let Some(scope) = self.scope {
             crate::contract::retire_drafts(ctx, scope, None);
         }
-        self.pending |= self.kept_edited || *value != target;
+        self.pending = true;
         *value = target;
         self.kept_edited = false;
     }

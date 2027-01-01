@@ -306,7 +306,7 @@ pub struct ExportAsDialog<'a> {
     /// the dialog stays open for Export to be pressed again.
     #[prop]
     answers: Vec<HostAnswer>,
-    /// The app's save dialog is open: Export waits, and Reset leaves the settings and the ticks as they are.
+    /// The app's save dialog is open: Export waits, and holding Alt leaves Cancel in the footer.
     #[prop]
     saving: bool,
     /// Binds the saved presets of the settings to `presets`.
@@ -458,12 +458,12 @@ impl<'a> ExportAsDialog<'a> {
         let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
             .ok_label(words.export.clone())
             .ok_enabled(!saving)
+            .alt_resets(!saving)
             .accept_stays_open(true)
             .enter_confirms(false)
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
-            .reset_with(move |current, opened, _| if saving { current.clone() } else { opened.clone() })
             .shaped(|dialog| {
                 dialog.resizable(true).overlay(|overlay| {
                     overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport).fit_saved_layer_size_to_room(true)
@@ -487,9 +487,8 @@ impl<'a> ExportAsDialog<'a> {
             dialog = dialog.hosted_reset(reset);
         }
         // Reset puts the ticks back as the dialog opened with them, for the assets still listed.
-        // While the save dialog is open the ticks stay as the request was filed for.
         dialog = dialog.on_reset(|cx| {
-            if host_reset.take() || saving {
+            if host_reset.take() {
                 return;
             }
             let Some(list) = asset_list.as_ref() else { return };

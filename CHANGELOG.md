@@ -41,8 +41,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
   resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
   settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.
-- The export and save for web dialogs leave their settings as they are when Reset is pressed while they ask for a file
-  name. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
+- The export and save for web dialogs have no Reset while they ask for a file name: holding Alt leaves Cancel in the
+  footer. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
   `preset` from automation too. Before, the file name could have the extension of one format and the result another
   format.
 - In a dialog that shows in a window of its own, the host's Reset drops the text typed into a field, and `confirm_by_id`

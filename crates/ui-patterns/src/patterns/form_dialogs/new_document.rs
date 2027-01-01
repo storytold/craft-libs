@@ -1156,10 +1156,11 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
 
     /// Restores the settings and clears what the details rows keep. The shown tab stays.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
-        if self.can_reset() {
+        let reset = self.reset.reset(ctx, &mut self.options);
+        if reset {
             self.memory = S::Memory::default();
         }
-        self.reset.reset(ctx, &mut self.options)
+        reset
     }
 
     fn id(&self) -> DialogId {

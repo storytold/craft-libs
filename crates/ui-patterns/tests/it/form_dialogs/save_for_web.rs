@@ -636,9 +636,8 @@ fn a_reset_of_the_host_restores_the_remembered_settings() {
     }
 }
 
-/// Save… asks for a file name in the format as it stands. Until the dialog has taken the answer, the host's Reset restores
-/// nothing and automation sets no other format. The footer's Reset leaves the format while the request is out. A canceled
-/// request ends that.
+/// Save… asks for a file name in the current format. The format stays fixed through automation and Alt leaves Cancel in
+/// the footer while the request is out. After cancellation, the footer's Reset restores the opening format.
 #[trial]
 fn the_format_stays_while_the_save_request_is_out() {
     let mut png = SaveForWebOptions::default();
@@ -669,14 +668,14 @@ fn the_format_stays_while_the_save_request_is_out() {
         fixture.click(&button).idle(4);
         fixture.hold(Modifiers::NONE).idle(4);
     };
-    let wants_an_encode = || !host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").wanted_variants().is_empty();
     asks_for_a_name();
     keeps_the_format("while the request is out");
     fixture.idle(4);
-    assert!(wants_an_encode(), "the set format is encoded");
-    reset(&mut fixture);
-    assert_eq!(current(&host).format, WebFormat::Gif, "the footer's Reset leaves the format while the request is out");
-    assert!(!wants_an_encode(), "and asks for no other encode");
+    fixture.hold(Modifiers::ALT).idle(2);
+    assert!(fixture.by_label("Reset").is_none(), "Alt offers no Reset while the request is out");
+    assert!(fixture.by_label("Cancel").is_some(), "Alt leaves Cancel in the footer");
+    fixture.hold(Modifiers::NONE).idle(4);
+    assert_eq!(current(&host).format, WebFormat::Gif, "the requested format stays");
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").cancel_requests();
     fixture.idle(4);
     assert!(host.borrow().can_reset_by_id(id), "the canceled request leaves the format to reset");

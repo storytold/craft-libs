@@ -292,8 +292,8 @@ pub(super) fn press_export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture
     host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("Export asks where to write")
 }
 
-/// Alt+Reset while the save dialog is open leaves the ticks the request was filed for: one ticked artboard asked for a
-/// file, and the answer writes that one artboard to it, not the two Reset would tick.
+/// While the save dialog is open, Alt leaves Cancel in the footer and the ticks stay as the request was filed for: one
+/// ticked artboard asked for a file, and the answer writes that one artboard to it, not the two Reset would tick.
 #[trial]
 fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -306,8 +306,8 @@ fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
     assert!(!matches!(request.kind, PathKind::Folder), "one artboard asks for a file");
 
     fixture.hold(Modifiers::ALT).idle(2);
-    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
-    fixture.click(&reset).idle(4);
+    assert!(fixture.by_label("Reset").is_none(), "Alt offers no Reset while the save dialog is open");
+    assert!(fixture.by_label("Cancel").is_some(), "Alt leaves Cancel in the footer");
     fixture.hold(Modifiers::NONE).idle(4);
     assert_eq!(ticked(&host), ["a1"], "the ticks stay as the request was filed for");
 

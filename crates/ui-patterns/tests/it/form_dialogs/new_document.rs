@@ -181,8 +181,8 @@ fn initial_host_memory_survives_automation_before_the_first_frame() {
     }
 }
 
-/// A Reset of the host restores the settings and clears what the details rows keep; the shown tab stays. A field set after
-/// it, before the next pass, is a new edit: the details rows keep that one.
+/// A Reset of the host restores the settings and clears what the details rows keep. The shown tab stays, and the rows
+/// keep a field set after Reset. Reset also closes the Save Document Preset pane and clears the rows at the opening settings.
 #[trial]
 fn a_reset_of_the_host_clears_the_memory_of_the_details_rows() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -213,6 +213,19 @@ fn a_reset_of_the_host_clears_the_memory_of_the_details_rows() {
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(3)), Ok(()));
     fixture.idle(10);
     assert_eq!(noted(&fixture), "count", "the field set after the Reset is noted, and the card is not");
+
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(0)), Ok(()));
+    fixture.idle(4);
+    assert!(!noted(&fixture).is_empty(), "the details rows keep the field edit");
+    let save = fixture.by_label("Save Document Preset").expect("the Save Document Preset button");
+    fixture.click(&save).idle(10);
+    assert!(fixture.by_label("Preset Name").is_some(), "the pane asks for a name");
+    assert!(fixture.by_label("Bump").is_none(), "the pane hides the details rows");
+    assert!(!host.borrow().can_reset_by_id(id), "the settings are as they opened");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Reset runs at the opening settings");
+    fixture.idle(10);
+    assert!(fixture.by_label("Preset Name").is_none(), "Reset closes the pane");
+    assert_eq!(noted(&fixture), "", "Reset clears what the details rows keep");
 }
 
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it

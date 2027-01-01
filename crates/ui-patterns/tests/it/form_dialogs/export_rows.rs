@@ -426,51 +426,29 @@ fn reset_puts_the_opening_settings_back_into_the_selected_row() {
     assert_eq!(held[0].1, "jpg", "the other row keeps its own settings");
 }
 
-/// The footer Reset keeps the format while Export As asks for a file name. After cancellation it restores the opening format.
+/// Alt leaves Cancel in the footer while Export As asks for a file name. After cancellation, Reset restores the opening format.
 #[trial]
-fn the_footer_reset_keeps_the_format_while_the_save_request_is_out() {
-    for (with_rows, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
-        let (host, mut fixture) = if with_rows { over(opening_assets(), Vec2::new(1500.0, 1000.0)) } else { dialog(false) };
-        let ctx = fixture.ctx().clone();
-        let id = host.borrow().open_dialogs()[0].id;
-        let set = |field, value| host.borrow_mut().set_json_field(&ctx, id, field, value);
-        let format = || listed(&host, id)["format"].clone();
-        if with_rows {
-            assert_eq!(set("row", json!("thumb")), Ok(()));
-            assert_eq!(set("ticked", json!(["thumb"])), Ok(()));
-        }
-        let opening = if with_rows { "webp" } else { "png" };
-        assert_eq!(format(), json!(opening));
-        assert_eq!(set("format", json!("jpg")), Ok(()));
-        fixture.idle(4);
-        let request = press_export(&host, &mut fixture);
-        assert_eq!(request.file_name.as_deref(), Some("Poster.jpg"));
+fn alt_leaves_cancel_while_export_as_asks_for_a_file_name() {
+    let (host, mut fixture) = dialog(false);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow().open_dialogs()[0].id;
+    let format = || listed(&host, id)["format"].clone();
+    assert_eq!(format(), json!("png"));
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "format", json!("jpg")), Ok(()));
+    fixture.idle(4);
+    let request = press_export(&host, &mut fixture);
+    assert_eq!(request.file_name.as_deref(), Some("Poster.jpg"));
 
-        let reset = |fixture: &mut Fixture| {
-            fixture.hold(Modifiers::ALT).idle(2);
-            let button = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
-            fixture.click(&button).idle(4);
-            fixture.hold(Modifiers::NONE).idle(4);
-        };
-        reset(&mut fixture);
-        assert_eq!(format(), json!("jpg"), "the footer Reset keeps the requested format");
-        if cancel {
-            host.borrow_mut().get_mut::<HostedExportAs>().expect("Export As is open").cancel_requests();
-            fixture.idle(4);
-            reset(&mut fixture);
-            assert_eq!(format(), json!(opening), "the footer Reset restores the opening format after cancellation");
-        } else {
-            let path = PathBuf::from("/tmp/Poster.jpg");
-            host.borrow_mut().get_mut::<HostedExportAs>().expect("Export As is open").answer_path(request.key, path.clone());
-            fixture.idle(6);
-            let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
-            assert_eq!(result.path, path);
-            assert_eq!(result.options.format, "jpg", "the file uses the requested format");
-            let written: Vec<_> = result.rows.iter().map(|row| (row.id.as_str(), row.options.format.as_str())).collect();
-            let expected: &[_] = if with_rows { &[("thumb", "jpg")] } else { &[] };
-            assert_eq!(written.as_slice(), expected, "the selected row's file uses its requested format");
-        }
-    }
+    fixture.hold(Modifiers::ALT).idle(2);
+    assert!(fixture.by_label("Reset").is_none(), "Alt offers no Reset while the request is out");
+    assert!(fixture.by_label("Cancel").is_some(), "Alt leaves Cancel in the footer");
+    assert_eq!(format(), json!("jpg"), "the requested format stays");
+
+    host.borrow_mut().get_mut::<HostedExportAs>().expect("Export As is open").cancel_requests();
+    fixture.idle(4);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset after cancellation");
+    fixture.click(&reset).idle(4);
+    assert_eq!(format(), json!("png"), "Reset restores the opening format");
 }
 
 /// The host's Reset restores the settings that the selected row opened with, before a pass has seen the edit and after. The

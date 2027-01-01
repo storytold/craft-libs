@@ -302,6 +302,8 @@ struct Counting {
     text: String,
     reset: FormReset<String>,
     reset_ran: Arc<AtomicBool>,
+    /// Whether the form reports the count as a kept edit.
+    tells: bool,
 }
 
 /// What the body of [`Counting`] keeps.
@@ -316,14 +318,16 @@ impl StackDialog for Counting {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<String>> {
-        let form = FormDialog::new("Counting", Bind::bound(&mut self.text))
+        let mut form = FormDialog::new("Counting", Bind::bound(&mut self.text))
             .opened(Bind::bound(&mut self.open))
             .hosted_reset(&mut self.reset)
             .on_reset(|cx| {
                 *cx.memory::<Count>() = Count::default();
                 self.reset_ran.store(true, Ordering::Relaxed);
-            })
-            .kept_edited(|cx| cx.memory::<Count>().0 > 0);
+            });
+        if self.tells {
+            form = form.kept_edited(|cx| cx.memory::<Count>().0 > 0);
+        }
         let shown = form.show(ui, |ui, cx, text| {
             if text.is_empty() {
                 text.push_str("Filled in");
@@ -360,7 +364,13 @@ fn shows(fixture: &Fixture, text: &str) -> bool {
 fn the_footer_reset_updates_the_host_in_the_same_pass() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let reset_ran = Arc::new(AtomicBool::new(false));
-    let id = host.borrow_mut().open(Counting { open: true, text: String::new(), reset: FormReset::default(), reset_ran: Arc::clone(&reset_ran) });
+    let id = host.borrow_mut().open(Counting {
+        open: true,
+        text: String::new(),
+        reset: FormReset::default(),
+        reset_ran: Arc::clone(&reset_ran),
+        tells: true,
+    });
     let notes = Rc::new(RefCell::new(Vec::new()));
     let shown = Rc::clone(&host);
     let noted = Rc::clone(&notes);
@@ -382,11 +392,12 @@ fn the_footer_reset_updates_the_host_in_the_same_pass() {
     assert_eq!(notes.borrow().as_slice(), [false], "the host has nothing to reset as soon as the footer Reset runs");
 }
 
-/// What a body keeps in its own memory is an edit of the form too. The pass after a Reset of the host restores it, and a
-/// measuring run of that pass leaves it to the real run. The value the first pass fills in is the opening one.
+/// The pass after a Reset of the host clears the count whether or not the form reports it as an edit. A measuring run
+/// leaves the Reset to the real run. The value the first pass fills in is the opening one.
 #[trial]
 fn the_pass_after_a_reset_of_the_host_restores_what_the_body_keeps() {
-    for measured in [false, true] {
+    for (measured, tells) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("measured {measured}, reports the count {tells}");
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let mut fixture = if measured { measured_fixture(&host) } else { fixture(&host) };
         let ctx = fixture.ctx().clone();
@@ -395,20 +406,21 @@ fn the_pass_after_a_reset_of_the_host_restores_what_the_body_keeps() {
             text: String::new(),
             reset: FormReset::default(),
             reset_ran: Arc::new(AtomicBool::new(false)),
+            tells,
         });
-        assert!(!host.borrow_mut().reset_by_id(&ctx, id), "measured {measured}: before the first pass there is no opening value");
+        assert!(!host.borrow_mut().reset_by_id(&ctx, id), "{case}: before the first pass there is no opening value");
         fixture.settle();
-        assert!(!host.borrow().can_reset_by_id(id), "measured {measured}: the text the first pass filled in is the opening one");
+        assert!(!host.borrow().can_reset_by_id(id), "{case}: the text the first pass filled in is the opening one");
 
         let add = fixture.by_label("Add one").expect("the body's button");
         fixture.click(&add).settle();
-        assert!(shows(&fixture, "Count 1"), "measured {measured}: the body keeps the press");
-        assert!(host.borrow().can_reset_by_id(id), "measured {measured}: the count alone can be reset");
-        assert!(host.borrow_mut().reset_by_id(&ctx, id), "measured {measured}: Reset takes it back");
-        assert!(!host.borrow().can_reset_by_id(id), "measured {measured}: nothing is left to reset before the next pass");
+        assert!(shows(&fixture, "Count 1"), "{case}: the body keeps the press");
+        assert_eq!(host.borrow().can_reset_by_id(id), tells, "{case}: only the reported count enables Reset");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: Reset takes it back");
+        assert!(!host.borrow().can_reset_by_id(id), "{case}: nothing is left to reset before the next pass");
         fixture.settle();
-        assert!(shows(&fixture, "Count 0"), "measured {measured}: the next pass restored the count");
-        assert!(!host.borrow().can_reset_by_id(id), "measured {measured}: and nothing is left to reset after it");
+        assert!(shows(&fixture, "Count 0"), "{case}: the next pass restored the count");
+        assert!(!host.borrow().can_reset_by_id(id), "{case}: and nothing is left to reset after it");
         assert_eq!(host.borrow().get_by_id::<Counting>(id).map(|dialog| dialog.text.as_str()), Some("Filled in"));
     }
 }
