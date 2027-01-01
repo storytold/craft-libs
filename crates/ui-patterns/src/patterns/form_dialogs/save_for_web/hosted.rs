@@ -613,6 +613,10 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);

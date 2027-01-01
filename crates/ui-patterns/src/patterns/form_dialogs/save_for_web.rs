@@ -860,7 +860,7 @@ impl<'a> SaveForWebDialog<'a> {
                 let saved = remember.as_ref().and_then(|key| cx.saved::<Option<Last>>(key).clone());
                 live = Live::open(size, saved.as_ref());
                 if let Some(last) = &saved {
-                    *options = last.options.without_document_fields();
+                    *options = last.options.remembered();
                     restored = true;
                 }
             }
@@ -1089,7 +1089,7 @@ impl<'a> SaveForWebDialog<'a> {
                 }
                 if let Some(key) = &remember {
                     let saved = cx.saved::<Option<Last>>(key);
-                    let kept = saved.as_ref().map_or_else(|| options.without_document_fields(), |last| last.options.clone());
+                    let kept = saved.as_ref().map_or_else(|| options.remembered(), |last| last.options.clone());
                     *saved = Some(Last { view: live.view, options: kept });
                 }
             }
@@ -1179,7 +1179,8 @@ impl<'a> SaveForWebDialog<'a> {
 }
 
 /// The answer of a confirmed dialog: the settings, the file (none for Done), the output size, and what the next open
-/// remembers (the settings without the slices and the artboard, which belong to one document).
+/// remembers (the settings without the slices and the artboard, which belong to one document, and with the default
+/// table in place of Custom, which is one document's edits).
 fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize, view: WebView, remember: Option<SaveKey>) -> SaveForWebResult {
     SaveForWebResult {
         options: options.clone(),
@@ -1187,7 +1188,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         width: size.width,
         height: size.height,
         table_events: Vec::new(),
-        remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
+        remember: remember.map(|key| (key, Last { view, options: options.remembered() })),
     }
 }
 

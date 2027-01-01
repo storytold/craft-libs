@@ -655,6 +655,17 @@ impl SaveForWebOptions {
         SaveForWebOptions { percent: 100.0, size: None, constrain_proportions: true, slices: WebSlices::default(), artboard: None, ..self.clone() }
     }
 
+    /// The options as the next open remembers them: [`without_document_fields`](Self::without_document_fields), and
+    /// the default table in place of [`ColorTable::Custom`], which is one document's hand edits of its generated table
+    /// and which the next open, on this document or another, starts without.
+    pub(super) fn remembered(&self) -> Self {
+        let mut options = self.without_document_fields();
+        if options.color_table == ColorTable::Custom {
+            options.color_table = SaveForWebOptions::default().color_table;
+        }
+        options
+    }
+
     /// What decides the palette the encoder generates: a change of it drops the host's edits of the generated table.
     pub(super) fn reduction(&self) -> (WebFormat, ColorTable, u16) {
         (self.format, self.color_table, self.colors)
