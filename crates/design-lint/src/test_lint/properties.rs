@@ -1,4 +1,4 @@
-//! The functions of a `proptest!`, whose parameters, such as `v in 0..9`, are no Rust signature.
+//! The functions and the closure of a `proptest!`, whose parameters, such as `v in 0..9`, are no Rust signature.
 
 use std::ops::Range;
 
@@ -80,6 +80,20 @@ pub(super) fn parts(body: TokenStream) -> Vec<Part> {
     }
     parts.push(part(unread..tokens.len(), None));
     parts
+}
+
+/// The patterns and the block of a property that a function gives `proptest!` as a closure, such as `|(v in 0..9)| { .. }`.
+/// A configuration can be before it. `None` for functions, and for a closure with no block.
+pub(super) fn closure(body: TokenStream) -> Option<(Vec<Pat>, Block)> {
+    let tokens: Vec<TokenTree> = body.into_iter().collect();
+    let [.., TokenTree::Punct(open), TokenTree::Group(inputs), TokenTree::Punct(close), block @ TokenTree::Group(_)] = tokens.as_slice() else {
+        return None;
+    };
+    if open.as_char() != '|' || close.as_char() != '|' {
+        return None;
+    }
+    let block = syn::parse2(block.clone().into()).ok()?;
+    Some((syn::parse::Parser::parse2(parameters, inputs.stream()).unwrap_or_default(), block))
 }
 
 /// Reads the parameters of a property, such as `v in 0..9` and `v: u8`, and keeps their patterns.

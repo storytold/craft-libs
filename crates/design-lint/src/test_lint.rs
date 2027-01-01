@@ -272,12 +272,17 @@
 //!   and only when the test asks for them itself, since a file, a variable or a lookup also picks the data of a test. A
 //!   `return` in a helper that holds assertions and gives no value counts when it is for something missing. A line passes
 //!   when it has the word `skipped` or `skipping`, as the ones of `eprintln!("SKIPPED: no display")` and
-//!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A test
-//!   passes when it checks something between the condition and the `return`, when it has done all of its checks before, and
-//!   for a variable that its file gives a child process with `.env(..)` or in a field `env`. A line or a check in an `if`
-//!   or a `match` before the `return` counts only when each branch has one, apart from a branch that returns itself. What a
-//!   method or a function outside test code asks is not seen, and a text with the word counts as printed wherever that code
-//!   has it;
+//!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A number
+//!   beside the word, as in `{count} skipped`, is a count of cases and makes no such line. A test passes when it checks
+//!   something between the condition and the `return`, when it has done all of its checks before, under `#[should_panic]`,
+//!   which fails a test that returns early, and for a variable that its file gives a child process with `.env(..)` or in a
+//!   field `env`. A test that ends in a failure or in a `loop` with no `break` passes only through a `return`. In such a
+//!   test, a `return` counts only when it is for something missing, and a `continue` or an `if` only when the code that it
+//!   leaves out does not end in a `return`. A line or a check in an `if` or a `match` before the `return` counts only when
+//!   each branch has one, apart from a branch that returns itself. A variable that a child process gets through an argument
+//!   of a helper counts as missing. What a method, a macro or a function outside test code asks is not seen, and neither are
+//!   a name that a `for` binds, a `match` arm that does nothing, and a `break`. A text with the word counts as printed
+//!   wherever that code has it;
 //! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
 //!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
 //!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
@@ -303,7 +308,8 @@
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
 //!
-//! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
+//! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code. `test/random-seed`,
+//! `test/lost-error`, `test/either-outcome` and `test/silent-skip` also read the functions and the closures in `proptest!`.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
@@ -1000,6 +1006,8 @@ struct FileFacts {
     limits: Option<short_limit::Declared>,
     /// The variables that the file gives a child process.
     given: HashSet<String>,
+    /// What the file imports, as `module::name`, by the name that it has in the file.
+    imported: HashMap<String, String>,
 }
 
 impl FileFacts {
@@ -1012,6 +1020,7 @@ impl FileFacts {
             from_tempfile: HashSet<String>,
             sleeps: HashSet<String>,
             threads: HashSet<String>,
+            imported: HashMap<String, String>,
             type_checks: HashSet<String>,
             /// Every function by name, with the identifiers of its body and whether it is a test.
             functions: Vec<(String, HashSet<String>, bool)>,
@@ -1025,6 +1034,7 @@ impl FileFacts {
             }
             fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
                 for (parent, name, local) in imports(&item.tree, "") {
+                    self.imported.insert(local.clone(), format!("{parent}::{name}"));
                     match (parent.as_str(), name.as_str()) {
                         ("thread", "sleep") => _ = self.sleeps.insert(local),
                         ("thread", "*") => _ = self.sleeps.insert("sleep".to_owned()),
@@ -1072,6 +1082,7 @@ impl FileFacts {
             atomic_writes: None,
             limits: None,
             given: HashSet::new(),
+            imported: collect.imported,
         }
     }
 }
@@ -1672,6 +1683,14 @@ impl<'ast> Visit<'ast> for Walk<'_> {
             self.properties(m.mac.tokens.clone());
         }
     }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        if properties::is_proptest(mac)
+            && let Some((parameters, block)) = properties::closure(mac.tokens.clone())
+        {
+            self.property(&parameters, &block);
+        }
+    }
 }
 
 /// The last segment of a type's path.
@@ -1717,15 +1736,28 @@ impl Walk<'_> {
     fn properties(&mut self, body: TokenStream) {
         for property in properties::parts(body).into_iter().filter_map(|part| part.property) {
             self.functions.push(property.lines);
-            let Some(block) = &property.block else { continue };
-            self.findings.extend(outcomes::check(block));
-            let mut body = Body::default();
-            body.visit_block(block);
-            let parameters = property.parameters.iter().collect();
-            let (_, ends) =
-                silent_skip::Function { block, parameters, is_test: true, owner: None, calls: &body.calls, given: &self.facts.given }.read();
-            self.ends.extend(ends);
+            if let Some(block) = &property.block {
+                self.property(&property.parameters, block);
+            }
         }
+    }
+
+    /// Reads the body of one property. A property is a test.
+    fn property(&mut self, parameters: &[Pat], block: &Block) {
+        self.findings.extend(outcomes::check(block));
+        let mut body = Body::default();
+        body.visit_block(block);
+        let (_, ends) = silent_skip::Function {
+            block,
+            parameters: parameters.iter().collect(),
+            is_test: true,
+            owner: self.owner.as_deref(),
+            calls: &body.calls,
+            given: &self.facts.given,
+            imported: &self.facts.imported,
+        }
+        .read();
+        self.ends.extend(ends);
     }
 
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
@@ -1776,11 +1808,22 @@ impl Walk<'_> {
         if let Some(owner) = &self.owner {
             body.resolve_self(owner);
         }
-        let owner = self.owner.as_deref();
         let parameters = sig.inputs.iter().filter_map(|arg| if let syn::FnArg::Typed(input) = arg { Some(&*input.pat) } else { None }).collect();
-        let (skips, ends) = silent_skip::Function { block, parameters, is_test, owner, calls: &body.calls, given: &self.facts.given }.read();
+        let (skips, ends) = silent_skip::Function {
+            block,
+            parameters,
+            is_test,
+            owner: self.owner.as_deref(),
+            calls: &body.calls,
+            given: &self.facts.given,
+            imported: &self.facts.imported,
+        }
+        .read();
         body.skips = skips;
-        self.ends.extend(ends);
+        // A test that has to panic fails when it returns early.
+        if !attrs.iter().any(|a| a.path().is_ident("should_panic")) {
+            self.ends.extend(ends);
+        }
         if let Some(declared) = &self.facts.limits {
             let found = short_limit::check(attrs, sig, block, declared).into_iter();
             self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));

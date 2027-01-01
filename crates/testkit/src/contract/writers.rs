@@ -186,7 +186,8 @@ fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, Option<&'t [u8]
 
 /// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps and by each of
 /// [`WritesFiles::failures`]. The rows are the writers, with the destination or the step after the name. Only the files in
-/// the temporary folder of a write are compared, so a file that a writer makes outside that folder is not noticed.
+/// the temporary folder of a write are compared, so a file that a writer makes outside that folder is not noticed. When this
+/// user can write in a locked folder, its row is in [`Report::unchecked`], and the suite prints a `SKIPPED:` line for it.
 pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
     let writers: Vec<Writer> = app.writers().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, w)| w).collect();
     let mut report = Report::new(writers.iter().map(|w| w.name.clone()));
@@ -333,7 +334,9 @@ impl<A: WritesFiles> Suite<'_, A> {
             fs::write(&own, FOREIGN_TEXT)?;
         }
         let Some(_locked) = Locked::new(target.parent().unwrap_or(&target), state.is_locked())? else {
-            self.report.unchecked.insert(detailed(&self.writer.name, state.name()), "this user can write in every folder".to_string());
+            let (row, why) = (detailed(&self.writer.name, state.name()), "this user can write in every folder");
+            eprintln!("SKIPPED: {row}: {why}");
+            self.report.unchecked.insert(row, why.to_string());
             return Ok(());
         };
         let before = place.tree()?;

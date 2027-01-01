@@ -773,17 +773,9 @@ fn commands_keep_the_rules_1() {
   or a document in `App::special`.
 - For `writers::check` these are the two destinations in a locked folder, `save / locked-folder` and
   `save / file-in-locked-folder` for a writer `save`, when the user of the tests can write there all the
-  same: a superuser, or any user on Windows. Print them, and run the suite as an ordinary user on Linux or
-  macOS too:
-
-  ```rust
-  let report = writers::check(&MyApp::new(), Part::WHOLE);
-  assert_eq!(report.problems(KNOWN), Vec::<String>::new());
-  for (row, why) in &report.unchecked {
-      println!("{row} is not checked: {why}");
-  }
-  ```
-
+  same: a superuser, or any user on Windows. The suite prints a line for each, such as
+  `SKIPPED: save / locked-folder: this user can write in every folder`. Run the suite as an ordinary user on
+  Linux or macOS too.
 - A row with a parameter or a destination is written `shape.move / dx`. One with the step at which a write
   stops is written `save / canceled-at-0`, or `save / failure-disk-full-at-0` for a failure that
   `WritesFiles::failures` calls `disk-full`.

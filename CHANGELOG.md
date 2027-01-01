@@ -48,8 +48,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that is added later is checked without a new test.
 - `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
   with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
-  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
-  scene with its reported bounds, and a picture drawn in parts with the whole one.
+  when the write is canceled, and with each failure that the app can cause. It prints a `SKIPPED:` line for each destination
+  in a locked folder that it cannot check, because the user of the tests can write there all the same. `painting::check`
+  compares the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
 
 ### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
@@ -593,7 +594,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   word "skipped" first, as `craft_testkit::skip::skip(..)` does. A repository that moves to this version gets these
   findings for its own tests: add the line to each, or count them with
   `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
-- `test/lost-error` and `test/either-outcome` also read the functions in `proptest!`.
+- `test/lost-error` and `test/either-outcome` also read the functions and the closures in `proptest!`.
 - A marker above a function in `proptest!` covers that function for every rule for tests. Before, it did so only in a file
   that draws random values.
 

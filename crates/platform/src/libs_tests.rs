@@ -33,6 +33,15 @@ mod linux {
     use crate::libs::{elf_machine, found_for, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs, system_dirs};
     use crate::temp::TempDir;
 
+    /// What [`elf_machine`] gives for this build. When it does not list the processor, this prints that the test is skipped.
+    fn listed_machine() -> Option<(u16, u8)> {
+        let machine = elf_machine();
+        if machine.is_none() {
+            eprintln!("SKIPPED: `elf_machine` does not list {}", std::env::consts::ARCH);
+        }
+        machine
+    }
+
     fn cache_tag() -> &'static str {
         if cfg!(all(target_arch = "x86_64", target_pointer_width = "32")) {
             "libc6,x32"
@@ -113,7 +122,7 @@ mod linux {
 
     #[test]
     fn cache_paths_keep_non_utf8_bytes() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-bytes").unwrap();
         let folder = dir.path().join(OsStr::from_bytes(b"lib\xff"));
         std::fs::create_dir_all(&folder).unwrap();
@@ -212,7 +221,7 @@ mod linux {
 
     #[test]
     fn hardware_capability_cache_entries_require_a_plain_entry() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-hwcaps").unwrap();
         let optimized = dir.path().join("glibc-hwcaps/x86-64-v3/libfound.so.1");
         std::fs::create_dir_all(optimized.parent().unwrap()).unwrap();
@@ -261,7 +270,7 @@ mod linux {
 
     #[test]
     fn a_library_counts_when_the_cache_lists_it_or_a_folder_holds_it() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-found").unwrap();
         let lib = dir.path().join("libfound.so.1");
         std::fs::write(&lib, elf(class, machine)).unwrap();
