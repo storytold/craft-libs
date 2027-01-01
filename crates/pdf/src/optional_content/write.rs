@@ -132,8 +132,8 @@ fn apply(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit, counts: &RefCo
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root, work)?;
     let shared = Shared::of_catalog(doc, &catalog.dict, counts, work);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared)?;
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared)?;
+    let mut ocp = DictSlot::take(doc, &mut catalog.dict, b"OCProperties", &shared)?;
+    let mut config = DictSlot::take(doc, &mut ocp.dict, b"D", &shared)?;
     edit_default_config(doc, &mut config.dict, layers, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
         return Ok(());
@@ -180,16 +180,16 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCou
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root, work)?;
     let shared = Shared::of_catalog(doc, &catalog.dict, counts, work);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared)?;
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared)?;
-    let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared)?;
+    let mut ocp = DictSlot::take(doc, &mut catalog.dict, b"OCProperties", &shared)?;
+    let mut config = DictSlot::take(doc, &mut ocp.dict, b"D", &shared)?;
+    let mut ocgs = Slot::take(doc, &mut ocp.dict, b"OCGs", &shared)?;
     let earlier = earlier_layers(&mut work.reader(doc), &ocgs.value);
     push(&mut ocgs.value, me.clone());
     let ocgs = ocgs.close(doc)?;
     ocp.dict.set("OCGs", ocgs);
     // An `/Order` that is missing, empty or not an array lists no layer, so one is made listing
     // them all; otherwise the new layer is the only one a reader building its list from it shows.
-    let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared)?;
+    let mut order = Slot::take(doc, &mut config.dict, b"Order", &shared)?;
     if matches!(&order.value, Object::Array(a) if !a.is_empty()) {
         push(&mut order.value, me);
     } else {
@@ -263,9 +263,9 @@ fn set_usage(doc: &mut Document, group: &mut Dict, states: &[UsageState], work: 
     }
     // The group's own copy: a usage dictionary another layer points at is not changed with it.
     let own = Shared::everything(work);
-    let mut usage = DictSlot::open(doc, group.get(b"Usage"), &own)?;
+    let mut usage = DictSlot::take(doc, group, b"Usage", &own)?;
     for (category, key, name) in states {
-        let mut sub = DictSlot::open(doc, usage.dict.get(category.as_bytes()), &own)?;
+        let mut sub = DictSlot::take(doc, &mut usage.dict, category.as_bytes(), &own)?;
         match name {
             Some(name) => sub.dict.set(*key, Object::name(name)),
             None => {
@@ -313,13 +313,13 @@ fn edit_default_config(doc: &mut Document, config: &mut Dict, layers: &[ObjRef],
 /// to add to it, and an array already as asked is left as it is.
 fn set_members(doc: &mut Document, config: &mut Dict, key: &str, layers: &[ObjRef], member: bool, shared: &Shared) -> Result<(), LayerError> {
     let all = || Object::Array(layers.iter().copied().map(Object::Ref).collect());
-    let Some(entry) = config.get(key.as_bytes()) else {
+    if config.get(key.as_bytes()).is_none() {
         if member {
             config.set(key, all());
         }
         return Ok(());
-    };
-    let mut list = Slot::open(doc, Some(entry), shared)?;
+    }
+    let mut list = Slot::take(doc, config, key.as_bytes(), shared)?;
     match &mut list.value {
         Object::Array(a) if member => {
             let present: HashSet<ObjRef> = a.iter().filter_map(Object::as_ref).collect();

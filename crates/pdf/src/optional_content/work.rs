@@ -8,7 +8,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::cos::{Dict, Document, ObjRef, Object, XrefEntry, held_bytes};
+use crate::cos::{Dict, Document, ObjRef, Object, XrefEntry, held_bytes, measured};
 
 use super::{LayerError, listed_layers};
 
@@ -16,21 +16,26 @@ use super::{LayerError, listed_layers};
 pub(crate) const MAX_HOPS: usize = 32;
 /// Most bytes of objects a [`Store`] keeps, beside the last object larger than this.
 pub(crate) const MAX_HELD_BYTES: usize = 8 << 20;
-/// Bytes of objects one call may load from the file, one counted again each time it is loaded:
-/// this many, and for an edit as many more as its layers add, up to [`MAX_COUNTED_LAYERS`].
+/// Bytes of objects one call may load from the file, one counted again each time it is loaded and
+/// at no less than the reading it took ([`Reader::get`]): this many, [`LOADED_BYTES_PER_BYTE`] more
+/// for each byte of the file, and, for a call on many layers, as many more as the layers the file
+/// lists add, up to [`MAX_COUNTED_LAYERS`].
 const LOADED_BYTES: usize = 512 << 20;
+const LOADED_BYTES_PER_BYTE: usize = 16;
 const LOADED_BYTES_PER_LAYER: usize = 16 << 10;
 const MAX_COUNTED_LAYERS: usize = 65_536;
 /// Most names a [`Store`] remembers, and the longest: no name this module looks for is longer.
 const MAX_NAMES: usize = 65_536;
 const MAX_NAME_BYTES: usize = 32;
-/// Values one call may open for editing (each is copied), a direct value again for each level it
-/// is opened at: this many, and as many more as the layers the file lists add, up to a total.
+/// Values one call may open for editing (each is copied), an object again each time it is opened:
+/// this many, as many more as the layers the file lists add, up to [`MAX_OPENED`], and one more
+/// for each byte of the file, up to [`MAX_OPENED`] again. The bytes are those on disk, which an
+/// object named many times does not add to.
 const OPENED: usize = 1_048_576;
 const OPENED_PER_LAYER: usize = 128;
 const MAX_OPENED: usize = 8_388_608;
-/// Bytes of a name or a string that count as one more value.
-const BYTES_PER_VALUE: usize = 32;
+/// Bytes of a name, a string or a key that take the room of one more value.
+pub(crate) const BYTES_PER_VALUE: usize = 32;
 
 static NULL: Object = Object::Null;
 
@@ -62,14 +67,14 @@ struct Store {
     /// The name each object is, `None` for one that is no name of [`MAX_NAME_BYTES`] or less: what
     /// is asked of a large object where a name belongs, without the object.
     names: HashMap<ObjRef, Option<Vec<u8>>>,
-    /// Bytes that may still be loaded, `None` without a limit.
-    left: Option<usize>,
+    /// Bytes that may still be loaded.
+    left: usize,
     /// Whether an object was not read because of that limit.
     spent: bool,
 }
 
 impl Store {
-    fn new(left: Option<usize>) -> Self {
+    fn new(left: usize) -> Self {
         Self { held: HashMap::new(), bytes: 0, large: None, names: HashMap::new(), left, spent: false }
     }
 
@@ -80,9 +85,8 @@ impl Store {
 
     /// Counts `bytes` as loaded; false when that is past the limit, after which nothing more is.
     fn spend(&mut self, bytes: usize) -> bool {
-        let Some(left) = self.left else { return true };
-        let rest = left.checked_sub(bytes);
-        self.left = Some(rest.unwrap_or(0));
+        let rest = self.left.checked_sub(bytes);
+        self.left = rest.unwrap_or(0);
         self.spent |= rest.is_none();
         rest.is_some()
     }
@@ -118,10 +122,10 @@ pub(crate) struct Reader<'d> {
 }
 
 impl<'d> Reader<'d> {
-    /// A reader with no limit on what it loads, for a caller that loads each object a fixed number
-    /// of times.
+    /// A reader with no limit on what it loads.
+    #[cfg(test)]
     pub(crate) fn unlimited(doc: &'d Document) -> Self {
-        Self { doc, store: Rc::new(RefCell::new(Store::new(None))) }
+        Self { doc, store: Rc::new(RefCell::new(Store::new(usize::MAX))) }
     }
 
     pub(crate) fn doc(&self) -> &'d Document {
@@ -135,23 +139,31 @@ impl<'d> Reader<'d> {
         !self.doc.is_edited(at.num) && !edited_stream()
     }
 
-    /// The object at `at`; null once the limit on loading is passed ([`Work::finish`]).
+    /// The object at `at`; null once the limit on loading is passed ([`Work::finish`]). A load is
+    /// charged the size of the object or the reading it took, whichever is more: an object that
+    /// fails to parse after a megabyte is null, and the megabyte is read again for the next number
+    /// that names the place. What the document itself still has at hand takes no reading.
     pub(crate) fn get(&mut self, at: ObjRef) -> Arc<Object> {
-        if !self.is_from_file(at) {
-            return self.doc.get(at);
-        }
         let Ok(mut store) = self.store.try_borrow_mut() else { return self.doc.get(at) };
+        if !self.is_from_file(at) {
+            if store.spent {
+                return Arc::new(Object::Null);
+            }
+            let (object, read) = measured(|| self.doc.get(at));
+            store.spend(read);
+            return object;
+        }
         if let Some(object) = store.find(at) {
             return object;
         }
         if store.spent {
             return Arc::new(Object::Null);
         }
-        let object = self.doc.get(at);
+        let (object, read) = measured(|| self.doc.get(at));
         let bytes = held_bytes(&object, self.doc.bytes(), 0);
         #[cfg(test)]
-        LOADED.set(LOADED.get().saturating_add(bytes));
-        if !store.spend(bytes) {
+        LOADED.set(LOADED.get().saturating_add(bytes.max(read)));
+        if !store.spend(bytes.max(read)) {
             return Arc::new(Object::Null);
         }
         store.keep(at, &object, bytes);
@@ -218,25 +230,39 @@ pub(crate) struct Work {
 impl Work {
     /// For an edit of `doc`.
     pub(crate) fn of(doc: &Document) -> Self {
-        let work = Self::with_limits(OPENED, LOADED_BYTES);
-        let listed = listed_layers(&mut work.reader(doc)).map_or(0, |listed| listed.len());
-        work.opened.set(listed.saturating_mul(OPENED_PER_LAYER).saturating_add(OPENED).min(MAX_OPENED));
-        work.allow_loading(listed.min(MAX_COUNTED_LAYERS).saturating_mul(LOADED_BYTES_PER_LAYER));
+        let work = Self::reading(doc);
+        let listed = work.allow_for_layers(doc);
+        let for_layers = listed.saturating_mul(OPENED_PER_LAYER).saturating_add(OPENED).min(MAX_OPENED);
+        work.opened.set(for_layers.saturating_add(doc.bytes().len().min(MAX_OPENED)));
         work
     }
 
-    /// For a call that only reads.
-    pub(crate) fn reading() -> Self {
-        Self::with_limits(0, LOADED_BYTES)
+    /// For a call that only reads, one layer.
+    pub(crate) fn reading(doc: &Document) -> Self {
+        Self::with_limits(0, doc.bytes().len().saturating_mul(LOADED_BYTES_PER_BYTE).saturating_add(LOADED_BYTES))
+    }
+
+    /// For a call that only reads, every layer.
+    pub(crate) fn reading_all(doc: &Document) -> Self {
+        let work = Self::reading(doc);
+        work.allow_for_layers(doc);
+        work
+    }
+
+    /// Allows loading for each layer `doc` lists, and gives how many it lists.
+    fn allow_for_layers(&self, doc: &Document) -> usize {
+        let listed = listed_layers(&mut self.reader(doc)).map_or(0, |listed| listed.len());
+        self.allow_loading(listed.min(MAX_COUNTED_LAYERS).saturating_mul(LOADED_BYTES_PER_LAYER));
+        listed
     }
 
     pub(crate) fn with_limits(opened: usize, loaded: usize) -> Self {
-        Self { opened: Cell::new(opened), store: Rc::new(RefCell::new(Store::new(Some(loaded)))) }
+        Self { opened: Cell::new(opened), store: Rc::new(RefCell::new(Store::new(loaded))) }
     }
 
     fn allow_loading(&self, bytes: usize) {
         if let Ok(mut store) = self.store.try_borrow_mut() {
-            store.left = store.left.map(|left| left.saturating_add(bytes));
+            store.left = store.left.saturating_add(bytes);
         }
     }
 
@@ -266,23 +292,23 @@ impl Work {
     }
 }
 
-/// How many values one object counts as, without what is nested in it: long text is several.
-pub(crate) fn own_values(object: &Object) -> usize {
-    let text = match object {
+/// The bytes of `object`'s own text, when it is a name or a string.
+pub(crate) fn text_len(object: &Object) -> usize {
+    match object {
         Object::Name(n) => n.len(),
         Object::String(s) => s.bytes.len(),
         _ => 0,
-    };
-    (text / BYTES_PER_VALUE).saturating_add(1)
+    }
 }
 
-/// How many values a copy of `root` makes at every depth, long names and strings counting as
-/// several; `None` once that passes `limit`, where the walk stops.
+/// How many values a copy of `root` makes at every depth. The text of a name, a string or a key
+/// is an allocation of its own, so any of it counts as one more, and long text as several. `None`
+/// once that passes `limit`, where the walk stops.
 fn values_in(root: &Object, limit: usize) -> Option<usize> {
     let mut count = 0usize;
     let mut stack = vec![root];
     while let Some(object) = stack.pop() {
-        let mut size = own_values(object);
+        let mut size = text_len(object).div_ceil(BYTES_PER_VALUE).saturating_add(1);
         let dict = match object {
             Object::Dict(d) => Some(d),
             Object::Stream(s) => Some(&s.dict),
@@ -301,7 +327,7 @@ fn values_in(root: &Object, limit: usize) -> Option<usize> {
                 return None;
             }
             for (key, value) in d.iter() {
-                size = size.saturating_add(1).saturating_add(key.len() / BYTES_PER_VALUE);
+                size = size.saturating_add(1).saturating_add(key.len().div_ceil(BYTES_PER_VALUE));
                 stack.push(value);
             }
         }
@@ -339,7 +365,7 @@ mod tests {
         assert_eq!(values_in(&nested, 100), Some(33));
         let mut d = Dict::new();
         d.set("Key", nested);
-        assert_eq!(values_in(&Object::Dict(d), 100), Some(35), "a dictionary, its key and what the key holds");
+        assert_eq!(values_in(&Object::Dict(d), 100), Some(36), "a dictionary, its key, the key's text and what the key holds");
         let text = Object::String(PdfString { bytes: vec![b'a'; 3200], hex: false });
         assert_eq!(values_in(&text, 1000), Some(101));
     }
@@ -371,8 +397,9 @@ mod tests {
             let root = doc.add(Object::Dict(catalog));
             doc.trailer_mut().set("Root", Object::Ref(root));
             let work = Work::of(&doc);
-            let left = work.store.borrow().left.unwrap();
-            (work.opened.get(), left)
+            let left = work.store.borrow().left;
+            let size = doc.bytes().len();
+            (work.opened.get() - size, left - size * LOADED_BYTES_PER_BYTE)
         };
         assert_eq!(allowed(0), (OPENED, LOADED_BYTES));
         assert_eq!(allowed(1000), (OPENED + 128_000, LOADED_BYTES + (16_000 << 10)));

@@ -52,19 +52,27 @@
 //! kilobytes can hold a list of a million entries, and many object numbers can name one place in
 //! it, each a list of its own. So every limit here is on what is read, kept and copied.
 //!
-//! Loaded: at most 8 MiB of objects are kept at hand, and one larger object. [`properties`] loads
-//! at most 512 MiB in all, an object counted again each time it is loaded. An edit may load 16 KiB
-//! more for each layer the file lists, up to 65,536 layers. [`layers`] has no such total: it loads
-//! each listed entry a fixed number of times.
+//! Loaded: at most 8 MiB of objects are kept at hand, and one larger object. A call loads at most
+//! 512 MiB in all, and 16 bytes more for each byte of the file. An edit and [`layers`] may load
+//! 16 KiB more for each layer the file lists, up to 65,536 layers. An object counts each time it is
+//! loaded, at its size in memory or at the reading it took, whichever is more: 8 for each byte of
+//! its text, 1 for each byte of an object stream decoded for it, and an eighth of the file's size
+//! for a search of the file. An object that cannot be read counts for its reading too.
 //!
 //! Copied: an edit copies the objects it changes, at every depth. It may copy 1,048,576 values, and
-//! 128 more for each layer the file lists, up to 8,388,608. A number, a reference or a dictionary
-//! key is one value; a name or string is one more for every 32 bytes. An object is counted each time
-//! it is copied: several usage applications may name one shared object, and each gets its own copy.
+//! 128 more for each layer the file lists, up to 8,388,608; and one more for each byte of the file,
+//! up to 8,388,608 again. A number, a reference or a dictionary key is one value. The text of a
+//! name, a string or a key is one more for every 32 bytes or part of them. An object is counted
+//! each time it is copied: several usage applications may name one shared object, and each gets its
+//! own copy. A value inside an object is counted once, with that object.
 //!
-//! An edit past a limit returns [`LayerError::TooMuchWork`] before it makes the copy, with the
-//! document unchanged. Small files made for it can reach either limit; ordinary files of tens of
-//! thousands of layers stay below both.
+//! An edit also scans the file once for shared references. That scan has its own limits, and when
+//! it reaches one every object counts as shared. Not counted: what opening the file took, and the
+//! one search of the file for where its streams end, which a damaged stream starts.
+//!
+//! A call past a limit returns [`LayerError::TooMuchWork`], and an edit leaves the document
+//! unchanged. Small files made for it can reach either limit; ordinary files of tens of thousands
+//! of layers stay below both.
 
 mod auto;
 mod outputs;
@@ -162,21 +170,27 @@ pub enum LayerError {
 
 /// The layers of `doc` that [`properties`] reads and [`set_properties`] edits, in the order of the
 /// catalog's `/OCProperties /OCGs` and each once. An entry whose object is not a dictionary, or is a
-/// membership dictionary (`/OCMD`), is no layer and is left out. Empty for a file without layers.
-pub fn layers(doc: &Document) -> Vec<ObjRef> {
-    let mut reader = Reader::unlimited(doc);
+/// membership dictionary (`/OCMD`), is no layer and is left out. Empty for a file without layers;
+/// the one error is [`LayerError::TooMuchWork`].
+pub fn layers(doc: &Document) -> Result<Vec<ObjRef>, LayerError> {
+    let work = Work::reading_all(doc);
+    let layers = layers_with(&mut work.reader(doc));
+    work.finish(Ok(layers))
+}
+
+fn layers_with(reader: &mut Reader) -> Vec<ObjRef> {
     let mut seen = HashSet::new();
-    let listed: Vec<ObjRef> = with_properties(&mut reader, |reader, ocp| {
+    let listed: Vec<ObjRef> = with_properties(reader, |reader, ocp| {
         let groups = ocp.map(|ocp| reader.entry(ocp, b"OCGs"));
         let groups = groups.as_deref().and_then(Object::as_array).into_iter().flatten();
         groups.filter_map(Object::as_ref).filter(|r| seen.insert(*r)).collect()
     });
-    listed.into_iter().filter(|r| require_group(&mut reader, &seen, *r).is_ok()).collect()
+    listed.into_iter().filter(|r| require_group(reader, &seen, *r).is_ok()).collect()
 }
 
 /// The properties of `layer`, which must be listed in the catalog's `/OCProperties /OCGs`.
 pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, LayerError> {
-    let work = Work::reading();
+    let work = Work::reading(doc);
     work.finish(properties_with(&mut work.reader(doc), layer))
 }
 

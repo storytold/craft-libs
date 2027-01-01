@@ -6,14 +6,18 @@
 
 use std::collections::HashMap;
 
-use crate::cos::{Document, ObjRef, Object};
+use crate::cos::{Document, ObjRef, Object, measured};
 
-use super::work::{MAX_HOPS, Reader, own_values};
+use super::work::{BYTES_PER_VALUE, MAX_HOPS, Reader, text_len};
 
 /// Most objects read to count references; a larger document counts as having no proven owner.
 const MAX_OBJECTS: usize = 200_000;
 /// Most values looked at over all objects.
 const MAX_NODES: usize = 8_000_000;
+/// Most reading done for them ([`measured`]), and as much more for each byte of the file: an
+/// object of little value may take long to read.
+const MAX_READ: usize = 1 << 30;
+const MAX_READ_PER_BYTE: usize = 32;
 
 pub(crate) struct RefCounts {
     /// Counted over the document once, an entry for each object it has.
@@ -27,12 +31,13 @@ pub(crate) struct RefCounts {
 
 impl RefCounts {
     pub(crate) fn of(doc: &Document) -> Self {
-        Self::with_limits(doc, MAX_OBJECTS, MAX_NODES)
+        let max_read = doc.bytes().len().saturating_mul(MAX_READ_PER_BYTE).saturating_add(MAX_READ);
+        Self::with_limits(doc, MAX_OBJECTS, MAX_NODES, max_read)
     }
 
     /// The counts, held to at most `max_objects` objects, which bounds the map, and `max_nodes`
-    /// values, which bounds the time. One object is in memory at a time.
-    fn with_limits(doc: &Document, max_objects: usize, max_nodes: usize) -> Self {
+    /// values and `max_read` bytes of reading, which bound the time. One object is in memory at a time.
+    pub(super) fn with_limits(doc: &Document, max_objects: usize, max_nodes: usize, max_read: usize) -> Self {
         #[cfg(test)]
         SCANS.with(|n| n.set(n.get() + 1));
         let numbers = doc.object_numbers();
@@ -43,7 +48,13 @@ impl RefCounts {
         let mut counts: HashMap<u32, u32> = numbers.into_iter().map(|num| (num, 0)).collect();
         let mut nodes = 0usize;
         me.tally(&Object::Dict(doc.trailer().clone()), &mut counts, &mut nodes);
-        for (_, object) in doc.scan_objects_checked() {
+        let mut left = max_read;
+        let mut objects = doc.scan_objects_checked();
+        while let (Some((_, object)), read) = measured(|| objects.next()) {
+            match left.checked_sub(read) {
+                Some(rest) => left = rest,
+                None => me.complete = false,
+            }
             match object {
                 Ok(object) => me.tally(&object, &mut counts, &mut nodes),
                 Err(_) => me.complete = false,
@@ -59,7 +70,7 @@ impl RefCounts {
     fn tally(&mut self, root: &Object, counts: &mut HashMap<u32, u32>, nodes: &mut usize) {
         let mut stack = vec![root];
         while let Some(object) = stack.pop() {
-            *nodes = nodes.saturating_add(own_values(object));
+            *nodes = nodes.saturating_add(1 + text_len(object) / BYTES_PER_VALUE);
             let nested = object.as_array().map_or(0, Vec::len);
             if nodes.saturating_add(nested) > self.max_nodes {
                 self.complete = false;
@@ -170,7 +181,7 @@ mod tests {
     #[test]
     fn past_the_object_limit_nothing_is_proven_lone() {
         let (doc, _, once) = doc_with_shared_array();
-        let counts = RefCounts::with_limits(&doc, 1, MAX_NODES);
+        let counts = RefCounts::with_limits(&doc, 1, MAX_NODES, MAX_READ);
         assert!(!counts.complete());
         assert!(!counts.lone(&mut Reader::unlimited(&doc), once));
     }
@@ -178,7 +189,7 @@ mod tests {
     #[test]
     fn past_the_value_limit_nothing_is_proven_lone() {
         let (doc, _, once) = doc_with_shared_array();
-        let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2);
+        let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2, MAX_READ);
         assert!(!counts.complete());
         assert!(!counts.lone(&mut Reader::unlimited(&doc), once));
     }

@@ -187,9 +187,9 @@ fn with_a_listed_membership_dictionary(order: bool) -> (Document, Vec<ObjRef>, O
 #[test]
 fn the_layers_of_a_file_leave_out_what_is_no_group_and_can_all_be_edited() {
     let (mut doc, l, membership) = with_a_listed_membership_dictionary(true);
-    assert_eq!(layers(&doc), l);
+    assert_eq!(layers(&doc).unwrap(), l);
     let before = doc.get(membership);
-    let all = layers(&doc);
+    let all = layers(&doc).unwrap();
     set_properties_all(&mut doc, &all, &print(OutputState::Never)).unwrap();
     assert!(l.iter().all(|layer| properties(&doc, *layer).unwrap().print == OutputState::Never));
     assert_eq!(doc.get(membership), before);
@@ -199,7 +199,7 @@ fn the_layers_of_a_file_leave_out_what_is_no_group_and_can_all_be_edited() {
 
 #[test]
 fn a_file_without_layers_has_none() {
-    assert_eq!(layers(&Document::new_empty()), []);
+    assert_eq!(layers(&Document::new_empty()), Ok(vec![]));
 }
 
 #[test]

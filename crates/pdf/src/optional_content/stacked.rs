@@ -1,6 +1,6 @@
 //! Small files whose objects are large: many numbers of one object stream at one place in it.
 
-use super::work::{LOADED, MAX_HELD_BYTES, MOST_HELD, Work};
+use super::work::{CHARGED, LOADED, MAX_HELD_BYTES, MOST_HELD, Work};
 use super::{LayerEdit, LayerError, OutputState, layers, owners::RefCounts, properties, set_properties_all, write::edit_layers};
 use crate::cos::{Document, ObjRef};
 use std::rc::Rc;
@@ -63,7 +63,7 @@ fn many_large_layers_at_one_place_are_listed_without_keeping_them_all() {
     let (doc, expected) = stacked_layers(200, 5000);
     LOADED.set(0);
     MOST_HELD.set(0);
-    assert_eq!(layers(&doc), expected);
+    assert_eq!(layers(&doc).unwrap(), expected);
     assert!(LOADED.get() > 4 * MAX_HELD_BYTES, "{} bytes loaded", LOADED.get());
     assert!(MOST_HELD.get() <= MAX_HELD_BYTES, "{} bytes kept", MOST_HELD.get());
 }
@@ -156,4 +156,101 @@ fn reading_a_layer_stops_at_the_total_of_bytes_loaded_too() {
     let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[{FIRST} 0 R]/D<</AS[{application}]>>>>>>");
     let doc = stacked(60, &catalog, &format!("<</X[{}]>>", nulls(300_000)));
     assert_eq!(properties(&doc, ObjRef::new(FIRST, 0)), Err(LayerError::TooMuchWork));
+}
+
+#[test]
+fn listing_the_layers_stops_at_the_total_of_bytes_loaded_too() {
+    let (doc, _) = stacked_layers(60, 300_000);
+    assert_eq!(layers(&doc), Err(LayerError::TooMuchWork));
+}
+
+/// Whether the objects stacked in `doc` can all be read, `rounds` times, in loads of `limit` bytes.
+fn readable_within(doc: &Document, count: u32, rounds: u32, limit: usize) -> Result<(), LayerError> {
+    let work = Work::with_limits(0, limit);
+    let mut reader = work.reader(doc);
+    for _ in 0..rounds {
+        (FIRST..FIRST + count).for_each(|n| drop(reader.get(ObjRef::new(n, 0))));
+    }
+    work.finish(Ok(()))
+}
+
+/// Past the depth the parser reads to, after `size` numbers.
+fn unreadable(size: usize) -> String {
+    format!("[{}{}", "0 ".repeat(size), "[".repeat(300))
+}
+
+#[test]
+fn objects_that_hold_nothing_are_charged_for_the_text_read_to_find_that_out() {
+    let text = 20_000;
+    for body in [unreadable(text / 2), format!("{}null", " ".repeat(text))] {
+        let doc = stacked(50, "<</Type/Catalog>>", &body);
+        assert_eq!(readable_within(&doc, 50, 1, 40 * text), Err(LayerError::TooMuchWork));
+        assert_eq!(readable_within(&doc, 2, 1, 40 * text), Ok(()), "a few of them are read");
+    }
+}
+
+#[test]
+fn a_member_of_an_edited_object_stream_is_charged_for_each_decoding() {
+    // An edited stream is decoded again for each read of an object in it.
+    let mut doc = stacked(1, "<</Type/Catalog>>", &nulls(20_000));
+    let stream = ObjRef::new(2, 0);
+    let object = crate::cos::Object::clone(&doc.get(stream));
+    doc.set_existing(stream, object).unwrap();
+    assert_eq!(readable_within(&doc, 1, 1, 1_000_000), Ok(()));
+    assert_eq!(readable_within(&doc, 1, 50, 1_000_000), Err(LayerError::TooMuchWork));
+}
+
+#[test]
+fn a_scan_for_owners_ends_at_its_total_of_reading() {
+    let doc = stacked(50, "<</Type/Catalog>>", &format!("{}null", " ".repeat(20_000)));
+    let complete = |read| RefCounts::with_limits(&doc, 1000, 100_000, read).complete();
+    assert!(!complete(400_000), "fifty nulls after 20,000 spaces each");
+    assert!(complete(1 << 30));
+}
+
+#[test]
+fn a_few_unreadable_objects_leave_a_layer_readable_and_editable() {
+    let applications = names(FIRST..FIRST + 3);
+    let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</AS[{applications}]>>>>>>");
+    let mut doc = stacked(3, &catalog, &unreadable(1000));
+    let layer = super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+    let edit = LayerEdit { print: Some(OutputState::Never), ..LayerEdit::default() };
+    set_properties_all(&mut doc, &[layer], &edit).unwrap();
+    assert_eq!(properties(&doc, layer).unwrap().print, OutputState::Never);
+}
+
+/// A file with one layer, whose default configuration holds `size` other values, and `config`.
+fn one_layer_with(size: usize, config: &str) -> (Document, ObjRef) {
+    let config = format!("<</X[{}]{config}>>", nulls(size));
+    let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[{FIRST} 0 R]/D{config}>>>>");
+    (stacked(1, &catalog, "<</Type/OCG/Name(L)>>"), ObjRef::new(FIRST, 0))
+}
+
+#[test]
+fn a_direct_value_is_charged_once_however_deep_it_is() {
+    let size = 10_000;
+    let (mut doc, layer) = one_layer_with(size, "/OFF[]");
+    CHARGED.set(0);
+    set_properties_all(&mut doc, &[layer], &hidden()).unwrap();
+    assert!(CHARGED.get() > size && CHARGED.get() < 2 * size, "{} values charged for {size}", CHARGED.get());
+}
+
+#[test]
+fn a_file_may_have_as_many_values_copied_as_it_has_bytes() {
+    // More than the total for any one-layer file, in a file that has them written out.
+    let (mut doc, layer) = one_layer_with(1_200_000, "");
+    set_properties_all(&mut doc, &[layer], &hidden()).unwrap();
+    assert!(!properties(&doc, layer).unwrap().visible);
+}
+
+#[test]
+fn values_an_edit_opens_and_has_no_use_for_stay_as_they_were() {
+    let print = |state| LayerEdit { print: Some(state), ..LayerEdit::default() };
+    for config in ["/AS(odd)", "/AS[<</Event/Print/Category[/Print]/OCGs(odd)>>]"] {
+        let (mut doc, layer) = one_layer_with(0, config);
+        let root = doc.root().unwrap();
+        let before = doc.get(root);
+        set_properties_all(&mut doc, &[layer], &print(OutputState::WhenVisible)).unwrap();
+        assert_eq!(*doc.get(root), *before, "{config}");
+    }
 }

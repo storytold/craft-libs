@@ -310,15 +310,28 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    /// A dangling reference counts as absent, so the edit puts a direct value in its place.
-    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Result<Self, LayerError> {
+    /// Takes the value at `key` out of `parent`, a dictionary opened for editing. A direct value
+    /// is moved, leaving a null in its place for [`Self::close`]'s result or [`Self::put_back`]:
+    /// it was charged and copied with the parent. A reference stays, and its object is copied.
+    pub(crate) fn take(doc: &Document, parent: &mut Dict, key: &[u8], shared: &Shared) -> Result<Self, LayerError> {
+        let entry = match parent.get_mut(key) {
+            Some(Object::Ref(head)) => Object::Ref(*head),
+            Some(direct) => std::mem::replace(direct, Object::Null),
+            None => Object::Null,
+        };
+        Self::of(doc, entry, shared)
+    }
+
+    /// Opens `entry`, a value of something opened for editing already. A dangling reference counts
+    /// as absent, so the edit puts a direct value in its place.
+    pub(crate) fn of(doc: &Document, entry: Object, shared: &Shared) -> Result<Self, LayerError> {
         let direct = |value| Self { target: None, value };
         Ok(match entry {
-            Some(Object::Ref(head)) => match chase(&mut shared.work.reader(doc), *head) {
+            Object::Ref(head) => match chase(&mut shared.work.reader(doc), head) {
                 Some((at, before)) => {
                     shared.work.charge(&before)?;
                     let target = Target {
-                        head: *head,
+                        head,
                         at,
                         shared: shared.holds(at) || shared.held_elsewhere(at),
                         before: before.clone(),
@@ -331,12 +344,17 @@ impl Slot {
                     direct(Object::Null)
                 }
             },
-            Some(o) => {
-                shared.work.charge(o)?;
-                direct(o.clone())
-            }
-            None => direct(Object::Null),
+            value => direct(value),
         })
+    }
+
+    /// Leaves `parent`, which this was taken out of at `key`, as it was.
+    pub(crate) fn put_back(self, parent: &mut Dict, key: &[u8]) {
+        if let Some(entry) = parent.get_mut(key)
+            && !matches!(entry, Object::Ref(_))
+        {
+            *entry = self.value;
+        }
     }
 
     /// The value as a dictionary to edit; anything else is replaced by an empty one.
@@ -377,12 +395,12 @@ pub(crate) struct DictSlot {
 }
 
 impl DictSlot {
-    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Result<Self, LayerError> {
-        Ok(Slot::open(doc, entry, shared)?.into_dict())
+    pub(crate) fn take(doc: &Document, parent: &mut Dict, key: &[u8], shared: &Shared) -> Result<Self, LayerError> {
+        Ok(Slot::take(doc, parent, key, shared)?.into_dict())
     }
 
     pub(crate) fn indirect(doc: &Document, r: ObjRef, work: &Rc<Work>) -> Result<Self, LayerError> {
-        Self::open(doc, Some(&Object::Ref(r)), &Shared::nothing(work))
+        Ok(Slot::of(doc, Object::Ref(r), &Shared::nothing(work))?.into_dict())
     }
 
     pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {

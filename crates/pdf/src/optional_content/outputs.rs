@@ -28,18 +28,20 @@ pub(crate) fn set_applied(
     listed: bool,
     shared: &Shared,
 ) -> Result<(), LayerError> {
-    let Some(entry) = config.get(b"AS") else {
+    if config.get(b"AS").is_none() {
         if listed {
             config.set("AS", Object::Array(vec![usage_application(event, layers)]));
         }
         return Ok(());
-    };
-    let mut list = Slot::open(doc, Some(entry), shared)?;
+    }
+    let mut list = Slot::take(doc, config, b"AS", shared)?;
     let Object::Array(entries) = &mut list.value else {
         if listed {
             list.value = Object::Array(vec![usage_application(event, layers)]);
             let list = list.close(doc)?;
             config.set("AS", list);
+        } else {
+            list.put_back(config, b"AS");
         }
         return Ok(());
     };
@@ -57,7 +59,7 @@ pub(crate) fn set_applied(
             kept.push(entry);
             continue;
         }
-        let mut app = Slot::open(doc, Some(&entry), shared)?;
+        let mut app = Slot::of(doc, entry, shared)?;
         let emptied = match &mut app.value {
             Object::Dict(d) => edit_application(doc, d, &mut change, shared)?,
             _ => false,
@@ -124,7 +126,7 @@ fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, sha
     let recommends = auto::categories(&mut reader, app, &OUTPUT, &mut left);
     let own = recommends.only(change.event.as_bytes());
     let mixed = recommends.any() && !own;
-    let mut groups = Slot::open(doc, app.get(b"OCGs"), shared)?;
+    let mut groups = Slot::take(doc, app, b"OCGs", shared)?;
     let mut emptied = false;
     match &mut groups.value {
         Object::Array(a) if !change.listed || mixed => {
@@ -140,7 +142,10 @@ fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, sha
         other if own && !change.pending.is_empty() => {
             *other = Object::Array(change.pending.drain(..).map(Object::Ref).collect());
         }
-        _ => return Ok(false),
+        _ => {
+            groups.put_back(app, b"OCGs");
+            return Ok(false);
+        }
     }
     let groups = groups.close(doc)?;
     app.set("OCGs", groups);
