@@ -726,8 +726,10 @@ impl<'a> NameLanguage<'a> {
     /// The tag to read the script of the language from: its own when it names a script, else the one of
     /// [`Self::record_tag`], in which the region can decide it (`mn-Mong-CN` for `mn-CN`).
     fn script_tag(&self) -> &'a str {
-        let names_script = modifier_script(self.tag).is_some() || script_subtag(self.tag).is_some();
-        self.record_tag().filter(|_| !names_script).unwrap_or(self.tag)
+        if modifier_script(self.tag).is_some() || script_subtag(self.tag).is_some() {
+            return self.tag;
+        }
+        self.record_tag().unwrap_or(self.tag)
     }
 }
 
@@ -770,14 +772,13 @@ fn language_distance(tag: &str, language: &NameLanguage<'_>) -> Option<u8> {
     if same_tag(tag, wanted) {
         return Some(0);
     }
+    if language.record_tag().is_some_and(|record_tag| same_tag(tag, record_tag)) {
+        return Some(1);
+    }
     // The catalog gives the name under the Windows ID of `zh-CN` as `zh-Hans`.
     let name_region = if tag.eq_ignore_ascii_case("zh-Hans") { Some("CN") } else { region(tag) };
-    let same_region = || name_region.is_some_and(|region| language.region().is_some_and(|wanted| region.eq_ignore_ascii_case(wanted)));
-    let same_script_distance = match language.record_tag() {
-        Some(record_tag) if same_tag(tag, record_tag) => 1,
-        _ if same_region() => 2,
-        _ => 3,
-    };
+    let same_region = name_region.is_some_and(|region| language.region().is_some_and(|wanted| region.eq_ignore_ascii_case(wanted)));
+    let same_script_distance = if same_region { 2 } else { 3 };
     let (name_script, wanted_script) = (NameLanguage::new(tag).script_tag(), language.script_tag());
     match (unread_script(name_script), unread_script(wanted_script)) {
         (None, None) => {}
