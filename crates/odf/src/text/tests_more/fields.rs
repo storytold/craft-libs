@@ -55,6 +55,25 @@ fn numeric_expressions_keep_their_cached_results_when_imported_and_rewritten() {
     assert_eq!(fields(&reopened), expected);
 }
 
+/// storytold/wordcraft#7790: a text input (§7.4.15) is Word's `FILLIN`: the prompt in
+/// `text:description`, the entered text as its result (empty when nothing was entered yet).
+#[test]
+fn text_inputs_open_and_save_as_fillin_fields() {
+    let src = body(concat!(
+        r#"<text:p>Notes [<text:text-input text:description="Enter notes here">Existing notes</text:text-input>]</text:p>"#,
+        r#"<text:p>Name [<text:text-input text:description="Your name"/>]</text:p>"#,
+    ));
+    let want: Vec<(String, String)> =
+        vec![(r#"FILLIN "Enter notes here""#.into(), "Existing notes".into()), (r#"FILLIN "Your name""#.into(), String::new())];
+    let doc = import(&src).unwrap();
+    assert_eq!(fields(&doc), want);
+    let saved = crate::text::tests::export_model(&doc).unwrap();
+    let content = crate::text::tests::content_of(&saved);
+    assert!(content.contains(r#"<text:text-input text:description="Enter notes here">Existing notes</text:text-input>"#), "{content}");
+    assert!(content.contains(r#"<text:text-input text:description="Your name"></text:text-input>"#), "{content}");
+    assert_eq!(fields(&import(&saved).unwrap()), want, "both fields and their prompts survive the save");
+}
+
 #[test]
 fn fields_open_as_fields_with_their_shown_text() {
     let d = import(&body(concat!(

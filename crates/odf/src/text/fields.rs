@@ -129,6 +129,14 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
         }
         // A variable's value (§7.4.5, §7.4.6): what a SET gave its name.
         "variable-get" | "variable-set" => Some(format!("REF {}", name("text:name")?)),
+        // A text input (§7.4.15): Word's `FILLIN`, its prompt the description and the entered
+        // text the result. A prompt a field code can't quote (a quote, a backslash, a control
+        // character, or a very long one) leaves the field as its shown text.
+        "text-input" => {
+            let prompt = get(a, "text:description").unwrap_or_default();
+            (!prompt.contains(|c: char| c == '"' || c == '\\' || c.is_control()) && prompt.len() <= MAX_REF_NAME)
+                .then(|| format!("FILLIN \"{prompt}\""))
+        }
         // A document property's value (§7.5.6 `text:user-defined`, a `meta:user-defined`) or a
         // user field's (§7.4.9 `text:user-field-get`, declared once for the document): Word's
         // `DOCPROPERTY`, the property kept as a custom document property.
@@ -269,6 +277,14 @@ pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Op
             let value = levels.pop()?;
             let keys: String = levels.iter().take(2).enumerate().map(|(i, k)| format!(" text:key{}=\"{}\"", i + 1, x(k))).collect();
             Some(format!("<text:alphabetical-index-mark text:string-value=\"{}\"{keys}/>", x(value)))
+        }
+        // The `FILLIN` prompt is the text input's description; switches (a default answer,
+        // ask once) have no ODF counterpart and are left off rather than losing the field.
+        "FILLIN" => {
+            let prompt = instr.trim_start().get(code.len()..)?.trim_start();
+            let prompt = prompt.strip_prefix('"').and_then(|t| t.split('"').next())?;
+            (prompt.len() <= MAX_REF_NAME && !prompt.contains(|c: char| c.is_control()))
+                .then(|| format!("<text:text-input text:description=\"{}\">{result}</text:text-input>", x(prompt)))
         }
         "REF" | "PAGEREF" => {
             let name = words.next().filter(|n| !n.starts_with('\\') && n.len() <= MAX_REF_NAME)?;
