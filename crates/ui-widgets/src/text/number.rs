@@ -765,6 +765,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
     #[prop]
     display_max_decimals: Option<usize>,
+    /// Fit the extra places of [`display_max_decimals`](Self::display_max_decimals) inside a plain field's padding
+    /// at rest. Editing and assistive technology keep the full number. The regular precision is the lower limit.
+    #[prop]
+    fit_display_decimals: bool,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -949,6 +953,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             name_number: None,
             max_decimals: None,
             display_max_decimals: None,
+            fit_display_decimals: false,
             lengths: None,
             scale: 1.0,
             fallback_length_unit: None,
@@ -2265,12 +2270,55 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
-        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
-        // padding it needs as a longer number does.
+        let mut fitted = None;
+        // A derived value is measured as it shows at rest, in parentheses with its unit.
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.rest_text(value, &self.ruled(&cx.env, false, names), &cx.env);
-            cx.field_text(&self.value_run(self.edit_look(cx.style), text.as_str())).x
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let mut ruled = self.ruled(&cx.env, false, names);
+            let measure = |text: &str| cx.field_text(&self.value_run(self.edit_look(cx.style), text)).x;
+            let width = measure(&self.rest_text(value, &ruled, &cx.env));
+            if self.fit_display_decimals
+                && self.face == NumberFace::Plain
+                && self.display_max_decimals.is_some()
+                && self.fixed_decimals.is_none()
+                && self.custom_codec().is_none()
+                && !cx.is_focused()
+                && cx.text_rests(text_part::<V>(), &self.options)
+                && !self.rests_apart(value, &cx.env)
+            {
+                // The room the text has once the adornment gaps are gone and the padding is whole: what `laid_out`
+                // gives a reading before it takes any of the padding.
+                let mut bare = cx.style.line();
+                bare.metrics.gap = 0.0;
+                let room = place_in(cx.content_rect, &bare, &self.leading, &self.trailing, rtl).text.width();
+                if width > room {
+                    // Try only the extra places. A nonzero value must never shrink to a visible zero.
+                    let number = self.shown_number(Some(value)).unwrap_or_default();
+                    // The shortest nonzero reading tried: when none fits, the field rests at it (the regular precision
+                    // for a long value) rather than at every extra place.
+                    let mut shortest = None;
+                    for places in (self.decimals()..ruled.inner.decimals()).rev() {
+                        ruled.inner = ruled.inner.at_most(places);
+                        let text = ruled.format(value);
+                        // The codec rounds the binary value itself, which a scaled product can misjudge at the half
+                        // step: stop when it writes no nonzero digit for a nonzero number. A digit of the unit is not one.
+                        if number != 0.0 && number.is_finite() && !ruled.number_text(value).bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+                            break;
+                        }
+                        let shorter = measure(&text);
+                        if shorter <= room {
+                            fitted = Some(text);
+                            return shorter;
+                        }
+                        shortest = Some((text, shorter));
+                    }
+                    if let Some((text, shorter)) = shortest {
+                        fitted = Some(text);
+                        return shorter;
+                    }
+                }
+            }
+            width
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -2303,7 +2351,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
         // keeps the plain number for the edit to start from.
-        self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        self.options.resting =
+            fitted.or_else(|| shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {

@@ -4931,6 +4931,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
 
+### craft-imaging: RAW Develop's filmstrip takes a raw that finished loading later
+
+- `RawDevelopWorkspace::push_item` adds a tile while the workspace is open, so an app can show the first of several raws
+  without waiting for the others. If there was no filmstrip, the shown raw becomes the first tile and is selected alone.
+  The raw shown and the undo steps stay, and the new count is announced.
+
 ### craft-draw: the Curvature Pen's Alt works on finished paths
 
 - An Alt click on an anchor of a finished path toggles it between smooth and corner, as a double-click does, and an Alt

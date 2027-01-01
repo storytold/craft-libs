@@ -149,9 +149,15 @@ impl SliceTool {
         }
     }
 
-    /// Whether `rect` is a slice: it has an area and, past a click, a drag the slop does not swallow.
-    fn drawn(&self, rect: Rect, began: bool) -> bool {
-        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || rect.width() > CLICK_SLOP || rect.height() > CLICK_SLOP)
+    /// Whether the drag from `start` to `at` draws `rect` as a slice: it has an area and, past a click, a drag the
+    /// slop does not swallow. The slop is measured on the rectangle, but for Fixed Ratio on the drag itself: its
+    /// rectangle follows the drag's shorter reach, so a long drag can make one no larger than the slop.
+    fn drawn(&self, rect: Rect, start: Point, at: Point, began: bool) -> bool {
+        let reach = match self.settings.style {
+            Constraint::Ratio(..) => ((at.x - start.x).abs(), (at.y - start.y).abs()),
+            _ => (rect.width(), rect.height()),
+        };
+        rect.width() > 0.0 && rect.height() > 0.0 && (began || self.fixed_size() || reach.0 > CLICK_SLOP || reach.1 > CLICK_SLOP)
     }
 
     /// Reports the new slice's `Begin` (past the click slop, or at the press for Fixed Size) and an `Update` when its
@@ -159,7 +165,7 @@ impl SliceTool {
     fn update_new(&mut self) {
         let Some(mut drag) = self.drag.take() else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if self.drawn(rect, drag.run.began()) {
+        if self.drawn(rect, drag.start, drag.at, drag.run.began()) {
             self.events.extend(drag.run.follow(rect).into_iter().map(SliceEvent::Draw));
         }
         self.drag = Some(drag);
@@ -170,7 +176,7 @@ impl SliceTool {
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let Some(drag) = &self.drag else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
-        if !self.drawn(rect, drag.run.began()) {
+        if !self.drawn(rect, drag.start, drag.at, drag.run.began()) {
             return;
         }
         let (words, units) = (cx.words::<SliceToolWords>(), cx.units());
@@ -252,7 +258,7 @@ impl CanvasTool for SliceTool {
         let to = Self::point(pointer, cx).unwrap_or(drag.at);
         let rect = self.new_rect(drag.start, to, pointer.mods);
         let began = drag.run.began();
-        if self.drawn(rect, began) {
+        if self.drawn(rect, drag.start, to, began) {
             self.events.extend(drag.run.commit(rect).into_iter().map(SliceEvent::Draw));
         } else if began {
             self.events.extend(drag.run.cancel(CancelReason::Dismissed).map(SliceEvent::Draw));
