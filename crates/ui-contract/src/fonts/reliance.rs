@@ -129,7 +129,7 @@ impl FontSet {
         });
         let numbers: Vec<u64> = numbers.collect();
         let open = stable_id(numbers.iter().map(|number| number.to_le_bytes())).max(1);
-        earlier::tell(open, &numbers);
+        earlier::tell(ctx, open, &numbers);
         match &self.shelf {
             Some(shelf) => {
                 let is_loaded = |copies: &&Vec<String>| copies.iter().any(|name| self.loaded.contains(name));

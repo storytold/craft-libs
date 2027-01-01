@@ -7,9 +7,11 @@
 use super::StackFacts;
 use super::stack;
 use crate::runtime::egui::fonts as egui_fonts;
+use crate::runtime::egui::{memory, pass};
 use craft_behavior::FacesNow;
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
-use egui::{Context, FontFamily};
+use egui::{Context, FontFamily, ViewportId};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The faces a context had: which of [`FacesNow`] decide what draws a character.
@@ -77,6 +79,9 @@ impl Look {
     pub(crate) fn enter(ctx: &Context, look: Option<Earlier>) -> Self {
         // Before the first definitions no text is laid out with a family that is served.
         let look = look.filter(|look| egui_fonts::serve_earlier(ctx, *look, &stack::interface_families(ctx)));
+        if let Some(look) = look {
+            hold_open(ctx, look.open);
+        }
         Look { ctx: ctx.clone(), before: stack::set_earlier(ctx, look) }
     }
 
@@ -101,22 +106,72 @@ pub(crate) fn family_in(ctx: &Context, facts: StackFacts, family: FontFamily) ->
 }
 
 /// What the providers of a context said of themselves when it had what an `open` stands for.
-type Told = Mutex<Vec<(u64, Vec<u64>)>>;
+type Numbers = Arc<(u64, Vec<u64>)>;
 
-static TOLD: Told = Mutex::new(Vec::new());
-/// The most of them kept: a context has another one when its providers change, or have read more fonts.
+static TOLD: Mutex<Vec<Numbers>> = Mutex::new(Vec::new());
+/// The most of them kept that no text on screen needs: a context has another one when its providers change, or have read more
+/// fonts.
 const MOST_TOLD: usize = 64;
 
-/// Remembers that `open` stands for providers which said `numbers` of themselves.
-pub(super) fn tell(open: u64, numbers: &[u64]) {
+/// What the text of a context was laid out with in the last frame of each of its windows and in the one that runs: these are
+/// never forgotten, as an old look needs them for each character that it has not drawn yet.
+#[derive(Default)]
+struct InUse(HashMap<ViewportId, Uses>);
+
+#[derive(Default)]
+struct Uses {
+    frame: u64,
+    before: Vec<Numbers>,
+    now: Vec<Numbers>,
+}
+
+/// Remembers that `open` stands for providers of `ctx` which said `numbers` of themselves, and that text is laid out with them.
+pub(super) fn tell(ctx: &Context, open: u64, numbers: &[u64]) {
     let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
-    if told.iter().any(|(known, _)| *known == open) {
-        return;
+    let known = told.iter().find(|known| known.0 == open).cloned();
+    let known = known.unwrap_or_else(|| {
+        let most = told.len().saturating_sub(MOST_TOLD - 1);
+        let mut gone = 0;
+        // One that a context uses is held by that too.
+        told.retain(|known| {
+            let goes = gone < most && Arc::strong_count(known) == 1;
+            gone += usize::from(goes);
+            !goes
+        });
+        let new = Arc::new((open, numbers.to_vec()));
+        told.push(Arc::clone(&new));
+        new
+    });
+    drop(told);
+    hold(ctx, known);
+}
+
+/// Text of `ctx` is laid out with what `open` stands for in the running frame.
+fn hold_open(ctx: &Context, open: u64) {
+    let known = TOLD.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|known| known.0 == open).cloned();
+    if let Some(known) = known {
+        hold(ctx, known);
     }
-    if told.len() >= MOST_TOLD {
-        told.remove(0);
-    }
-    told.push((open, numbers.to_vec()));
+}
+
+fn hold(ctx: &Context, known: Numbers) {
+    let window = ctx.viewport_id();
+    let frame = pass::frame_nr(ctx, window);
+    let is_new = memory::with::<InUse, _>(ctx, |windows| !windows.0.contains_key(&window));
+    let live = if is_new { pass::live_viewports(ctx) } else { Vec::new() };
+    memory::with::<InUse, _>(ctx, |windows| {
+        if is_new {
+            windows.0.retain(|of, _| live.contains(of));
+        }
+        let uses = windows.0.entry(window).or_default();
+        if uses.frame != frame {
+            uses.frame = frame;
+            uses.before = std::mem::take(&mut uses.now);
+        }
+        if !uses.now.iter().any(|one| one.0 == known.0) {
+            uses.now.push(known);
+        }
+    });
 }
 
 /// Wraps a provider that finds other fonts when it has read more of them, so that it finds none for a look from before.
@@ -131,10 +186,10 @@ impl FontProvider for AsEarlier {
         let Some((look, family)) = Earlier::parse(request.family) else { return self.0.font_for(request) };
         let is_as_it_was = || {
             let told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
-            let then = told.iter().find(|(open, _)| *open == look.open).map(|(_, numbers)| numbers.clone());
+            let then = told.iter().find(|known| known.0 == look.open).cloned();
             drop(told);
             // One without a fingerprint is the same as long as it is there.
-            then.zip(self.0.fingerprint()).is_none_or(|(then, now)| then.contains(&now))
+            then.zip(self.0.fingerprint()).is_none_or(|(then, now)| then.1.contains(&now))
         };
         is_as_it_was().then(|| self.0.font_for(&FallbackRequest { cluster: request.cluster, family: &family })).flatten()
     }
@@ -146,10 +201,57 @@ impl FontProvider for AsEarlier {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod trials {
-    use super::Earlier;
+    use super::{AsEarlier, Earlier, MOST_TOLD, TOLD, hold_open, tell};
     use crate::testing::trial;
     use craft_behavior::FacesNow;
-    use egui::FontFamily;
+    use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
+    use egui::{Context, FontData, FontFamily, RawInput};
+    use std::sync::{Arc, PoisonError};
+
+    /// Finds a font for everything, and says so with a number that an earlier look does not know.
+    struct Since;
+
+    impl FontProvider for Since {
+        fn fonts_for_family(&self, _: &FontFamily) -> Vec<FontInsert> {
+            Vec::new()
+        }
+
+        fn font_for(&self, _: &FallbackRequest<'_>) -> Option<FontInsert> {
+            Some(FontInsert::new("since", FontData::from_static(&[]), Vec::new()))
+        }
+
+        fn fingerprint(&self) -> Option<u64> {
+            Some(2)
+        }
+    }
+
+    /// A row that keeps its look finds no font that came later for a character it has not drawn yet, however many other sets of
+    /// fonts there were since, in this window or others, and those that nobody uses are forgotten.
+    #[trial]
+    fn a_look_on_screen_is_never_forgotten() {
+        const OPEN: u64 = 0xEA_0001;
+        let (ctx, other) = (Context::default(), Context::default());
+        let look = Earlier::new(&FacesNow::new(0, 0, OPEN));
+        let family = look.family(&FontFamily::Proportional);
+        let finds = || AsEarlier(Arc::new(Since)).font_for(&FallbackRequest { cluster: "ع", family: &family }).is_some();
+        let knows = || TOLD.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|known| known.0 == OPEN);
+        let more = |from: u64| {
+            for at in 0..2 * MOST_TOLD as u64 {
+                other.run_ui(RawInput::default(), |_| tell(&other, OPEN + from + at, &[1])).textures_delta.clear();
+            }
+        };
+        ctx.run_ui(RawInput::default(), |_| tell(&ctx, OPEN, &[1])).textures_delta.clear();
+        for turn in 0..3 {
+            more(1_000 * (turn + 1));
+            assert!(knows() && !finds(), "turn {turn}");
+            ctx.run_ui(RawInput::default(), |_| hold_open(&ctx, OPEN)).textures_delta.clear();
+        }
+        for at in 0..2 {
+            ctx.run_ui(RawInput::default(), |_| tell(&ctx, OPEN + 500 + at, &[1])).textures_delta.clear();
+        }
+        more(9_000);
+        assert!(!knows(), "nothing uses it any more");
+    }
 
     #[trial]
     fn a_look_names_the_family_it_stands_for() {
