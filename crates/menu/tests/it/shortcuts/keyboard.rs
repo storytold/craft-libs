@@ -3,7 +3,7 @@
 //! after the chips of every row.
 
 use craft_keymap::{Binding, CommandDef, Keymap, Platform, Profiles, Scope, Scopes};
-use craft_menu::shortcuts::KeyboardPlace;
+use craft_menu::shortcuts::{CapFill, KeyboardPlace};
 use craft_ui::contract::Role;
 use craft_ui::testing::{Target, trial};
 use egui::Shape;
@@ -295,4 +295,62 @@ fn across_the_dialog_the_keys_take_the_width_and_the_key_list_stands_beside_the_
     let heading = across.fixture.texts().iter().find(|text| text.text == "Key: Q").expect("the clicked key's list").rect;
     assert!(heading.top() > space.bottom(), "the key list stands under the keys: {heading:?} under {space:?}");
     assert!(heading.left() > dialog.center().x, "the key list stands beside the commands, at the right: {heading:?} in {dialog:?}");
+}
+
+/// In two tones a panel key takes a fill apart from an application key's, the legend names two fills and no third
+/// word for keys held both ways, and a free key keeps its own fill.
+#[trial]
+fn two_tones_fill_panel_keys_apart_and_the_legend_drops_both() {
+    let rig = |fill: CapFill| {
+        Rig::tuned(Platform::Windows, |options| {
+            pane_like_an_app(options);
+            options.cap_fill = fill;
+        })
+    };
+    let fill_at = |rig: &mut Rig, rect: egui::Rect| {
+        filled(&rig.fixture.frame_shapes())
+            .into_iter()
+            .rev()
+            .find(|(shape, _)| shape.contains(rect.center()) && shape.width() <= rect.width() + 8.0)
+            .map(|(_, color)| color)
+    };
+    let described = |rig: &Rig, description: &str| {
+        let tree = rig.fixture.tree();
+        rig.fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|node| tree.description_of(node.node) == Some(description))
+            .unwrap_or_else(|| panic!("a key described {description:?}"))
+            .rect
+    };
+    let mut solid = rig(CapFill::Solid);
+    let mut two = rig(CapFill::TwoTone);
+    let (app, panel) = (described(&two, "Application"), described(&two, "Panel or context"));
+    let (two_app, two_panel) = (fill_at(&mut two, app), fill_at(&mut two, panel));
+    assert!(two_app.is_some() && two_panel.is_some(), "held keys are painted");
+    assert_ne!(two_app, two_panel, "a panel key stands apart from an application key");
+    let free = cap(&two, "Q").rect;
+    assert_eq!(fill_at(&mut two, free), fill_at(&mut solid, free), "a free key keeps its own fill");
+    assert!(solid.fixture.texts().iter().any(|text| text.text == "Both"), "solid fills name keys held both ways");
+    assert!(!two.fixture.texts().iter().any(|text| text.text == "Both"), "two tones show both ways on the key instead");
+}
+
+/// Across the dialog the keyboard is full size: its numeric keypad's keys are named apart from the main block's.
+#[trial]
+fn across_the_dialog_the_keyboard_has_a_numeric_keypad() {
+    let rig = Rig::tuned(Platform::Windows, |options| {
+        pane_like_an_app(options);
+        options.keyboard_place = KeyboardPlace::Across;
+    });
+    let tree = rig.fixture.tree();
+    let names: Vec<String> = rig.fixture.by_role(Role::BUTTON).into_iter().filter_map(|node| tree.name_of(node.node).map(str::to_owned)).collect();
+    let seven = cap(&rig, "7").rect;
+    let pad = rig
+        .fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| tree.name_of(node.node).is_some_and(|name| name.starts_with("Keypad 7")))
+        .unwrap_or_else(|| panic!("a keypad 7 among {names:?}"))
+        .rect;
+    assert!(pad.left() > seven.right() && pad.top() > seven.top(), "the keypad stands right of the main block, its 7 below the digit row");
 }
