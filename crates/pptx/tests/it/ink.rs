@@ -62,6 +62,12 @@ fn value<'a>(xml: &'a str, from: &str, attr: &str) -> &'a str {
     at.split(&format!("{attr}=\"")).nth(1).unwrap().split('"').next().unwrap()
 }
 
+/// The value of `attr` on the tag `from` starts itself.
+fn on_tag<'a>(xml: &'a str, from: &str, attr: &str) -> Option<&'a str> {
+    let at = &xml[xml.find(from).unwrap_or_else(|| panic!("no {from} in {xml}"))..];
+    at.split('>').next()?.split(&format!(" {attr}=\"")).nth(1)?.split('"').next()
+}
+
 /// Ink as PowerPoint writes it: the strokes in a part of their own, and a picture of them.
 fn ink() -> Vec<u8> {
     let shape = format!(
@@ -131,7 +137,7 @@ fn turned_ink_stays_on_its_picture() {
     let second = &turned[turned.rfind("<mc:Choice").unwrap()..];
     for form in [turned.as_str(), second] {
         assert_eq!(at(form, "<p14:xfrm"), [130, 110, 160, 60]);
-        assert_eq!(value(form, "<p14:xfrm", "rot"), "5400000");
+        assert_eq!(on_tag(form, "<p14:xfrm", "rot"), Some("5400000"));
     }
     // Mirrored, and turned after that.
     for (rot, y, turn) in [(0.0, 110, None), (90.0, 130, Some("5400000"))] {
@@ -141,8 +147,8 @@ fn turned_ink_stays_on_its_picture() {
             assert_eq!(at(form, "<p14:xfrm"), [130, y, 160, 60]);
         }
         for (form, of) in [(flipped.as_str(), "<p14:xfrm"), (second, "<p14:xfrm"), (second, "<a:xfrm")] {
-            assert_eq!(value(form, of, "flipH"), "1");
-            assert!(turn.is_none_or(|t| value(form, of, "rot") == t), "{form}");
+            assert_eq!(on_tag(form, of, "flipH"), Some("1"), "{form}");
+            assert_eq!(on_tag(form, of, "rot"), turn, "{form}");
         }
     }
 
