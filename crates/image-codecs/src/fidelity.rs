@@ -49,7 +49,8 @@ pub enum FidelityWarning {
     /// The image will be quantized to a 256-colour palette.
     PaletteQuantized,
     /// The format's encoder is lossy. DDS BC5 also keeps only red and green: blue is dropped and
-    /// reads back as 0 (for a normal map, the renderer rebuilds Z from X and Y).
+    /// reads back as 0 (for a normal map, the renderer rebuilds Z from X and Y). DDS A8 keeps
+    /// only alpha, so colour or gray input is discarded.
     LossyCompression,
     IccDropped,
     ExifDropped,
@@ -269,7 +270,10 @@ pub fn fidelity_warnings_with(image: &Image, format: Format, opts: &EncodeOption
     // Compression
     if format == Format::Gif {
         w.push(W::PaletteQuantized);
-    } else if c.lossy || (format == Format::WebP && !opts.webp_lossless) || (format == Format::Dds && opts.dds.compression.is_block()) {
+    } else if c.lossy
+        || (format == Format::WebP && !opts.webp_lossless)
+        || (format == Format::Dds && (opts.dds.compression.is_block() || opts.dds.compression == DdsCompression::A8))
+    {
         w.push(W::LossyCompression);
     }
 

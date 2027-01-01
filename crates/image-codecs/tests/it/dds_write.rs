@@ -364,6 +364,12 @@ fn fidelity_warnings_follow_the_compression() {
     // A gray map written as BC4 loses only to the compression.
     let gray = ramp(8, 8, ChannelLayout::Gray);
     assert_eq!(fidelity_warnings_with(&gray, Format::Dds, &opts(DdsCompression::Bc4, false)), [FidelityWarning::LossyCompression]);
+    // A8 keeps only alpha: colour or gray data is discarded even when there is no alpha input.
+    for layout in [ChannelLayout::Gray, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+        let img = ramp(8, 8, layout);
+        let warnings = fidelity_warnings_with(&img, Format::Dds, &opts(DdsCompression::A8, false));
+        assert!(warnings.contains(&FidelityWarning::LossyCompression), "{layout:?}: {warnings:?}");
+    }
 }
 
 /// The largest difference in channel `c` between two images of `channels` channels.
