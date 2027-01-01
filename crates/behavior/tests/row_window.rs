@@ -698,6 +698,49 @@ fn nothing_in_view_moves_by_a_face_at_any_time() {
     }
 }
 
+/// The row that the person opens is held also where all faces are others in the same frame, or come from another place.
+#[test]
+fn a_row_that_is_opened_is_held_while_the_faces_change() {
+    for shelf in [0, 7] {
+        let rows = Rows::new(500).in_frame();
+        let mut window = window();
+        painted_with(&mut window, &rows, 1, 0.0);
+        window.list_mut().reveal(&101, craft_behavior::RevealAlign::Start);
+        window.list_mut().scroll_by(-30.0);
+        let shown = painted_with(&mut window, &rows, 1, 0.0);
+        // One that is not the largest, with a larger one after it.
+        let there = seen(&shown, &rows);
+        let nth = (1..there.len() - 1).find(|at| there[*at].2 < there[at + 1].2).unwrap();
+        let (key, top, _) = there[nth];
+        assert!(window.list_mut().hold(&key));
+        rows.write(key);
+        let arranged = window.arrange(&rows, wide(400.0).faces(FacesNow::new(shelf, 0, 2)), VIEW, FRAME);
+        assert!(window.painted(&arranged));
+        assert_eq!(window.list().held_row(), Some(&key), "shelf {shelf}");
+        let now = seen(&arranged, &rows).iter().find(|row| row.0 == key).map(|row| row.1);
+        assert!(now.is_some_and(|now| (now - top).abs() < 1e-3), "shelf {shelf}: {key} went from {top} to {now:?}");
+    }
+}
+
+/// An answer that a worker gives for a row that is on screen in its old look, or that waits with an old text, changes nothing.
+#[test]
+fn an_answer_for_a_row_that_keeps_its_look_changes_nothing() {
+    let rows = Rows::new(500).in_frame();
+    let mut window = window();
+    painted_with(&mut window, &rows, 1, 0.0);
+    let shown = painted_with(&mut window, &rows, 1, 0.0);
+    let (key, _, height) = *seen(&shown, &rows).iter().find(|row| waits(row.0)).unwrap();
+    let with = wide(400.0).faces(FacesNow::new(0, 0, 9));
+    window.arrange(&rows, with, VIEW, FRAME);
+    assert!(window.earlier_faces(&key).is_some());
+    let mut work = window.take_work(&rows, 1).unwrap();
+    work.rows = vec![craft_behavior::WorkRow { key, ..work.rows[0].clone() }];
+    let answer = window.answer(&work, &work.rows[0], rows.measured(key, &with));
+    assert_eq!(answer, MeasureResult::Stale);
+    let after = window.arrange(&rows, with, VIEW, FRAME);
+    assert_eq!(shows(&after, &rows, key), Some(height));
+}
+
 /// An answer that was measured before a face came counts where the face changes nothing. Where it may, the row is given out
 /// again.
 #[test]

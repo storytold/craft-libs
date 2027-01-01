@@ -118,7 +118,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
         let seen: Vec<RowEntry<K>> = self.seen().filter_map(|key| self.list.entry(key)).collect();
         for list in std::iter::once(&mut self.list).chain(&mut self.before) {
-            if before.faces.keep(Reliance::Loaded, &key.faces) { list.mark_provisional_pending() } else { list.mark_all_pending() }
+            if before.faces.keep(Reliance::Loaded, &key.faces) { list.mark_provisional_pending() } else { list.mark_all_as_wide() }
         }
         for row in seen {
             if let Some(measured) = row.measurement().filter(|_| self.list.stamp(row.key()).is_none()) {

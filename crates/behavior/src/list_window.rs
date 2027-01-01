@@ -1599,6 +1599,12 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             self.origin = None;
             self.commit();
         }
+        self.mark_all_as_wide();
+    }
+
+    /// As [`mark_all_pending`](Self::mark_all_pending), where the rows are as wide as before, as when other fonts came: the row
+    /// that the person acts on is held on.
+    pub(crate) fn mark_all_as_wide(&mut self) {
         self.take_origin(true);
         if let Place::At(spot) = &mut self.place {
             for edge in spot.edges() {

@@ -801,6 +801,31 @@ fn a_row_acted_on_at_the_end_stays_where_it_was_painted() {
     }
 }
 
+/// Rows that keep coming after the row acted on, as from a server, keep it held as long as they do, and a hold that its row
+/// left view with is over: it does not come back with the row.
+#[test]
+fn rows_that_come_after_a_row_keep_it_held_until_it_is_out_of_view() {
+    let mut list = ListWindow::new(500.0, Overscan::new(0.0, 0.0)).start_attached(false);
+    list.splice(0..0, (0..60).map(|key| RowEntry::exact(key, if key % 2 == 0 { 30.0 } else { 300.0 }, 1)));
+    list.reveal(&20, RevealAlign::Start);
+    paint(&mut list);
+    assert!(list.hold(&20));
+    for step in 0..12 {
+        for _ in 0..20 {
+            paint(&mut list);
+        }
+        // It is the splice alone that says so.
+        list.splice(21..21, exact([(1_000 + step, 15.0)]));
+        let shown = paint(&mut list);
+        assert_eq!((list.held_row(), top(&shown, 20)), (Some(&20), 0.0), "step {step}");
+    }
+
+    // The row closes to nothing: it is out of view, and no row is held for the person.
+    list.set_extent(&20, Measurement::new(0.0, 2));
+    paint(&mut list);
+    assert_eq!(list.held_row(), None);
+}
+
 /// The hold ends when the person scrolls, when nothing comes of the press, and when the row goes out of view, so later
 /// changes hold the row that covers most of the view.
 #[test]
