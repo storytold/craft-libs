@@ -35,7 +35,7 @@ mod install;
 mod removal;
 mod unpack;
 
-pub(crate) use removal::PackRemovalRoot;
+pub(crate) use removal::{PackRemovalRoot, flush_record};
 
 #[cfg(test)]
 use removal::finish_pack_removal;
@@ -306,4 +306,4 @@ fn is_format(c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -11,6 +11,7 @@ use crate::bytes::Rd;
 use crate::json::{self, Value};
 use crate::model::{Cap, Color, Join, Outline};
 use crate::records::MAX_NAME;
+use crate::script::Script;
 use crate::text::{self, Along, Refused, Unit};
 
 /// The first version whose text is read here (R108).
@@ -46,23 +47,34 @@ pub(crate) enum Paint<T> {
     Unread,
 }
 
-/// What one character style entry gives its characters, over its paragraph's style (R110).
+/// The font a character style sets the letters of one script in (R110).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Look {
+pub(crate) struct Face {
     pub(crate) font: Option<String>,
-    /// The Windows character set of the Latin script (R110), which reads the characters stored as
-    /// bytes.
-    pub(crate) charset: u16,
     /// In points.
     pub(crate) size: Option<f64>,
     pub(crate) weight: u16,
     pub(crate) italic: bool,
+    /// An underline, overline, strikethrough or script position, which are not read.
+    pub(crate) decorated: bool,
+    /// The style gives another size too, and it is not certain which one the letters take.
+    pub(crate) unsure: bool,
+}
+
+/// What one character style entry gives its characters, over its paragraph's style (R110).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Look {
+    /// The font of each script, in the order of [`Script::ALL`].
+    pub(crate) faces: [Face; 3],
+    /// The Windows character set of the Latin script (R110), which reads the characters stored as
+    /// bytes.
+    pub(crate) charset: u16,
     pub(crate) fill: Paint<Color>,
     pub(crate) outline: Paint<Outline>,
-    /// Turned or shifted characters, or an underline, overline, strikethrough or script position:
-    /// not read.
+    /// Turned or shifted characters, which are not read.
     pub(crate) moved: bool,
-    pub(crate) decorated: bool,
+    /// A dashed outline, whose dashes are not read.
+    pub(crate) dashed: bool,
     /// A color in a model that is not read (shown black), and one whose palette or tint is not
     /// read (shown at full strength).
     pub(crate) unknown_color: bool,
@@ -88,6 +100,8 @@ pub(crate) struct Para {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Chunk16 {
     pub(crate) paras: Vec<Para>,
+    /// The frame sets several columns or a vertical alignment, which are not read (R118).
+    pub(crate) frame_unread: bool,
     pub(crate) on_path: bool,
     pub(crate) along: Option<Along>,
 }
@@ -196,10 +210,11 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
         None
     };
     let mut on_path = along.is_some();
+    let mut frame_unread = false;
     if !artistic {
         r.skip(16).ok_or(damaged)?;
         // The frame's own JSON (R108).
-        document(&mut r, count)?;
+        frame_unread = is_frame_unread(&document(&mut r, count)?);
     }
     let paragraphs = r.u32().ok_or(damaged)? as usize;
     // A paragraph number, then a byte, or in artistic text two.
@@ -217,19 +232,25 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
         }
         count.take(entries)?;
         let mut looks = Vec::with_capacity(entries.max(1));
+        // Whether the first entry, the paragraph's own, is in an East Asian language: an entry
+        // without a locale is taken to share its.
+        let mut own = None;
         for _ in 0..entries {
             // The count of characters, the flags of the members the entry sets, and flags of which
             // bit 2 says a locale follows: a u32 length and that many UTF-16 units.
             let flags = r.skip(4).and_then(|()| r.u16()).ok_or(damaged)?;
+            let mut east_asian = None;
             if flags & 4 != 0 {
                 let units = r.u32().ok_or(damaged)? as usize;
-                r.skip(units.checked_mul(2).ok_or(damaged)?).ok_or(damaged)?;
+                let locale = r.bytes(units.checked_mul(2).ok_or(damaged)?).ok_or(damaged)?;
+                east_asian = Some(is_east_asian(locale));
             }
+            let first = *own.get_or_insert(east_asian.unwrap_or(false));
             let entry = document(&mut r, count)?;
-            looks.push(look(&style, &entry));
+            looks.push(look(&style, &entry, east_asian.unwrap_or(first)));
         }
         if looks.is_empty() {
-            looks.push(look(&style, &style));
+            looks.push(look(&style, &style, false));
         }
         let chars = r.u32().ok_or(damaged)? as usize;
         if chars > r.left() / 8 {
@@ -260,7 +281,16 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
     if r.left() != 0 {
         return Err(damaged);
     }
-    Ok(Chunk16 { paras, on_path, along })
+    Ok(Chunk16 { paras, frame_unread, on_path, along })
+}
+
+/// Whether the frame's own style text asks for what the reader does not read (R118): more columns
+/// than one, each a width and the gap after it, or a vertical alignment other than 0. A member that
+/// is not there asks for nothing, and one that is not of its kind is told.
+fn is_frame_unread(style: &Value) -> bool {
+    let at = |key: &str| style.get("frame").and_then(|frame| frame.get(key));
+    let columns = at("columns").is_some_and(|c| c.as_str().is_none_or(|c| c.split(',').count() > 2));
+    columns || at("v_justify").is_some_and(|v| num(Some(v)) != Some(0.0))
 }
 
 /// Whether a paragraph's style asks for what the reader does not read (R112): a spacing in other
@@ -289,6 +319,37 @@ fn unread(p: Option<&Value>, by_percent: bool) -> bool {
 fn pick<'a>(entry: &'a Value, base: &'a Value, path: &[&str]) -> Option<&'a Value> {
     let find = |root: &'a Value| path.iter().try_fold(root.get("character")?, |v, k| v.get(k));
     find(entry).or_else(|| find(base))
+}
+
+/// Whether `locale`, a language's three-letter name in UTF-16LE that a NUL may end, is Chinese,
+/// Japanese or Korean (R110).
+fn is_east_asian(locale: &[u8]) -> bool {
+    let units = locale.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0);
+    ["CHC", "CHS", "CHT", "JPN", "KOR"].iter().any(|name| units.clone().eq(name.encode_utf16()))
+}
+
+/// The fonts of an entry for the three scripts. What a script's own member does not give comes from
+/// the Latin one. In an East Asian language Latin letters take the East Asian size, and in any other
+/// one East Asian letters take the Latin size, which is not certain when the two differ (R110).
+fn faces(base: &Value, entry: &Value, east_asian: bool) -> [Face; 3] {
+    let [mut latin, mut asian, right] = Script::ALL.map(|script| {
+        let at = |key: &str| pick(entry, base, &[script.member(), key]).or_else(|| pick(entry, base, &[Script::Latin.member(), key]));
+        Face {
+            font: at("font").and_then(Value::as_str).map(|f| f.chars().take(MAX_NAME).collect()),
+            size: num(at("size")).map(points).filter(|s| *s > 0.0),
+            weight: css_weight(num(at("weight")).unwrap_or(64.0)),
+            italic: nonzero(at("italic")),
+            decorated: ["underline", "overline", "strikeout", "script"].iter().any(|k| nonzero(at(k))),
+            unsure: false,
+        }
+    });
+    if east_asian {
+        latin.size = asian.size.or(latin.size);
+    } else {
+        asian.unsure = asian.size != latin.size;
+        asian.size = latin.size;
+    }
+    [latin, asian, right]
 }
 
 /// The file's weight (powers of four, 64 regular) as 100 to 900.
@@ -326,19 +387,16 @@ fn color(text: &str) -> Option<(Color, bool)> {
     Some((color, palette == "USER" && tint == Some(100.0)))
 }
 
-fn look(base: &Value, entry: &Value) -> Look {
+fn look(base: &Value, entry: &Value, east_asian: bool) -> Look {
     let at = |path: &[&str]| pick(entry, base, path);
     let text = |path: &[&str]| at(path).and_then(Value::as_str);
     let mut out = Look {
-        font: text(&["latin", "font"]).map(|f| f.chars().take(MAX_NAME).collect()),
+        faces: faces(base, entry, east_asian),
         charset: num(at(&["latin", "charset"])).filter(|c| (0.0..=65535.0).contains(c)).map_or(0, |c| c as u16),
-        size: num(at(&["latin", "size"])).map(points).filter(|s| *s > 0.0),
-        weight: css_weight(num(at(&["latin", "weight"])).unwrap_or(64.0)),
-        italic: nonzero(at(&["latin", "italic"])),
         fill: Paint::Inherit,
         outline: Paint::Inherit,
         moved: ["h_shift", "v_shift", "angle"].iter().any(|k| nonzero(at(&[*k]))),
-        decorated: ["underline", "overline", "strikeout", "script"].iter().any(|k| nonzero(at(&["latin", *k]))),
+        dashed: false,
         unknown_color: false,
         inexact_color: false,
     };
@@ -385,7 +443,7 @@ fn look(base: &Value, entry: &Value) -> Look {
     }
     // A dash pattern is not read.
     if nonzero(at(&["outline", "dashDotSpec"])) && matches!(out.outline, Paint::Set(_)) {
-        out.decorated = true;
+        out.dashed = true;
     }
     out.unknown_color = unknown;
     out.inexact_color = inexact;
@@ -431,8 +489,8 @@ mod tests {
                 r#"{{"character":{{"latin":{{"size":"{padding}1000"}},"fill":{{"type":"1","primaryColor":"RGB255,USER,{padding}255,0,0,100,x"}}}}}}"#
             );
             let style = json::parse(&style, MAX_NODES).unwrap();
-            let look = look(&style, &entry);
-            assert_eq!(look.size.is_some(), reads);
+            let look = look(&style, &entry, false);
+            assert_eq!(look.faces[0].size.is_some(), reads);
             assert_eq!(look.unknown_color, !reads);
         }
     }
@@ -442,8 +500,8 @@ mod tests {
     fn huge_lengths_stay_finite() {
         let style = r#"{"character":{"latin":{"size":"1e308"},"outline":{"width":"1e308","color":"RGB255,USER,0,0,0,100,x"}}}"#;
         let style = json::parse(style, MAX_NODES).unwrap();
-        let look = look(&style, &Value::Obj(Vec::new()));
-        assert!(look.size.is_some_and(f64::is_finite), "{:?}", look.size);
+        let look = look(&style, &Value::Obj(Vec::new()), false);
+        assert!(look.faces[0].size.is_some_and(f64::is_finite), "{:?}", look.faces[0].size);
         assert!(matches!(&look.outline, Paint::Set(o) if o.width.is_finite()), "{:?}", look.outline);
     }
 
@@ -455,7 +513,7 @@ mod tests {
             let mut t = crate::synth::Tx16Text::plain("a", true);
             t.paras[0].base.font = Some(name.into());
             let read = txsm(&crate::synth::txsm16(crate::synth::V(version), &t), usize::MAX).0.unwrap();
-            assert_eq!(read.paras[0].looks[0].font.as_deref(), Some(name), "{version}");
+            assert_eq!(read.paras[0].looks[0].faces[0].font.as_deref(), Some(name), "{version}");
         }
     }
 

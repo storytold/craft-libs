@@ -120,6 +120,64 @@ fn radial_paint_preserves_edge_first_stops_and_the_precise_placement() {
     assert_eq!(gradient.stops.last().unwrap().color, Color::Rgb([0.0, 0.0, 1.0]));
 }
 
+/// An ellipse lies along the axes of its placement (R99). The fill's own angle stays when it is that
+/// of the first axis or of its other end, within 0.001 degrees.
+#[test]
+fn a_radial_fill_turns_with_the_axes_of_its_placement() {
+    let v = V(1600);
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let mut placement: Vec<u8> = [0.0, 0.0, 1.5 * cos, -0.5 * sin, 0.0, 1.5 * sin, 0.5 * cos, 0.0].into_iter().flat_map(f64::to_le_bytes).collect();
+    placement.extend([0; 26]);
+    for (stored, want) in [(70_000_000i32, 30.0), (30_400_000, 30.0), (30_000_500, 30.0005), (30_000_000, 30.0), (-150_000_000, -150.0)] {
+        let mut body = fountain_body(2, &red_blue());
+        body[20..24].copy_from_slice(&stored.to_le_bytes());
+        let file = drawing(v, vec![record(1, &body, &tagged(1700, &placement))], vec![shape(v, Some(1), None)], None);
+        let d = read(&file, Limits::default()).unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        let s = shapes(&d);
+        let fill = s[0].fountain.as_ref().unwrap();
+        assert!((fill.angle - want).abs() < 1e-9, "{stored}: {}", fill.angle);
+        assert!((fill.scale[0] - 1.5).abs() < 1e-9 && (fill.scale[1] - 0.5).abs() < 1e-9, "{:?}", fill.scale);
+    }
+}
+
+/// A fill gives one midpoint. Stops whose attributes hold others keep their colors, with a warning.
+#[test]
+fn midpoints_of_single_stops_that_the_fill_does_not_give_are_told() {
+    let v = V(2300);
+    let color = |blue| synth::color(5, [blue, 0, 255, 0]);
+    let read_at = |offsets: &[u16], midpoints: &[u8], marker: u8| {
+        let colors: Vec<_> = offsets.iter().map(|&offset| (offset, color(offset as u8))).collect();
+        let mut body = fountain_body(1, &colors);
+        body[34] = 3 * u8::from(colors.len() > 2);
+        let mut tail = placement_with_opacity(&vec![255; colors.len()]);
+        tail[64] = marker;
+        for (i, &midpoint) in midpoints.iter().enumerate() {
+            tail[80 + 5 * i + 3] = midpoint;
+        }
+        let file = drawing(v, vec![record(1, &body, &tagged(1700, &tail))], vec![shape(v, Some(1), None)], None);
+        let d = read(&file, Limits::default()).unwrap();
+        let fill = shapes(&d)[0].fountain.clone().unwrap();
+        assert_eq!((fill.stops.len(), fill.midpoint), (colors.len(), 65));
+        d.warnings
+    };
+    let read_with = |midpoints: &[u8], marker| read_at(&[0, 50, 100][..midpoints.len()], midpoints, marker);
+    // The last stop is the one at the end of the fill, wherever the record lists it.
+    assert_eq!(read_at(&[0, 100, 50], &[50, 50, 65], 1), [Warning::UnsupportedFills]);
+    assert_eq!(read_at(&[0, 100, 50], &[50, 65, 50], 1), []);
+    // The attributes hold midpoints also where the record says that their opacities do not apply.
+    for marker in [0, 1] {
+        // The fill's own midpoint is 65. Stops may hold 50 or 0 instead, the last one apart from the
+        // others.
+        for told in [&[50, 50][..], &[0, 0], &[65, 0], &[65, 50], &[50, 50, 0], &[65, 65, 65], &[65, 65, 50]] {
+            assert_eq!(read_with(told, marker), [], "{told:?}");
+        }
+        for own in [&[30, 50][..], &[50, 30], &[30, 30, 30], &[65, 50, 50]] {
+            assert_eq!(read_with(own, marker), [Warning::UnsupportedFills], "{own:?}");
+        }
+    }
+}
+
 #[test]
 fn an_inherited_fountain_shares_its_budget_but_a_direct_empty_fill_wins() {
     let v = V(1500);

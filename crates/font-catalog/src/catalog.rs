@@ -727,8 +727,35 @@ struct AddedFile {
 enum Blob {
     /// Bytes the catalog holds ([`Catalog::add_bytes`]).
     Shared(Arc<[u8]>),
-    /// Static bytes ([`Catalog::add_static`]), and the copy [`Catalog::load`] made of them while one is held.
-    Static(&'static [u8], Option<Weak<[u8]>>),
+    /// A static font ([`Catalog::add_static`], [`Catalog::add_unpacked_later`]), and the copy [`Catalog::load`] made of
+    /// its file while one is held.
+    Static(StaticFont, Option<Weak<[u8]>>),
+}
+
+/// A font file in the app's binary.
+#[derive(Clone)]
+enum StaticFont {
+    /// The whole file.
+    File(&'static [u8]),
+    /// A font with the tables its faces are listed from, and what gives the whole file.
+    Later(&'static [u8], Arc<dyn Fn() -> Option<&'static [u8]> + Send + Sync>),
+}
+
+impl StaticFont {
+    /// A font file with the tables the faces are listed from.
+    fn listed(&self) -> &'static [u8] {
+        match self {
+            Self::File(bytes) | Self::Later(bytes, _) => bytes,
+        }
+    }
+
+    /// The whole file, which may be unpacked now: call it without holding the catalog's locks.
+    fn file(&self) -> Result<&'static [u8], FontFileError> {
+        match self {
+            Self::File(bytes) => Ok(bytes),
+            Self::Later(_, file) => file().ok_or(FontFileError::NotAFont),
+        }
+    }
 }
 
 /// A family's faces, loaded once ([`Catalog::load_family`]).
@@ -1613,8 +1640,8 @@ impl Catalog {
     fn read_pending(&self, added: &mut Added) -> bool {
         let before = added.faces.len();
         for (blob, source) in std::mem::take(&mut added.pending) {
-            let Some(&Blob::Static(bytes, _)) = added.blobs.get(&blob) else { continue };
-            let mut faces = scan::data_faces(bytes, u32::MAX, None, source);
+            let Some(Blob::Static(font, _)) = added.blobs.get(&blob) else { continue };
+            let mut faces = scan::data_faces(font.listed(), u32::MAX, None, source);
             if faces.is_empty() {
                 added.blobs.remove(&blob);
                 continue;
@@ -1743,16 +1770,7 @@ impl Catalog {
     /// [`Catalog::load`]'s, and [`FontFileError::TooLarge`] when the face's bytes are more than `max`.
     pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
         if let Some(blob) = face.blob {
-            let mut added = lock(&self.added);
-            let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
-                Blob::Shared(bytes) => Arc::clone(bytes),
-                Blob::Static(bytes, copy) => copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
-                    let held: Arc<[u8]> = Arc::from(*bytes);
-                    *copy = Some(Arc::downgrade(&held));
-                    held
-                }),
-            };
-            return Ok(FontData { bytes: within(bytes, max)?, index: face.index });
+            return Ok(FontData { bytes: within(self.blob_bytes(blob)?, max)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::check_suitcase(path)? {
@@ -1760,6 +1778,26 @@ impl Catalog {
             return Ok(FontData { bytes: fonts.remove(&face.index).ok_or(FontFileError::NotAFont)?, index: 0 });
         }
         self.load_from_file(path, face, max)
+    }
+
+    /// The bytes of the font added as `blob`; a static font's are a copy, shared while it is held.
+    fn blob_bytes(&self, blob: u64) -> Result<Arc<[u8]>, FontFileError> {
+        let font = match lock(&self.added).blobs.get(&blob).ok_or(FontFileError::Gone)? {
+            Blob::Shared(bytes) => return Ok(Arc::clone(bytes)),
+            Blob::Static(font, copy) => match copy.as_ref().and_then(Weak::upgrade) {
+                Some(held) => return Ok(held),
+                None => font.clone(),
+            },
+        };
+        let file = font.file()?;
+        let mut added = lock(&self.added);
+        // Another thread may have made the copy meanwhile, or removed the font.
+        let Some(Blob::Static(_, copy)) = added.blobs.get_mut(&blob) else { return Err(FontFileError::Gone) };
+        Ok(copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
+            let held: Arc<[u8]> = Arc::from(file);
+            *copy = Some(Arc::downgrade(&held));
+            held
+        }))
     }
 
     /// [`Catalog::load_within`] of `face`, whose file at `path` isn't a suitcase.
@@ -1821,15 +1859,17 @@ impl Catalog {
         Ok(FontData { bytes: single_face_of(&open_font(path, face.confinement())?, face.index, MAX_LOAD)?.into(), index: 0 })
     }
 
-    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
-    /// a copy.
+    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] or
+    /// [`Catalog::add_unpacked_later`] uses its static bytes, without a copy.
     pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
-        if let Some(blob) = face.blob
-            && let Some(&Blob::Static(bytes, _)) = lock(&self.added).blobs.get(&blob)
-        {
-            return Ok(FaceData::from_static(bytes, face.index));
+        let font = face.blob.and_then(|blob| match lock(&self.added).blobs.get(&blob)? {
+            Blob::Static(font, _) => Some(font.clone()),
+            Blob::Shared(_) => None,
+        });
+        match font {
+            Some(font) => Ok(FaceData::from_static(font.file()?, face.index)),
+            None => self.load(face).map(FaceData::from),
         }
-        self.load(face).map(FaceData::from)
     }
 
     fn file_bytes(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<Arc<[u8]>, FontFileError> {
@@ -1963,13 +2003,33 @@ impl Catalog {
     /// after these. Returns
     /// [`FontFileError::NotAFont`] when `bytes` is neither a font nor a collection; [`Limits`] do not apply.
     pub fn add_static(&self, bytes: &'static [u8], source: Source) -> Result<(), FontFileError> {
-        if scan::face_count(bytes) == 0 {
+        self.add_static_font(StaticFont::File(bytes), source)
+    }
+
+    /// [`Catalog::add_static`] for a font the app stores compressed: its faces are listed from `metadata`, and `file`
+    /// gives the whole font file when a face is loaded ([`Catalog::load`], [`Catalog::face_data`] and the others).
+    /// `metadata` is a font file whose table directory names every table of the font and which has at least its
+    /// `name`, `OS/2` and `fvar` tables, such as craft-fonts-build's `PackedFont::metadata`. `file` runs on the
+    /// thread that loads the face, for every [`Catalog::face_data`] and for every [`Catalog::load`] that finds no copy
+    /// of the file still held, and it can run on several threads at once, so it should keep what it unpacks. When it
+    /// gives `None`, the load is [`FontFileError::NotAFont`].
+    pub fn add_unpacked_later(
+        &self,
+        metadata: &'static [u8],
+        file: impl Fn() -> Option<&'static [u8]> + Send + Sync + 'static,
+        source: Source,
+    ) -> Result<(), FontFileError> {
+        self.add_static_font(StaticFont::Later(metadata, Arc::new(file)), source)
+    }
+
+    fn add_static_font(&self, font: StaticFont, source: Source) -> Result<(), FontFileError> {
+        if scan::face_count(font.listed()) == 0 {
             return Err(FontFileError::NotAFont);
         }
         let mut added = lock(&self.added);
         let blob = added.next_blob;
         added.next_blob += 1;
-        added.blobs.insert(blob, Blob::Static(bytes, None));
+        added.blobs.insert(blob, Blob::Static(font, None));
         added.pending.push((blob, source));
         self.pending.store(true, Ordering::Release);
         Ok(())

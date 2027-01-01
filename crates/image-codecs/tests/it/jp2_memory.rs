@@ -1,5 +1,6 @@
 //! The working set of a JPEG 2000 decode that is checked against `Limits::max_alloc` includes the
-//! decoder's records for tiles, precincts, code blocks, layers and segments.
+//! decoder's records for tiles, precincts, code blocks, layers and segments. A file that makes the
+//! decoder panic is refused as malformed.
 
 use craft_image_codecs::*;
 
@@ -60,6 +61,56 @@ fn named(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
     [&(content.len() as u32 + 8).to_be_bytes()[..], kind, content].concat()
 }
 
+/// A JP2 file of one pixel with `components` components and the boxes `header` in its header box.
+fn one_pixel(components: u16, header: &[Vec<u8>]) -> Vec<u8> {
+    let stream = codestream([1, 1, 0, 0, 1, 1, 0, 0], components, &[&cod(1, 4, 0)[..], &QCD].concat(), &[], 1);
+    [named(b"jP  ", b"\r\n\x87\n"), named(b"ftyp", b"jp2 \0\0\0\0jp2 "), named(b"jp2h", &header.concat()), named(b"jp2c", &stream)].concat()
+}
+
+/// The image header box of [`one_pixel`].
+fn one_pixel_header(components: u16) -> Vec<u8> {
+    let [high, low] = components.to_be_bytes();
+    named(b"ihdr", &[0, 0, 0, 1, 0, 0, 0, 1, high, low, 7, 7, 0, 0])
+}
+
+/// A JP2 file of one pixel whose palette gives it the color (10, 20, 30).
+pub(crate) fn palette_file(components: u16) -> Vec<u8> {
+    // 256 entries of the same color.
+    let palette = [&[1, 0, 3, 7, 7, 7][..], &[10u8, 20, 30].repeat(256)].concat();
+    let header = [
+        one_pixel_header(components),
+        named(b"colr", &[1, 0, 0, 0, 0, 0, 16]),
+        named(b"pclr", &palette),
+        named(b"cmap", &[0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2]),
+    ];
+    one_pixel(components, &header)
+}
+
+/// A raw codestream of gray samples with one decomposition level and opacity with none, and with
+/// `extra` bytes after its three packets. For those bytes, `hayro-jpeg2000` 0.3.5 looks for a packet
+/// of the level that the opacity does not have, and panics.
+pub(crate) fn uneven_levels(extra: usize) -> Vec<u8> {
+    let one_level = [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1];
+    // COC for component 1.
+    let no_level = [0xff, 0x53, 0, 9, 1, 0, 0, 4, 4, 0, 1];
+    // QCD: no quantization, a step size for each of the four subbands.
+    let steps = [0xff, 0x5c, 0, 7, 0x40, 0x40, 0x48, 0x48, 0x50];
+    codestream([64, 64, 0, 0, 64, 64, 0, 0], 2, &[&one_level[..], &no_level, &steps].concat(), &[], 3 + extra)
+}
+
+/// A JP2 file with 254 colors and opacity but no color specification. `hayro-jpeg2000` 0.3.5 takes
+/// all 255 components for colors and adds the opacity to them in 8 bits.
+pub(crate) fn opacity_after_254_colors() -> Vec<u8> {
+    const COMPONENTS: u16 = 255;
+    let definitions = (0..COMPONENTS).flat_map(|channel| {
+        // The type is 0 for a color and 1 for opacity. The association 0 is the whole image.
+        let [kind, association] = if channel == COMPONENTS - 1 { [1, 0] } else { [0, channel + 1] };
+        [channel, kind, association]
+    });
+    let cdef: Vec<u8> = std::iter::once(COMPONENTS).chain(definitions).flat_map(u16::to_be_bytes).collect();
+    one_pixel(COMPONENTS, &[one_pixel_header(COMPONENTS), named(b"cdef", &cdef)])
+}
+
 fn decode_in(bytes: &[u8], max_alloc: u64) -> Result<Image, CodecError> {
     let limits = Limits { max_alloc, ..Limits::default() };
     decode_with(bytes, &DecodeOptions { limits, ..Default::default() })
@@ -67,6 +118,15 @@ fn decode_in(bytes: &[u8], max_alloc: u64) -> Result<Image, CodecError> {
 
 fn is_limit(result: &Result<Image, CodecError>) -> bool {
     matches!(result, Err(CodecError::LimitExceeded(_)))
+}
+
+/// The message of the error for a malformed file, which tells the checks before the decoder, the
+/// errors of the decoder and its panics apart.
+fn malformed(result: Result<Image, CodecError>) -> String {
+    match result {
+        Err(CodecError::Malformed { format: Format::Jp2, message }) => message,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Room for the samples of the 64x64 image and the records of ordinary coding parameters.
@@ -147,29 +207,35 @@ fn a_tile_part_header_counts_at_the_size_of_its_tile() {
 fn step_sizes_are_counted_before_the_decoder_reads_the_header() {
     let image = codestream([1, 1, 0, 0, 1, 1, 0, 0], 200, &long_qcd(), &[], 1);
     assert!(is_limit(&decode_in(&image, ENOUGH)));
-    assert!(matches!(decode_in(&image, Limits::default().max_alloc), Err(CodecError::Malformed { .. })));
+    assert_eq!(malformed(decode_in(&image, Limits::default().max_alloc)), r#"Marker(Missing("COD"))"#);
 }
 
 /// The decoder counts components in 8 bits. A palette gives the image its channels, whatever the
 /// number of components.
 #[test]
 fn a_palette_over_more_components_than_the_decoder_counts_is_refused() {
-    // 256 entries of the same color.
-    let palette = [&[1, 0, 3, 7, 7, 7][..], &[10u8, 20, 30].repeat(256)].concat();
-    let image = |components: u16| {
-        let [high, low] = components.to_be_bytes();
-        let header = [
-            named(b"ihdr", &[0, 0, 0, 1, 0, 0, 0, 1, high, low, 7, 7, 0, 0]),
-            named(b"colr", &[1, 0, 0, 0, 0, 0, 16]),
-            named(b"pclr", &palette),
-            named(b"cmap", &[0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2]),
-        ];
-        let stream = codestream([1, 1, 0, 0, 1, 1, 0, 0], components, &[&cod(1, 4, 0)[..], &QCD].concat(), &[], 1);
-        [named(b"jP  ", b"\r\n\x87\n"), named(b"ftyp", b"jp2 \0\0\0\0jp2 "), named(b"jp2h", &header.concat()), named(b"jp2c", &stream)].concat()
-    };
-    let decoded = decode_with(&image(255), &DecodeOptions::default()).unwrap();
+    let decoded = decode_with(&palette_file(255), &DecodeOptions::default()).unwrap();
     assert_eq!(decoded.data(), [10, 20, 30]);
-    assert!(matches!(decode_with(&image(256), &DecodeOptions::default()), Err(CodecError::Unsupported { .. })));
+    assert!(matches!(decode_with(&palette_file(256), &DecodeOptions::default()), Err(CodecError::Unsupported { .. })));
+}
+
+/// The decoder decodes the samples after it has read the headers, and can have an error or panic in
+/// both steps.
+#[test]
+fn a_file_that_the_decoder_fails_on_is_malformed() {
+    const PANICKED: &str = "the JPEG 2000 decoder failed on this file";
+    let message = |file: &[u8]| malformed(decode_with(file, &DecodeOptions::default()));
+
+    // The header of the tile part has an unknown marker.
+    assert_eq!(message(&gray(64, &[&cod(1, 4, 0), &QCD], &[&[0xff, 0x7f]], 1)), "Marker(Unsupported)");
+    // Only the bytes after the packets tell the second file from the first.
+    assert_eq!(decode(&uneven_levels(0)).unwrap().layout(), ChannelLayout::GrayA);
+    assert_eq!(message(&uneven_levels(5)), PANICKED);
+
+    // The panic for the headers is an overflow. A build without overflow checks goes on and finds
+    // too many channels.
+    let headers = message(&opacity_after_254_colors());
+    assert!([PANICKED, "Validation(TooManyChannels)"].contains(&headers.as_str()), "{headers}");
 }
 
 /// The decoder computes the ends of tiles and precincts in 32 bits. The image has 8 samples on each
@@ -181,9 +247,10 @@ fn a_tile_or_precinct_that_ends_past_the_reference_grid_is_refused() {
         let image = codestream([start + 8, 8, start, 0, tile, 8, 0, 0], 1, &[cod, &QCD].concat(), tile_part, 64);
         decode_with(&image, &DecodeOptions::default())
     };
+    const REFUSED: &str = "invalid codestream tile grid";
     assert!(decode(0x7000_0000, 0x7000_0000 - 4, &large_precincts, &[]).is_ok());
-    assert!(matches!(decode(0x9000_0000, 0x9000_0000 - 4, &large_precincts, &[]), Err(CodecError::Malformed { .. })));
-    assert!(matches!(decode(u32::MAX, u32::MAX - 8, &large_precincts, &[]), Err(CodecError::Malformed { .. })));
+    assert_eq!(malformed(decode(0x9000_0000, 0x9000_0000 - 4, &large_precincts, &[])), REFUSED);
+    assert_eq!(malformed(decode(u32::MAX, u32::MAX - 8, &large_precincts, &[])), REFUSED);
     assert!(decode(u32::MAX, u32::MAX - 8, &SMALL_PRECINCTS, &[]).is_ok());
     assert!(decode(u32::MAX, u32::MAX - 8, &large_precincts, &SMALL_PRECINCTS).is_ok());
 }
@@ -192,13 +259,13 @@ fn a_tile_or_precinct_that_ends_past_the_reference_grid_is_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_limit_of_the_memory_that_layers_take_refuses_the_image() {
-    use crate::common::peak_memory;
+    use craft_testkit::peak_memory;
 
     peak_memory::isolated("jp2_memory::a_limit_of_the_memory_that_layers_take_refuses_the_image", || {
         const SIDE: u32 = 1024;
         let main = [&cod(32, 0, 0)[..], &QCD].concat();
         let image = codestream([SIDE, SIDE, 0, 0, SIDE, SIDE, 0, 0], 1, &main, &[], 32);
-        let Some((decoded, grown)) = peak_memory::growth(|| decode_with(&image, &DecodeOptions::default())) else { return };
+        let (decoded, grown) = peak_memory::growth(|| decode_with(&image, &DecodeOptions::default()));
         assert_eq!(decoded.unwrap().data().len() as u64, u64::from(SIDE * SIDE));
         assert!(is_limit(&decode_in(&image, grown)), "decoding took {grown} bytes");
     });

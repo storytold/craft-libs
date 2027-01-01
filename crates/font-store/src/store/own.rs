@@ -466,7 +466,7 @@ impl FontStore {
                 if !commit.in_place() {
                     return Err(commit.undo(OwnFontError::InTheWay(folder).into()));
                 }
-                if let Err(e) = self.write_manifest(&manifest) {
+                if let Err(e) = self.write_manifest_with(&manifest, Some((&source, &family)), None) {
                     return Err(commit.undo(e.into()));
                 }
                 held = commit.keep();

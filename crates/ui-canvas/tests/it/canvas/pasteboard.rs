@@ -251,7 +251,7 @@ fn rename_pages() -> [PageFrame; 2] {
 }
 
 /// Double presses the name `label`, then runs `then`; returns every rename event the pasteboard reported, in order, and
-/// how many painted texts read `label` once the rename is open.
+/// how many painted texts read `label` once the rename is open. No Enter goes on to the default button of a dialog.
 fn rename_events(label: &str, then: impl FnOnce(&mut Fixture)) -> (Vec<EditEvent<Rename<usize>>>, usize) {
     let pages = rename_pages();
     let log: Rc<RefCell<Vec<EditEvent<Rename<usize>>>>> = Rc::default();
@@ -262,6 +262,7 @@ fn rename_events(label: &str, then: impl FnOnce(&mut Fixture)) -> (Vec<EditEvent
         if let Some(event) = shown.inner.and_then(|out| out.rename) {
             seen.borrow_mut().push(event);
         }
+        assert!(!craft_ui::testing::focus::take_submit(ui.ctx()), "the rename field takes its Enter");
     });
     fixture.room(vec2(700.0, 400.0)).settle();
     let name = fixture.by_label(label).expect("the page's name");

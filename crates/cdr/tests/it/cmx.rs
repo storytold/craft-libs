@@ -681,6 +681,7 @@ fn after_stray_bytes_recoveries_stop_once_a_read_has_spent_its_allowance() {
     let f = riff(&children);
     let d = read_checked(&f, Limits::default()).unwrap();
     assert!(!d.pages.is_empty() && d.pages.len() < copies, "{} of {copies} pages", d.pages.len());
+    assert_eq!(d.warnings, [Warning::Damaged, Warning::TooDeep]);
     assert!(read_cmx_without_recovery(&f, Limits::default()).unwrap().pages.is_empty());
 }
 

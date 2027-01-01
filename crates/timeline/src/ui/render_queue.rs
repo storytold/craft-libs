@@ -334,6 +334,7 @@ impl StripLayer {
 
 /// The strip layer's style: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "it paints nothing; its surface and padding are its container's")]
 struct StripLayerStyle {
     #[style(metrics)]
     metrics: Metrics,

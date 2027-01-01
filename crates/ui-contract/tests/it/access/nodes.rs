@@ -1,11 +1,15 @@
 //! Announcements.
 
 use craft_ui::contract::announce;
-use craft_ui::contract::{Politeness, Role as UiRole};
+use craft_ui::contract::{Politeness, Props as _, Role as UiRole, Show as _};
 use craft_ui::runtime::access::announce_focus_entry;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::{FocusTarget, release_keyboard_now, request};
+use craft_ui::testing::focus::is_focused;
 use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::contract::{Probe, Seen};
 use egui::{Context, FullOutput, Id, Plugin, RepaintCause, Ui};
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,6 +100,39 @@ fn a_later_plugin_cannot_publish_focus_from_a_discarded_pass() {
 #[trial]
 fn an_output_hook_cannot_publish_focus_from_a_discarded_pass() {
     a_discard_keeps_only_the_presented_focus(true);
+}
+
+/// A group reports the item with the focus, and the pass then moves the focus to another item: the first item is not
+/// announced, since no frame shows the focus on it, and the second one is.
+#[trial]
+fn focus_that_moves_on_after_its_report_announces_only_where_it_went() {
+    let mut frames = Frames::new();
+    let group = Id::unique("announced group");
+    let items = [Id::unique("left item"), Id::unique("entered item")];
+    let seen = RefCell::new(Seen::default());
+    let moves_on = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        for item in items {
+            Probe::new(&seen).id(item).show(ui);
+        }
+        for (item, text) in items.into_iter().zip(["Left description", "Entered description"]) {
+            if is_focused(ui.ctx(), item) {
+                announce_focus_entry(ui.ctx(), group, item, Some(Label::Static(text)));
+            }
+        }
+        if !ui.is_sizing_pass() && is_focused(ui.ctx(), items[0]) && moves_on.replace(false) {
+            release_keyboard_now(ui.ctx());
+            request(ui.ctx(), FocusTarget::Id(items[1]));
+        }
+    };
+    frames.idle(3, &mut show);
+    let _ = craft_ui::runtime::frame::take_output(&frames.ctx);
+    moves_on.set(true);
+    request(&frames.ctx, FocusTarget::Id(items[0]));
+    frames.idle(4, &mut show);
+    assert!(!moves_on.get(), "the first item had the focus for a moment");
+    assert!(is_focused(&frames.ctx, items[1]), "the focus moved on");
+    assert_eq!(craft_ui::runtime::frame::take_output(&frames.ctx).announcements, ["Entered description"]);
 }
 
 fn a_discard_keeps_only_the_presented_focus(late_output: bool) {

@@ -1102,6 +1102,8 @@ mod type3_one_bit_minification_tests {
 /// reported through the page's warning sink, wherever on the page it is drawn.
 #[cfg(test)]
 mod skipped_image_tests {
+    use super::renderer::skipped_image_tests::with_kept_logs;
+    use super::renderer::{CMYK_BANDS, REFUSED_IMAGE_BUFFER};
     use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
     use hayro_interpret::InterpreterWarning;
     use std::sync::{Arc, Mutex};
@@ -1324,6 +1326,309 @@ mod skipped_image_tests {
         assert!(warnings.is_empty(), "slanted line: {warnings:?}");
     }
 
+    const RED: [u8; 3] = [255, 0, 0];
+
+    /// Renders a red rectangle with `element` drawn half opaque over it, both in a group with the
+    /// attributes `knockout` that covers the white page. `element` can draw `image` as `/Im0` and a
+    /// group with the attributes `nested` and the content `images` as `/Fm1`. `more` are the objects
+    /// from 8, the font `/F0` first and the form `/Fm2` second. `/GS1` sets the blend mode Multiply.
+    fn render_knockout(
+        image: Vec<u8>,
+        (nested, images): (&str, &str),
+        (knockout, element): (&str, &str),
+        more: Vec<Vec<u8>>,
+    ) -> (Pixmap, Vec<InterpreterWarning>) {
+        let group = |attributes: &str, content: &str| {
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency {attributes} >> \
+                     /Resources << /XObject << /Im0 5 0 R /Fm1 6 0 R /Fm2 9 0 R >> \
+                     /ExtGState << /GS0 << /ca 0.5 >> /GS1 << /BM /Multiply >> >> \
+                     /Font << /F0 8 0 R >> >>"
+                ),
+                content.as_bytes(),
+            )
+        };
+        let mut objects = vec![
+            image,
+            group(nested, images),
+            group(knockout, &format!("1 0 0 rg 0 0 40 20 re f /GS0 gs {element}")),
+        ];
+        objects.extend(more);
+        render_page("/Fm0 Do", "/XObject << /Fm0 7 0 R >>", objects)
+    }
+
+    fn color(pixmap: &Pixmap, x: u16, y: u16) -> [u8; 3] {
+        let p = pixmap.sample(x, y);
+        [p.r, p.g, p.b]
+    }
+
+    /// Gray where the image replaces the red, red where it is skipped. The image is an element of
+    /// the knockout group, or is in a group that is one.
+    #[test]
+    fn an_image_skipped_in_a_knockout_group_keeps_what_is_under_it() {
+        let render = |knockout: &str, element: &str, images: &str| {
+            let (pixmap, warnings) =
+                render_knockout(gray(WIDE, BLACK, ""), ("/I true", images), (knockout, element), vec![]);
+            ([color(&pixmap, 15, 15), color(&pixmap, 35, 15)], warnings)
+        };
+        let image = |width: usize| format!("q {} /Im0 Do Q ", placed(width));
+        let (skipped, drawn) = (image(WIDE + 64), image(30));
+        for knockout in ["/K true /I true", "/K true"] {
+            for nested in [false, true] {
+                let page = |images: &str| render(knockout, if nested { "/Fm1 Do" } else { images }, images);
+                let what = format!("{knockout}, nested: {nested}");
+
+                let ([color, _], warnings) = page(&skipped);
+                assert_eq!(color, RED, "{what}: a skipped image clears nothing");
+                assert!(!warnings.is_empty(), "{what}: the skipped image is reported");
+
+                let ([replaced, _], warnings) = page(&drawn);
+                assert!(replaced[0] == replaced[1] && replaced[1] == replaced[2], "{what}: {replaced:?}");
+                assert!(replaced[0] > 0 && replaced[0] < 255, "{what}: {replaced:?}");
+                assert!(warnings.is_empty(), "{what}: {warnings:?}");
+
+                // Neither image is taken for the other.
+                let ([color, skipped_color], _) = page(&format!("{skipped}{drawn}"));
+                assert_eq!(color, replaced, "{what}: an image drawn after a skipped one");
+                assert_eq!(skipped_color, RED, "{what}: red outside the image drawn second");
+                let ([color, skipped_color], _) = page(&format!("{drawn}{skipped}"));
+                assert_eq!(color, replaced, "{what}: an image skipped after a drawn one");
+                assert_eq!(skipped_color, RED, "{what}: red outside the image drawn first");
+            }
+        }
+    }
+
+    /// An image of a nested group whose buffer is refused replaces nothing.
+    #[test]
+    fn an_image_out_of_memory_in_a_knockout_group_keeps_what_is_under_it() {
+        let image = format!("q {} /Im0 Do Q ", placed(30));
+        let twice = image.repeat(2);
+        let page = |refused: Option<usize>, nested: &str, images: &str, element: &str| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let knockout = ("/K true /I true", element);
+            let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, images), knockout, vec![]);
+            assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{element}: a buffer was refused");
+            (color(&pixmap, 15, 15), warnings.len())
+        };
+        let (replaced, warnings) = page(None, "/I true", &image, "/Fm1 Do");
+        assert_ne!(replaced, RED);
+        assert_eq!(warnings, 0);
+        for (what, refused, nested, images, element, expected) in [
+            ("an element", 0, "/I true", "", image.as_str(), RED),
+            ("in a group", 0, "/I true", image.as_str(), "/Fm1 Do", RED),
+            ("in a nested knockout group", 0, "/K true /I true", image.as_str(), "/Fm1 Do", RED),
+            // The other image replaced the red.
+            ("the first of two in one place", 0, "/I true", twice.as_str(), "/Fm1 Do", replaced),
+            ("the second of two in one place", 1, "/I true", twice.as_str(), "/Fm1 Do", replaced),
+            ("in the first of two groups", 0, "/I true", image.as_str(), "/Fm1 Do /Fm1 Do", replaced),
+        ] {
+            assert_eq!(page(Some(refused), nested, images, element), (expected, 1), "{what}");
+        }
+    }
+
+    /// Draws one image twice in one place, first in the left half of the page and then in the right
+    /// one. The half whose buffer is refused stays red, and only that half.
+    #[test]
+    fn an_image_out_of_memory_under_one_clip_is_drawn_under_the_other() {
+        let halves = |state: &str| {
+            let place = placed(40);
+            format!(
+                "q 0 0 20 20 re W n {state} {place} /Im0 Do Q q 20 0 20 20 re W n {place} /Im0 Do Q"
+            )
+        };
+        let form = |content: &str| {
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /K true >> \
+                 /Resources << /XObject << /Im0 5 0 R >> /ExtGState << /GS1 << /BM /Multiply >> >> >>",
+                content.as_bytes(),
+            )
+        };
+        let nested_in = ("/K true /I true", "/Fm1 Do".to_owned());
+        for (what, nested, images, (attributes, element)) in [
+            ("a group", "/I true", halves(""), nested_in.clone()),
+            ("a nested knockout group", "/K true /I true", halves(""), nested_in.clone()),
+            // The two images have different blend modes.
+            ("a knockout group in the group", "/I true", "/Fm2 Do".to_owned(), nested_in),
+            ("a knockout group over the page", "/I true", String::new(), ("/K true", halves("/GS1 gs"))),
+        ] {
+            for refused in [None, Some(0), Some(1)] {
+                REFUSED_IMAGE_BUFFER.set(refused);
+                let more = vec![b"null".to_vec(), form(&halves("/GS1 gs"))];
+                let knockout = (attributes, element.as_str());
+                let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, &images), knockout, more);
+                assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{what}, {refused:?}");
+                assert_eq!(warnings.len(), usize::from(refused.is_some()), "{what}, {refused:?}");
+                for (half, x) in [5, 35].into_iter().enumerate() {
+                    let color = color(&pixmap, x, 15);
+                    if refused == Some(half) {
+                        assert_eq!(color, RED, "{what}, {refused:?}: column {x}");
+                    } else {
+                        assert!(color[0] == color[1] && color[1] == color[2], "{what}, {refused:?}: {color:?}");
+                        assert!(color[0] > 0 && color[0] < 255, "{what}, {refused:?}: {color:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One image is drawn twice in one place, in the left half by a form or a Type 3 glyph and in the
+    /// right half by the group itself. The glyph after them spends the page's budget for nested
+    /// content. The content of a group is interpreted once, so the budget still has room for the left
+    /// drawing.
+    #[test]
+    fn a_knockout_group_draws_its_content_once_from_the_nesting_budget() {
+        let place = placed(40);
+        let form = |resources: &str, content: &str| {
+            let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Resources << /XObject << {resources} >> >>");
+            stream(&dict, content.as_bytes())
+        };
+        let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 40 20] /FontMatrix [1 0 0 1 0 0] \
+            /FirstChar 65 /LastChar 66 /Widths [40 40] /Encoding << /Differences [65 /a /b] >> \
+            /CharProcs << /a 12 0 R /b 13 0 R >> /Resources << /XObject << /Im0 5 0 R /Fm3 10 0 R >> >> >>";
+        let glyph = format!("40 0 d0 {place} /Im0 Do");
+        // The renderer tells the interpreter to skip forms outside the clip, but not in a glyph.
+        let spend = format!("40 0 d0 {}", "/Fm3 Do ".repeat(50));
+        let page = |nested: &str, images: &str, (attributes, element): (&str, &str), refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let more = vec![
+                font.to_vec(),
+                form("/Im0 5 0 R", &format!("{place} /Im0 Do")),
+                // Outside the clip the forms take from the budget and draw nothing.
+                form("/Fm4 11 0 R", &format!("100 100 1 1 re W n {}", "/Fm4 Do ".repeat(999))),
+                form("", ""),
+                stream("", glyph.as_bytes()),
+                stream("", spend.as_bytes()),
+            ];
+            let (pixmap, warnings) =
+                render_knockout(gray(1, BLACK, ""), (nested, images), (attributes, element), more);
+            assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None, "{element}, {refused:?}");
+            assert_eq!(warnings.len(), usize::from(refused.is_some()), "{element}, {refused:?}");
+            (color(&pixmap, 5, 15), color(&pixmap, 35, 15))
+        };
+        for left in ["/Fm2 Do", "BT /F0 1 Tf (A) Tj ET"] {
+            let images = format!(
+                "q 0 0 20 20 re W n {left} Q q 20 0 20 20 re W n {place} /Im0 Do Q BT /F0 1 Tf (B) Tj ET"
+            );
+            let multiplied = format!("/GS1 gs {images}");
+            for (what, images, knockout) in [
+                ("a knockout group over the page", "", ("/K true", multiplied.as_str())),
+                ("a group in a knockout group", images.as_str(), ("/K true /I true", "/Fm1 Do")),
+            ] {
+                let (drawn, right) = page("/I true", images, knockout, None);
+                assert_eq!(drawn, right, "{what}, {left}: drawn within the budget");
+                assert!(right[0] == right[1] && right[1] == right[2], "{what}, {left}: {right:?}");
+                assert!(right[0] > 0 && right[0] < 255, "{what}, {left}: {right:?}");
+                assert_eq!(page("/I true", images, knockout, Some(0)), (RED, right), "{what}, {left}");
+            }
+        }
+    }
+
+    /// The image is decoded and scaled for one draw, so there is no second buffer to refuse.
+    #[test]
+    fn an_image_in_a_nested_group_is_prepared_once() {
+        let image = format!("{} /Im0 Do", placed(30));
+        let page = |nested: &str, refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let knockout = ("/K true /I true", "/Fm1 Do");
+            let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), (nested, &image), knockout, vec![]);
+            (color(&pixmap, 15, 15), warnings.len(), REFUSED_IMAGE_BUFFER.replace(None))
+        };
+        for nested in ["/I true", "/K true /I true"] {
+            let (replaced, warnings, _) = page(nested, None);
+            assert_ne!(replaced, RED, "{nested}");
+            assert_eq!(warnings, 0, "{nested}");
+            assert_eq!(page(nested, Some(1)), (replaced, 0, Some(0)), "{nested}: one buffer");
+        }
+    }
+
+    /// An image with a blend mode in a knockout group that is not isolated is prepared once too, and
+    /// one that is left out replaces nothing.
+    #[test]
+    fn an_image_with_a_blend_mode_in_a_knockout_group_is_prepared_once() {
+        let image = format!("q {} /Im0 Do Q", placed(30));
+        let page = |element: &str, refused: Option<usize>| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            let knockout = ("/K true", element);
+            let (pixmap, warnings) = render_knockout(gray(1, BLACK, ""), ("/I true", &image), knockout, vec![]);
+            (color(&pixmap, 15, 15), warnings.len(), REFUSED_IMAGE_BUFFER.replace(None))
+        };
+        for element in [format!("/GS1 gs {image}"), "/GS1 gs /Fm1 Do".to_owned()] {
+            let (replaced, warnings, _) = page(&element, None);
+            assert!(replaced[0] == replaced[1] && replaced[1] == replaced[2], "{element}: {replaced:?}");
+            assert!(replaced[0] > 0 && replaced[0] < 255, "{element}: {replaced:?}");
+            assert_eq!(warnings, 0, "{element}");
+            assert_eq!(page(&element, Some(0)), (RED, 1, None), "{element}: left out");
+            assert_eq!(page(&element, Some(1)), (replaced, 0, Some(0)), "{element}: one buffer");
+        }
+    }
+
+    /// The image is stretched across so far that its resampled size is past the pixel limit, so it
+    /// keeps its resolution. The nested knockout group draws it twice in one place, under two clips.
+    #[test]
+    fn a_kept_resolution_is_logged_once_for_an_image_in_one_place() {
+        const HEIGHT: usize = 16_400;
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width 1 /Height {HEIGHT} /ColorSpace /DeviceGray /BitsPerComponent 8"
+        );
+        let image = stream(&dict, &[BLACK; HEIGHT]);
+        let place = "40000 0 0 8200 0 0 cm /Im0 Do";
+        let form = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /K true >> \
+             /Resources << /XObject << /Im0 5 0 R >> /ExtGState << /GS1 << /BM /Multiply >> >> >>",
+            format!("q 0 0 20 20 re W n /GS1 gs {place} Q q 20 0 20 20 re W n {place} Q").as_bytes(),
+        );
+        for (what, images) in [("a group", place), ("a knockout group in the group", "/Fm2 Do")] {
+            let ((pixmap, warnings), logs) = with_kept_logs(|| {
+                let more = vec![b"null".to_vec(), form.clone()];
+                render_knockout(image.clone(), ("/I true", images), ("/K true /I true", "/Fm1 Do"), more)
+            });
+            assert!(warnings.is_empty(), "{what}: {warnings:?}");
+            assert_ne!(color(&pixmap, 15, 15), RED, "{what}");
+            assert_eq!(logs, 1, "{what}");
+        }
+    }
+
+    /// Shrunk, the image is snapped to whole device pixels; enlarged, it paints every pixel it
+    /// touches.
+    #[test]
+    fn an_image_in_a_knockout_group_clears_the_pixels_it_paints() {
+        let dict =
+            "/Type /XObject /Subtype /Image /Width 10 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8";
+        let large = stream(dict, &[BLACK; 10 * 20]);
+        let placed = "q 5 0 0 10 10.4 0 cm /Im0 Do Q";
+        for (what, image, painted) in [("shrunk", large, 10..15), ("enlarged", gray(1, BLACK, ""), 10..16)] {
+            for element in [placed, "/Fm1 Do"] {
+                let knockout = ("/K true /I true", element);
+                let (pixmap, warnings) = render_knockout(image.clone(), ("/I true", placed), knockout, vec![]);
+                assert!(warnings.is_empty(), "{what}, {element}: {warnings:?}");
+                let replaced = color(&pixmap, 12, 15);
+                assert!(replaced[0] == replaced[1] && replaced[1] == replaced[2], "{what}, {element}: {replaced:?}");
+                for x in 0..40 {
+                    let expected = if painted.contains(&x) { replaced } else { RED };
+                    assert_eq!(color(&pixmap, x, 15), expected, "{what}, {element}: column {x}");
+                }
+            }
+        }
+    }
+
+    /// The transparent frame of a glyph's image is two samples wide, here 20 device pixels.
+    #[test]
+    fn the_frame_of_a_glyph_image_clears_nothing() {
+        let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 40 20] /FontMatrix [1 0 0 1 0 0] \
+            /FirstChar 65 /LastChar 65 /Widths [40] /Encoding << /Differences [65 /a] >> \
+            /CharProcs << /a 9 0 R >> /Resources << /XObject << /Im0 5 0 R >> >> >>";
+        let glyph = stream("", b"40 0 d0 10 0 0 10 10 0 cm /Im0 Do");
+        let knockout = ("/K true /I true", "BT /F0 1 Tf (A) Tj ET");
+        let (pixmap, warnings) =
+            render_knockout(gray(1, BLACK, ""), ("/I true", ""), knockout, vec![font.to_vec(), glyph]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_ne!(color(&pixmap, 15, 15), RED, "the image");
+        for x in [5, 25, 35] {
+            assert_eq!(color(&pixmap, x, 15), RED, "column {x}");
+        }
+    }
+
     /// A stencil's ink has its fill color, as a path painted with the same color has.
     #[test]
     fn a_stencil_is_drawn_in_its_fill_color() {
@@ -1332,5 +1637,59 @@ mod skipped_image_tests {
         let (path, ink) = (pixmap.sample(15, 5), pixmap.sample(15, 15));
         assert_eq!([ink.r, ink.g, ink.b, ink.a], [path.r, path.g, path.b, path.a]);
         assert!(ink.r > ink.g && ink.g > ink.b, "{ink:?}");
+    }
+
+    /// Craft patch (knockout groups): in a knockout group the cell of a tiling pattern is drawn once for
+    /// its color and once for its shape, however often it is painted, and once outside such a group.
+    #[test]
+    fn a_tiling_cell_is_drawn_once_more_for_its_shape() {
+        let cells = |outer: &str, cell: &str| {
+            let pattern = stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+                 /Resources << /ExtGState << /GS0 << /ca 0.5 >> >> >>",
+                cell.as_bytes(),
+            );
+            let group = stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency {outer} >> \
+                     /Resources << /Pattern << /P0 5 0 R >> >>"
+                ),
+                format!("/Pattern cs /P0 scn {}", "0 0 40 20 re f ".repeat(5)).as_bytes(),
+            );
+            let before = super::offscreen_draws().tiling_cells;
+            render_page("/Fm0 Do", "/XObject << /Fm0 6 0 R >>", vec![pattern, group]);
+            super::offscreen_draws().tiling_cells - before
+        };
+        for cell in ["0 0 1 rg 0 0 5 10 re f", "/GS0 gs 0 0 1 rg 0 0 5 10 re f"] {
+            assert_eq!(cells("/I true", cell), 1, "{cell}");
+            assert_eq!(cells("/K true /I true", cell), 2, "{cell}");
+        }
+    }
+
+    /// Craft patch (knockout groups): the shape of a DeviceCMYK group takes a third pass in each band,
+    /// so its bands are smaller, and none holds more than a band of a group without a shape.
+    #[test]
+    fn the_shape_of_a_cmyk_group_stays_within_the_memory_of_a_band() {
+        // Six rows of the page.
+        const BAND: usize = 240;
+        let bands = |outer: &str| {
+            super::set_cmyk_band_pixels(Some(BAND as u64));
+            CMYK_BANDS.take();
+            let before = super::offscreen_draws().pixels;
+            let nested = ("/I true /CS /DeviceCMYK", "1 0 0 0 k 0 0 40 20 re f");
+            render_knockout(gray(1, BLACK, ""), nested, (outer, "/Fm1 Do"), vec![]);
+            super::set_cmyk_band_pixels(None);
+            (CMYK_BANDS.take(), super::offscreen_draws().pixels - before)
+        };
+        // Two passes and the result at 4 bytes a pixel, the tints at 4 and their RGB at 3.
+        let whole = 19 * BAND;
+        let (plain, plain_pixels) = bands("/I true");
+        assert_eq!(plain, [whole, whole, whole, whole / 3]);
+        // The third pass adds 4 bytes, in bands of four rows.
+        let (shaped, shaped_pixels) = bands("/K true /I true");
+        assert_eq!(shaped, [23 * (BAND / 3 * 2); 5]);
+        assert!(shaped[0] <= whole, "{} bytes, not more than {whole}", shaped[0]);
+        // Over the whole group: the third pass, and the shape beside the finished group.
+        assert_eq!(shaped_pixels - plain_pixels, 2 * 40 * 20);
     }
 }

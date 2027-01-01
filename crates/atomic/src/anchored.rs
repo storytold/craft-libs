@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use super::{Check, NewFilePermissions, permissions_error, read_only_error, rename_error, resolve_links, sync_file, temp_name, write_error};
+use super::{
+    Check, NewFilePermissions, WriteOptions, permissions_error, read_only_error, rename_error, resolve_links, sync_file, temp_name, write_error,
+};
 
-/// See [`crate::atomic_write_checked`]. `permissions` are those of a new file.
+/// See [`crate::atomic_write_checked`]. `options.copy_when_refused` does not apply.
 pub(crate) fn replace_checked(
     path: &Path,
-    permissions: NewFilePermissions,
+    options: WriteOptions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     check: Check<'_>,
 ) -> io::Result<()> {
@@ -49,8 +51,14 @@ pub(crate) fn replace_checked(
         rustix::fs::openat(&dir, &name, flags, Mode::empty()).map(drop).map_err(|e| read_only_error(e.into(), path))?;
     }
 
-    let private = existed || permissions == NewFilePermissions::Private;
+    let private = existed || options.new_file_permissions == NewFilePermissions::Private;
     let (tmp, mut file) = create_stage(&dir, &name, private).map_err(|e| write_error(e, path, &real, existed))?;
+    // Only a file that stays private: an ordinary replacement keeps the list a new file gets in its folder.
+    #[cfg(target_os = "macos")]
+    if options.new_file_permissions == NewFilePermissions::Private || (existed && options.private_replacement) {
+        use std::os::fd::AsFd as _;
+        file = super::acl::without_folder_entries(dir.as_fd(), Path::new(&tmp), file).map_err(|e| write_error(e, path, &real, existed))?;
+    }
     let staged = rustix::fs::fstat(&file).ok().map(|s| (s.st_dev, s.st_ino));
     let remove_tmp = || {
         // Best effort: the temporary file is all there is to clean up. The name is removed only when it
@@ -83,7 +91,7 @@ pub(crate) fn replace_checked(
             }
         })
         .and_then(|()| super::acl::drop_inherited_acl(&file, existed).map_err(|e| super::attributes_error(e, path)))
-        .and_then(|()| keep_permissions_at(&dir, &name, &file, &real.join(&name), path))
+        .and_then(|()| if existed && options.private_replacement { Ok(()) } else { keep_permissions_at(&dir, &name, &file, &real.join(&name), path) })
         .and_then(|()| {
             #[cfg(target_os = "macos")]
             keep_attributes_at(&dir, &name, &file).map_err(|e| super::attributes_error(e, path))?;

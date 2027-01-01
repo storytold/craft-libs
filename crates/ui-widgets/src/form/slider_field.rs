@@ -4,8 +4,8 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
-    PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, LabelStyle,
+    MeasureCx, Outcome, PaintUi, Props as _, Remember as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
@@ -15,7 +15,7 @@ use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -32,6 +32,13 @@ const LONG_STEP: f64 = 1.0;
 struct PointerFocus {
     requested_for: Option<(Option<egui::IdSalt>, egui::Id)>,
     revision: u64,
+}
+
+/// The edit target of the last pass; `seen` is false before the first one.
+#[derive(Clone, Default)]
+struct LastTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
 }
 
 /// How a slider field arranges its caption, number field and slider.
@@ -81,23 +88,59 @@ pub enum FieldDecimals {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliderFieldStyle {
+    /// The gap between the caption line and the slider under it, the padding around the parts, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The gap between the number field and the slider on one line.
-    inline_gap: f32,
-    /// The height of the caption line.
-    row: f32,
+    pub inline_gap: f32,
+    /// The least height of the caption line, which the slider stands under: a higher number field makes it higher, and so does
+    /// a caption an adjustment of `LabelStyle` made higher.
+    pub row: f32,
     /// The width a caption icon and the gap after it take before a stacked row's caption.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
     caption_icon: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
-    width: f32,
+    pub width: f32,
     /// The width of the number cell at the end of a stacked row's caption line.
+    #[style(closed = "the caption line gives the number field its cell by the same token; a `TokenAdjust` changes both")]
     number: f32,
     /// The least room between a stacked row's caption and its number cell: the widest gap a label can keep to its
     /// control, in a bar (`space.gap.item`) or by the scope's [`LabelGap`](crate::contract::LabelGap).
+    #[style(closed = "the caption line keeps its gap by the same tokens, and this only bounds the row's least width; a `TokenAdjust` changes both")]
     caption_gap: f32,
     /// The width the reset dot and the gap before it take after a stacked row's caption.
+    #[style(closed = "the label keeps the reset dot's room from the same tokens; a `TokenAdjust` changes both")]
     reset_slot: f32,
+    /// The caption's text, which the least width of a stacked row holds.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption: TextLook,
+    /// The room the caption keeps clear at its two sides, together.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_pad: f32,
+    /// The least width of the caption, its sides included.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_least: f32,
+    /// The height of the caption where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_height: f32,
+}
+
+/// The height of a caption in `label` where an adjustment made it higher than the tokens do, a line of the label role, else 0
+/// ([`grown`]).
+pub(crate) fn grown_caption(cx: &StyleCx<'_>, label: &LabelStyle) -> f32 {
+    let sizes = &cx.tokens.typography;
+    let metrics = &label.metrics;
+    grown(
+        (label.name.line_height(sizes) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y),
+        sizes.get(TypeRole::Label).line_height,
+    )
+}
+
+impl SliderFieldStyle {
+    /// The height of the caption line of a stacked row whose number field is `field` high.
+    fn line(&self, field: f32) -> f32 {
+        self.row.max(field).max(self.caption_height)
+    }
 }
 
 /// A caption and number field over a full-width slider, on one value. A drag on the slider, a step key, typing in the field or a
@@ -115,6 +158,8 @@ pub struct SliderFieldStyle {
 /// the order they are read: the field then the slider when stacked, the slider then the field when inline. Clicking
 /// the label focuses the number field in either layout. A log, power, table or custom scale curves only the track:
 /// field, typing and steps stay in model units.
+///
+/// A mixed value shows the track without a thumb until an edit gives it a value.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
     #[common]
@@ -172,6 +217,15 @@ pub struct SliderField<'a> {
     /// ([`NumberField::whole_steps`]). Off by default: Alt steps a tenth where the decimals show it.
     #[prop(flag)]
     whole_steps: bool,
+    /// The number field's keys and step buttons add the step to the value as it is, Shift ten steps
+    /// ([`NumberField::step_keeps_decimals`]), instead of first going to the next multiple of the step: 7 with Shift+Up
+    /// is 17, not 10. Off by default. The slider's own keys are unchanged.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
+    /// A percent field with a `number_codec` still lays its number out against its sign
+    /// ([`NumberField::percent_layout`]), as one without a codec does. Off by default.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -280,6 +334,11 @@ pub struct SliderField<'a> {
     /// 1.5 leaves 15. Pasted text keeps its separator.
     #[prop(flag)]
     refuse_typed_decimal: bool,
+    /// A typed letter, `x` and `X` included, never reaches the number field's text
+    /// ([`NumberField::refuse_every_typed_letter`]). Digits, signs, operators and both of "." and "," still type, and
+    /// pasted text is unchanged.
+    #[prop(flag)]
+    refuse_every_typed_letter: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -360,6 +419,7 @@ impl Outcome for SliderFieldOutput {
 
 impl<'a> SliderField<'a> {
     /// A slider and number field named `label` over `value` in `range`.
+    /// For NaN or infinity, the slider shows no thumb and the number field still receives the bound value.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
         SliderField {
             common: Common::new(),
@@ -379,6 +439,8 @@ impl<'a> SliderField<'a> {
             offset_precision: OffsetPrecision::Shown,
             commit_typed: false,
             whole_steps: false,
+            step_keeps_decimals: false,
+            percent_layout: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -407,6 +469,7 @@ impl<'a> SliderField<'a> {
             explicit_plus: false,
             whole_only: false,
             refuse_typed_decimal: false,
+            refuse_every_typed_letter: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -440,7 +503,8 @@ impl<'a> SliderField<'a> {
     /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
     /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
     /// Enter or blur does not commit it to the new target. The field keeps its identity and focus. It also cancels a
-    /// drag on the slider (`CancelReason::HostChanged`), so the rest of that press does not change the new target.
+    /// drag or a wheel run on the slider (`CancelReason::HostChanged`), so the rest of that press or wheel gesture does
+    /// not change the new target.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
@@ -501,6 +565,8 @@ impl<'a> SliderField<'a> {
             offset_precision: self.offset_precision,
             commit_typed: self.commit_typed,
             whole_steps: self.whole_steps,
+            step_keeps_decimals: self.step_keeps_decimals,
+            percent_layout: self.percent_layout,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -526,6 +592,7 @@ impl<'a> SliderField<'a> {
             explicit_plus: self.explicit_plus,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_every_typed_letter: self.refuse_every_typed_letter,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -558,6 +625,8 @@ struct Look {
     offset_precision: OffsetPrecision,
     commit_typed: bool,
     whole_steps: bool,
+    step_keeps_decimals: bool,
+    percent_layout: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -584,6 +653,7 @@ struct Look {
     explicit_plus: bool,
     whole_only: bool,
     refuse_typed_decimal: bool,
+    refuse_every_typed_letter: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -605,12 +675,13 @@ impl Look {
     }
 
     /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
-    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show.
+    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show. NaN and
+    /// infinity are no value on the track, so they give it no thumb.
     fn on_track(&self, shown: Mixed<f64>) -> Mixed<f64> {
         let (start, end) = (*self.range.start(), *self.range.end());
         match shown {
-            Mixed::Same(value) => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
-            Mixed::Mixed => Mixed::Mixed,
+            Mixed::Same(value) if value.is_finite() => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
+            _ => Mixed::Mixed,
         }
     }
 
@@ -637,7 +708,6 @@ impl Look {
             Some(target) => slider.edit_target(target),
             None => slider,
         };
-        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.hue {
             Some(hue) => slider.hue(hue),
             None => slider,
@@ -787,10 +857,13 @@ impl Look {
         let field = field.commit_typed(self.commit_typed);
         let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
+        let field = if self.step_keeps_decimals { field.step_keeps_decimals() } else { field };
+        let field = if self.percent_layout { field.percent_layout() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
+        let field = if self.refuse_every_typed_letter { field.refuse_every_typed_letter(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
@@ -816,8 +889,8 @@ impl Look {
 
 /// The name of the slider and the number field: the composite's own label, or, without one, the label of the enclosing
 /// field that names it (the inline row's "Opacity: slider, field"). The group takes that label from its field; its parts
-/// are read on their own, so each carries it too.
-fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
+/// are read on their own, so each carries it too. A number field announces its wheel edits under this name.
+pub(crate) fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
     if !own.as_str().is_empty() {
         return own;
     }
@@ -845,15 +918,20 @@ impl Component for SliderField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: SliderFieldStyleKey) -> SliderFieldStyle {
         let control = cx.control();
+        let label = LabelStyle::caption(cx);
         SliderFieldStyle {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
-            caption_icon: control.icon + cx.tokens.space.gap.inline,
+            caption_icon: label.icon + cx.tokens.space.gap.inline,
             width: control.field,
             number: control.number,
             caption_gap: cx.tokens.space.gap.section.max(cx.tokens.space.gap.item).max(cx.tokens.space.gap.inline),
             reset_slot: cx.tokens.space.gap.inline + cx.tokens.size.handle.sm,
+            caption: label.name.clone(),
+            caption_pad: label.metrics.padding.start + label.metrics.padding.end,
+            caption_least: label.metrics.min_size.x,
+            caption_height: grown_caption(cx, &label),
         }
     }
 
@@ -879,8 +957,8 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
-        let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
+        let slider = cx.built_child("slider", look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
+        let field = cx.built_child("field", look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
         // so every measure records the size `paint` gives it.
         self.field_size = field;
@@ -892,8 +970,9 @@ impl Component for SliderField<'_> {
                 // its least, so the slider ends inside its container instead of past its edge.
                 let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
                 let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
-                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
-                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.caption)).size().x + slot;
+                let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
+                let least_slider = cx.built_child("least", look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 // The line gives a number field sized to its content the whole number cell.
                 let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number)).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
@@ -902,7 +981,7 @@ impl Component for SliderField<'_> {
                     (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
                     _ => ideal,
                 };
-                Vec2::new(width, cx.style.row.max(field.y) + cx.gap() + slider.y)
+                Vec2::new(width, cx.style.line(field.y) + cx.gap() + slider.y)
             }
         }
     }
@@ -913,15 +992,22 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        let same = |a: f64, b: f64| if self.round_trip_f32 { (a as f32) == (b as f32) } else { craft_behavior::same_in_f32(a, b) };
+        let same = |a: f64, b: f64| {
+            if self.round_trip_f32 { (a as f32) == (b as f32) || (a.is_nan() && b.is_nan()) } else { craft_behavior::same_in_f32(a, b) }
+        };
         same(*proposed, *host) || (self.wraps && same(*proposed, *self.range.end()) && same(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The parts drop their own edits. Dropping the row's here gives them the new target's value in this pass.
+        let last = std::mem::replace(cx.memory::<LastTarget>(), LastTarget { seen: true, key: self.edit_target });
+        if last.seen && last.key != self.edit_target {
+            cx.drop_edit(self);
+        }
         let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
         let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
-            if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
+            if !cx.resolved.enabled || cx.resolved.read_only || cx.in_press_gesture() {
                 continue;
             }
             if let Some(next) = helper.scalar_nudged(policy, cx.value().copied(), movement, modifiers) {
@@ -942,11 +1028,11 @@ impl Component for SliderField<'_> {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
-            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row.max(self.field_size.y)),
+            SliderFieldLayout::Inline => arrange(cx.content_rect.size(), cx.style.inline_gap, self.field_size),
+            SliderFieldLayout::Stacked => stack(cx.content_rect.size(), cx.style.metrics.gap, cx.style.line(self.field_size.y)),
         };
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.
@@ -1000,8 +1086,8 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => field_view.tooltip(tooltip.clone()),
                     None => field_view,
                 };
-                let slider = match controls_tip {
-                    Some(tooltip) => slider.tooltip(tooltip.clone()),
+                let slider = match controls_tip.or(cx.resolved.tooltip) {
+                    Some(tooltip) => slider.tooltip(tooltip.without_stop(cx.resolved.enabled)),
                     None => slider,
                 };
                 let typed = ui.labelled("field", place(field), cx.label(), side, field_view);
@@ -1012,11 +1098,11 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                // The number field the label focuses shows the tooltip too while enabled. Disabled, the slider alone
-                // carries the reason and stays the one Tab stop.
+                // The number field the label focuses shows the tooltip too. Disabled with a reason, the slider stays the
+                // one Tab stop.
                 let field_view = match controls_tip.or(cx.resolved.tooltip) {
-                    Some(tooltip) if cx.resolved.enabled => field_view.tooltip(tooltip.clone()),
-                    _ => field_view,
+                    Some(tooltip) => field_view.tooltip(tooltip.without_stop(cx.resolved.enabled)),
+                    None => field_view,
                 };
                 let dragged = ui.child("slider", place(track), slider);
                 // A click on the enclosing field's label focuses the number field, the part that takes typing.

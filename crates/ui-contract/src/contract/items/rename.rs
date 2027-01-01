@@ -7,6 +7,7 @@ use crate::contract::collection::{CollectionEvent, LeadSource, Rename, RenameTab
 use crate::contract::{Collection, Cx};
 use crate::runtime::focus;
 use craft_behavior::{EditEvent, ItemLayout as _, Mixed};
+use std::sync::Arc;
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Section identity stays intact while a collection explicitly opts its title into renaming.
@@ -54,11 +55,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let draft = proposal.or_else(|| text.clone()).unwrap_or_default();
         let gesture = crate::runtime::edit::next_gesture_id(&cx.core.ctx);
         let before = Rename { key: key.clone(), name: draft.clone() };
-        self.events.push(CollectionEvent::Rename(EditEvent::begin(gesture, Mixed::Same(before), cx.core.label_arc(), None)));
+        let label = cx.core.label_arc();
+        self.events.push(CollectionEvent::Rename(EditEvent::begin(gesture, Mixed::Same(before), Arc::clone(&label), None)));
         // The keys pressed in the field of the rename this one continues (Tab, a host's commit and start) count as keyboard
         // use, so the answer that rename began with counts too.
         let ring = self.renaming.ring.unwrap_or(true) && focus::request_rings(&cx.core.ctx);
-        self.renaming = Renaming { key: Some(key), draft, original: text, gesture, focused: false, held: false, proposed, ring: Some(ring) };
+        self.renaming = Renaming { key: Some(key), draft, original: text, gesture, proposed, label, ring: Some(ring), ..Renaming::default() };
         // A host's commit in this pass ended the rename before this one, which takes the focus instead of the collection.
         self.ended_rename = false;
         self.refocus = false;

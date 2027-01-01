@@ -8,6 +8,7 @@ pub(crate) mod anchor_gap;
 
 pub(crate) mod closed;
 pub(crate) mod memo_kept;
+pub(crate) mod theme;
 
 pub(crate) mod context_capture;
 pub(crate) mod context_capture_guards;

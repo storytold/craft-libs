@@ -24,3 +24,7 @@ proptest = { workspace = true }
 serde_json = { workspace = true }
 # writes the `brob` boxes of the JPEG XL tests
 brotli = { version = "9", default-features = false, features = ["std"] }
+
+# `peak_memory` measures on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }

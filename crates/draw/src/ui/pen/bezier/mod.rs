@@ -27,7 +27,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::pointer;
@@ -37,9 +37,9 @@ use egui::{Pos2, Rect, Response};
 use kurbo::ParamCurve as _;
 
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
-pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
 use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
+pub(crate) use mark::{halo_side, paint_mark};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
@@ -103,7 +103,8 @@ pub enum BezierTool {
     /// Add Anchor Point: a click on a segment, within 5 screen points of it, inserts an anchor at the hit's `t`
     /// ([`PathEdit::InsertAnchor`]); a drag inserts it and pulls out its handles as the Pen does
     /// ([`PathEdit::PullAnchor`]: ⇧ turns them to the nearest 45°, ⌥ during the drag breaks the pair); the new anchor is
-    /// selected. Holding Space during that drag moves the anchor and both handles; releasing it resumes pulling.
+    /// selected. Holding Space during that drag moves the anchor and both handles; releasing it resumes pulling. ⌥ held
+    /// with Space breaks the pair once Space or the button is let go.
     /// A press on an anchor or a shown handle selects and drags it as [`BezierTool::Direct`] does (⇧ adds to
     /// the selection, ⌥ on a handle moves it alone), and a click on empty canvas deselects the anchors and keeps the
     /// path. With ⌥ held at the press a click on a segment selects its whole subpath and a drag moves a copy of it
@@ -302,6 +303,19 @@ enum Target {
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
+}
+
+impl Target {
+    /// ⌥ breaks the pair of handles that Add Anchor's drag pulls out: the in handle stays where it is, and the anchor is
+    /// a corner. A pair already broken and every other target stay as they are.
+    fn break_pair(&mut self) {
+        if let Target::Pull { from, in_ctrl, carried, .. } = self
+            && in_ctrl.is_none()
+        {
+            let anchor = *from + carried.by;
+            *in_ctrl = Some(anchor - (carried.out - anchor));
+        }
+    }
 }
 
 /// The anchor of a drag that pulls its handles out, which Space moves together with them.
@@ -1326,8 +1340,12 @@ impl<'a> BezierOverlay<'a> {
     /// again.
     fn edit_pulled(tool: BezierTool, target: &mut Target, at: Pointing<'_>) -> Option<PathEdit> {
         let Pointing { view, snap, start, pos, mods, space } = at;
+        // Space keeps translation priority; on release, Alt can break the pair without moving its geometry.
+        if mods.alt && !space {
+            target.break_pair();
+        }
         let stands = match target {
-            Target::Pull { from, in_ctrl, carried, .. } => {
+            Target::Pull { in_ctrl, carried, .. } => {
                 if space {
                     let delta = carried.carry(view, pos, mods);
                     if let Some(incoming) = in_ctrl {
@@ -1335,11 +1353,6 @@ impl<'a> BezierOverlay<'a> {
                     }
                     true
                 } else {
-                    // Space keeps translation priority; on release, Alt can break the pair without moving its geometry.
-                    if mods.alt && in_ctrl.is_none() {
-                        let anchor = *from + carried.by;
-                        *in_ctrl = Some(anchor - (carried.out - anchor));
-                    }
                     carried.rests(pos, mods)
                 }
             }
@@ -1678,6 +1691,10 @@ impl<'a> BezierOverlay<'a> {
         }
         if held.began {
             let mut target = held.target.clone();
+            // The button's release ends the drag, so ⌥ breaks the pair here as it does when Space is let go.
+            if at.space && mods.alt {
+                target.break_pair();
+            }
             if let Some(edit) = Self::edit_pulled(self.tool, &mut target, at) {
                 self.propose(cx, &held.start, edit);
             }
@@ -2051,7 +2068,10 @@ impl Component for BezierOverlay<'_> {
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
-            let part = if press { part.sense(PRESS) } else { part };
+            // A click on a handle's end changes nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag; a click on an anchor or a segment selects or edits it.
+            let hold = if matches!(item.kind, Kind::Handle(_)) { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let part = if press { part.sense(PRESS | hold) } else { part };
             // A press goes to the parts of the pass before it, so this one is declared before ⌥ is down: ⌥ and the button
             // can arrive in one pass. The open press on it goes on when ⌥ is let go.
             let part = if alt && !(held.is_some() && self.subpath_pass) { part.primary_modifiers(Mods::ALT) } else { part };
@@ -2147,17 +2167,18 @@ impl Component for BezierOverlay<'_> {
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
         let handle_style = options.map_or(HandleStyle::Solid, |options| options.handles);
-        let mut anchor_look = style.anchor.clone();
+        let (mut anchor_look, mut control_look) = (style.anchor.clone(), style.control.clone());
         if let Some(side) = options.and_then(|options| options.anchor_size) {
-            anchor_look.side = side;
+            (anchor_look.side, control_look.side) = (side, side);
         }
-        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
-        let mut control_look = style.control.clone();
-        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A large handle end is a dot as wide as the anchor under the pointer.
+        if handle_style == HandleStyle::Large {
+            control_look.side = style.close.side;
+        }
         // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
         // colour with no outline, and takes the anchor's hover and pressed fills.
         let hollow = handle_style == HandleStyle::Hollow;
-        let handle_fill = &style.anchor.fill;
+        let handle_fill = &style.control.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -2167,10 +2188,10 @@ impl Component for BezierOverlay<'_> {
             fill,
             color: path.color,
         };
-        // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
+        // The path's thickness is a document width; without one the lines take the style's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |shape: &PaintShape, segment: bool, color: Option<Srgba>| {
-            let named = if segment { StrokeWidth::Thick } else { StrokeWidth::Medium };
+            let named = DataWidth::points(if segment { style.segment_width } else { style.line_width });
             match (color, thickness) {
                 (color, Some(thickness)) => {
                     let ink = color.map_or(DataColor::new(style.line.egui()), |color| DataColor::new(color.into()));

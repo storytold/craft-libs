@@ -9,9 +9,9 @@ use egui::Vec2;
 
 /// A leaf with one popup it reads in `update` and never opens.
 #[derive(craft_ui::contract::Component)]
-struct Holder {
+pub(crate) struct Holder {
     #[common]
-    common: Common,
+    pub(crate) common: Common,
 }
 
 impl Component for Holder {

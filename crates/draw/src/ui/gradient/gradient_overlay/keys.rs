@@ -87,10 +87,7 @@ impl GradientOverlay<'_> {
                 } else if let Some((direction, mods)) = nudge.filter(|(direction, _)| direction.x != 0.0) {
                     let by = direction.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
                     let moved = match part {
-                        LinePart::Midpoint(_) => {
-                            let at = value.stops.color[i].midpoint + by;
-                            stops::set_midpoint(&value.stops, StopRow::Color, i, at, &self.rules).map(|(s, _)| (s, part))
-                        }
+                        LinePart::Midpoint(_) => stops::nudge_midpoint(&value.stops, StopRow::Color, i, by, &self.rules).map(|(s, _)| (s, part)),
                         _ => {
                             let at = round_location(value.stops.color[i].location + by);
                             stops::move_to(&value.stops, StopRow::Color, i, at, &self.rules).map(|(s, j)| (s, LinePart::Stop(j)))

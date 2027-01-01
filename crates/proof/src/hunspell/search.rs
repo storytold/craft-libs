@@ -162,10 +162,24 @@ pub fn find(names: &[&str]) -> Option<(PathBuf, PathBuf)> {
 /// 4. any other installed pack of the language (another region: `pt-pt`, the bare `pt`);
 /// 5. the system's folders, the other names (`pt`).
 pub fn candidates(names: &[&str]) -> Vec<(PathBuf, PathBuf)> {
-    let lo = names.first().copied().map(lo_ext_dirs);
+    let lo = lo_alias_ext_dirs(names);
     let (dirs, system) = search_tiers(lo.as_deref());
     let (region_packs, other_packs) = crate::packs::spelling_dirs(names);
     ordered(names, &dirs, &region_packs, &system, &other_packs)
+}
+
+fn lo_alias_ext_dirs(names: &[&str]) -> Option<Vec<String>> {
+    let (&first, rest) = names.split_first()?;
+    let primary = first.split(['-', '_']).next();
+    let mut folders = lo_ext_dirs(first);
+    for &name in rest.iter().filter(|name| name.split(['-', '_']).next() != primary) {
+        for folder in lo_ext_dirs(name) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    Some(folders)
 }
 
 /// [`candidates`] over the given folders.
@@ -176,7 +190,7 @@ pub(crate) fn ordered(
     system: &[PathBuf],
     other_packs: &[PathBuf],
 ) -> Vec<(PathBuf, PathBuf)> {
-    let norm = |n: &str| n.to_ascii_lowercase().replace('_', "-");
+    let norm = crate::lang::resource_locale;
     let first = names.first().map(|n| norm(n));
     let (region, rest): (Vec<&str>, Vec<&str>) = names.iter().copied().partition(|n| Some(norm(n)) == first);
     let pack: &[&str] = &[crate::packs::SPELLING];

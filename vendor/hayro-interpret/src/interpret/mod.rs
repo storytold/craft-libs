@@ -957,6 +957,11 @@ fn interpret_window<'a>(
                 }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
+            // Craft patch (stream state): as with `Q`, an `EMC` without a sequence that this content
+            // began cannot end one of its caller.
+            TypedInstruction::EndMarkedContent(_) if context.marked_content_floor_reached() => {
+                warn!("ignored an `EMC` with no matching `BMC` or `BDC` in its content stream");
+            }
             TypedInstruction::EndMarkedContent(_) => {
                 context.ocg_state.end_marked_content();
                 device.end_marked_content();
@@ -1235,6 +1240,15 @@ fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) 
     }
 }
 
+/// Craft patch (stream state): ends the marked-content sequences that the current content leaves
+/// open, so none of them hides or tags what its caller draws next.
+fn end_open_marked_content<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    while !context.marked_content_floor_reached() {
+        context.ocg_state.end_marked_content();
+        device.end_marked_content();
+    }
+}
+
 /// Interpret the instructions from `ops` and render them into the device.
 ///
 /// Craft patch: the inline images in `ops` have the decode limits set on it
@@ -1254,6 +1268,7 @@ pub fn interpret<'a>(
 
     // Craft patch (text operators)
     end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }
@@ -1321,6 +1336,7 @@ fn interpret_content<'a>(
 
     // Craft patch (text operators)
     end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }

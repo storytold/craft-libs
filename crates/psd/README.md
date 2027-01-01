@@ -4,7 +4,7 @@ A standalone reader and writer for Adobe Photoshop **PSD** (version 1) and **PSB
 
 * Clean-room implementation from Adobe's public *Photoshop File Formats Specification*. Where the spec is silent, behavior follows MIT-licensed psd-tools / ag-psd documentation, and the code comments say so.
 * `#![forbid(unsafe_code)]`. Builds for `wasm32-unknown-unknown`. The core API works on byte slices; the file helpers only exist on native targets.
-* Parsing never panics on malformed input. Limits: dimensions ≤ 300 000; allocations are checked against the remaining input; a single decode produces at most `MAX_DECODED_BYTES` (8 GiB on 64-bit targets, 2 GiB on 32-bit targets); descriptor nesting depth ≤ 64.
+* Parsing never panics on malformed input. Limits: dimensions ≤ 300 000; allocations are checked against the remaining input; a single decode produces at most `MAX_DECODED_BYTES` (8 GiB on 64-bit targets, 2 GiB on 32-bit targets) unless the caller sets another limit (see [Limits set by the caller](#limits-set-by-the-caller)); descriptor nesting depth ≤ 64.
 
 ## Guarantees
 
@@ -142,7 +142,7 @@ testgen::{all_cases, merged_only, layered, small, sample_descriptor, pattern_pla
 | Layer masks | ✓ | ✓ | ✓ | 20 / 36-byte forms, mask parameters, real mask; unparseable masks stay raw |
 | Channel ids -1 / -2 / -3 | ✓ | ✓ | ✓ | per-channel rect via `channel_rect` |
 | Raw / RLE / ZIP / ZIP+prediction | ✓ | ✓ | – | prediction at 8/16/32 bits (32: byte-plane shuffle + delta); RLE counts are u16 in PSD, u32 in PSB |
-| Merged image data | ✓ | ✓ | – | validated at parse time (sizes, RLE counts, zlib stream incl. checksum); a zlib stream declaring more than `MAX_DECODED_BYTES` is kept verbatim without inflating it, and decoding it reports the limit |
+| Merged image data | ✓ | ✓ | – | validated at parse time (sizes, RLE counts, zlib stream incl. checksum); a zlib stream declaring more than `MAX_DECODED_BYTES` is kept verbatim without inflating it, and decoding it reports the limit unless the caller allows its size (`decode_merged_within`) |
 | Tagged blocks (raw passthrough) | ✓ | ✓ | – | keeps `8BIM` / `8B64` and exact padding |
 | PSB 8-byte-length keys | ✓ | ✓ | – | LMsk Lr16 Lr32 Layr Mt16 Mt32 Mtrn Alph FMsk lnk2 FEid FXid PxSD |
 | Lr16 / Lr32 / Layr layer info | ✓ | ✓ | ✓ | lifted into `layer_info`; re-inserted at its original position |
@@ -159,11 +159,28 @@ testgen::{all_cases, merged_only, layered, small, sample_descriptor, pattern_pla
 
 Pattern channel subrectangles are padded with zeroes to the tile rectangle. All channel
 metadata is checked before any plane is decoded, against one `PatternBudget` shared by every
-pattern of a parse (a block, a `.pat` file): `MAX_DECODED_BYTES` decoded and 512 MiB of zero
-padding in total. `parse_pattern_block_with` lets several blocks of one document share a budget;
-`.abr` patterns are charged to the file's sample budget. All channels of a pattern must have the
+pattern of a parse (a block, a `.pat` file): `MAX_DECODED_BYTES` decoded in total, of
+which 512 MiB in planes that need padding (each counts whole). `parse_pattern_block_with` lets several blocks of one document share a budget;
+`PatternBudget::with_limits` sets both numbers, above or below these defaults, and
+`parse_pat_file_with` and `asl::parse_with` take a budget too. `.abr` patterns are charged to the file's sample budget. All channels of a pattern must have the
 same depth. Fully populated channels reuse their decoded buffer without a second copy;
 allocations for padded channels return an error on failure.
+
+### Limits set by the caller
+
+The functions below take a limit from the caller, above or below the default. An app that opens large files can derive it
+from the size of the file and the free memory. The functions without a limit in their name keep the defaults.
+
+| Default | Functions with the caller's limit |
+|---|---|
+| `compression::MAX_DECODED_BYTES`: 8 GiB, 2 GiB on 32-bit targets | `decode_planes_within`, `PlaneLayout::decoded_len_within`, `ChannelData::decode_within` / `row_decoder_within`, `LayerRecord::decode_channel_within`, `ImageData::decode_within` / `row_decoder_within`, `PsdFile::decode_merged_within` / `composite_rgba8_within`, `Layer::channel_bytes_within` / `rgba8_within` / `user_mask_within`, `EffectsPlane::decode_within`, `FilterEffectsItem::decoded_mask_within` (`None` if absent, `Some(Err(_))` on failure), `pixels::unpack_bits_within` / `plane_to_u8_within` (limit on the 8-bit output at every supported depth; `plane_to_u8` has a limit at depth 1 only) |
+| `float::MAX_DECODE_PIXELS`: 2^28 pixels, and `float::DECODE_BUDGET`: 4 GiB, 1 GiB on 32-bit targets | `PsdFile::composite_f32_with_limits` / `layer_f32_with_limits`, with a `FloatLimits`. `composite_f32_within` / `layer_f32_within` set the memory only |
+| `patterns::MAX_PADDED_PATTERN_BYTES`: 512 MiB, and `MAX_DECODED_BYTES` for all patterns together | `parse_pattern_block_with`, `pattern_block_memory`, `parse_pat_file_with` and `asl::parse_with`, with a `PatternBudget::with_limits` |
+
+The encoders, `PsdBuilder`, the reduced preview and the sample budget of `.abr` files keep their fixed limits.
+The functions that parse and decode the merged image in one pass, including `PsdFile::from_bytes_and_merged`,
+`PsdFile::from_source_and_merged_recovering`, and their recovery, preflight and deferring variants, keep the
+fixed decode limit. To use a caller-supplied limit, parse the file first and then call `PsdFile::decode_merged_within`.
 
 ### Preserved raw, not yet typed (parsers planned for M8)
 

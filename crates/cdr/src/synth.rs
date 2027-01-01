@@ -322,6 +322,15 @@ impl V {
         out
     }
 
+    /// A color bitmap's fill record (R89), of a version from 13, whose 36 bytes hold the tile `t`
+    /// themselves.
+    pub fn bitmap_fill(self, id: u32, t: Tile) -> Vec<u8> {
+        let head = |tag: u32, len: usize| [tag.to_le_bytes(), (len as u32).to_le_bytes()].concat();
+        let tile = [&t.bytes()[..], &[0; 17], &t.picture.to_le_bytes()].concat();
+        let body = [&9u16.to_le_bytes()[..], &head(1600, 16), &[0; 16], &head(1300, tile.len()), &tile, &[0; 6]].concat();
+        [&id.to_le_bytes()[..], &head(1300, body.len()), &body].concat()
+    }
+
     /// A vector pattern's fill record (R107), of a version from 6: the tile `t`, whose picture is
     /// the id of a `vpat` chunk, shows `part` of its drawing (left, top, right and bottom as the file
     /// stores them). `late` is the layout with the part and the id 2 bytes later, of versions from
@@ -645,7 +654,76 @@ impl BlendSettings {
 
 /// The linked group of a blend (R113), numbered `number`, whose `loda` holds `args`.
 pub fn blend(v: V, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
-    numbered(list(b"lnkg", vec![chunk(b"flgs", vec![1, 0, 0, 0x18]), list(b"lgob", vec![chunk(b"loda", v.loda(7, args))])]), number)
+    linked_effect(v, 7, number, args)
+}
+
+/// A linked group of type `kind` without objects (R95), numbered `number`, whose `loda` holds
+/// `args`.
+fn linked_effect(v: V, kind: u32, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
+    numbered(list(b"lnkg", vec![chunk(b"flgs", vec![1, 0, 0, 0x18]), list(b"lgob", vec![chunk(b"loda", v.loda(kind, args))])]), number)
+}
+
+/// The settings of a synthetic drop shadow (R116).
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowSettings {
+    /// The version its record names: 1300, or 2200 for the layout with a depth.
+    pub layout: u32,
+    /// In points.
+    pub offset: [f64; 2],
+    /// Out of 250.
+    pub opacity: u32,
+    pub feather: u32,
+    /// 3 a flat shadow; 4 one that falls away from its object.
+    pub kind: u32,
+    /// The edge a shadow of kind 4 starts from, its turn in degrees and its reach.
+    pub falls: (u32, f64, f64),
+    pub color: [u8; 12],
+    pub merge: u32,
+}
+
+impl ShadowSettings {
+    /// A black, flat shadow of half opacity that multiplies.
+    pub fn flat(layout: u32, offset: [f64; 2]) -> ShadowSettings {
+        let black = color(2, [0, 0, 0, 100]);
+        ShadowSettings { layout, offset, opacity: 125, feather: 15, kind: 3, falls: (0, 0.0, 0.0), color: black, merge: 9 }
+    }
+
+    /// Argument 3000 of a drop shadow.
+    pub fn record(self) -> Vec<u8> {
+        let v = V(1300);
+        let mut body = self.offset.map(|o| v.coord(o)).concat();
+        body.extend([self.opacity, self.feather, self.kind].map(u32::to_le_bytes).concat());
+        if self.layout == 1300 {
+            body.resize(44, 0);
+        } else {
+            body.resize(28, 0);
+            body.extend(self.falls.0.to_le_bytes());
+            body.extend(v.angle(self.falls.1));
+            body.extend(self.falls.2.to_le_bytes());
+            body.resize(48, 0);
+        }
+        body.extend(properties(&self.color, None));
+        body.extend([0, 1, self.merge].map(u32::to_le_bytes).concat());
+        body.extend([0; 12]);
+        [&self.layout.to_le_bytes()[..], &(body.len() as u32).to_le_bytes(), &body].concat()
+    }
+}
+
+/// The linked group of a drop shadow (R116), numbered `number`, whose settings are `record`.
+pub fn drop_shadow(v: V, number: u32, record: Vec<u8>) -> Node {
+    linked_effect(v, 23, number, &[(3000, record)])
+}
+
+/// The argument 8000 of a transparency that the color bitmap of fill `fill` grades (R117), from
+/// version 13: `white` and `black` are the transparency in percent where the picture is white and
+/// where it is black.
+pub fn picture_transparency(white: f64, black: f64, merge: u8, fill: u32) -> (u32, Vec<u8>) {
+    let (id, mut b) = transparency_of(V(1300), white, merge, fill);
+    // The record's body follows its version and length.
+    b[8 + 29] = 1;
+    b[8 + 37] = 9;
+    b[8 + 69..8 + 77].copy_from_slice(&black.to_le_bytes());
+    (id, b)
 }
 
 /// `n`, an object, group or linked group list, with a `spnd` chunk that gives it `number`, by which
@@ -838,10 +916,8 @@ pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), stlt_body(v, fills, outlines, styles, text)].concat())
 }
 
-/// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
-/// character set, size in points and style flags. The East Asian and other scripts name record
-/// `font + 100`, character set 0 and heavy italic flags, and from version 10, where the table
-/// holds a size for each script, 1 point.
+/// A font entry of a [`stlt_text`] (R84), for the Latin script, or one script's part of an entry of a
+/// [`stlt_scripts`]: its table id, `font` record id, character set, size in points and style flags.
 #[derive(Clone, Copy, Debug)]
 pub struct FontRow {
     pub id: u32,
@@ -864,8 +940,23 @@ pub struct TextStyle {
 
 /// A `LIST stlt` of `v` (7 to 15) whose styles are `styles`, all of kind 2: the fill table
 /// (`(entry, fild id)`), the font table, the alignment table (`(entry, alignment)`) and empty other
-/// tables.
+/// tables. The East Asian and other scripts of a font entry name record `font + 100`, character set
+/// 0 and heavy italic flags, and from version 10, where the table holds a size for each script, 1
+/// point.
 pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
+    let fonts: Vec<_> = fonts
+        .iter()
+        .map(|&latin| {
+            let other = FontRow { id: latin.id, font: latin.font.saturating_add(100), charset: 0, size: 1.0, style: 0x2_0000 };
+            [latin, other, other]
+        })
+        .collect();
+    stlt_scripts(v, fills, &fonts, aligns, styles)
+}
+
+/// A [`stlt_text`] whose font entries give the Latin, East Asian and other scripts in turn a font of
+/// their own. An entry takes the table id of its Latin row and, before version 10, its size.
+pub fn stlt_scripts(v: V, fills: &[(u32, u32)], fonts: &[[FontRow; 3]], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     // A table without styles is its style count alone.
@@ -879,21 +970,19 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
         b.extend(e);
     }
     b.extend(u32s(&[0, fonts.len() as u32]));
-    for f in fonts {
-        let mut e = u32s(&[f.id, 0, 0xffff, 1]);
+    for scripts in fonts {
+        b.extend(u32s(&[scripts[0].id, 0, 0xffff, 1]));
         if version >= 1000 {
-            e.extend(u32s(&[0, 0]));
+            b.extend(u32s(&[0, 0]));
         }
-        for (font, charset) in [(f.font, f.charset), (f.font + 100, 0), (f.font + 100, 0)] {
-            e.extend(font.to_le_bytes());
-            e.extend(charset.to_le_bytes());
+        for f in scripts {
+            b.extend(f.font.to_le_bytes());
+            b.extend(f.charset.to_le_bytes());
         }
-        e.extend(v.coord(f.size));
-        if version >= 1000 {
-            e.extend([v.coord(1.0), v.coord(1.0)].concat());
+        for f in &scripts[..if version >= 1000 { 3 } else { 1 }] {
+            b.extend(v.coord(f.size));
         }
-        e.extend(u32s(&[f.style, 0x2_0000, 0x2_0000]));
-        b.extend(e);
+        b.extend(u32s(&scripts.map(|f| f.style)));
     }
     b.extend(u32s(&[aligns.len() as u32]));
     for (entry, align) in aligns {
@@ -980,8 +1069,15 @@ impl TxPara {
     }
 }
 
-/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83).
+/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83). The frame of paragraph
+/// text holds zeros.
 pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
+    txsm_columns(v, t, &[])
+}
+
+/// [`txsm`], with the frame of paragraph text counting `columns`, each a width and the gap after it
+/// in coordinate units (R5). Without any the frame is that of one column and holds zeros.
+pub fn txsm_columns(v: V, t: &TxText, columns: &[(i32, i32)]) -> Vec<u8> {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let mut b = u32s(&[if t.artistic { u32::MAX } else { 0 }]);
@@ -1001,17 +1097,25 @@ pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
         }
     }
     if !t.artistic {
-        b.extend(vec![
-            0;
-            match version {
-                1500.. => 40,
-                1400.. => 36,
-                801.. => 34,
-                800 if t.frame_34 => 34,
-                800 => 32,
-                _ => 36,
+        let size = match version {
+            1500.. => 40,
+            1400.. => 36,
+            801.. => 34,
+            800 if t.frame_34 => 34,
+            800 => 32,
+            _ => 36,
+        };
+        let mut block = Vec::new();
+        if !columns.is_empty() {
+            block.extend(vec![0; if version >= 1500 { 8 } else { 4 }]);
+            block.extend(u32s(&[columns.len() as u32]));
+            if version >= 800 {
+                block.extend([0; 2]);
             }
-        ]);
+            block.extend(columns.iter().flat_map(|(width, gap)| [*width, *gap]).flat_map(i32::to_le_bytes));
+        }
+        block.resize(size + 8 * columns.len().saturating_sub(1), 0);
+        b.extend(block);
     } else if version >= 1500 {
         b.extend([0; 4]);
     }
@@ -1108,6 +1212,13 @@ pub struct Tx16Look {
     pub italic: Option<bool>,
     pub charset: Option<u16>,
     pub underline: bool,
+    /// The members of the East Asian and the right-to-left font, as `"name":"value"` text separated
+    /// by commas; empty writes none.
+    pub far_east: String,
+    pub rtl: String,
+    /// The language of the entry's characters, such as `JPN`. Without one the first entry of a
+    /// paragraph is written with `ENU` and the others with none.
+    pub locale: Option<String>,
     /// A horizontal shift, which the reader does not read.
     pub shift: bool,
     /// The fill's `primaryColor` text, such as `RGB255,USER,255,0,0,100,id`; `Some("")` writes a
@@ -1153,6 +1264,11 @@ impl Tx16Look {
         let mut character = Vec::new();
         if !latin.is_empty() {
             character.push(format!("\"latin\":{{{}}}", latin.join(",")));
+        }
+        for (script, members) in [("farEast", &self.far_east), ("RTL", &self.rtl)] {
+            if !members.is_empty() {
+                character.push(format!("\"{script}\":{{{members}}}"));
+            }
         }
         match self.fill.as_deref() {
             Some("") => character.push("\"fill\":{\"type\":\"0\"}".to_string()),
@@ -1210,8 +1326,14 @@ impl Tx16Text {
 }
 
 /// The body of a `txsm` chunk of `v` (16 and later) holding `t` (R108, R109): JSON texts in UTF-16
-/// in version 16 and in UTF-8 after it.
+/// in version 16 and in UTF-8 after it. The frame of paragraph text has one column.
 pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
+    txsm16_framed(v, t, "\"columns\":\"1000,0\"")
+}
+
+/// [`txsm16`], with `frame` as the members of the frame's own style in paragraph text (R118):
+/// `"name":"value"` text separated by commas.
+pub fn txsm16_framed(v: V, t: &Tx16Text, frame: &str) -> Vec<u8> {
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let format = match v.0 {
         ..1700 => 12,
@@ -1242,7 +1364,7 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         b.extend([0; 2]);
     } else {
         b.extend([0; 28]);
-        b.extend(doc("{\"frame\":{\"columns\":\"1000,0\"}}"));
+        b.extend(doc(&format!("{{\"frame\":{{{frame}}}}}")));
         b.extend(u32s(&[count, 1]));
         b.push(0);
     }
@@ -1262,12 +1384,13 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         for (i, e) in p.entries.iter().enumerate() {
             let chars = p.chars.iter().filter(|c| usize::from(c.0) == i).count() + usize::from(i == 0);
             b.extend((chars as u16).to_le_bytes());
-            if i == 0 {
-                b.extend([0, 0, 4, 0]);
-                b.extend(u32s(&[3]));
-                b.extend("ENU".encode_utf16().flat_map(u16::to_le_bytes));
-            } else {
-                b.extend([0xff, 0x3f, 0x10, 0]);
+            let locale = e.locale.as_deref().or((i == 0).then_some("ENU"));
+            let members = if i == 0 { [0, 0] } else { [0xff, 0x3f] };
+            b.extend(members);
+            b.extend([if i == 0 { 0 } else { 0x10 } | if locale.is_some() { 4 } else { 0 }, 0]);
+            if let Some(locale) = locale {
+                b.extend(u32s(&[locale.encode_utf16().count() as u32]));
+                b.extend(locale.encode_utf16().flat_map(u16::to_le_bytes));
             }
             b.extend(doc(&e.json("")));
         }

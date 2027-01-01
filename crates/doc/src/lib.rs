@@ -11,6 +11,8 @@
 //! - `pcraft_layer_rgba`, with the feature `pcraft-pixels`, decodes a PhotoCraft layer's pixels
 //!   and its layer mask. `PcraftLayers` reads several layers of one opened document.
 //! - `pcraft_icc_profile`, with the same feature, returns a document's raw declared ICC payload.
+//! - [`PcraftBundle`] reads the same parts of a PhotoCraft document from a [`ByteSource`], such as
+//!   a file on disk, without holding the whole file in memory.
 //!
 //! Bytes go in and plain data comes out: no file system access, no rendering and no app crate.
 //! Each format's envelope is read through its craft-libs crate: `craft-pcraft-format`,
@@ -33,12 +35,14 @@
 #![warn(missing_docs)]
 
 mod budget;
+mod bundle;
 mod cancel;
 mod ecproj;
 mod lenient;
 mod pcraft;
 #[cfg(feature = "pcraft-pixels")]
 mod pcraft_pixels;
+mod source;
 mod vectorcraft;
 mod zip;
 
@@ -48,6 +52,8 @@ use zip::Zip;
 
 use serde::de::DeserializeOwned;
 
+pub use bundle::PcraftBundle;
+pub use craft_media::ByteSource;
 #[cfg(feature = "pcraft-pixels")]
 pub use pcraft_pixels::{
     LayerMask, LayerPixels, Masks, PcraftLayers, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba,
@@ -138,6 +144,9 @@ pub enum Error {
     /// Reading the file would exceed the caller's [`Limits`].
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
+    /// The [`ByteSource`] could not be read, with the message of its error.
+    #[error("the document could not be read: {0}")]
+    Read(String),
 }
 
 /// Bounds on the work and memory one call may use. Each is checked before the bytes it covers

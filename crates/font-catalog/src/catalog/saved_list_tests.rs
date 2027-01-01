@@ -535,6 +535,91 @@ fn only_the_user_can_read_the_list() {
     assert_eq!(std::fs::read(&shared).unwrap(), b"theirs");
 }
 
+/// The folder and the list are the user's alone, and a list that has its folder's access list gets its own when it is
+/// written again.
+#[cfg(windows)]
+#[test]
+fn only_the_user_can_read_the_list_on_windows() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let root = temp("list-private");
+    let _remove = RemoveOnDrop(root.clone());
+    let me = current_user_sid().unwrap();
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        let sddl = sddl_of(&path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+
+    let earlier = root.join("earlier");
+    std::fs::create_dir(&earlier).unwrap();
+    let list = earlier.join(saved::LIST_FILE);
+    // Everyone may read what is created here.
+    let icacls = std::process::Command::new("icacls").arg(&earlier).args(["/grant", "*S-1-1-0:(OI)(CI)R"]).output().unwrap();
+    assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    std::fs::write(&list, b"first").unwrap();
+    assert!(foreign_access(&sddl_of(&list).unwrap(), &me).is_some());
+    saved::write(&earlier, b"second").unwrap();
+    assert_eq!(foreign_access(&sddl_of(&list).unwrap(), &me), None);
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
+/// In a folder whose access control list gives every new file and folder an entry, the folder of the list and the list get
+/// none, and a list that has one loses it when it is read or written again.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_list_and_its_folder_get_no_access_control_list() {
+    use craft_owner_only::has_access_list;
+    let root = temp("list-access-list");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        assert!(!has_access_list(&path).unwrap(), "{}", path.display());
+    }
+
+    let list = root.join(saved::LIST_FILE);
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    assert_eq!(saved::read(&root).unwrap(), b"first");
+    assert!(!has_access_list(&list).unwrap());
+    std::fs::remove_file(&list).unwrap();
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    saved::write(&root, b"second").unwrap();
+    assert!(!has_access_list(&list).unwrap());
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
+/// A file that others can read by its mode keeps its access control list, and so does one that took the place of the file
+/// that was opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_the_private_file_that_was_opened_loses_its_access_control_list() {
+    use craft_owner_only::has_access_list;
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = temp("list-access-list-replaced");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny read,file_inherit"]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let list = root.join(saved::LIST_FILE);
+    let file = std::fs::File::create(&list).unwrap();
+    for (mode, kept) in [(0o644, true), (0o600, false)] {
+        file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+        saved::remove_access_list(&list, &file);
+        assert_eq!(has_access_list(&list).unwrap(), kept, "{mode:o}");
+    }
+    std::fs::remove_file(&list).unwrap();
+    std::fs::write(&list, b"theirs").unwrap();
+    saved::remove_access_list(&list, &file);
+    assert!(has_access_list(&list).unwrap());
+}
+
 /// Another user of the folder can change what is in the list's place once the write has looked at it.
 #[cfg(unix)]
 #[test]

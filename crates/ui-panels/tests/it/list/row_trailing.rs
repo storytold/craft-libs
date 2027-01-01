@@ -7,6 +7,10 @@ use craft_ui::testing::trial;
 
 const PART: TrailingPart = TrailingPart::new(7);
 
+fn shortcuts() -> [(String, String); 2] {
+    ["Ctrl+1", "Ctrl+2"].map(|text| (text.to_owned(), text.to_owned()))
+}
+
 /// Required items stay in a narrow row while an optional text drops, and the label keeps its least width.
 #[trial]
 fn required_trailing_items_stay_and_optional_text_drops_first() {
@@ -22,6 +26,41 @@ fn required_trailing_items_stay_and_optional_text_drops_first() {
     assert!(narrow.items[0].is_some() && narrow.items[1].is_some(), "the icon and the part stay");
     assert!(narrow.items[2].is_none(), "the optional text dropped");
     assert!(narrow.label.width() >= narrow.min_label);
+}
+
+/// The first shortcut of a row always shows. A further one gives way to the whole label, so a long label drops it in a
+/// row where an optional text of the same width still shows.
+#[trial]
+fn a_further_shortcut_drops_out_before_the_label_is_cut() {
+    let shows_second = |label: &'static str, width: f32| {
+        let chords = place_row(&ListRow::new(label).trailing_chords(shortcuts()), width, false);
+        let optional = place_row(&ListRow::new(label).trailing("Ctrl+1").optional("Ctrl+2"), width, false);
+        assert!(chords.items[0].is_some(), "{label}, {width}: the first shortcut shows");
+        (chords.items[1].is_some(), optional.items[1].is_some())
+    };
+    let widths = || (6..100).map(|step| step as f32 * 10.0);
+    assert!(widths().all(|width| matches!(shows_second("A", width), (chord, optional) if chord == optional)), "a short label fits either way");
+    let long = "Rotate the selected objects around their centers";
+    assert_eq!(shows_second(long, 990.0), (true, true), "a wide row shows both");
+    assert!(widths().any(|width| shows_second(long, width) == (false, true)), "the shortcut drops out before the label is cut");
+    assert!(widths().all(|width| shows_second(long, width) != (true, false)), "no shortcut shows where an optional text has no room");
+}
+
+/// A menu path leaves room for the whole label when a further shortcut shows.
+#[trial]
+fn a_menu_path_leaves_the_label_whole_beside_a_further_shortcut() {
+    let label = "Rotate the selected objects around their centers";
+    let row = ListRow::new(label).trailing_chords(shortcuts()).optional("Object > Transform");
+    let whole = label.chars().count() as f32 * 10.0; // The fixed placement fixture measures each character at 10 points.
+    let mut both_show = false;
+    for width in (60..1000).step_by(10) {
+        let placed = place_row(&row, width as f32, false);
+        if placed.items[1].is_some() && placed.items[2].is_some() {
+            both_show = true;
+            assert!(placed.label.width() >= whole, "both items show at width {width}, where the label needs {whole} points");
+        }
+    }
+    assert!(both_show, "both items fit at a wide width");
 }
 
 /// With `trailing_after_label`, the trailing items stand right after the label's text, not at the row's end edge, in

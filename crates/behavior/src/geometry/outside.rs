@@ -63,6 +63,8 @@ fn clipped(poly: &[Point], a: Point, b: Point, left: bool) -> Vec<Point> {
 }
 
 /// The signed area of `poly`: positive when its points run counter-clockwise with y up (clockwise on a y-down screen).
+/// Measured from its first point, so a small polygon far from the origin keeps its area.
 fn area(poly: &[Point]) -> f64 {
-    poly.iter().zip(poly.iter().cycle().skip(1)).map(|(p, q)| p.x * q.y - q.x * p.y).sum::<f64>() / 2.0
+    let Some(&first) = poly.first() else { return 0.0 };
+    poly.iter().zip(poly.iter().skip(1)).map(|(&p, &q)| (p - first).cross(q - first)).sum::<f64>() / 2.0
 }

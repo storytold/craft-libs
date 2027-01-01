@@ -91,11 +91,15 @@ fn civil_from_days(days: i64) -> Day {
     }
 }
 
+/// Shift to local milliseconds without exceeding the range used by UTC export.
+fn local_ms(at_ms: u64, offset_minutes: i32) -> i64 {
+    i64::try_from(at_ms).unwrap_or(i64::MAX).saturating_add(i64::from(offset_minutes) * 60_000)
+}
+
 /// The calendar day of a Unix-millisecond time, at a fixed offset from UTC in minutes (east is
 /// positive). Apps that know the local offset pass it; 0 groups by UTC day.
 pub fn day_of(at_ms: u64, offset_minutes: i32) -> Day {
-    let ms = i64::try_from(at_ms).unwrap_or(i64::MAX) + i64::from(offset_minutes) * 60_000;
-    civil_from_days(ms.div_euclid(DAY_MS))
+    civil_from_days(local_ms(at_ms, offset_minutes).div_euclid(DAY_MS))
 }
 
 /// `2026-10-12T14:03:07Z`, always UTC so an exported file means the same thing anywhere.
@@ -108,9 +112,10 @@ pub fn iso_utc(at_ms: u64) -> String {
 
 /// `2025-10-09 08:53` at the given offset, for a list.
 pub fn time_text(at_ms: u64, offset_minutes: i32) -> String {
-    let ms = i64::try_from(at_ms).unwrap_or(i64::MAX) + i64::from(offset_minutes) * 60_000;
+    let ms = local_ms(at_ms, offset_minutes);
+    let day = civil_from_days(ms.div_euclid(DAY_MS));
     let mins = ms.rem_euclid(DAY_MS) / 60_000;
-    format!("{} {:02}:{:02}", day_of(at_ms, offset_minutes), mins / 60, mins % 60)
+    format!("{day} {:02}:{:02}", mins / 60, mins % 60)
 }
 
 /// The Unix-millisecond time at which `now_ms`'s calendar day began, at the given offset.

@@ -8,14 +8,15 @@ use crate::contract::{
     Access, Common, Component, Cx, Entry, MeasureCx, Name, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Role, Styled as _,
     WordSetCx as _,
 };
-use crate::display::{Elide, Shade, Text};
+use crate::display::{Shade, Text};
 use crate::menu::Menu;
-use crate::primitives::{IconSpec, TextRun};
+use crate::primitives::{IconSpec, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, TextLook, TypeRole, grown};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Axis, CursorIcon, Flow, IconId, Metrics, NavShape, PartKey, PartRef, Roving, Sense, Value};
+use craft_behavior::{Axis, CursorIcon, Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
+use craft_theme::States;
 use egui::{Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -51,24 +52,30 @@ pub enum BreadcrumbLook {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BreadcrumbBarStyle {
+    /// The padding around the path, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The chevron between crumbs.
+    pub focus: FocusLook,
+    /// The chevron between crumbs; a slash takes its ink.
     #[style(icon)]
-    separator: IconLook,
+    pub separator: IconLook,
     /// On each side of a separator and of the ellipsis: a separator with its gaps is the room between neighbouring
     /// crumbs.
-    gap: f32,
+    pub gap: f32,
     /// The width of the ellipsis part beyond its glyph.
-    ellipsis_pad: f32,
+    pub ellipsis_pad: f32,
     /// The most room an ancestor crumb asks for; a longer name elides.
-    crumb_cap: f32,
-    /// The type role of the current crumb.
-    current: TypeRole,
+    pub crumb_cap: f32,
+    /// The crumbs before the current one.
+    #[style(text)]
+    pub crumb: TextLook,
+    /// The current crumb.
+    #[style(text)]
+    pub current: TextLook,
     /// Whether the crumbs are joined by a slash in the separator's colour instead of the chevron.
-    slash: bool,
+    pub slash: bool,
 }
 
 /// What a breadcrumb bar reports.
@@ -167,13 +174,14 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         self.crumbs.len().checked_sub(1).is_some_and(|last| self.level(last).is_some())
     }
 
-    /// The face crumb `at` wears: plain text for an ancestor, the `current` role for the current crumb.
-    fn crumb_face(&self, at: usize, label: &Label, current: TypeRole) -> CrumbFace {
-        if self.is_last(at) {
-            CrumbFace::Current(Text::new(label.clone()).role(current).elide(Elide::Middle))
-        } else {
-            CrumbFace::Ancestor(Text::new(label.clone()).elide(Elide::Middle))
-        }
+    /// The look crumb `at` shows in.
+    fn crumb_look<'s>(&self, at: usize, style: &'s BreadcrumbBarStyle) -> &'s TextLook {
+        if self.is_last(at) { &style.current } else { &style.crumb }
+    }
+
+    /// Crumb `at` reading `label`, on one line and cut in the middle.
+    fn crumb_run<'t>(&self, at: usize, label: &'t Label, style: &BreadcrumbBarStyle) -> TextRun<'t> {
+        TextRun::new(label.as_str()).look(self.crumb_look(at, style)).wrap(Wrap::ElideMiddle)
     }
 
     /// The width of one separator: the chevron's side, or the slash's text width.
@@ -181,23 +189,17 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         if style.slash { slash() } else { style.separator.side }
     }
 
-    /// The size crumb `at` shows whole.
+    /// The size crumb `at` shows whole, or its readable least where the bar is measured at its least.
     fn natural(&self, at: usize, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        match self.crumb_face(at, self.crumbs[at].label(), cx.style.current) {
-            CrumbFace::Current(text) => cx.face(text),
-            CrumbFace::Ancestor(link) => cx.face(link),
-        }
+        let label = cx.env.resolve(self.crumbs[at].label());
+        let run = self.crumb_run(at, &label, cx.style);
+        if cx.proposal == Proposal::Min { cx.least(&run).size() } else { cx.layout_at(&run, f32::INFINITY).size() }
     }
 
     /// The width crumb `at` asks for: its natural width, an ancestor's capped so a long name elides.
     fn wanted(&self, at: usize, natural: f32, cap: f32) -> f32 {
         if self.is_last(at) { natural } else { natural.min(cap) }
     }
-}
-
-enum CrumbFace {
-    Ancestor(Text),
-    Current(Text),
 }
 
 /// Widths for crumbs that want `natural` points each in `room` points: the shortest keep what they want and the rest
@@ -249,6 +251,8 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let icon = cx.tokens.size.icon.sm;
         let gap = cx.tokens.space.gap.tight;
         let muted = cx.color(cx.tokens.color.text.muted);
+        let normal = cx.color(cx.tokens.color.text.normal);
+        let ink = Stateful::new(normal).off(States::new(normal, normal, normal, cx.color(cx.tokens.color.text.disabled)));
         BreadcrumbBarStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -257,9 +261,10 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             ellipsis_pad: 2.0 * gap,
             // A plain path shows each crumb whole while the path fits; only a path too long for its room elides.
             crumb_cap: if cx.env::<BreadcrumbLook>() == BreadcrumbLook::Plain { f32::INFINITY } else { cx.control().field },
+            crumb: TextLook::new(TypeRole::Body, ink.clone()),
             current: match cx.env::<BreadcrumbLook>() {
-                BreadcrumbLook::Plain => TypeRole::Body,
-                BreadcrumbLook::Strong => TypeRole::BodyStrong,
+                BreadcrumbLook::Plain => TextLook::new(TypeRole::Body, ink),
+                BreadcrumbLook::Strong => TextLook::new(TypeRole::BodyStrong, ink),
             },
             slash: cx.env::<BreadcrumbLook>() == BreadcrumbLook::Plain,
         }
@@ -274,6 +279,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let height = faces.iter().map(|face| face.y).fold(cx.face(Text::new("x")).y, f32::max);
         let joint = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x) + 2.0 * cx.style.gap;
         let joints = (self.crumbs.len().saturating_sub(1) + usize::from(self.trails())) as f32 * joint;
+        let height = if cx.style.slash { height } else { height.max(grown(cx.style.separator.side, cx.tokens.size.icon.sm)) };
         let whole = crumbs + joints;
         Vec2::new(cx.room.map_or(whole, |room| whole.min(room)), height)
     }
@@ -286,7 +292,8 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let gap = cx.style.gap;
         let chevron_side = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x);
         let joint = chevron_side + 2.0 * gap;
@@ -427,11 +434,10 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         if self.laid.ellipsis.is_some() {
             ui.face(HIDDEN, Text::new("\u{2026}").shade(Shade::Muted));
         }
-        for (at, _) in (self.laid.hidden..self.crumbs.len()).zip(&self.laid.cells) {
-            match self.crumb_face(at, self.crumbs[at].label(), cx.style.current) {
-                CrumbFace::Current(text) => ui.face(Self::part(at), text),
-                CrumbFace::Ancestor(link) => ui.face(Self::part(at), link),
-            }
+        for (at, (cell, _)) in (self.laid.hidden..self.crumbs.len()).zip(&self.laid.cells) {
+            let label = cx.env.resolve(self.crumbs[at].label());
+            let color = cx.resolve(&self.crumb_look(at, cx.style).color);
+            ui.draw_part(Self::part(at)).text(*cell, &self.crumb_run(at, &label, cx.style).color(color));
         }
         let side = cx.style.separator.side;
         let color = cx.resolve(&cx.style.separator.color);

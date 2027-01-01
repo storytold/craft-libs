@@ -10,7 +10,7 @@ use super::{
 use super::{RegionBitmap, generic_refinement};
 use crate::ScratchBuffers;
 use crate::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
-use crate::bitmap::{Bitmap, INTEGER_WORK, Limits, copy_work, decode_work};
+use crate::bitmap::{Bitmap, INTEGER_WORK, copy_work, decode_work};
 use crate::error::{HuffmanError, OverflowError, ParseError, Result, SymbolError, bail};
 use crate::huffman_table::{HuffmanTable, StandardHuffmanTables, TableLine};
 use crate::integer_decoder::IntegerDecoder;
@@ -74,10 +74,6 @@ pub(crate) fn decode_into(
     Ok(())
 }
 
-/// PdfCraft patch: the integers each instance is charged for, at `bitmap::INTEGER_WORK` each: its
-/// S, its T in the strip and its symbol's ID, and one for the strip's T it may start (6.4.5).
-const INSTANCE_INTEGERS: u64 = 4;
-
 /// Decode a text region segment with a decode context (6.4). Craft patch: a refined instance has
 /// at most `max_pixels` pixels.
 pub(crate) fn decode_with(
@@ -90,21 +86,11 @@ pub(crate) fn decode_with(
 ) -> Result<()> {
     let strip_size = header.strip_size();
 
-    // PdfCraft patch: a region's instances are bounded by the decoding work they take, not by a
-    // count of their own. Upstream refused more than 10,000 ("arbitrarily chosen ... to prevent
-    // timeouts"), and a scanned page of 10,508 characters (PDFBOX-1439) drew white. Each instance
-    // pays for its copy and its four integers out of the stream's work (`bitmap::MAX_WORK`) before
-    // it is placed, and holds nothing once placed, which bounds the time and the memory; a count
-    // that work could never pay for is refused before anything is read, as a limit. Craft patch:
-    // the stream's work is that of its limits (`Limits::work`, `MAX_WORK` by default).
-    let stream_work = Limits::with_max_pixels(max_pixels).work();
-    if u64::from(header.num_instances).saturating_mul(INSTANCE_INTEGERS * INTEGER_WORK) > stream_work {
-        bail!(SymbolError::TooManyInstances);
-    }
-
+    // Craft patch: no fixed count of instances. Each is charged to `work_left` below, so the decoding
+    // work bounds them; a count of 10,000 refused dense scans (storytold/pdfcraft#10667).
     let mut strip_t = ctx.read_strip_delta_t(strip_size)?.checked_neg().ok_or(OverflowError::PlacementCoordinate)?;
     let mut first_s: i32 = 0;
-    let mut instance_count = 0;
+    let mut instance_count = 0_u32;
 
     while instance_count < header.num_instances {
         let delta_t = ctx.read_strip_delta_t(strip_size)?;
@@ -152,8 +138,7 @@ pub(crate) fn decode_with(
 
             // PdfCraft patch: see `bitmap::MAX_WORK`. An instance of a large symbol costs its copy,
             // and 10,000 of one took 64 s. Even one with no pixels reads its four integers.
-            let work = copy_work(symbol_bitmap_ref.width, symbol_bitmap_ref.height)
-                .saturating_add(INSTANCE_INTEGERS * INTEGER_WORK);
+            let work = copy_work(symbol_bitmap_ref.width, symbol_bitmap_ref.height).saturating_add(4 * INTEGER_WORK);
             *work_left = work_left.checked_sub(work).ok_or(OverflowError::DecodingWork)?;
 
             if !header.flags.transposed
@@ -199,7 +184,9 @@ pub(crate) fn decode_with(
                 current_s = current_s.checked_add(symbol_height - 1).ok_or(OverflowError::PlacementCoordinate)?;
             }
 
-            instance_count += 1;
+            // Craft patch: a region may declare `u32::MAX` instances, and one more is read before the
+            // check above refuses it.
+            instance_count = instance_count.checked_add(1).ok_or(SymbolError::TooManySymbols)?;
         }
     }
 

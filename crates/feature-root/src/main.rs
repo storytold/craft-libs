@@ -20,6 +20,7 @@ use craft_imaging as _;
 use craft_layers as _;
 use craft_menu as _;
 use craft_pages as _;
+use craft_plugin_ui as _;
 use craft_print as _;
 use craft_review as _;
 use craft_table as _;

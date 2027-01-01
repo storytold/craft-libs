@@ -3,11 +3,11 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::nav::NavShape;
-use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressPhase, PressState, Roving, Sense};
+use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressState, Roving, Sense};
 use craft_theme::{Flags, Opacity, over};
 use craft_ui::contract::{
     Access, CollectionResponse, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Role,
+    Remember as _, Role,
 };
 use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::commands::FireSource;
@@ -16,7 +16,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
-use super::pads::momentary::{Momentary, MomentaryEvent};
+use super::pads::momentary::{Momentary, MomentaryEvent, Struck};
 use super::pads::{PadEvent, PadSlide};
 
 #[cfg(feature = "suite")]
@@ -47,42 +47,48 @@ pub(super) fn is_black(key: u8) -> bool {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PianoKeysStyle {
+    /// The least size. The keys fill the whole rect: padding only makes the gutter larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// A key's length, from its back edge to its front: a number field's width, room for a note name beside the black
     /// keys. It is also a vertical gutter's width and a horizontal keyboard's height.
-    length: f32,
+    pub length: f32,
     /// A row's height in a vertical gutter that no roll gives rows: a text row's, so every white key is named.
-    row: f32,
+    pub row: f32,
     /// A white key's breadth in a horizontal keyboard: a control's height.
-    breadth: f32,
+    pub breadth: f32,
     /// The height of a name's line: a white key's row at least this tall is named.
+    #[style(closed = "it is the line of the caption role, which the names are set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The room between a name and its key's edge.
-    gap: f32,
+    pub gap: f32,
     /// A white key: light in every mode, as a piano's.
-    white: StyleColor,
+    pub white: StyleColor,
     /// A black key: dark in every mode, as a piano's.
-    black: StyleColor,
-    /// Scale degrees keep their key colour under an accent tint. Their names read against the tinted faces.
-    scale_white: StyleColor,
-    scale_black: StyleColor,
-    scale_white_ink: StyleColor,
-    scale_black_ink: StyleColor,
+    pub black: StyleColor,
+    /// A white key of the highlighted scale: `white` under an accent tint.
+    pub scale_white: StyleColor,
+    /// A black key of the highlighted scale: `black` under an accent tint.
+    pub scale_black: StyleColor,
+    /// A name on a white key of the scale, made to read on `scale_white`: change the two together.
+    pub scale_white_ink: StyleColor,
+    /// A name on a black key of the scale, made to read on `scale_black`: change the two together.
+    pub scale_black_ink: StyleColor,
     /// A black key's rim: the frame colour, so the key reads apart from the white ones around it.
-    black_edge: StyleColor,
-    /// A key the host holds.
-    lit: StyleColor,
+    pub black_edge: StyleColor,
+    /// A key the host holds: `accent.fill`.
+    pub lit: StyleColor,
     /// Every key's edge: a control's boundary, so a key reads apart from its neighbours whatever their fills.
-    edge: StyleColor,
-    /// A name on a white key.
-    white_ink: StyleColor,
-    /// A name on a black key.
-    black_ink: StyleColor,
-    /// A name on a held key.
-    lit_ink: StyleColor,
+    pub edge: StyleColor,
+    /// A name on a white key, made to read on `white`: change the two together.
+    pub white_ink: StyleColor,
+    /// A name on a black key, made to read on `black`: change the two together.
+    pub black_ink: StyleColor,
+    /// A name on a held key: `text.on_accent_fill`.
+    pub lit_ink: StyleColor,
 }
 
 /// A key gutter with black keys over white rows. Inside a [`PianoRoll`](super::piano_roll::PianoRoll) it takes its rows
@@ -394,13 +400,6 @@ impl Component for PianoKeys<'_> {
             .find(|press| press.phase.is_press())
             .or_else(|| self.pads.as_ref().map(|(slide, _)| slide.press))
             .unwrap_or(PressState::IDLE);
-        // The pass's own movement: a pass that runs again within a frame reads no new Down, move or Release, so it
-        // strikes and releases nothing twice.
-        let delta = match press.phase {
-            PressPhase::Drag { delta, .. } => delta,
-            PressPhase::DragStart { start, pos, .. } => pos - start.origin,
-            _ => Vec2::ZERO,
-        };
         let lead = cx
             .active_part()
             .filter(|part| part.key == KEY)
@@ -419,7 +418,8 @@ impl Component for PianoKeys<'_> {
                 pads.shown.iter().find(|pad| pad.rect.contains(pos)).map(|pad| (pad.key, pad.rect))
             })
         };
-        let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, hit, lead, activated);
+        let ctx = cx.ctx.clone();
+        let events = Momentary::new().slides(true).read(&ctx, &press, cx.keep::<Struck<u8>>(), hit, lead, activated);
         // Every event of the pass is reported, so a tap that strikes and releases inside one pass still sounds.
         for event in events {
             self.edges.push(match event {
