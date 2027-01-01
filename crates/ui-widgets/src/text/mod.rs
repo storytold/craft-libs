@@ -202,17 +202,16 @@ fn text_part<V>() -> TextKey<V> {
 
 /// The text field every collection's `rename_editor` and the canvas `Pasteboard`'s page-name rename show over a label:
 /// it selects the name on focus, so typing replaces it. It caps nothing: the item's name is the app's, and a rename shows
-/// and edits all of it.
+/// and edits all of it. Every Enter in it is the rename's, also one that leaves the field open (a refused name,
+/// Shift+Enter), so none presses the default button of a dialog around it.
 pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
-    TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>)
+    TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>).submits()
 }
 
 /// The [`rename_field`] of a collection's `rename_editor`, with what its `items` set for the rename: the part of the name
-/// it selects, the length the text may grow to and whether text of several lines enters only its first. Every Enter in it
-/// is the rename's, also one that leaves the field open (a refused name, Shift+Enter), so none presses the default button
-/// of a dialog around the collection.
+/// it selects, the length the text may grow to and whether text of several lines enters only its first.
 pub(crate) fn collection_rename_field<'a>(draft: Bind<'a, String>, name: &str, items: &crate::contract::CollectionProps) -> TextField<'a> {
-    let field = rename_field(draft, name).submits();
+    let field = rename_field(draft, name);
     let field = if items.rename_selects_name { field.select_name_on_focus() } else { field };
     let field = if items.rename_first_line { field.line_breaks(crate::primitives::LineBreaks::FirstLine) } else { field };
     match items.rename_max_utf16_units {

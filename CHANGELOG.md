@@ -27,8 +27,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui: an Enter that a text field takes presses no default button
 
-- In a dialog, Enter on a name that a list, table or grid refused pressed the dialog's default button too, and so did
-  Shift+Enter in a rename. The field that renames an item now takes every Enter.
+- In a dialog, Enter on a name that a list or grid refused pressed the dialog's default button too, and so did Shift+Enter
+  in a rename. `text::rename_field`, with which lists, tables, grids, the free-form bin and the pages of a canvas rename,
+  now takes every Enter.
+- The field that renames a card of the free-form bin selects the name when it opens, so typing replaces it.
 - Enter held down in a field of several lines, or in one that submits, pressed the default button when a slow frame got
   two repeats of the key. The field now takes both.
 
