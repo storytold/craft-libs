@@ -2005,5 +2005,6 @@ fn automation_remembers_as_the_button_does() {
 
     let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(jpeg(80)));
     let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "remember", true.into());
-    assert!(refused.is_err(), "a host that stores nothing refuses Remember instead of reporting success");
+    let refusal = refused.expect_err("a host that stores nothing refuses Remember instead of reporting success");
+    assert!(refusal.contains("unknown field"), "and names the field as unknown, not the value as wrong: {refusal}");
 }

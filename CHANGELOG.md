@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under

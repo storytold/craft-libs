@@ -570,8 +570,8 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
-            "remember" => {
-                if !self.remember_button || value != Value::Bool(true) {
+            "remember" if self.remember_button => {
+                if value != Value::Bool(true) {
                     return Err(rejected());
                 }
                 self.inputs.push(WebInput::Remember);

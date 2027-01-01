@@ -812,9 +812,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     cx.request_close_as(CloseReason::Activated);
                 }
             }
-            let opened = cx.memory::<Opened<V>>().0.clone();
-            let edited = opened.is_some_and(|opened| edited_with.as_ref().map_or(opened != values, |edited| edited(&values, &opened, cx)))
-                || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
+            // The owner's closure takes `cx` as well, so only it needs a copy of the opening values.
+            let differs = match edited_with.as_ref() {
+                Some(edited) => {
+                    let opened = cx.memory::<Opened<V>>().0.clone();
+                    opened.is_some_and(|opened| edited(&values, &opened, cx))
+                }
+                None => cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values),
+            };
+            let edited = differs || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
             ResetFooter::report(cx, edited, can_accept);
             if values != before || first {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
