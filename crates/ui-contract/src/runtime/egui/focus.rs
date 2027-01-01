@@ -56,6 +56,13 @@ pub(crate) fn focused_keeps_tab(ctx: &Context) -> bool {
     ctx.memory(|memory| memory.focus_lock_filter()).is_some_and(|filter| filter.tab)
 }
 
+/// The keys that the widget egui holds key focus on keeps from moving it, if any.
+pub(crate) fn focused_filter(ctx: &Context) -> Option<KeyFilter> {
+    let kept = ctx.memory(|memory| memory.focus_lock_filter())?;
+    (kept.tab || kept.horizontal_arrows || kept.vertical_arrows || kept.escape)
+        .then(|| filter(kept.tab, kept.horizontal_arrows, kept.vertical_arrows, kept.escape))
+}
+
 /// Whether egui holds a label text selection, which egui copies on a copy or cut event.
 pub(crate) fn label_selection(ctx: &Context) -> bool {
     ctx.with_plugin::<egui::text_selection::LabelSelectionState, _>(|state| state.has_selection()).unwrap_or(false)

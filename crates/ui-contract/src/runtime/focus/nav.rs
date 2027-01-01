@@ -1247,15 +1247,26 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it; `None` also where the shell hid
-    /// the scope after a press in it (`hidden_after_press`).
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it, when this pass shows its stop;
+    /// `None` also where the shell hid the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
+        let opener = self.closed_opener(focused)?;
+        let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
+        let hidden = self.hidden_after_press(self.focus_stop_before(focused)?);
+        (!hidden || self.on_canvas(opener)).then(|| opener.clone())
+    }
+
+    /// The stop of the last pass that `focused` is on.
+    fn focus_stop_before(&self, focused: Option<Id>) -> Option<&StopRec> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
-        let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
-        let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
-        let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
-        (!self.hidden_after_press(inside) || self.on_canvas(opener)).then(|| opener.clone())
+        self.last_stops.iter().find(|rec| rec.stop.key() == key)
+    }
+
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    pub(super) fn closed_opener(&self, focused: Option<Id>) -> Option<StopKey> {
+        let inside = self.focus_stop_before(focused)?;
+        self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))
     }
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
@@ -1627,9 +1638,16 @@ fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
 }
 
 /// The end hook's focus moves, and the record the next input hook reads.
-/// `on_app_widget`: `focused` is an app's own widget (`State::app_widget`).
+/// `on_app_widget`: `focused` is an app's own widget (`State::app_widget`). `app_opener`: the app's own widget to give
+/// the focus back to (`focus::app_opener`).
 /// Returns the name of the window or pane the window cycle entered as well, for its announcement.
-pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> (Vec<Act>, Option<String>) {
+pub(super) fn end(
+    state: &mut State,
+    focused: Option<Id>,
+    on_app_widget: bool,
+    app_opener: Option<StopRec>,
+    frame: u64,
+) -> (Vec<Act>, Option<String>) {
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
@@ -1643,7 +1661,8 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         state.apply_press(focused, on_app_widget)
     };
     if acts.is_empty() {
-        acts = match state.restored_focus(focused) {
+        let app_opener = app_opener.filter(|_| !state.focus_stop_before(focused).is_some_and(|inside| state.hidden_after_press(inside)));
+        acts = match state.restored_focus(focused).or(app_opener) {
             Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };

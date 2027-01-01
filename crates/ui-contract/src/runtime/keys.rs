@@ -73,8 +73,8 @@ pub(crate) use nodes::{
     mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
 };
 pub(crate) use route::{
-    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text,
-    queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, hold_over, layout_of, member_repeats, note_fired, owner_at, pasted,
+    pasted_text, queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -373,7 +373,7 @@ struct Released {
     place: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum HeldAcross {
     Modal,
     Popup,

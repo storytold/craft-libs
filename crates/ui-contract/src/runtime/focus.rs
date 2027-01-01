@@ -432,6 +432,9 @@ pub(crate) struct State {
     /// The widget the runtime gave egui's focus, under its own press rule, until the end hook settles it
     /// (`settle_given`): the focus of an app's own widget is left to egui's rule there.
     given: Option<Id>,
+    /// The keys that the app's own widgets keep from moving the focus: of the one focused, and of each that a scope
+    /// gives the focus back to. egui forgets them when the focus moves.
+    app_filters: Vec<(Id, egui_focus::KeyFilter)>,
     /// The app's document canvas whose focus is off egui's press rule (`hold_canvas_focus`).
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
@@ -2235,6 +2238,33 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
     with(ctx, |state| state.given = None);
 }
 
+/// The app's own widget that opened a scope going away with `focused` inside it, as the stop it has when nothing covers
+/// it. egui lists no widget behind a modal layer as a focus candidate, so in the pass that closes a dialog the widget
+/// is drawn and has no stop yet (`take_app_widgets`). `None` when it is not drawn, is disabled or takes no focus.
+fn app_opener(ctx: &Context, focused: Option<Id>) -> Option<StopRec> {
+    let (id, part) = with(ctx, |state| {
+        let opener = state.closed_opener(focused)?;
+        (!state.stops.iter().any(|rec| rec.stop.key() == opener)).then_some(opener)
+    })?;
+    let takes_focus = egui_focus::drawn_widget(ctx, id).is_some_and(|widget| widget.enabled && widget.sense.is_focusable());
+    if part.is_some() || !takes_focus || crate::runtime::pointer::made_by_component(ctx, viewport(ctx), id) {
+        return None;
+    }
+    let stop = Stop::new(id, KeyUse::of(craft_behavior::Input::Pointer)).host();
+    Some(StopRec { stop, scope: None, group_position: false })
+}
+
+/// Keeps `State::app_filters`: the filter of `widget`, the app's own widget that has the focus, and those of the openers.
+fn note_app_filter(ctx: &Context, widget: Option<Id>) {
+    let filter = widget.and_then(|id| egui_focus::focused_filter(ctx).map(|filter| (id, filter)));
+    with(ctx, |state| {
+        let mut filters = std::mem::take(&mut state.app_filters);
+        filters.retain(|(id, _)| widget != Some(*id) && state.scopes.values().any(|scope| scope.opener == Some((*id, None))));
+        filters.extend(filter);
+        state.app_filters = filters;
+    });
+}
+
 /// The end hook: applies the press's focus move, returns focus to the opener of a scope that went away,
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
@@ -2252,6 +2282,7 @@ pub(crate) fn end(ctx: &Context) {
     // nav::end below then gives the focus back to the scope's opener from where the field holds it.
     if let Some(widget) = with(ctx, |state| state.surrender_deferred.take())
         && !with(ctx, |state| state.restored_focus(Some(widget)).is_some())
+        && app_opener(ctx, Some(widget)).is_none()
     {
         egui_focus::surrender(ctx, widget);
     }
@@ -2286,8 +2317,12 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
+    let app_opener = app_opener(ctx, focused);
+    let given_back = app_opener.as_ref().map(|rec| rec.stop.id);
+    let kept = given_back.and_then(|id| with(ctx, |state| state.app_filters.iter().find(|(of, _)| *of == id).map(|(_, filter)| *filter)));
+    note_app_filter(ctx, focused.filter(|_| on_app_widget));
     let (acts, entered, owner, scopes, goes_on) = with(ctx, |state| {
-        let (acts, entered) = nav::end(state, focused, on_app_widget, frame);
+        let (acts, entered) = nav::end(state, focused, on_app_widget, app_opener, frame);
         let rec = state.stop_of_focus();
         let scopes = rec.as_ref().map(|rec| state.scopes_around(rec.scope)).unwrap_or_default();
         (acts, entered, rec.map(|rec| rec.stop.keys.owner), scopes, state.pane_left.is_some())
@@ -2303,6 +2338,14 @@ pub(crate) fn end(ctx: &Context) {
     let dialog = craft_behavior::focus::key_owner(false, &present) == craft_behavior::KeyOwner::Class(OwnerClass::Dialog);
     with(ctx, |state| state.record.dialog = dialog);
     apply(ctx, acts);
+    if let Some(id) = given_back.filter(|id| egui_focus::focused(ctx) == Some(*id)) {
+        // The widget sets its filter again when it is drawn, which is after egui has read the next pass's keys.
+        if let Some(filter) = kept {
+            egui_focus::focus_with_filter(ctx, id, filter);
+        }
+        // egui hands the next pass's keys to the widget before `keys::begin` sees that the layer is gone.
+        crate::runtime::keys::hold_over(ctx);
+    }
     settle_given(ctx, app_widget);
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.
     let captured = crate::runtime::pointer::press_captured(ctx) || crate::runtime::drag::running(ctx);
