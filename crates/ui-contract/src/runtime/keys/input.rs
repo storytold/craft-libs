@@ -1040,7 +1040,11 @@ pub(crate) fn input_hook(
     let touch_end = crate::runtime::windows::let_go_at_touch_end(ctx, viewport, events);
     // A native modal or a modal layer in another viewport blocks this one (app-modal, 15.5).
     if overlay::modal_elsewhere(ctx, viewport) {
-        let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
+        let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos()).or_else(|| {
+            let at = crate::runtime::windows::pointer_of_turn(ctx, input, events.iter().map(|arrived| &arrived.event))?;
+            // Where another window of the app, the dialog's say, lies in front of this one, that window has the pointer.
+            (!crate::runtime::windows::WindowHost::of(ctx).covered_at(viewport, at)).then_some(at)
+        });
         // A release reads the pointer and the keys pressed as they are after the modal closes: the events it drops
         // still move the pointer and let keys go.
         let os = crate::runtime::windows::os_of(ctx);
@@ -1071,8 +1075,10 @@ pub(crate) fn input_hook(
                 note_focus(&mut stage.alt, &arrived.event);
             }
         });
-        let picked = sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
-        let mut dropped = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        // The canvas is open in its own window: a place in another window is none of its places.
+        let kept = hole.as_ref().filter(|hole| hole.viewport == viewport);
+        let picked = sampler::note_window_pick(ctx, viewport, events, kept);
+        let mut dropped = raw_input::drop_under_modal(events, kept, pointer);
         if picked {
             // The press is the pick's, not one beside a menu of the modal.
             dropped.buttons.retain(|button| *button != egui::PointerButton::Primary);
