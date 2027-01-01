@@ -465,6 +465,7 @@ impl FileChooser {
             PickKind::Save => (words.save_title.clone(), words.save.clone()),
             PickKind::Folder => (words.folder_title.clone(), words.choose.clone()),
         };
+        let ok = self.request.accept_label.clone().filter(|label| !label.trim().is_empty()).map_or(ok, craft_ui::runtime::env::Label::from);
         let title = self.request.title.clone().map_or(title, craft_ui::runtime::env::Label::from);
         let mut types: Vec<Choice<usize>> =
             self.request.filters.iter().enumerate().map(|(at, filter)| Choice::new(at, filter.name.clone())).collect();
