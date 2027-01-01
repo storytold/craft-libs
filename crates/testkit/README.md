@@ -734,6 +734,40 @@ let silent = craft_testkit::waiting::fill_waiting_places(
 - `silent.closed` holds what the server sent on each connection it closed, and `silent.waiting` the
   connections it left open.
 
+## contract
+
+The `contract` feature adds suites that hold for every command, every way to write a file and every kind
+of art of an app. The app describes itself once, and the rows of a suite come from its own lists, so a
+command that is added later is checked without a new test. The module is not built for `wasm32`.
+
+| Suite | The app gives | What holds |
+|---|---|---|
+| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change. A command that fails changes nothing. A parameter of the wrong type or out of its stated range is refused. |
+| `writers::check` | `WritesFiles`: the ways to write a file, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which no file can be made), and for a write that is canceled or fails: every file is as before, or the new one is whole. No temporary file stays. |
+| `painting::check` | `Paints`: scenes, their pictures and the bounds that the app reports | Paint lies inside the bounds, the bounds are not much larger, and a picture drawn in parts equals the whole. |
+
+```rust
+use craft_testkit::contract::{Part, commands};
+
+#[test]
+fn commands_keep_the_rules_1() {
+    // The first of four tests that share the commands.
+    let report = commands::check(&MyApp::new(), Part { index: 0, of: 4 });
+    assert_eq!(report.problems(KNOWN), Vec::<String>::new());
+    assert!(report.unchecked.len() * 4 < report.rows().len(), "{:?}", report.unchecked);
+}
+```
+
+- `KNOWN` lists the faults that the app has today as `Known { rule, rows, cause }`. The test fails on a
+  fault that is not in the list, and on a row of the list that no longer fails, so the entry goes with
+  the fix. Check with `unknown_rows` that no entry names a command that is gone.
+- `report.unchecked` has the commands that took none of the calls made for them, with the reason. Give
+  them values in `App::values`, a whole call in `App::calls`, or a document in `App::special`.
+- A row with a parameter or a destination is written `shape.move / dx`.
+- Put many kinds of objects in one document of `App::fixtures`, with some of them turned, in groups, hidden
+  and locked, and leave a step to redo: a command that changes nothing has to keep it.
+- No suite reads a clock, and none compares exact pixels.
+
 ## Origin
 
 ### serial

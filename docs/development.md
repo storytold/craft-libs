@@ -91,6 +91,10 @@ A `proptest!` test runs with inputs that proptest makes from a seed. CI for pull
 
 `scripts/test-property-seeds.py` fails when a workflow runs tests without the seed, and the lint rule `test/random-seed` when a test draws input that the seed does not reach ([craft-design-lint](../crates/design-lint/README.md)).
 
+## Suites for a whole app
+
+`craft_testkit::contract` checks what holds for every command, every way to write a file and every kind of art of an app: undo steps, refused parameters, whole files, and paint inside its bounds. The app describes itself once, and each suite takes its rows from the app's own lists ([craft-testkit](../crates/testkit/README.md#contract)). `crates/testkit/tests/it/contract.rs` has a small app that keeps every rule, and a fault for each rule that the suite has to find. Add one there with a new rule.
+
 ## Git downloads in CI
 
 A git download that stalls would keep a job waiting until its time limit. Every workflow with a job that runs cargo in its own steps sets five variables in its top-level `env`, so that cargo drops the download after 30 seconds and tries again, and `git` drops one that stays under 10,000 bytes a second for 60 seconds. `actions/checkout` then tries again. `scripts/test-git-downloads.py` lists them with the reason for each, and fails when a workflow lacks one. The shared workflows of craft-common-actions set their own; a job that gives the shared gate a `setup-command` that runs cargo passes the two variables of `git` in the gate's `env` input.
