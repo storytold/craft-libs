@@ -17,7 +17,7 @@
 //!
 //! The interpreter that draws a page (`interpret`, `raster`) reads the same default
 //! configuration, with its own code. Where both read it they agree on the rows that
-//! `tests/optional_content/renderer.rs` draws and compares (29, each read by [`properties`] and
+//! `tests/optional_content/renderer.rs` draws and compares (32, each read by [`properties`] and
 //! drawn):
 //! - no `/D`: every group shows (a file with no `/OCProperties` has no layers here, so
 //!   [`properties`] refuses every group);
@@ -30,10 +30,16 @@
 //! Where they differ, by design (each has a test in the same file):
 //! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
 //!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
-//! - Only groups listed in `/OCProperties /OCGs` whose object is a plain dictionary (a stream is none,
-//!   as for the renderer) are layers here;
-//!   the renderer takes any reference in `/ON` and `/OFF`, so it hides a group that `/OCGs` does
-//!   not list, or lists as a null or a reference to the group.
+//! - Only groups listed in `/OCProperties /OCGs` whose object is a plain dictionary are layers
+//!   here. The renderer also reads a stream's dictionary as a group, so a stream that `/OCGs`
+//!   lists is no layer here; likewise a catalog that is a stream. The renderer takes any reference
+//!   in `/ON` and `/OFF`, so it hides a group that `/OCGs` does not list, or lists as a null or a
+//!   reference to the group.
+//! - Everything else is read as the renderer reads it, which takes a stream's dictionary where it
+//!   wants a dictionary: `/OCProperties`, `/D`, a usage application, `/Usage` and its categories. An
+//!   edit never writes a stream back as a dictionary, so one that has to change such a value
+//!   returns [`LayerError::Damaged`] and leaves the document as it was; an edit that leaves it as
+//!   it is still works.
 //! - The renderer applies the View state only when its `view_auto_state` setting is on (the
 //!   default); here it always applies.
 //! - `/Locked` and the Print and Export states are read here only: the renderer draws for the
@@ -69,8 +75,11 @@
 //! A name an edit writes counts the same, once for each layer it is written to, as does the new group of
 //! [`add_layer`].
 //!
-//! References are followed as far as the reader follows them (32 hops); an edit that meets a longer
-//! chain returns [`LayerError::Damaged`] and does not take its end for absent.
+//! References are followed as far as the reader follows them (32 hops). An edit that has to open a
+//! value behind a longer chain, or one that is a reference cycle, returns [`LayerError::Damaged`]
+//! and does not take its end for absent. A value the edit only reads (`/AS` entries, `/BaseState`,
+//! `/Event`, `/Category`) behind a longer chain is skipped as the renderer skips it, and a
+//! `/OCProperties` or `/OCGs` behind one lists no layers.
 //!
 //! An edit also scans the file once for shared references. That scan has its own limits, and when
 //! it reaches one every object counts as shared. Not counted: what opening the file took, and the
@@ -175,8 +184,9 @@ pub enum LayerError {
 }
 
 /// The layers of `doc` that [`properties`] reads and [`set_properties`] edits, in the order of the
-/// catalog's `/OCProperties /OCGs` and each once. An entry whose object is not a dictionary, or is a
-/// membership dictionary (`/OCMD`), is no layer and is left out. Empty for a file without layers;
+/// catalog's `/OCProperties /OCGs` and each once. An entry whose object is not a plain dictionary (a
+/// stream is left out, though the renderer reads its dictionary), or is a membership dictionary
+/// (`/OCMD`), is no layer and is left out. Empty for a file without layers;
 /// the one error is [`LayerError::TooMuchWork`].
 pub fn layers(doc: &Document) -> Result<Vec<ObjRef>, LayerError> {
     let work = Work::reading_all(doc);
@@ -204,14 +214,14 @@ fn properties_with(reader: &mut Reader, layer: ObjRef) -> Result<LayerProperties
     let listed = listed_layers(reader)?;
     let group = require_group(reader, &listed, layer)?;
     let empty = Dict::new();
-    let group = plain_dict(&group).unwrap_or(&empty);
+    let group = group.as_dict().unwrap_or(&empty);
     // A group with no usable name is listed as "Layer", as a viewer lists it.
     let name = match &*reader.entry(group, b"Name") {
         Object::String(s) => s.to_text(),
         _ => "Layer".to_string(),
     };
     let usage = reader.entry(group, b"Usage");
-    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, plain_dict(&usage), config.unwrap_or(&empty), layer)))
+    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
 }
 
 /// The properties of `layer`, called `name` and with the `/Usage` `usage`, under `config`.
@@ -252,7 +262,7 @@ fn view_auto_state(reader: &mut Reader, config: &Dict, usage: Option<&Dict>, lay
 /// Runs `read` on the catalog's `/OCProperties` dictionary, if the file has one.
 fn with_properties<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Option<&Dict>) -> T) -> T {
     let catalog = reader.doc().root().map(|root| reader.get(root));
-    let ocp = catalog.as_deref().and_then(Object::as_dict).map(|catalog| reader.entry(catalog, b"OCProperties"));
+    let ocp = catalog.as_deref().and_then(plain_dict).map(|catalog| reader.entry(catalog, b"OCProperties"));
     read(reader, ocp.as_deref().and_then(Object::as_dict))
 }
 
@@ -267,7 +277,7 @@ fn with_default_config<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Op
 fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
     let Some(usage) = usage else { return OutputState::WhenVisible };
     let sub = reader.entry(usage, category);
-    let Some(sub) = plain_dict(&sub) else { return OutputState::WhenVisible };
+    let Some(sub) = sub.as_dict() else { return OutputState::WhenVisible };
     match reader.name_at(sub, key).as_deref() {
         Some(b"ON") => OutputState::Always,
         Some(b"OFF") => OutputState::Never,
@@ -278,7 +288,7 @@ fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key:
 /// What the catalog's `/OCProperties /OCGs` lists.
 fn listed_layers(reader: &mut Reader) -> Result<HashSet<ObjRef>, LayerError> {
     let root = reader.doc().root().ok_or(LayerError::NoCatalog)?;
-    if reader.get(root).as_dict().is_none() {
+    if plain_dict(&reader.get(root)).is_none() {
         return Err(LayerError::NoCatalog);
     }
     Ok(with_properties(reader, |reader, ocp| {
@@ -302,7 +312,9 @@ fn as_group(reader: &mut Reader, at: ObjRef) -> Option<Arc<Object>> {
     plain_dict(&group).is_some_and(|d| !is_membership(reader, d)).then_some(group)
 }
 
-/// A dictionary that is not a stream's: what the renderer reads as one, and what an edit writes.
+/// A dictionary that is not a stream's. Used only for the catalog and for a group in `/OCGs`,
+/// where this module is stricter than the renderer, which reads a stream's dictionary there too;
+/// everywhere else an object is read through [`Object::as_dict`] as the renderer does.
 fn plain_dict(object: &Object) -> Option<&Dict> {
     match object {
         Object::Dict(d) => Some(d),

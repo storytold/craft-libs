@@ -45,6 +45,9 @@ fn shows_in_properties(bytes: &[u8]) -> bool {
 }
 
 const VIEW_APP: &str = "<< /Event /View /Category [/View] /OCGs [5 0 R] >>";
+const STREAM_APP: &str = "<< /Event /View /Category [/View] /OCGs [5 0 R] /Length 0 >>\nstream\n\nendstream";
+const STREAM_USAGE: &str = "<< /View << /ViewState /OFF >> /Length 0 >>\nstream\n\nendstream";
+const STREAM_VIEW: &str = "<< /ViewState /OFF /Length 0 >>\nstream\n\nendstream";
 const VIEW_OFF: &str = "/Usage << /View << /ViewState /OFF >> >>";
 const VIEW_ON: &str = "/Usage << /View << /ViewState /ON >> >>";
 
@@ -98,6 +101,9 @@ fn same_meaning() -> Vec<Row> {
             true,
         ),
         Row("an indirect application is read", ocp(&auto("6 0 R")), VIEW_OFF, vec![VIEW_APP], false),
+        Row("an application that is a stream is read", ocp("/AS [6 0 R]"), VIEW_OFF, vec![STREAM_APP], false),
+        Row("a /Usage that is a stream is read", ocp(&auto(VIEW_APP)), "/Usage 6 0 R", vec![STREAM_USAGE], false),
+        Row("a /View usage category that is a stream is read", ocp(&auto(VIEW_APP)), "/Usage << /View 6 0 R >>", vec![STREAM_VIEW], false),
         Row("an indirect /AS array is read", ocp("/AS 6 0 R"), VIEW_OFF, vec!["[<< /Event /View /Category [/View] /OCGs [5 0 R] >>]"], false),
         Row(
             "a view state that is neither ON nor OFF gives no state",
@@ -238,13 +244,14 @@ fn a_membership_dictionary_that_ocgs_lists_is_still_not_a_layer() {
     assert!(properties(&doc, LAYER).unwrap().visible);
 }
 
-/// A listed group whose object is null, or only a reference to the group, is not a layer to the
-/// properties; the renderer hides the content by `/OFF`.
+/// A listed group whose object is null, a stream or only a reference to the group is not a layer
+/// to the properties; the renderer hides the content by `/OFF`.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_listed_group_that_is_null_or_a_reference_is_not_a_layer_to_the_properties() {
     let ocp = "<< /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
-    for (what, object) in [("null", "null"), ("a reference", "6 0 R")] {
+    let stream = "<< /Type /OCG /Name (Walls) /Length 0 >>\nstream\n\nendstream";
+    for (what, object) in [("null", "null"), ("a reference", "6 0 R"), ("a stream", stream)] {
         let bytes = page_with_group_object(ocp, object, "5 0 R");
         assert!(!drawn(&bytes), "{what}: the renderer reads /OFF");
         let doc = Document::open(Arc::new(bytes)).unwrap();

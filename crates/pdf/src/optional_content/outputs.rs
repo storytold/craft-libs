@@ -62,6 +62,7 @@ pub(crate) fn set_applied(
         let mut app = Slot::of(doc, entry, shared)?;
         let emptied = match &mut app.value {
             Object::Dict(d) => edit_application(doc, d, &mut change, shared)?,
+            Object::Stream(s) => keep_stream(doc, &mut s.dict, &mut change, shared)?,
             _ => false,
         };
         let indirect = app.is_indirect();
@@ -108,6 +109,7 @@ fn read_applications(reader: &mut Reader, entries: &[Object], event: &str, liste
 }
 
 /// What an edit asks of the applications for one event.
+#[derive(Clone)]
 struct Change<'a> {
     event: &'a str,
     layers: HashSet<ObjRef>,
@@ -150,6 +152,19 @@ fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, sha
     let groups = groups.close(doc)?;
     app.set("OCGs", groups);
     Ok(emptied)
+}
+
+/// Checks that `change` leaves the application `dict`, a stream's dictionary, as it is: the renderer
+/// reads it, but an edit can't write a stream as a dictionary. Refused when it would change it.
+fn keep_stream(doc: &mut Document, dict: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
+    let before = dict.clone();
+    let mut trial = change.clone();
+    let emptied = edit_application(doc, dict, &mut trial, shared)?;
+    if emptied || *dict != before {
+        return Err(LayerError::Damaged("a usage application that is a stream would have to change".into()));
+    }
+    *change = trial;
+    Ok(false)
 }
 
 /// A usage application (§8.11.4.4) applying `event`'s usage entry to `layers`.

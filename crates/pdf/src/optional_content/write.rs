@@ -109,9 +109,9 @@ fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, edit
     // The edited layers count too unless the edit asked for their visibility to change.
     let mut changed = was.symmetric_difference(&now).filter(|g| edit.visible.is_none() || !edited.contains(g));
     let shows_by_state = |g: &ObjRef| {
-        let group = plain_dict(&old.look(&Object::Ref(*g))).map(|d| {
+        let group = old.look(&Object::Ref(*g)).as_dict().map(|d| {
             let usage = old.entry(d, b"Usage");
-            output_state(&mut old, plain_dict(&usage), b"View", b"ViewState")
+            output_state(&mut old, usage.as_dict(), b"View", b"ViewState")
         });
         group.is_some_and(|state| state != OutputState::WhenVisible)
     };
@@ -156,7 +156,7 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
         return Err(LayerError::EmptyName);
     }
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
-    if doc.get(root).as_dict().is_none() {
+    if plain_dict(&doc.get(root)).is_none() {
         return Err(LayerError::NoCatalog);
     }
     let mut group = Dict::new();
@@ -246,8 +246,8 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, work: &Rc<
 
 fn has_view_state(reader: &mut Reader, group: &Dict) -> bool {
     let usage = reader.entry(group, b"Usage");
-    let Some(usage) = plain_dict(&usage) else { return false };
-    plain_dict(&reader.entry(usage, b"View")).is_some_and(|v| v.get(b"ViewState").is_some())
+    let Some(usage) = usage.as_dict() else { return false };
+    reader.entry(usage, b"View").as_dict().is_some_and(|v| v.get(b"ViewState").is_some())
 }
 
 /// A category of `/Usage`, its key, and the name to write there, or `None` to remove it.

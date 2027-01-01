@@ -241,7 +241,7 @@ fn a_stream_the_file_lists_is_no_layer_to_list_read_or_edit() {
 }
 
 #[test]
-fn a_usage_application_that_is_a_stream_is_none_for_reading_and_editing() {
+fn a_usage_application_that_is_a_stream_is_read_and_left_as_it_was() {
     let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
     let mut usage = Dict::new();
     let mut sub = Dict::new();
@@ -254,7 +254,7 @@ fn a_usage_application_that_is_a_stream_is_none_for_reading_and_editing() {
     let app = doc.add(Object::Stream(craft_pdf::cos::Stream { dict: app, raw: b"data".to_vec().into() }));
     set_config(&mut doc, "AS", Object::Array(vec![Object::Ref(app)]));
     let streamed = doc.get(app);
-    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "as the renderer reads it");
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never, "the stream's dictionary is the application");
     set_properties(&mut doc, l[0], &print(OutputState::Always)).unwrap();
     assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Always);
     assert_eq!(doc.get(app), streamed, "the stream is left as it was");

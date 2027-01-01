@@ -357,13 +357,15 @@ impl Slot {
         }
     }
 
-    /// The value as a dictionary to edit; anything else is replaced by an empty one.
-    pub(crate) fn into_dict(self) -> DictSlot {
+    /// The value as a dictionary to edit; a null or other non-dictionary value is replaced by an
+    /// empty one. A stream is refused: writing it back as a dictionary would drop its data.
+    pub(crate) fn into_dict(self) -> Result<DictSlot, LayerError> {
         let dict = match self.value {
             Object::Dict(d) => d,
+            Object::Stream(_) => return Err(LayerError::Damaged("a stream is where a dictionary would be edited".into())),
             _ => Dict::new(),
         };
-        DictSlot { target: self.target, dict }
+        Ok(DictSlot { target: self.target, dict })
     }
 
     /// What the parent entry should hold afterwards: the reference it held (its object written
@@ -396,11 +398,11 @@ pub(crate) struct DictSlot {
 
 impl DictSlot {
     pub(crate) fn take(doc: &Document, parent: &mut Dict, key: &[u8], shared: &Shared) -> Result<Self, LayerError> {
-        Ok(Slot::take(doc, parent, key, shared)?.into_dict())
+        Slot::take(doc, parent, key, shared)?.into_dict()
     }
 
     pub(crate) fn indirect(doc: &Document, r: ObjRef, work: &Rc<Work>) -> Result<Self, LayerError> {
-        Ok(Slot::of(doc, Object::Ref(r), &Shared::nothing(work))?.into_dict())
+        Slot::of(doc, Object::Ref(r), &Shared::nothing(work))?.into_dict()
     }
 
     pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
