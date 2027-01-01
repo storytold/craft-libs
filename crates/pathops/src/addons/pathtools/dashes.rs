@@ -8,6 +8,11 @@ use kurbo::{CubicBez, ParamCurveArclen};
 
 use super::{ACCURACY, TINY, part};
 
+/// The shortest rest (pt) at the end of a run that is a piece of its own. On a curve of up to about 10,000 pt, the cuts at
+/// both ends of a piece and its measured length are together off by less than this, so a piece has no rest when it is
+/// divided by its own length.
+const SHORTEST_REST: f64 = 1e-4;
+
 /// What a piece [`divide_dashes`] cuts is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece {
@@ -29,7 +34,8 @@ pub struct DashSpec {
     /// Fit to corners and ends: every run between corners and ends holds a whole number of dashes
     /// (and the gaps between them), all stretched or squeezed alike so it starts and ends on a
     /// dash; a closed subpath with no corner holds whole periods. Otherwise the lengths are exact
-    /// and the last piece of each run is what is left.
+    /// and the last piece of each run is what is left. A rest shorter than a ten-thousandth of a
+    /// point belongs to the piece before it, so a piece divided again by the same lengths stays whole.
     pub fit: bool,
 }
 
@@ -141,8 +147,10 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
         len / (count * dash + (count - 1.0) * gap)
     };
     let (dash, gap) = (dash * scale, gap * scale);
-    // Rounding (of the length measured, over many pieces): what is left past `end` is no piece.
-    let end = len - (len * 1e-9).max(TINY);
+    // What is left past `end` is no piece of its own: the length measured and the sum of many pieces are not exact. A
+    // fitted pattern leaves no rest but the rounding of that sum. A run or a dash shorter than the rest still makes a piece.
+    let shortest = if fit { TINY } else { SHORTEST_REST };
+    let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0);
     let most = (end / (dash + gap)).ceil() * if gap > 0.0 { 2.0 } else { 1.0 };
     if !(most.is_finite() && most <= room as f64) {
         return None;
@@ -251,6 +259,70 @@ mod tests {
         let long = SubPath::polyline(&[p(0.0, 0.0), p(1e8, 0.0), p(1e8, 1.1)], false);
         let pieces = divide_dashes(&long, None, DashSpec { dash: 1e9, ..EXACT }, 100).unwrap();
         assert_eq!(pieces, [(long, Piece::Dash)]);
+    }
+
+    /// Each piece of a curve, divided again by the lengths that made it, comes back to the bit as one dash.
+    #[test]
+    fn a_piece_divided_again_by_the_same_lengths_stays_whole() {
+        let p = Point::new;
+        let curve = SubPath::new(
+            vec![
+                Anchor::with_handles(p(0.0, 0.0), p(0.0, 0.0), p(300.0, 20.0)),
+                Anchor::with_handles(p(120.0, 250.0), p(-90.0, 200.0), p(210.0, 275.0)),
+                Anchor::with_handles(p(400.0, 90.0), p(390.0, 400.0), p(400.0, 90.0)),
+            ],
+            false,
+        );
+        for (dash, gap) in [(7.3, 0.0), (10.0, 0.0), (31.7, 0.0), (10.0, 3.1), (7.3, 12.9)] {
+            let spec = DashSpec { dash, gap, fit: false };
+            let pieces = divide_dashes(&curve, None, spec, 1000).unwrap();
+            assert!(pieces.len() > 20, "dash {dash}, gap {gap}: {}", pieces.len());
+            for (piece, kind) in pieces {
+                // A gap longer than a dash is divided in its turn.
+                if kind == Piece::Gap && gap > dash {
+                    continue;
+                }
+                assert_eq!(divide_dashes(&piece, None, spec, 1000).unwrap(), [(piece, Piece::Dash)], "dash {dash}, gap {gap}");
+            }
+        }
+    }
+
+    /// A rest shorter than a ten-thousandth of a point is a part of the last dash, and a longer one is a piece. A run or
+    /// a dash that is that short itself still makes pieces, and the last one ends where the run does.
+    #[test]
+    fn a_rest_shorter_than_a_ten_thousandth_of_a_point_belongs_to_the_last_dash() {
+        for (len, dash, count) in [
+            (20.0, 10.0, 2),
+            (20.0 + 9e-5, 10.0, 2),
+            (20.0 + 1.1e-4, 10.0, 3),
+            (5e-5, 10.0, 1),
+            (1e-8, 10.0, 1),
+            (4e-5, 1e-5, 4),
+            (4.4e-5, 1e-5, 4),
+            (4.6e-5, 1e-5, 5),
+        ] {
+            let pieces = divide_dashes(&line(len), None, DashSpec { dash, ..EXACT }, 100).unwrap();
+            assert_eq!(pieces.len(), count, "{len} by {dash}");
+            assert_eq!(pieces[count - 1].0.anchors.last().unwrap().p, Point::new(len, 0.0), "{len} by {dash}");
+        }
+    }
+
+    /// A fitted loop holds whole periods, so its last gap stays also when it is shorter than a ten-thousandth of a point.
+    #[test]
+    fn a_fitted_loop_keeps_a_very_short_last_gap() {
+        let (p, k) = (Point::new, 11.0);
+        let circle = SubPath::new(
+            vec![
+                Anchor::with_handles(p(20.0, 0.0), p(20.0, -k), p(20.0, k)),
+                Anchor::with_handles(p(0.0, 20.0), p(k, 20.0), p(-k, 20.0)),
+                Anchor::with_handles(p(-20.0, 0.0), p(-20.0, k), p(-20.0, -k)),
+                Anchor::with_handles(p(0.0, -20.0), p(-k, -20.0), p(k, -20.0)),
+            ],
+            true,
+        );
+        let pieces = divide_dashes(&circle, None, DashSpec { dash: 10.0, gap: 5e-5, fit: true }, 100).unwrap();
+        let kinds: Vec<Piece> = pieces.iter().map(|(_, kind)| *kind).collect();
+        assert_eq!(kinds, [Piece::Dash, Piece::Gap].repeat(13));
     }
 
     #[test]

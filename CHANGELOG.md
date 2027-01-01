@@ -336,6 +336,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
   instead of the arrow.
 
+### craft-pathops: dashes divided again by the same lengths stay whole
+
+- `divide_dashes` without `fit` gives a rest shorter than 0.0001 pt at the end of a run to the piece before it. Before, a
+  dash cut from a curve could measure a few millionths of a point more than the dash length, and dividing it again cut a
+  piece of that length off its end.
+- A dash length below 0.0002 pt still divides a run into dashes: only a rest shorter than half a dash joins the last one.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut
