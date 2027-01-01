@@ -1,14 +1,15 @@
-//! The frame loop: installed options, the one-press rule, the per-frame output, and the command states a settled
-//! memoized view shows.
+//! The frame loop: installed options, the one-press rule, the per-frame output, the command states a settled memoized
+//! view shows, and the ids of what follows a view that did not run.
 
 use craft_ui::contract::{
-    CommandSet, Common, Component, Container, ContainerProps, Cx, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Show as _,
+    CommandSet, Common, Component, Container, ContainerProps, Cx, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
     ShowContainer as _,
 };
 use craft_ui::runtime::commands::{CommandGate, CommandInput, CommandRef};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, MemoRun, is_measuring, last_frame_memo_runs, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -29,6 +30,64 @@ fn kinds(events: &[Event]) -> Vec<&'static str> {
             _ => "other",
         })
         .collect()
+}
+
+/// What a body shows after a memoized view has the same ids in a pass that runs the view and in one that replays it.
+#[trial]
+fn what_follows_a_memoized_view_keeps_its_ids_as_the_view_replays() {
+    let mut frames = Frames::new();
+    let version = Cell::new(0_u32);
+    let after = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 100.0)), |ui| {
+            let _ = MemoView::new("view", version.get(), |_: &mut u32, ui: &mut Ui| {
+                Block::new(Vec2::new(40.0, 20.0)).show(ui);
+            })
+            .show(ui);
+            if !ui.is_sizing_pass() && !is_measuring(ui.ctx()) {
+                after.borrow_mut().push(ui.next_auto_id());
+            }
+        });
+    };
+    let runs = |frames: &Frames| -> Vec<MemoRun> { last_frame_memo_runs(&frames.ctx).into_iter().map(|(_, _, run)| run).collect() };
+    frames.idle(10, &mut show);
+    assert_eq!(runs(&frames), [MemoRun::Replayed], "the settled view replays");
+    let replayed = after.take().pop().expect("the body showed");
+    version.set(1);
+    frames.frame(vec![], &mut show);
+    assert!(runs(&frames).contains(&MemoRun::Ran), "the changed view runs");
+    assert_eq!(after.borrow().first(), Some(&replayed), "the id after the view that ran");
+}
+
+/// What a scrolled body shows after a child out of view has the same ids once the child is in view and runs.
+#[trial]
+fn what_follows_a_child_out_of_view_keeps_its_ids_as_the_child_runs() {
+    let mut frames = Frames::new();
+    let reveal = Cell::new(false);
+    let after = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 100.0)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("body").show(ui, |ui, _| {
+                Block::new(Vec2::new(40.0, 600.0)).show(ui);
+                let ran = Cell::new(false);
+                Lazy::new("child", 20.0).reveal(reveal.get()).show(ui, |ui| {
+                    ran.set(true);
+                    Block::new(Vec2::new(40.0, 20.0)).show(ui);
+                });
+                if !ui.is_sizing_pass() && !is_measuring(ui.ctx()) {
+                    after.set(Some((ran.get(), ui.next_auto_id())));
+                }
+            });
+        });
+    };
+    frames.idle(10, &mut show);
+    let (ran, skipped) = after.get().expect("the body showed");
+    assert!(!ran, "the child starts out of view");
+    reveal.set(true);
+    frames.idle(1, &mut show);
+    reveal.set(false);
+    frames.idle(60, &mut show);
+    assert_eq!(after.get(), Some((true, skipped)), "the child in view ran, and the id after it is the one it had");
 }
 
 /// H0: a pass carries at most one press, as its last pointer event; later events lead the next frame, and a

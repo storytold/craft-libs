@@ -1727,6 +1727,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            focus::registration::record_rename(ctx, editor.response.id);
             let accepted_name = editor.events.iter().rev().find_map(|event| match event {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,

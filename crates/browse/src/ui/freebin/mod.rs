@@ -517,6 +517,6 @@ impl<K: TextureKey> Collection for FreeBin<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(craft_ui::text::TextField::new(name.to_owned(), draft).show_at(ui, label))
+        Some(craft_ui::text::rename_field(draft, name).show_at(ui, label))
     }
 }

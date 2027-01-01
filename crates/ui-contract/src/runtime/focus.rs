@@ -10,7 +10,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
+pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
 
@@ -2441,6 +2441,64 @@ pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
             .is_some_and(|scope| matches!(scope.policy.initial, Initial::Keep | Initial::KeyboardControl))
     });
     keeps && focus_in_scope(ctx, layer) == Some(false)
+}
+
+/// What the popup window of an `Initial::KeepAnchor` layer needs the keys for, as its pass leaves the focus in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyNeed {
+    /// The pointer is pressed in the window, or a list opened from inside it is open: what follows decides.
+    Unsettled,
+    /// Nothing is focused, or the collection the layer names for its opener's list keys (`FocusPolicy::list`) is.
+    #[default]
+    None,
+    /// Another control has the focus.
+    Control,
+    /// A text field or a shortcut recorder has the focus.
+    Typing,
+}
+
+/// What the running viewport, the popup window of the `Initial::KeepAnchor` layer `layer`, needs the keys for.
+pub(crate) fn key_need(ctx: &Context, layer: Id) -> KeyNeed {
+    let pointer = crate::runtime::pointer::frame_raw(ctx);
+    if !pointer.buttons.is_empty() {
+        return KeyNeed::Unsettled;
+    }
+    if pointer.press.is_some() || !pointer.releases.is_empty() {
+        // The focus moves to what the pointer pressed at the end of the frame.
+        crate::runtime::egui::repaint::request(ctx);
+        return KeyNeed::Unsettled;
+    }
+    let (nested, list) = with(ctx, |state| {
+        let nested = state
+            .scopes
+            .iter()
+            .any(|(id, scope)| *id != layer && scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener.is_some());
+        (nested, state.scopes.get(&layer).and_then(|scope| scope.policy.list))
+    });
+    if nested {
+        return KeyNeed::Unsettled;
+    }
+    match focused_rec(ctx) {
+        None => KeyNeed::None,
+        Some(rec) if takes_letters(&rec.stop.keys) => KeyNeed::Typing,
+        Some(rec) if list.is_some_and(|list| rec.stop.id == list || rec.stop.arena == Some(list)) && !in_row(ctx, &rec) => KeyNeed::None,
+        Some(_) => KeyNeed::Control,
+    }
+}
+
+/// Whether the stop `rec` is a control inside a collection's row, which takes keys of its own.
+fn in_row(ctx: &Context, rec: &StopRec) -> bool {
+    with(ctx, |state| rec.stop.group.and_then(|group| state.current_group(group)).is_some_and(|group| group.row))
+}
+
+/// Whether the running viewport, the opener's, takes the keys back from a popup window that needs them for `need`. A text
+/// field that keeps its draft through a press on a control of its popup (`KeyUse::holds_drafts`) keeps its typing too.
+pub(crate) fn opener_takes_keys(ctx: &Context, need: KeyNeed) -> bool {
+    match need {
+        KeyNeed::None => true,
+        KeyNeed::Control => focused_rec(ctx).is_some_and(|rec| rec.stop.text && rec.stop.keys.holds_drafts),
+        KeyNeed::Unsettled | KeyNeed::Typing => false,
+    }
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

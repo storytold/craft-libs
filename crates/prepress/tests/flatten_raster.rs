@@ -50,7 +50,11 @@ fn scene_round_trip(id: &str, tol: u8) -> u8 {
 fn scene_planes(id: &str, tol: u8) -> (u8, Plates, Plates) {
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();
     let s = scenes.iter().find(|s| s.id == id).unwrap();
-    let pdf = reference::write(s, &Context { scenes: &scenes, font: font() }).unwrap().pdf;
+    let reference::Output { pdf, notes } = reference::write(s, &Context { scenes: &scenes, font: font() }).unwrap();
+    // What the page lacks, such as `F02: text "HHH" skipped (CRAFT_PDF_TEST_FONT_DIR not set)`.
+    for note in &notes {
+        eprintln!("{note}");
+    }
     let opts = FlattenPageOptions { flatten: FlattenOptions { raster_dpi: 72.0, ..FlattenOptions::default() }, ..FlattenPageOptions::default() };
     let start = Instant::now();
     let (flat, report) = flatten_page(&pdf, 0, &opts).unwrap();
