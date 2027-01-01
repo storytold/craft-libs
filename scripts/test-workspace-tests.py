@@ -32,6 +32,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-test-groups.py
   python3 scripts/test-ci-root.py
   python3 scripts/test-ci-deny-warnings.py
+  python3 scripts/test-early-tests.py
   python3 scripts/test-workflow-profiles.py
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
@@ -91,9 +92,14 @@ def lint(os_name, fail="", source=None):
 # Stand-ins for the programs the test steps start: each prints its arguments (cargo without its
 # name, as above), and cargo fails with 17 on the command named in $FAIL. `nextest archive` writes
 # an empty file at its --archive-file path. Told to print Cargo's JSON messages, cargo prints one
-# before that line, with its arguments.
+# before that line, with its arguments. `python` runs the command of scripts/early-tests.py. Every
+# `nextest run` goes through that script, and cargo marks one that does not, and any other command
+# that does.
 FAKE_CARGO = """#!/usr/bin/env bash
 line="$*"
+through=
+if [ "${1:-} ${2:-}" = "nextest run" ]; then through=early-tests.py; fi
+if [ "${THROUGH:-}" != "$through" ]; then line="(through '${THROUGH:-}') $line"; fi
 if [ -n "${CRAFT_UI_AUDIT_REPLAY:-}" ]; then line="AUDIT $line"; fi
 case "$line" in
   *message-format*) printf '{"reason":"compiler-artifact","args":"%s"}\\n' "$line" ;;
@@ -107,6 +113,12 @@ if [ "${1:-} ${2:-}" = "nextest archive" ]; then
   done
 fi
 """
+FAKE_PYTHON = """#!/usr/bin/env bash
+test "$1" = scripts/early-tests.py || exit 31
+shift
+export THROUGH=early-tests.py
+exec "$@"
+"""
 FAKE_POWERSHELL = """#!/usr/bin/env bash
 echo powershell.exe
 """
@@ -115,7 +127,7 @@ echo powershell.exe
 def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", inspect=None, **env):
     # `inspect`, when given, is called with the archive directory before it is removed.
     with tempfile.TemporaryDirectory() as tmp:
-        for program, text in (("cargo", FAKE_CARGO), ("powershell.exe", FAKE_POWERSHELL)):
+        for program, text in (("cargo", FAKE_CARGO), ("python", FAKE_PYTHON), ("powershell.exe", FAKE_POWERSHELL)):
             path = Path(tmp) / program
             path.write_text(text)
             path.chmod(0o755)

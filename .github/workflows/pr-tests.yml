@@ -58,7 +58,7 @@ jobs:
     with:
       pr: ${{ inputs.pr }}
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf libwayland-dev
       # The targets of OTHER_SYSTEMS in scripts/pr-tests.py.
       targets: wasm32-unknown-unknown, x86_64-unknown-freebsd, x86_64-pc-windows-gnu
       tools: ""
@@ -75,8 +75,8 @@ jobs:
         selected=$(python3 -I "$RUNNER_TEMP/pr-tests.py" lint-packages --compare "$TEST_LINT_BASE")
         read -ra packages <<<"$selected"
         failed=0
-        for check in workspace-concurrency wasm-test-targets workspace-tests test-groups ci-root ci-deny-warnings workflow-profiles \
-          property-seeds git-downloads workflow-limits split-jobs fetch-test-data pr-tests; do
+        for check in workspace-concurrency wasm-test-targets workspace-tests test-groups ci-root ci-deny-warnings early-tests \
+          workflow-profiles property-seeds git-downloads workflow-limits split-jobs fetch-test-data pr-tests; do
           if [ -f "scripts/test-$check.py" ]; then
             python3 "scripts/test-$check.py" || failed=1
           else
@@ -251,7 +251,7 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           set -euo pipefail
-          cp scripts/pr-tests.py "$RUNNER_TEMP/pr-tests.py"
+          cp scripts/pr-tests.py scripts/early-tests.py "$RUNNER_TEMP/"
           python3 -I "$RUNNER_TEMP/pr-tests.py" checkout --head="$HEAD_SHA" --branch="$BRANCH" --base="$BASE"
       # As workspace.yml names it, with the command of the `profile` step of scripts/ci-workspace-tests.sh. A head that
       # conflicts with main can lack that step.
@@ -268,9 +268,9 @@ jobs:
         uses: storytold/craft-common-actions/actions/gate-setup@main
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-          linux-env: WGPU_BACKEND=vulkan
+          linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
           dev-strip: "true"
-          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf libwayland-dev
           tools: cargo-nextest@0.9.150
           cache-version: ${{ steps.cache.outputs.version }}
           cache-job: gate
@@ -290,6 +290,7 @@ jobs:
       # The build and the tests share one end time. At that time `timeout` ends the build with everything it started, as
       # nextest leaves Cargo running when a signal ends it during a build. For the tests, `--foreground` signals nextest
       # alone: nextest passes the signal on and prints its summary, and at a second signal it kills its tests at once.
+      # early-tests.py then lists the tests that said that they skip something, also after a failure and at the limit.
       - name: Test
         id: result
         shell: bash
@@ -311,8 +312,8 @@ jobs:
           status=0
           timeout --kill-after=60 "$(seconds)" "${nextest[@]}" --no-run 2>&1 | tee "$RUNNER_TEMP/tests.log" || status=$?
           if [ "$status" = 0 ]; then
-            timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" --no-fail-fast --no-tests=warn 2>&1 \
-              | tee -a "$RUNNER_TEMP/tests.log" || status=$?
+            python3 -I "$RUNNER_TEMP/early-tests.py" timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" \
+              --no-fail-fast --no-tests=warn 2>&1 | tee -a "$RUNNER_TEMP/tests.log" || status=$?
           fi
           python3 -I "$RUNNER_TEMP/pr-tests.py" result --log="$RUNNER_TEMP/tests.log" --status="$status" \
             --minutes="$MINUTES" --crates="$CRATES" --left="$LEFT" --note="$NOTE"

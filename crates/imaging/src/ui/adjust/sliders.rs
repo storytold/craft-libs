@@ -11,12 +11,12 @@ pub(crate) mod stories;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
+use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Reader, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::{AfterSlider, FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
 use craft_ui::style::DataColor;
-use craft_ui::text::UnitPlacement;
+use craft_ui::text::{RangeAlert, UnitPlacement};
 use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
@@ -62,6 +62,16 @@ pub struct AdjustField {
     invalid: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
+    /// Typed text that starts with a number commits as that number ([`Self::reads_leading_number`]).
+    leading_number: bool,
+    /// The field's keys step from the value as it is ([`Self::steps_from_value`]).
+    steps_from_value: bool,
+    /// A leading `+` in typed text is the number's sign ([`Self::reads_plus_as_sign`]).
+    plus_is_sign: bool,
+    /// The field takes whole numbers only and reports a typed fraction ([`Self::whole_only`]).
+    whole_only: bool,
+    /// The value an emptied field commits ([`Self::empty_as`]).
+    empty: Option<f64>,
 }
 
 impl AdjustField {
@@ -79,6 +89,11 @@ impl AdjustField {
             refuse_letters: false,
             invalid: None,
             signed_unitless_range_tip: None,
+            leading_number: false,
+            steps_from_value: false,
+            plus_is_sign: false,
+            whole_only: false,
+            empty: None,
         }
     }
 
@@ -127,6 +142,49 @@ impl AdjustField {
         self
     }
 
+    /// Typed text that starts with a number and goes on with text that is not part of it commits as that number, held
+    /// in the range: "3abc" is 3. Text that the field reads whole reads as before, and text with no leading number
+    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. Text that runs on for
+    /// more than 64 characters before its first letter that no number takes has no leading number, so a long paste
+    /// costs no more to read than a short one and a long number is never read cut short.
+    #[must_use]
+    pub fn reads_leading_number(mut self) -> Self {
+        self.leading_number = true;
+        self
+    }
+
+    /// The number field's Up and Down keys add one step to the value as it is and Shift+Up and Shift+Down ten, held
+    /// in the range: 7 with Shift+Up is 17, not 10. The slider's keys are unchanged.
+    #[must_use]
+    pub fn steps_from_value(mut self) -> Self {
+        self.steps_from_value = true;
+        self
+    }
+
+    /// A leading `+` in typed text is the number's sign, not a relative edit: "+9" is 9 whatever the value was.
+    #[must_use]
+    pub fn reads_plus_as_sign(mut self) -> Self {
+        self.plus_is_sign = true;
+        self
+    }
+
+    /// The field takes whole numbers only: a typed fraction commits rounded to the nearest whole number, held in the
+    /// range, and is reported like a value typed past the range, so a host that asks for the report shows its range
+    /// alert.
+    #[must_use]
+    pub fn whole_only(mut self) -> Self {
+        self.whole_only = true;
+        self
+    }
+
+    /// A field emptied and committed (Enter, Tab, focus loss) commits `x`, held in the range, instead of keeping its
+    /// value; it is not reported as out of range. A value that is not finite is ignored.
+    #[must_use]
+    pub fn empty_as(mut self, x: f64) -> Self {
+        self.empty = x.is_finite().then_some(x);
+        self
+    }
+
     /// The value the row stores for `x`: rounded to the places of its step.
     pub fn round(&self, x: f64) -> f64 {
         let scale = 10f64.powi(decimals_for_step(self.stride()) as i32);
@@ -160,18 +218,31 @@ impl AdjustField {
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
-        if self.unreadable.is_some() || self.refuse_letters {
-            // The locale's reader, as the field's own codec has it: words that are not numbers read as `unreadable` when
-            // it is set, and letters stay out of the text with `refuse_letters`.
+        if self.steps_from_value {
+            slider = slider.step_keeps_decimals();
+        }
+        if self.whole_only {
+            slider = slider.whole_only();
+        }
+        if self.unreadable.is_some() || self.leading_number || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
+            // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`,
+            // text that starts with a number read as that number, and letters kept out of the text with `refuse_letters`.
             let reader = Env::of(ui).units().reader(self.unit_kind);
-            let mut codec = NumberCodec::new(reader, decimals_for_step(self.stride()));
-            if let Some(unreadable) = self.unreadable {
-                codec =
-                    codec.or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
-            }
-            if self.refuse_letters {
-                codec = codec.refuse_letters_but_marks();
-            }
+            let unreadable = self.unreadable;
+            let leading = self.leading_number.then(|| reader.clone());
+            let codec = NumberCodec::new(reader, decimals_for_step(self.stride())).or_parse_from(move |text, start| {
+                let word = text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric);
+                match unreadable {
+                    Some(unreadable) if word => Some(unreadable),
+                    _ => leading.as_ref().and_then(|reader| leading_number(reader, text, start)),
+                }
+            });
+            let codec = if self.plus_is_sign { codec.absolute_plus() } else { codec };
+            let codec = match self.empty {
+                Some(empty) => codec.empty_as(self.clamp(if self.whole_only { empty.round() } else { empty })),
+                None => codec,
+            };
+            let codec = if self.refuse_letters { codec.refuse_letters_but_marks() } else { codec };
             slider = slider.number_codec(codec);
         }
         if self.invalid.is_some() {
@@ -238,6 +309,47 @@ impl AdjustField {
     pub fn posterize_dialog(words: &AdjustWords) -> Vec<AdjustField> {
         Self::posterize(words).into_iter().map(|field| field.refuse_letters().invalid_as(2.0)).collect()
     }
+}
+
+/// The most characters a leading number [`leading_number`] reads can have. Each read scans its whole prefix, so trying
+/// every prefix of a long paste ("3" and a page of letters) would take time quadratic in its length; trying only the
+/// prefixes this long or shorter keeps the work bounded. A leading number longer than this is not one these fields
+/// take.
+const LEADING_NUMBER_CHARS: usize = 64;
+
+/// The number at the start of `text` that `reader` reads: that of its longest leading part that `reader` takes whole,
+/// or `None` where no such part is a number. `start` is the value the edit started from, which relative input ("+3")
+/// adds to, as the reader got it. Every such part ends before the first character `reader` never reads
+/// ([`ends_reading`]), so only the text before it is tried. Where that text is longer than [`LEADING_NUMBER_CHARS`]
+/// there is no number: a cut inside it could split one (63 zeros and "30abc" would read as 3). Nor is there one where
+/// the part read is followed by the other of `.` and `,` than the reader's decimal mark and a digit: that is a
+/// fraction typed with the other mark ("12,7" for 12.7), which is refused, not read as its whole part.
+fn leading_number(reader: &Reader, text: &str, start: Option<f64>) -> Option<f64> {
+    let head = match text.char_indices().take(LEADING_NUMBER_CHARS + 1).find(|&(_, c)| ends_reading(reader, c)) {
+        Some((at, _)) => &text[..at],
+        None if text.chars().nth(LEADING_NUMBER_CHARS).is_some() => return None,
+        None => text,
+    };
+    let (end, number) = head
+        .char_indices()
+        .rev()
+        .map(|(at, c)| at + c.len_utf8())
+        .find_map(|end| reader.read(&head[..end], start).ok().filter(|x| x.is_finite()).map(|x| (end, x)))?;
+    // "12,7" where the decimal mark is `.` is a fraction typed with the other mark, not 12 and text to drop.
+    let other = match reader.decimal_separator() {
+        '.' => Some(','),
+        ',' => Some('.'),
+        _ => None,
+    };
+    let mut rest = head[end..].chars();
+    let other_fraction = other.is_some() && rest.next() == other && rest.next().is_some_and(char::is_numeric);
+    (!other_fraction).then_some(number)
+}
+
+/// Whether `reader` never reads `c`: a letter that is neither a product sign (`x`, `X`) nor in one of its unit
+/// spellings. Digits, marks, signs, operators, brackets and spaces can all be read, so none of them ends the reading.
+fn ends_reading(reader: &Reader, c: char) -> bool {
+    c.is_alphabetic() && !matches!(c, 'x' | 'X') && !reader.spells_unit_with(c)
 }
 
 /// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
@@ -358,17 +470,35 @@ pub(super) struct Run<'b, 'a, V: Value> {
     submitted: bool,
     escaped: bool,
     unparsed: bool,
+    /// A row's typed value held to its range in this pass.
+    out_of_range: Option<RangeAlert>,
 }
 
 impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// A pass over `now`, with the value a running gesture began with.
     pub(super) fn start(bind: &'b mut Bind<'a, V>, context: AdjustContext, now: V, began: Option<V>) -> Self {
-        Run { bind, context, now, began, events: EditEvents::new(), scaffold: None, submitted: false, escaped: false, unparsed: false }
+        Run {
+            bind,
+            context,
+            now,
+            began,
+            events: EditEvents::new(),
+            scaffold: None,
+            submitted: false,
+            escaped: false,
+            unparsed: false,
+            out_of_range: None,
+        }
     }
 
     /// The value a gesture that runs on began with, for the editor's memory.
     pub(super) fn began(&self) -> Option<V> {
         self.began.clone()
+    }
+
+    /// The range alert of a row's value typed out of range (or a fraction in a whole-only row) in this pass, once.
+    pub(super) fn take_out_of_range(&mut self) -> Option<RangeAlert> {
+        self.out_of_range.take()
     }
 
     /// Lifts a part's `edit` onto the editor's value: the same gesture, with the value `make` builds of the value the
@@ -447,11 +577,14 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         set: impl Fn(&V, f64) -> V,
     ) {
         let context = self.context;
-        let out = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui);
+        let shown = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui);
         // Text the field could not read, let go by Tab, Enter or focus loss, commits as the row's `invalid_as` value;
         // cleared text keeps the value.
-        let invalid = field.invalid.filter(|_| out.invalid_entry.is_some() && out.emptied.is_none());
-        let mut edit = out.edit;
+        let invalid = field.invalid.filter(|_| shown.invalid_entry.is_some() && shown.emptied.is_none());
+        if shown.out_of_range.is_some() {
+            self.out_of_range = shown.out_of_range;
+        }
+        let mut edit = shown.edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
