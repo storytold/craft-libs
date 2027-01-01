@@ -1653,10 +1653,15 @@ fn field_pictures_after_a_refused_mbaff_frame_are_refused_up_to_an_idr_picture()
     assert!(matches!(dec.decode(&slice_nal(&frame, false), 2), Err(super::Error::Unsupported(_))));
     // this pair is predicted from the frame that is missing
     assert!(matches!(dec.decode(&fields(false, 3), 3), Err(super::Error::Unsupported(_))));
-    let mut out = dec.decode(&fields(true, 0), 4).unwrap();
-    out.extend(dec.decode(&fields(false, 1), 5).unwrap());
+    // an IDR picture that is refused itself leaves the old references in place
+    dec.set_memory_budget(0);
+    assert!(matches!(dec.decode(&fields(true, 0), 4), Err(super::Error::Invalid(_))));
+    dec.set_memory_budget(1 << 30);
+    assert!(matches!(dec.decode(&fields(false, 1), 5), Err(super::Error::Unsupported(_))));
+    let mut out = dec.decode(&fields(true, 0), 6).unwrap();
+    out.extend(dec.decode(&fields(false, 1), 7).unwrap());
     out.extend(dec.flush());
-    assert_eq!(out.iter().map(|p| p.pts).collect::<Vec<_>>(), [0, 1, 4, 5]);
+    assert_eq!(out.iter().map(|p| p.pts).collect::<Vec<_>>(), [0, 1, 6, 7]);
 }
 
 /// Damaged field pictures never panic. libx264 codes no field pictures, so the hostile sweep over
