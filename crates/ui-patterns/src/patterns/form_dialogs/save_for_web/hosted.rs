@@ -770,7 +770,7 @@ impl StackDialog for HostedSaveForWeb {
                 hosted_reset: Some(&mut self.reset),
                 ..dialog
             };
-            // Hosted field setters and the host's Reset already report reduction changes to the host.
+            // The field setters and both Resets of a hosted dialog file their `Restore` themselves.
             dialog.show_with_bound_restore(ui, false)
         };
         if !measuring {
@@ -786,6 +786,10 @@ impl StackDialog for HostedSaveForWeb {
         }
         self.preset_events.extend(shown.preset_events);
         self.table_events.extend(shown.table);
+        // The footer's Reset runs after the body, and `shown` has the options that the body left.
+        if !measuring {
+            self.restore_if_reduced(shown.options.reduction());
+        }
         self.browser_pressed |= shown.browser_preview;
         self.output_settings_pressed |= shown.output_settings;
         self.optimize_opened |= shown.optimize_open;

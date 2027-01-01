@@ -448,24 +448,38 @@ fn a_change_between_two_passes_ends_the_refusal_of_the_host() {
     }
 }
 
-/// A refusal of the values that the dialog opened with holds through a Reset, which sets the same ones.
+/// Refused values stay refused when a Reset and a set between two passes restore them, because a host that compares the
+/// values of each pass finds no change. The dialog opened with the refused values, or a set gave them.
 #[trial]
 fn a_reset_to_the_refused_values_keeps_the_refusal_of_the_host() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = super::hosted::fixture(&host);
-    let ctx = fixture.ctx().clone();
-    let dialog =
-        HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values));
-    let id = host.borrow_mut().open(dialog);
-    fixture.idle(6);
-    host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
-    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
-    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the size is reset");
-    for passes in [0, 1] {
-        fixture.idle(passes);
-        assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "after {passes} passes: OK does not answer with the refused values");
+    for opened_with in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+            PropertiesDialog::new("properties", "Properties", tabs(), values)
+        }));
+        fixture.idle(6);
+        let set = || assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
+        let reset = || assert!(host.borrow_mut().reset_by_id(&ctx, id), "the size is reset");
+        if !opened_with {
+            set();
+        }
+        host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
+        if opened_with {
+            set();
+            reset();
+        } else {
+            reset();
+            set();
+        }
+        for passes in [0, 1] {
+            fixture.idle(passes);
+            let confirmed = host.borrow_mut().confirm_by_id(&ctx, id);
+            assert!(!confirmed, "opened with {opened_with}, after {passes} passes: OK does not answer with the refused values");
+        }
+        assert_eq!(refusal_drawn(&fixture), (true, true), "opened with {opened_with}: the reason shows and OK stays off");
     }
-    assert_eq!(refusal_drawn(&fixture), (true, true), "the reason shows and OK stays off");
 }
 
 #[trial]

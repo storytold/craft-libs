@@ -33,7 +33,6 @@ use egui::{Response, Ui};
 
 use serde::{Deserialize, Serialize};
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 mod options;
@@ -362,9 +361,6 @@ struct Live {
     picked_preset: Option<String>,
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
-    /// The Reset button was pressed since the last pass: the next one files a `Restore` event when that changed the
-    /// reduction.
-    reset_pressed: bool,
     optimize: OptimizeRows,
 }
 
@@ -405,7 +401,6 @@ impl Default for Live {
             preset: PresetState::new(),
             picked_preset: None,
             renamed_preset: None,
-            reset_pressed: false,
             optimize: OptimizeRows::default(),
         }
     }
@@ -778,8 +773,6 @@ impl<'a> SaveForWebDialog<'a> {
         let units = env.units();
         let hint = zoom_hint(&env, &words);
 
-        // The host files its own `Restore` event as it resets, so the pass that follows files none for it.
-        let host_reset = Cell::new(hosted_reset.as_deref().is_some_and(FormReset::is_pending));
         // PLAN: `FormDialog::enter_confirms` is fixed before the body runs, so it cannot follow the Optimize rows' state,
         // which lives in the body's memory slot; the body's validity gives the same result: while the rows are open the
         // dialog cannot be accepted and Enter is the rows' OK.
@@ -793,11 +786,7 @@ impl<'a> SaveForWebDialog<'a> {
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
-            .on_reset(|cx| {
-                let live = cx.memory::<Live>();
-                live.reset();
-                live.reset_pressed = !host_reset.take();
-            })
+            .on_reset(|cx| cx.memory::<Live>().reset())
             .accept_stays_open(true)
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
@@ -829,7 +818,6 @@ impl<'a> SaveForWebDialog<'a> {
             let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
-            let reset_pressed = !measuring && std::mem::take(&mut live.reset_pressed);
             if let Some(held) = view_held.as_mut()
                 && let Some(bound) = held.read(&mut **cx)
             {
@@ -989,8 +977,8 @@ impl<'a> SaveForWebDialog<'a> {
 
             // Choosing another encode or changing the reduction drops the host's edits of the generated table.
             let reduction = options.reduction();
-            let bound_reduction_changed = (restore_bound_reduction || reset_pressed)
-                && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
+            let bound_reduction_changed =
+                restore_bound_reduction && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }

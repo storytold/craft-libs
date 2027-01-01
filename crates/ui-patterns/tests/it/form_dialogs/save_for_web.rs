@@ -607,6 +607,32 @@ fn a_reset_restores_the_settings_and_the_generated_table_once() {
     }
 }
 
+/// The footer's Reset files the `Restore` of the generated table in the pass in which it restores the number of colors, so an
+/// OK right after that pass answers with both.
+#[trial]
+fn the_footer_reset_restores_the_generated_table_in_the_same_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&host);
+    let observed = Rc::clone(&notes);
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        observed.borrow_mut().push((current(&shown).colors, table_events(&shown)));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+
+    assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, "colors", 16.into()), Ok(()));
+    fixture.hold(Modifiers::ALT).idle(4);
+    notes.borrow_mut().clear();
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(4);
+
+    let restored: Vec<_> = notes.take().into_iter().skip_while(|(colors, _)| *colors == 16).take(2).collect();
+    let expected = [(8, vec![(ColorTableEdit::Restore, Vec::new())]), (8, Vec::new())];
+    assert_eq!(restored, expected, "the pass of the Reset has the event, and the next pass has none");
+}
+
 /// The dialog opens with the settings it remembers in place of the app's, so a Reset of the host restores those, before the
 /// first pass too.
 #[trial]

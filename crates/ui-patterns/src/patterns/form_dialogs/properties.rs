@@ -739,8 +739,9 @@ impl HostedPropertiesDialog {
         self.held.answer(answer);
     }
 
-    /// `Some`: the host refuses the current values, and OK stays off with the reason shown under the rows until the
-    /// values change; `None` ends the refusal.
+    /// `Some`: the host refuses the current values, and OK stays off with the reason shown under the rows until the next
+    /// pass or OK finds other values. Values that are changed and changed back before that stay refused. `None` ends the
+    /// refusal.
     pub fn refuse(&mut self, reason: Option<Label>) {
         self.refusal = reason.map(|reason| (reason, self.fields.clone()));
     }

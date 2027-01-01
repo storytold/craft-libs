@@ -50,9 +50,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   answered with the last valid value.
 - `PatternFillDialog::changed` and `ContourEditorDialog::changed` tell of a change between two passes, such as a Reset
   of the host, at once and in the next pass. Before, the next pass dropped it.
-- A refusal that an app gives to `HostedPropertiesDialog::refuse` ends as soon as a Reset of the host or automation
-  changes the values. Before, `confirm_by_id` answered nothing until the next pass, and that pass still drew OK
-  disabled.
+- `HostedPropertiesDialog::refuse` keeps OK off for the refused values alone. When a Reset of the host or automation
+  sets other values between two passes, `confirm_by_id` answers at once and the next pass draws OK enabled. Before,
+  `confirm_by_id` answered nothing until the next pass, and that pass still drew OK disabled.
 
 ### craft-table, craft-ui-contract: a sheet builds only the rows it shows
 
