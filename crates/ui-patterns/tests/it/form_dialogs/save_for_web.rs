@@ -720,6 +720,40 @@ fn a_reset_of_the_host_restores_the_remembered_settings() {
     }
 }
 
+/// A remembered Foreground Color matte stands for the foreground color of the app that opens the dialog next. Done before
+/// the first pass answers with that color, and a Reset restores it also when a field was set before the first pass.
+#[trial]
+fn a_remembered_foreground_matte_takes_the_color_of_the_app_that_opens_the_dialog() {
+    let opened_over = |foreground| {
+        HostedSaveForWeb::new("poster.psd", IMAGE, texture()).matte_colors(foreground, [4, 5, 6]).remember(SaveKey::new("test.web.matte"))
+    };
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let set = |id, field: &str, value: serde_json::Value| {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is taken");
+    };
+    let done = |id| {
+        set(id, "choice", "done".into());
+        assert!(host.borrow_mut().confirm::<HostedSaveForWeb>(&ctx), "Done answers at once");
+        host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the settings")
+    };
+    let id = host.borrow_mut().open(opened_over([200, 0, 0]));
+    set(id, "matteKind", "foreground".into());
+    done(id).remember(&ctx);
+
+    let id = host.borrow_mut().open(opened_over([10, 20, 30]));
+    assert_eq!(done(id).options.matte_color(), Some([10, 20, 30]), "Done before the first pass answers with this app's color");
+
+    let id = host.borrow_mut().open(opened_over([10, 20, 30]));
+    set(id, "colors", 4.into());
+    fixture.idle(4);
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the number of colors is reset");
+    assert_eq!(current(&host).matte_color(), Some([10, 20, 30]), "the Reset restores this app's color at once");
+    fixture.idle(4);
+    assert!(!host.borrow().can_reset_by_id(id), "the restored settings are the ones that Reset restores");
+}
+
 /// Save… asks for a file name in the current format. The format stays fixed through automation and Alt leaves Cancel in
 /// the footer while the request is out. After cancellation, the footer's Reset restores the opening format.
 #[trial]

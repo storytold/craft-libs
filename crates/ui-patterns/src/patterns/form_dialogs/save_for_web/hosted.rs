@@ -425,8 +425,8 @@ impl HostedSaveForWeb {
     }
 
     /// Replaces the settings and the view with the remembered ones, once, as the dialog's first pass would: automation may
-    /// set, reset or confirm before any pass. Reset restores these settings. A remembered matte that stands for a color of
-    /// the host gets the color of this host here, as the rows give it in each pass.
+    /// set, reset or confirm before any pass. Reset restores these settings. A remembered Foreground Color or Background
+    /// Color matte gets the color that the host gave for it.
     fn recall(&mut self, ctx: &egui::Context) {
         if std::mem::replace(&mut self.recalled, true) {
             return;
