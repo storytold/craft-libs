@@ -384,6 +384,12 @@ impl Slot {
         Ok(Object::Ref(target.head))
     }
 
+    /// Whether the value differs from the object it was copied from. True for a direct value, of
+    /// which no copy is kept.
+    pub(crate) fn changed(&self) -> bool {
+        self.target.as_ref().is_none_or(|t| *t.before != self.value)
+    }
+
     /// Whether the entry is a reference to an object of the kind it holds.
     pub(crate) fn is_indirect(&self) -> bool {
         self.target.as_ref().is_some_and(|t| !t.detaches(&self.value))

@@ -62,9 +62,14 @@ pub(crate) fn set_applied(
         let mut app = Slot::of(doc, entry, shared)?;
         let emptied = match &mut app.value {
             Object::Dict(d) => edit_application(doc, d, &mut change, shared)?,
-            Object::Stream(s) => keep_stream(doc, &mut s.dict, &mut change, shared)?,
+            // The renderer reads a stream's dictionary as an application.
+            Object::Stream(s) => edit_application(doc, &mut s.dict, &mut change, shared)?,
             _ => false,
         };
+        // A list the stream names by reference is an object of its own, edited without it.
+        if matches!(app.value, Object::Stream(_)) && app.changed() {
+            return Err(LayerError::Damaged("a usage application that is a stream would have to change".into()));
+        }
         let indirect = app.is_indirect();
         let app = app.close(doc)?;
         if !emptied || indirect {
@@ -150,17 +155,6 @@ fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, sha
     }
     let groups = groups.close(doc)?;
     app.set("OCGs", groups);
-    Ok(emptied)
-}
-
-/// Checks that `change` leaves the application `dict`, a stream's dictionary, as it is: the renderer
-/// reads it, but an edit can't write a stream as a dictionary. Refused when it would change it.
-fn keep_stream(doc: &mut Document, dict: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
-    let before = dict.clone();
-    let emptied = edit_application(doc, dict, change, shared)?;
-    if *dict != before {
-        return Err(LayerError::Damaged("a usage application that is a stream would have to change".into()));
-    }
     Ok(emptied)
 }
 

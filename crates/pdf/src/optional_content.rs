@@ -41,8 +41,11 @@
 //!   the document as it was. When `/OCProperties` or `/D` is a stream, every edit but a rename is
 //!   refused. When `/Usage` or the category in it is a stream, so is one that writes a state there:
 //!   the print or export state, or the visibility of a layer that has a view state. Both hold even
-//!   if the property is already as asked. A usage application that is a stream refuses only an edit
-//!   that would change it.
+//!   if the property is already as asked, except that a layer that shows as asked already has no
+//!   view state to write, so its `/Usage` refuses nothing. A usage application that is a stream refuses only an edit that would change
+//!   the stream. When its `/OCGs` is a reference, the list is an object of its own: an edit changes
+//!   that list and leaves the stream alone, unless the list has another holder, where the change
+//!   would need a copy of it in the stream.
 //! - A stream where an array belongs is no list to either. An edit that adds to one writes an array
 //!   in its place and leaves the stream object as it was.
 //! - The renderer applies the View state only when its `view_auto_state` setting is on (the
@@ -235,7 +238,7 @@ fn read_properties(reader: &mut Reader, name: String, usage: Option<&Dict>, conf
         let list = reader.entry(config, key);
         list.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
     };
-    let base_off = reader.name_at(config, b"BaseState").as_deref() == Some(b"OFF");
+    let base_off = base_state_off(reader, config);
     // `/OFF` wins over `/ON`, as in the renderer (see the module docs); `/BaseState` speaks only for a
     // layer in neither.
     let by_lists = if listed(reader, b"OFF") { false } else { listed(reader, b"ON") || !base_off };
@@ -249,6 +252,11 @@ fn read_properties(reader: &mut Reader, name: String, usage: Option<&Dict>, conf
     };
     let (print, export) = (output(b"Print", b"PrintState"), output(b"Export", b"ExportState"));
     LayerProperties { name, visible, locked: listed(reader, b"Locked"), print, export }
+}
+
+/// Whether `config` hides the layers its lists do not name.
+fn base_state_off(reader: &mut Reader, config: &Dict) -> bool {
+    reader.name_at(config, b"BaseState").as_deref() == Some(b"OFF")
 }
 
 /// The state the view auto state gives `layer` as the file opens, overriding `/BaseState`, `/ON`

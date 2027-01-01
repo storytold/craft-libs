@@ -187,6 +187,32 @@ fn a_list_an_application_stream_names_can_lose_its_last_layer() {
 }
 
 #[test]
+fn a_list_an_application_stream_names_is_edited_unless_something_else_holds_it_too() {
+    for held in [false, true] {
+        let (mut doc, l, _) = with_application_stream();
+        let list = doc.add(refs(&[l[0]]));
+        let mut application = usage_application("Print", "Print", l[0]).as_dict().cloned().unwrap();
+        application.set("OCGs", Object::Ref(list));
+        let application = doc.add(streamed(application));
+        set_config(&mut doc, "AS", Object::Array(vec![Object::Ref(application)]));
+        if held {
+            membership_over(&mut doc, list);
+        }
+        let (stream, before) = (doc.get(application), written(&doc));
+        let done = set_properties(&mut doc, l[1], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+        if held {
+            assert!(damaged(&done.unwrap_err()), "a copy of the list would have to go into the stream");
+            assert_eq!(written(&doc), before);
+        } else {
+            done.unwrap();
+            assert_eq!(*doc.get(list), refs(&l), "the list gains the layer");
+            assert_eq!(properties(&doc, l[1]).unwrap().print, OutputState::Never);
+        }
+        assert_eq!(doc.get(application), stream, "the stream is left as it was");
+    }
+}
+
+#[test]
 fn a_usage_category_that_is_a_stream_refuses_the_edit_that_would_change_it() {
     let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
     let mut print = Dict::new();
