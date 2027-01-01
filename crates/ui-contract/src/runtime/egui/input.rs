@@ -1552,6 +1552,7 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
     events.retain(|Arrived { event, .. }| {
         match event {
             Event::PointerMoved(pos) | Event::PointerButton { pos, .. } => at = Some(*pos),
+            Event::PointerGone => at = None,
             _ => {}
         }
         let admitted = !blocked_by_modal(event) || keep.is_some_and(|hole| hole.admits(event, at));

@@ -1853,24 +1853,27 @@ pub(crate) fn caption_numeric_cleanup(ctx: &Context) -> bool {
 /// is a pinch by now. It acts on this input's own wheel event only: a rerun pass of the frame has no events, and the next
 /// pass knows the pointer, so the move is added once. Returns whether it added it.
 fn locate_wheel(ctx: &Context, input: &mut RawInput) -> bool {
-    let wheel = input.events.iter().any(raw_input::turns_wheel);
-    let moved = input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+    let Some(at) = pointer_of_turn(ctx, input, input.events.iter()) else { return false };
+    input.events.insert(0, egui::Event::PointerMoved(at));
+    true
+}
+
+/// Where the move that [`locate_wheel`] adds before the turn in `events`, the events of `input`, puts the pointer. The
+/// modal filter asks it too: it drops a turn beside the canvas a modal keeps open before that move is added.
+pub(crate) fn pointer_of_turn<'a>(ctx: &Context, input: &RawInput, mut events: impl Iterator<Item = &'a egui::Event> + Clone) -> Option<Pos2> {
+    let wheel = events.clone().any(raw_input::turns_wheel);
+    let moved = events.any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
     if !wheel || moved {
-        return false;
+        return None;
     }
     let viewport = input.viewport_id;
     // egui pushes the viewport after this hook, so its pointer is read by id.
     if ctx.input_for(viewport, |state| state.pointer.latest_pos()).is_some() {
-        return false;
+        return None;
     }
-    let Some(inner) = input.viewports.get(&viewport).and_then(|info| info.inner_rect) else { return false };
-    let Some(desktop) = shared(ctx, |shared| shared.system_pointer) else { return false };
-    let local = Pos2::ZERO + (desktop - inner.min);
-    if !Rect::from_min_size(Pos2::ZERO, inner.size()).contains(local) {
-        return false;
-    }
-    input.events.insert(0, egui::Event::PointerMoved(local));
-    true
+    let inner = input.viewports.get(&viewport)?.inner_rect?;
+    let at = Pos2::ZERO + (shared(ctx, |shared| shared.system_pointer)? - inner.min);
+    Rect::from_min_size(Pos2::ZERO, inner.size()).contains(at).then_some(at)
 }
 
 /// Whether the app runs a windowless root (`InstallSpec::windowless_root`): the root has no OS window.

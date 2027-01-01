@@ -257,6 +257,11 @@ fn turns() -> [Event; 4] {
     [wheel(-30.0), Event::Zoom(1.2), Event::Rotate(0.2), touchpad]
 }
 
+/// Whether `event` is one of the [`turns`], as the window gets it.
+fn is_turn(event: &Event) -> bool {
+    matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))
+}
+
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so the
 /// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel, a pinch or a rotation gets a
 /// move to the system pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the
@@ -280,7 +285,7 @@ fn a_wheel_after_the_window_regains_focus_lands_under_the_system_pointer() {
                 let seen = ui.ctx().input(|input| {
                     let moves: Vec<Pos2> =
                         input.events.iter().filter_map(|event| if let Event::PointerMoved(at) = event { Some(*at) } else { None }).collect();
-                    (moves, input.events.iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))))
+                    (moves, input.events.iter().any(is_turn))
                 });
                 passes.borrow_mut().push(seen);
             });
@@ -4063,6 +4068,44 @@ fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
     frame(tool, vec![press(over), release(over)]);
     assert_eq!(take_window_pick(&windows.ctx), Some((tool, over)), "the pick gets the press in the other window");
     assert_eq!(pressed.take(), [], "no window gets the press that is a pick");
+}
+
+/// After a switch back to the window whose canvas a dialog in a window of its own keeps open, a turn over the canvas
+/// reaches it before the mouse moves: the system pointer says where it is. The dialog blocks the turn with the system
+/// pointer beside the canvas, and one that comes after the pointer left the window.
+#[trial]
+fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open() {
+    use craft_ui::contract::Sampler as _;
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let window_at = Pos2::new(100.0, 50.0);
+    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+    let (canvas, turned) = (RefCell::new(Seen::default()), Cell::new(0));
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            turned.set(turned.get() + ui.input(|input| input.events.iter().filter(|event| is_turn(event)).count()));
+            Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+            modal_in_a_child_window(ui, |cx| {
+                if let Some(canvas) = canvas.borrow().id {
+                    cx.keep_view_open(canvas);
+                }
+            });
+        })
+    };
+    after_frames(4, || frame(vec![]));
+    for turn in turns() {
+        let reached = |system_at: Pos2, events: Vec<Event>| {
+            let desktop = window_at + system_at.to_vec2();
+            system.set_pointer(Some([desktop.x, desktop.y]));
+            frame(events);
+            turned.take()
+        };
+        let (over, beside) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0));
+        let unmoved = reached(over, vec![turn.clone()]);
+        let left = reached(over, vec![Event::PointerGone, turn.clone()]);
+        let aside = reached(beside, vec![turn.clone()]);
+        assert_eq!([unmoved, left, aside], [1, 0, 0], "{turn:?} over the canvas, after the pointer left and beside the canvas");
+    }
 }
 
 #[trial]

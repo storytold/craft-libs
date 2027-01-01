@@ -1004,7 +1004,9 @@ pub(crate) fn input_hook(
     let touch_end = crate::runtime::windows::let_go_at_touch_end(ctx, viewport, events);
     // A native modal or a modal layer in another viewport blocks this one (app-modal, 15.5).
     if overlay::modal_elsewhere(ctx, viewport) {
-        let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
+        let pointer = ctx
+            .input_for(viewport, |state| state.pointer.latest_pos())
+            .or_else(|| crate::runtime::windows::pointer_of_turn(ctx, input, events.iter().map(|arrived| &arrived.event)));
         // A release reads the pointer and the keys pressed as they are after the modal closes: the events it drops
         // still move the pointer and let keys go.
         let os = crate::runtime::windows::os_of(ctx);

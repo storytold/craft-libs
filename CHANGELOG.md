@@ -20,7 +20,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   in its own, and an eyedropper's pick there got no press.
 - Alt let go after a pinch or a rotation is no press of Alt alone any more, as it is none after a wheel turn.
 - A pinch right after a switch back to a window goes to what is under the pointer, as a wheel turn does. Before, it found
-  no pointer until the mouse moved.
+  no pointer until the mouse moved. The same goes for a wheel turn and a pinch over a canvas that a dialog in another
+  window keeps open.
 - An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
   it, as pasted text does.
 
