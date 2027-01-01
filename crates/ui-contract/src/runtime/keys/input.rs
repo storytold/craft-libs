@@ -736,11 +736,11 @@ impl Strip<'_> {
             && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
     }
 
-    /// Whether the input behind a press of `key` with `mods` at `place` waits for the next frame, as the press takes the
-    /// focus off a text field (`leaves_field`). Not during a composition: the commit that ends one can follow the press,
-    /// and the field takes it in the pass of the press.
-    fn splits_behind(&self, ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, place: usize) -> bool {
-        leaves_field(ctx, viewport, self.os, key, mods) && !crate::runtime::ime::composing_at(ctx, viewport, place)
+    /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
+    /// the focus off a text field (`leaves_field`): behind the press, or behind the end of a composition that runs in the
+    /// field (`ime::split_behind`).
+    fn split_behind(&self, ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, place: usize) -> Option<crate::runtime::ime::InputSplit> {
+        leaves_field(ctx, viewport, self.os, key, mods).then(|| crate::runtime::ime::split_behind(ctx, viewport, place))
     }
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
@@ -748,7 +748,7 @@ impl Strip<'_> {
     /// a text-editing request. AccessKit requests to another node after a text edit wait unless they only scroll. A press
     /// with AltGr held on Windows (`alt_gr`, see `alt_gr_press`) waits for a Tab or pane key before it, or for a focus
     /// request made between passes. Key input waits for a request that may move focus, a key that leaves a text field
-    /// (`splits_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
+    /// (`split_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
     /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
     /// press of it for the first one's step (`repeats_step`). The auto-repeats of a held key do not wait for one another:
@@ -771,8 +771,12 @@ impl Strip<'_> {
             })
         };
         // Every press of a pass is routed from the stop that has the focus as the pass begins.
-        let waits_for_leave =
-            || batch.presses.iter().any(|press| !press.repeat && self.splits_behind(ctx, viewport, press.key, press.mods, press.place));
+        let waits_for_leave = || {
+            batch.presses.iter().filter(|press| !press.repeat).any(|press| {
+                let split = self.split_behind(ctx, viewport, press.key, press.mods, press.place);
+                split.is_some_and(|split| split.holds(batch.place))
+            })
+        };
         match event {
             KeyEvent::Press { key, input, repeat, .. } => {
                 let repeats = Self::repeats_key(input, *repeat, down);
@@ -814,38 +818,38 @@ impl Strip<'_> {
         }
     }
 
-    /// Whether `event` waits for the next frame: `ends` says that it ends the pass (`ends_pass`), or an event before it
-    /// split the pass. An accessibility request that may move focus, or a press that leaves a text field
-    /// (`splits_behind`), splits the pass behind itself when IME edits arrived after it.
+    /// Whether `event` waits for the next frame: an event before it split the pass there, or `ends` says that it ends the
+    /// pass (`ends_pass`). An accessibility request that may move focus splits the pass behind itself when IME edits arrived
+    /// after it, and so does a press that leaves a text field, there or behind the end of a composition (`split_behind`).
     fn hold_later(
         &self,
         ctx: &Context,
         viewport: ViewportId,
         place: usize,
         event: &KeyEvent,
-        ends: bool,
+        ends: impl FnOnce() -> bool,
         split: &mut Option<crate::runtime::ime::InputSplit>,
     ) -> bool {
         use crate::runtime::ime::{self, InputSplit};
 
-        if split.is_some() {
+        if split.is_some_and(|split| split.holds(place)) {
             return true;
         }
-        if ends {
-            *split = Some(InputSplit::BeforeEvent(place));
+        if ends() {
+            *split = Some(InputSplit::before(place));
             return true;
         }
         // The IME events have already been extracted from the raw stream. Let the event move focus before the old owner
         // reads any IME text that arrived after it.
-        let moves_focus = match event {
-            KeyEvent::Access(request) => Self::access_may_move_focus(ctx, viewport, request),
-            KeyEvent::Press { key, input, .. } => {
-                matches!(self.use_of(*key, input), PressUse::Press) && self.splits_behind(ctx, viewport, *key, input.mods, place)
+        let behind = match event {
+            KeyEvent::Access(request) => Self::access_may_move_focus(ctx, viewport, request).then(|| InputSplit::behind(place)),
+            KeyEvent::Press { key, input, .. } if matches!(self.use_of(*key, input), PressUse::Press) => {
+                self.split_behind(ctx, viewport, *key, input.mods, place)
             }
-            _ => false,
+            _ => None,
         };
-        if moves_focus && ime::queued_edits_after(ctx, viewport, place) {
-            *split = Some(InputSplit::AfterEvent(place));
+        if let Some(behind) = behind.filter(|behind| ime::queued_edits_behind(ctx, viewport, *behind)) {
+            *split = Some(behind);
         }
         false
     }
@@ -1226,7 +1230,7 @@ pub(crate) fn input_hook(
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
             let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             let altgr_press = Strip::alt_gr_press(os, &arrived.event, stage.alt.right);
-            let ends = split.is_none() && (escape_after_release || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down));
+            let ends = || escape_after_release || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down);
             if strip.hold_later(ctx, viewport, batch.place, &read, ends, &mut split) {
                 later.push(arrived.clone());
                 return false;
