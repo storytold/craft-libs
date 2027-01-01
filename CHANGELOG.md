@@ -12,6 +12,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   page returned an error.
 - Where a panic aborts, as on wasm32, it still ends the program.
 
+### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
+
+- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
+  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
+  PDFs through craft-pdf has to do nothing for it.
+- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
+  one had the width of the first.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
