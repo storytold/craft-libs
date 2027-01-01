@@ -17,6 +17,7 @@ use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::PopupList;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, text};
@@ -56,6 +57,8 @@ struct Held {
     open: bool,
     /// The clicks on the button after the popup's.
     next: usize,
+    /// The last row's button takes the focus in the next frame.
+    star_asked: bool,
 }
 
 /// The palette with one control, the main window's shortcuts on the plain letters A, I and L, and the window that has the
@@ -126,14 +129,21 @@ impl Palette {
                 let opener = Button::new("Open").show(ui);
                 held.open |= opener.clicked();
                 let list = opener.id.with("list");
-                let Held { font, search, toggle, open, next } = held;
+                let Held { font, search, toggle, open, next, star_asked } = held;
                 let stays_on_a_click = |overlay: Overlay| overlay.dismiss(Dismiss::new().focus_left(true));
                 let popup = PopupList::new("Fonts", Bind::bound(open)).opened_by(&opener).list(list).overlay(stays_on_a_click);
                 popup.show(ui, |ui, _| {
                     TextField::new("Search", Bind::bound(search)).placeholder("Search").show(ui);
                     Checkbox::new(Bind::bound(toggle)).label("Favorites").show(ui);
                     let rows = keyed(&[0_usize, 1, 2, 3, 4], |key| *key);
-                    let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| ListRow::new(FAMILIES[*key]).option());
+                    let star = Cell::new(None);
+                    let shown = List::<usize>::options("Fonts").id(list).show_items(ui, &rows, &mut |key, _| {
+                        let star = &star;
+                        ListRow::new(FAMILIES[*key]).trailing_field(Button::new("Star"), move |shown| star.set(Some(shown.id))).option()
+                    });
+                    if let Some(star) = star.get().filter(|_| std::mem::take(star_asked)) {
+                        focus::request(ui.ctx(), FocusTarget::Id(star));
+                    }
                     for event in shown.events {
                         if let CollectionEvent::Activate(key) = event {
                             *font = FAMILIES[key].to_owned();
@@ -380,6 +390,19 @@ fn a_searchable_list_takes_the_focus_after_a_gap() {
         bed.frames(PAST_THE_WAIT);
         let popup = bed.popup().expect("the list stays open through the gap");
         assert_eq!(bed.focused.get(), popup, "{os:?}: the search field's window has the focus");
+    }
+}
+
+/// A focused button inside a row of the list keeps the keys in the list's window, unlike the row itself.
+#[trial]
+fn a_control_inside_a_row_keeps_the_keys() {
+    for os in EVERY_OS {
+        let (bed, popup) = Palette::with_the_list_open(os, Control::Search);
+        bed.held.borrow_mut().star_asked = true;
+        bed.frames(3);
+        bed.focus(popup);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!(bed.focused.get(), popup, "{os:?}: the button's window keeps the focus");
     }
 }
 

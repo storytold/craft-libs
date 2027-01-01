@@ -2481,9 +2481,14 @@ pub(crate) fn key_need(ctx: &Context, layer: Id) -> KeyNeed {
     match focused_rec(ctx) {
         None => KeyNeed::None,
         Some(rec) if takes_letters(&rec.stop.keys) => KeyNeed::Typing,
-        Some(rec) if list.is_some_and(|list| rec.stop.id == list || rec.stop.arena == Some(list)) => KeyNeed::None,
+        Some(rec) if list.is_some_and(|list| rec.stop.id == list || rec.stop.arena == Some(list)) && !in_row(ctx, &rec) => KeyNeed::None,
         Some(_) => KeyNeed::Control,
     }
+}
+
+/// Whether the stop `rec` is a control inside a collection's row, which takes keys of its own.
+fn in_row(ctx: &Context, rec: &StopRec) -> bool {
+    with(ctx, |state| rec.stop.group.and_then(|group| state.current_group(group)).is_some_and(|group| group.row))
 }
 
 /// Whether the running viewport, the opener's, takes the keys back from a popup window that needs them for `need`. A text
