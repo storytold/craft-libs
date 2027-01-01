@@ -60,6 +60,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
   moved the lead and selected nothing.
 
+### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
+
+- `voice_pitch` takes out the partials that a higher pitch moves past the Nyquist frequency. Before, they folded back
+  into the band: at 48 kHz and +24 semitones, a partial at 11.5 kHz came out at 2 kHz with nearly its full level.
+- A sustained tone keeps its level when a shift starts and when it goes back to 0. Before, two copies of the tone could
+  cancel for some milliseconds.
+- The period of a tone with a strong upper partial is read right. Before, such a tone could come out up to 37 cents off.
+- With Keep Formants on, the formants follow the pitch while a shift comes in. Before, they moved by the whole shift at
+  once, up to 10 ms ahead of the pitch.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
