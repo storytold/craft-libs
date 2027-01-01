@@ -364,6 +364,17 @@ fn landscape_sheets_ask_apples_cups_to_turn_them_onto_the_paper() {
 }
 
 #[trial]
+fn a_job_cancelled_while_its_pdf_is_read_is_not_sent() {
+    let cancel = Cancel::new();
+    let sent = spool::prepare_then_send(&cancel, || assert!(cancel.cancel(), "nothing is being sent yet"));
+    assert!(sent.is_err());
+
+    let cancel = Cancel::new();
+    assert_eq!(spool::prepare_then_send(&cancel, || 7).ok(), Some(7));
+    assert!(!cancel.cancel(), "the job is being sent");
+}
+
+#[trial]
 fn landscape_sheets_name_their_paper_and_orientation_on_other_cups_builds() {
     // storytold/photocraft#17928: cups-filters left a landscape sheet unturned and cut off unless
     // the job named both.

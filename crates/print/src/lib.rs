@@ -1411,6 +1411,15 @@ pub(crate) fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(us
     }
 }
 
+/// Prepares a job, then closes its cancellation: reading a large PDF takes time, and a job
+/// cancelled meanwhile is never sent.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+pub(crate) fn prepare_then_send<T>(cancel: &Cancel, prepare: impl FnOnce() -> T) -> Result<T, submission::Failure> {
+    let prepared = prepare();
+    cancel.start_sending().map_err(|e| submission::Failure::not_submitted(e.to_string()))?;
+    Ok(prepared)
+}
+
 /// [`submit`] with the spooler command given, so tests can stand in for `lp`.
 ///
 /// The job goes to `lp` on stdin, never through a file: a predictable job folder in a shared
@@ -1427,9 +1436,9 @@ pub(crate) fn submit_via_with_receipt(mut lp: std::process::Command, pdf: &[u8],
     use std::process::Stdio;
     use submission::{Failure, NativeStatus, Receipt};
 
-    cancel.start_sending().map_err(|e| Failure::not_submitted(e.to_string()))?;
+    let args = prepare_then_send(cancel, || lp_args_with_pdf(job, pdf, cfg!(target_os = "macos")))?;
     let mut child = lp
-        .args(lp_args_with_pdf(job, pdf, cfg!(target_os = "macos")))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
