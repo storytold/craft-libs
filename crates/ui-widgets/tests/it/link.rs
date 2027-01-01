@@ -1,12 +1,16 @@
 //! A link opens its URL in the same tab on a plain click and in a new tab on a click with a modifier held, as a
 //! middle click does.
 
+use craft_behavior::ColumnKey;
+use craft_theme::variant::Tone;
 use craft_theme::{Contrast, Mode};
 use craft_ui::buttons::{Link, LinkLook};
 use craft_ui::contract::{Entry, LinkLabelLook, PopupKind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
+use craft_ui::list::{CellStatus, ListRow};
 use craft_ui::menu::{Menu, MenuRow, menu_rows};
+use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::testing::focus::{AccessActionKind, egui_focused, focus_visible, key_release};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Frames, Target, input, pointer, trial};
@@ -127,6 +131,35 @@ fn a_hovered_look_underlines_a_link_under_the_pointer_and_with_the_focus_ring() 
 
         fixture.key(Key::Tab, Modifiers::NONE);
         assert_eq!(line(&mut fixture), LABEL, "the line shows with the focus ring");
+    }
+}
+
+/// A link that another component paints for its own action follows `LinkLook::Hovered` as well: the action of a notice and
+/// that of a status in a row have their line only while the pointer is over them.
+#[trial]
+fn a_hovered_look_underlines_the_action_of_a_notice_and_of_a_row_under_the_pointer() {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const STATE: ColumnKey = ColumnKey::new("state");
+    const ROW: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(600.0, 30.0) };
+    let hosts: [fn(&mut egui::Ui); 2] = [
+        |ui| {
+            let _ = Notice::new(Tone::Info, "This document is secured.").action(NoticeAction::new(LABEL)).show(ui);
+        },
+        |ui| {
+            let (name, state) = ROW.split_left_right_at_fraction(0.3);
+            let status = CellStatus::new(Tone::Warn, "Late").action(LABEL);
+            let _ = ListRow::new("Page").cells(&[(NAME, name), (STATE, state)]).cell_status(STATE, status).show_at(ui, ROW);
+        },
+    ];
+    for show in hosts {
+        let mut fixture = Fixture::new(show);
+        fixture.room(vec2(600.0, 200.0)).root_value(LinkLook::Hovered).settle();
+        let action = fixture.by_label(LABEL).expect("the action is in the access tree").center();
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "at rest the action has no line");
+        fixture.frame(vec![pointer::moved(action)]);
+        assert_eq!(line_of(&mut fixture, LABEL).0, LABEL, "the line shows under the pointer");
+        fixture.frame(vec![pointer::gone()]);
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "and goes with it");
     }
 }
 
