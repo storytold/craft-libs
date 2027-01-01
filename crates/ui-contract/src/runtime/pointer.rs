@@ -1870,6 +1870,16 @@ pub(crate) fn hovers_under_press(ctx: &Context, id: Id) -> bool {
     with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.hovers(id)))
 }
 
+/// Whether the topmost shape under the running pass's hover point is another component's than `id`, neither its own nor
+/// one of its arena's. `id` can still hover there ([`hovers`]): it takes the press a shape over it does not. False
+/// while a press is open, which keeps the pointer on its target.
+pub(crate) fn covered(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, captured| {
+        let top = under.filter(|_| !captured).and_then(|under| under.hover_top.or(under.press.top));
+        top.is_some_and(|(winner, root)| winner.owner != id && root != id)
+    })
+}
+
 /// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
 pub(crate) fn over(ctx: &Context, id: Id) -> bool {
     with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.contains(id) || under.owners.contains(&id)))

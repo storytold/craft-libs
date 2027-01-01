@@ -183,7 +183,8 @@ impl ClaimedKeys {
 }
 
 /// Applies the editor inputs of a pass in their order: to the open cell, or to the sheet, where a typed or composed text
-/// opens the active cell. Returns whether a paste into the sheet was asked for.
+/// opens the active cell. Returns whether a paste into the sheet was asked for, and whether an Escape came with no cell
+/// open.
 fn apply_inputs(
     mut inputs: VecDeque<EditorInput>,
     state: &mut EditState,
@@ -191,8 +192,8 @@ fn apply_inputs(
     space: &CellSpace<'_, u32>,
     edits: &mut Vec<GridEdit>,
     lead: Option<CellAt<u32>>,
-) -> bool {
-    let mut paste = false;
+) -> (bool, bool) {
+    let (mut paste, mut unused_escape) = (false, false);
     while let Some(next) = inputs.front() {
         // Both end the composition with its text kept. A typed text takes that text's place, and what the input
         // method sent behind it is a composition of its own.
@@ -227,6 +228,7 @@ fn apply_inputs(
                     edits.push(GridEdit::BeginEdit { typed });
                 }
             }
+            (Mode::Ready, EditorInput::Cancel) => unused_escape = true,
             (Mode::Ready, _) | (_, EditorInput::Newline { .. } | EditorInput::Tab | EditorInput::Cancel) => {}
             (_, EditorInput::Move(..)) if state.pointing() => {}
             (_, input @ EditorInput::EndComposition) => state.draft.apply(input),
@@ -236,7 +238,7 @@ fn apply_inputs(
             }
         }
     }
-    paste
+    (paste, unused_escape)
 }
 
 impl CellGrid<'_> {
@@ -371,6 +373,7 @@ impl CellGrid<'_> {
             state.draft.apply_composition(&mut inputs);
         }
         let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
+        let at_rest = !self.escape_ends(&state, grab.is_some());
         // End mode (Excel): a bare End toggles it in Ready mode and while pointing at a reference. The key stage hands
         // the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it moves the caret.
         let end_mode_allowed = state.mode == Mode::Ready || state.pointing();
@@ -379,7 +382,7 @@ impl CellGrid<'_> {
         state.end_mode =
             if end_mode_key { !armed } else { armed && arrows.is_empty() && !other_key && !matches!(cx.press().phase, PressPhase::Down { .. }) };
 
-        let paste;
+        let (paste, unused_escape);
         let mut edits = Vec::new();
         let mut committed: Option<CellEdit> = None;
         {
@@ -436,7 +439,11 @@ impl CellGrid<'_> {
                 }
                 self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
             }
-            paste = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
+            (paste, unused_escape) = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
+        }
+        // An Escape in the pass of the End that turned End mode on ends the mode, as it does in a later pass.
+        if unused_escape && !std::mem::take(&mut state.end_mode) && at_rest {
+            cx.pass_on_cancel();
         }
         self.pass.edits.extend(edits);
         if committed.is_some() {
@@ -470,6 +477,11 @@ impl CellGrid<'_> {
         self.write_selection(cx, &before, selection, &select_label);
     }
 
+    /// Whether Escape ends something in the grid: the edit of a cell, a drag, the mark of a copied range or End mode.
+    fn escape_ends(&self, state: &EditState, grabbing: bool) -> bool {
+        state.mode != Mode::Ready || grabbing || !self.copy_mark.is_empty() || state.end_mode
+    }
+
     /// The chords the grid takes from the key stage this pass.
     fn claim_keys(&self, cx: &mut Cx<'_, Self>, state: &EditState, grabbing: bool) {
         for chord in [F2, HOME, CMD_HOME, CMD_END, NEXT_SHEET, PREVIOUS_SHEET, COLUMN_KEY, ROW_KEY] {
@@ -478,7 +490,7 @@ impl CellGrid<'_> {
         for (chord, ..) in ADVANCES {
             cx.claim(chord);
         }
-        if state.mode != Mode::Ready || grabbing || !self.copy_mark.is_empty() || state.end_mode {
+        if self.escape_ends(state, grabbing) {
             cx.claim(ESCAPE);
         }
         if state.mode == Mode::Ready {

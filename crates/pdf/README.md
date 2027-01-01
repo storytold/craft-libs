@@ -39,8 +39,11 @@ The default input limit is 512 MiB; callers can preserve their own accepted-file
 Ordinary Flate/LZW/RunLength expansion defaults to 256 MiB per stream and can be lowered,
 including during initial xref reads, object streams, repair and fallback. Known-size image
 pixels and streaming page content have separate backend budgets. `DecodeLimits` can give an
-image higher byte and pixel limits when that image's own encoded data is long enough. These
-controls do not bound total parser memory or execution time.
+image higher byte and pixel limits when that image's own encoded data is long enough.
+`DecodeLimits` also sets how much of a file's structure opening reads: 8,388,607 objects, 256
+cross-reference sections and 100,000 page tree entries by default. Callers can lower or raise
+each. A file past one of the first two is read from its object headers, and a file past the
+third does not open. These controls do not bound total parser memory or execution time.
 
 `open_with_options_and_cancel` and `open_slice_with_options_and_cancel` additionally accept
 `&syntax::Cancellation`. It owns a `Send + Sync + 'static` callback, which runs on the opening
@@ -120,6 +123,8 @@ The Shared PDF workflow runs native and WebAssembly facade contracts, an indepen
 keeps interpreter-bearing dev-dependencies out of the shipping `read` feature graph.
 Run `bash scripts/test-pdf-backends.sh` from the repository root to test the vendored
 backends, the syntax doctest, syntax-only configuration and alternate `unsafe` codec implementation.
+Name one or more of its parts to run only those: `hayro`, `krilla`, `linesweeper`,
+`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in five jobs.
 The script uses temporary
 source copies and the complete local patch set, preserving the vendored lockfiles.
 Run `cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked` for the
@@ -308,6 +313,10 @@ serialization uses the same backend version as before extraction. It provides:
 - `write::svg` (feature `write-svg`): bounded SVG/SVGZ text preflight, data-only image
   resolution, and vector drawing through krilla-svg. Callers provide font and fallback options;
   the adapter enforces input, nesting, embedded-image, destination-area and filter budgets.
+  `write::svg::usvg` is `craft_svg::tree::usvg`. krilla-svg comes from `vendor/krilla-svg`
+  without an entry in your `[patch.crates-io]`. The fixes in `vendor/usvg` reach the writer with
+  the `usvg` entry that `vendor/usvg/README.craft.md` describes and the `simplecss` entry that
+  `vendor/simplecss/README.craft.md` describes.
 - `safe_url` (crate root, any feature): the same rule, for apps that open links themselves,
   such as a slide show.
 

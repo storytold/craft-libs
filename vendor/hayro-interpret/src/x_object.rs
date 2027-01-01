@@ -892,15 +892,19 @@ impl<'a> ImageXObject<'a> {
     /// through both, and so does this one.
     ///
     /// `/SMaskInData` selects nothing in data without an opacity, as in `uses_opacity_in_data`, which
-    /// the headers of the data tell. Data that they show to be damaged counts as having one: the image
-    /// isn't drawn then, and replaces nothing in a knockout group.
+    /// the headers of the data tell. Data that they show to be damaged counts as having one, and so does an
+    /// image past the pixel limit: it isn't drawn then, and replaces nothing in a knockout group.
     fn replaces_soft_mask(&self) -> bool {
         self.has_mask_stream() || (self.selects_opacity_in_data() && self.has_opacity_in_data() != Some(false))
     }
 
     /// Whether the headers of the image data say that it has an opacity, `None` for damaged ones. Read
-    /// once for an image drawn many times, unless its decode isn't cached either (`decode_key`).
+    /// once for an image drawn many times, unless its decode isn't cached either (`decode_key`). Also
+    /// `None` for a size that `decode_context` refuses, before the filters ahead of the headers run.
     fn has_opacity_in_data(&self) -> Option<bool> {
+        if !image_size_within(self.width, self.height, self.stream.image_limits().max_image_pixels()) {
+            return None;
+        }
         let read = || self.stream.image_has_opacity(&self.decode_params(None));
         match self.decoded_cache.as_ref().and_then(|cache| self.decode_key(cache, false, None)) {
             Some(key) => {

@@ -315,9 +315,9 @@ fn joined_faces(m: &Mesh) -> Option<Vec<usize>> {
         corners: &mut corners,
         faces: None,
     };
-    let cost = g.welding();
+    let cost = g.welding().unwrap();
     assert!(within_limits(cost), "{cost:?}");
-    g.join_quads(cost, None);
+    g.join_quads(cost, None).unwrap();
     g.faces
 }
 
@@ -385,12 +385,12 @@ fn weld_work_is_exact_past_the_limit_and_bounded_within_it() {
     // 100 corners at each of 8,192 evenly spaced positions. The first pass over 2,048 cells puts
     // four positions together, which is past the limit; split fully, each stands alone.
     let mut vertices: Vec<WeldedCorners> = (0..8192).map(|i| (Vec3::X * (i as f32 / 8192.0), 100)).collect();
-    assert_eq!(weld_work(vertices.clone()), 8192 * 100 * 100);
+    assert_eq!(weld_work(vertices.clone()).unwrap(), 8192 * 100 * 100);
     // Few enough corners stay within the limit unsplit, whatever their exact work is.
     let few: Vec<_> = vertices.iter().map(|&(p, _)| (p, 6)).collect();
-    assert!((8192 * 36..=MAX_MIKKTSPACE_WELD_WORK).contains(&weld_work(few)));
+    assert!((8192 * 36..=MAX_MIKKTSPACE_WELD_WORK).contains(&weld_work(few).unwrap()));
     // 12,000 more corners at one of them cannot be split.
     vertices.push((Vec3::ZERO, 12_000));
-    assert_eq!(weld_work(vertices), 12_100 * 12_100 + 8191 * 100 * 100);
-    assert_eq!(weld_work(Vec::new()), 0);
+    assert_eq!(weld_work(vertices).unwrap(), 12_100 * 12_100 + 8191 * 100 * 100);
+    assert_eq!(weld_work(Vec::new()).unwrap(), 0);
 }

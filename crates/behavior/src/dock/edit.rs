@@ -288,6 +288,21 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     pub fn opens_in_flyout(&self, panel: &P) -> bool {
         self.place(panel).is_some_and(|place| self.column(&place).is_some_and(|column| column.iconic))
     }
+
+    /// The stored tab strip state of the group that holds `panel`
+    /// ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)). A minimized group shows its strip while minimized.
+    /// Returns `None` for an accordion entry, a panel that opens in a flyout ([`Self::opens_in_flyout`]), or an absent panel.
+    pub fn tabs_hidden(&self, panel: &P) -> Option<bool> {
+        let place = self.place(panel)?;
+        match self.column(&place) {
+            Some(column) if column.iconic => None,
+            Some(_) => self.group(&place).map(|group| group.tabs_hidden),
+            None => match self.node_of(&place)? {
+                Node::Tabs { tabs_hidden, .. } => Some(*tabs_hidden),
+                _ => None,
+            },
+        }
+    }
 }
 
 /// A column without its sizes: its groups and their state, and whether it is collapsed.
@@ -475,8 +490,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             return Ok(Moving::group(entries.remove(index).into_group()));
         }
         match self.take_node(path) {
-            Some(Node::Tabs { panels, active, minimized }) => {
-                Ok(Moving { row: true, ..Moving::group(Group { minimized, ..Group::new(panels, active) }) })
+            Some(Node::Tabs { panels, active, minimized, tabs_hidden }) => {
+                Ok(Moving { row: true, ..Moving::group(Group { minimized, tabs_hidden, ..Group::new(panels, active) }) })
             }
             Some(Node::Stack { mut entries }) if entries.len() == 1 => Ok(Moving::group(entries.remove(0).into_group())),
             _ => Err(DockError::MissingPanel),
@@ -751,11 +766,12 @@ pub(super) fn flatten<P>(groups: Vec<Group<P>>) -> (Vec<P>, usize) {
 /// The tab group of the moving groups, as [`flatten`] orders it, for a frame of the tree `root`. A minimized row of the
 /// tree stays minimized where `root` has a canvas, so it keeps its state wherever it lands as a row
 /// ([`Layout::open_former_rows`] opens it elsewhere). Groups from a column or window land open, as every group does in a
-/// layout without a canvas.
+/// layout without a canvas. The one group it came from keeps its tabs hidden when it had them hidden.
 fn tabs_of<P>(moving: Moving<P>, root: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Node<P> {
     let minimized = moving.row && moving.column.groups.first().is_some_and(|group| group.minimized) && tree_panels(root).into_iter().any(canvas);
+    let tabs_hidden = matches!(moving.column.groups.as_slice(), [group] if group.tabs_hidden);
     let (panels, active) = flatten(moving.column.groups);
-    Node::Tabs { panels, active, minimized }
+    Node::Tabs { panels, active, minimized, tabs_hidden }
 }
 
 pub(super) fn valid_column<P>(column: &Column<P>) -> bool {

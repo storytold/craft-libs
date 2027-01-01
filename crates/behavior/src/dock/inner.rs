@@ -11,7 +11,7 @@ use super::{
     DockSide,
     action::{Action, DockPlacement, Location},
     edit::{node_at, open_beside, split_frame, split_frame_sized},
-    groups::{Column, DockEdge, Group, Moving, PanelPlace, Target, Unit},
+    groups::{Column, DockEdge, Group, GroupLocation, Moving, PanelPlace, Target, Unit},
     layout::Layout,
     limits::{MAX_DEPTH, MAX_PANELS, valid_active, valid_height, valid_offset, valid_rect, valid_size, valid_width},
     node::{Node, StackEntry},
@@ -189,6 +189,20 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 let Some(Node::Tabs { minimized: held, .. }) = self.node_of_mut(&place) else { return Err(DockError::InvalidPlacement) };
                 *held = minimized;
                 Ok(())
+            }
+            Action::SetTabsHidden { panel, hidden } => {
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                if let Some(group) = self.group_mut(&place) {
+                    group.tabs_hidden = hidden;
+                    return Ok(());
+                }
+                match self.node_of_mut(&place) {
+                    Some(Node::Tabs { tabs_hidden, .. }) => {
+                        *tabs_hidden = hidden;
+                        Ok(())
+                    }
+                    _ => Err(DockError::InvalidPlacement),
+                }
             }
             Action::ResizeGroup { panel, height } => {
                 if !valid_height(height) {
@@ -515,11 +529,11 @@ pub(super) fn remove_tab<P: Clone + Eq>(panels: &mut Vec<P>, active: &mut usize,
 
 pub(super) fn remove_node<P: Clone + Eq>(node: Node<P>, panel: &P, removed: &mut Option<StackEntry<P>>) -> Option<Node<P>> {
     match node {
-        Node::Tabs { mut panels, mut active, minimized } => {
+        Node::Tabs { mut panels, mut active, minimized, tabs_hidden } => {
             if let Some(panel) = remove_tab(&mut panels, &mut active, panel) {
                 *removed = Some(StackEntry { panel, open: true, height: None });
             }
-            (!panels.is_empty()).then_some(Node::Tabs { panels, active, minimized })
+            (!panels.is_empty()).then_some(Node::Tabs { panels, active, minimized, tabs_hidden })
         }
         Node::Stack { mut entries } => {
             if let Some(i) = entries.iter().position(|e| &e.panel == panel) {
@@ -573,7 +587,7 @@ pub(super) fn resize_split<P>(mut node: &mut Node<P>, path: &[bool], size: Split
 
 pub(super) fn activate<P: Eq>(node: &mut Node<P>, panel: &P) -> bool {
     match node {
-        Node::Tabs { panels, active, minimized } => {
+        Node::Tabs { panels, active, minimized, .. } => {
             if let Some(i) = panels.iter().position(|p| p == panel) {
                 *active = i;
                 *minimized = false;
@@ -652,7 +666,12 @@ pub(super) fn first_panel<P>(node: &Node<P>) -> Option<&P> {
 
 pub(super) fn node_location<P: Clone + Eq>(node: &Node<P>, panel: &P) -> Option<Location<P>> {
     match node {
-        Node::Tabs { panels, .. } => group_location(panels, panel),
+        Node::Tabs { panels, tabs_hidden, .. } => {
+            let mut location = group_location(panels, panel)?;
+            // A tree group's one state of its own: a location of a group that shows its tabs stays as it was saved before.
+            location.group = tabs_hidden.then(|| GroupLocation::new(false, None, None).with_tabs_hidden(true));
+            Some(location)
+        }
         Node::Stack { entries } => {
             let entry = entries.iter().find(|e| &e.panel == panel)?;
             let panels: Vec<P> = entries.iter().map(|e| e.panel.clone()).collect();
@@ -700,6 +719,19 @@ pub(super) fn restore_parent_size<P: Eq>(node: &mut Node<P>, panel: &P, size: Sp
         }
     } else {
         false
+    }
+}
+
+/// Hides the tab strip of the tree group that holds `panel` alone: the group a restore made for it. A group the panel
+/// joined keeps its own strip.
+pub(super) fn restore_tabs_hidden<P: Eq>(node: &mut Node<P>, panel: &P) {
+    match node {
+        Node::Tabs { panels, tabs_hidden, .. } if panels.len() == 1 && panels.first() == Some(panel) => *tabs_hidden = true,
+        Node::Split { first, second, .. } => {
+            restore_tabs_hidden(first, panel);
+            restore_tabs_hidden(second, panel);
+        }
+        _ => {}
     }
 }
 

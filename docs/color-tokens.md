@@ -13,7 +13,11 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `surface.canvas_pattern` | dots or grid beside the document |
 | `surface.page` | start page background |
 | `surface.panel` | panel and bar backgrounds |
-| `surface.chrome` | title bars, toolbars, rulers |
+| `surface.chrome` | all bars, rulers, table headers |
+| `surface.menu_bar` | title and menu bar |
+| `surface.options_bar` | tool options bar |
+| `surface.tool_bar` | toolbar |
+| `surface.status_bar` | status bar |
 | `surface.lane` | timeline track backgrounds |
 | `surface.title` | dialog title strips |
 | `surface.raised` | cards and raised plates |

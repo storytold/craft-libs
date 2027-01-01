@@ -6,6 +6,7 @@ mod fetch;
 mod hub;
 mod native_roundtrip;
 mod open_payload;
+mod picture;
 mod protocol;
 mod provider_stall;
 mod schemas;

@@ -851,7 +851,7 @@ pub fn family(ctx: &Context, id: Id) -> SmallVec<[Id; 4]> {
 }
 
 /// Every layer of the running viewport shown last frame, not exiting, parent first.
-#[cfg(feature = "suite")]
+#[cfg(any(feature = "suite", all(feature = "snapshot", not(target_arch = "wasm32"))))]
 pub(crate) fn open_entries(ctx: &Context) -> Vec<OpenEntry> {
     with_pass(ctx, |pass| pass.last.iter().filter(|entry| !entry.exiting).cloned().collect())
 }
@@ -1830,6 +1830,12 @@ pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
         || crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, since)| {
             viewport == pass::current_viewport(ctx) && appeared_at(ctx, layer).is_some_and(|(opened, _)| opened < since)
         })
+}
+
+/// Whether a popup layer in the running viewport is below a modal of any window: one above it in that viewport
+/// ([`popup_under_modal`]), or one in another window that blocks the viewport.
+pub(crate) fn popup_under_any_modal(ctx: &Context, layer: Id) -> bool {
+    popup_under_modal(ctx, layer) || modal_viewport(ctx, pass::current_viewport(ctx)).is_some()
 }
 
 /// The viewports among `open` with a modal open, each with its place in the modal stack: a modal layer as of their last

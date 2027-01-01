@@ -1,0 +1,18 @@
+[package]
+name = "craft-unix-connect"
+description = "A connection to a Unix socket that ends at a time limit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# A socket that does not block while it connects (MIT OR Apache-2.0).
+socket2 = "0.6.5"
+
+[dev-dependencies]
+tempfile = "3"

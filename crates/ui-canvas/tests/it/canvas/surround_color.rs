@@ -8,7 +8,7 @@ use craft_ui::canvas::{AppPaint, ArtboardEdge, Canvas, CanvasSpace, PageBorder, 
 use craft_ui::contract::{MemoProps, MemoView, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{DataColor, StyleCx, SurroundLook};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, audit_replays, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Color32, Pos2, ViewportBuilder, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
@@ -248,6 +248,8 @@ fn a_canvas_replayed_by_a_memoized_view_still_gives_its_surround_colour() {
         MemoView::new("canvas", WholeCanvas, whole_canvas).show(ui);
     });
     fixture.root(root(false));
+    // The audit would run the view again in place of each replay.
+    audit_replays(fixture.ctx(), false);
     fixture.room(vec2(400.0, 300.0)).settle();
     let runs = RUNS.get();
     for _ in 0..3 {

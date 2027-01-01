@@ -210,6 +210,18 @@ fn before_of<V: Value>(shown: &Option<Arc<V>>, mixed: bool) -> Mixed<V> {
     }
 }
 
+impl CxCore<'_> {
+    /// Whether this component is read-only or disabled.
+    pub(super) fn refuses_edits(&self) -> bool {
+        self.resolved.read_only || !self.resolved.enabled
+    }
+
+    /// Whether a press of the component or one of its parts is down, or ended in this pass.
+    pub(super) fn press_busy(&self) -> bool {
+        self.press_held() || self.press_released() || self.press_cancelled().is_some()
+    }
+}
+
 impl<V: Value> ValueCx<'_, '_, V> {
     /// Notes the shown value and mixed flag before the first edit queued since the last apply step.
     fn record_shown_before_edits(&mut self) {
@@ -243,7 +255,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// the gesture was cancelled under its press.
     #[inline(never)]
     pub(crate) fn take_proposal(&mut self, v: V) -> bool {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return false;
         }
         let before = self.before();
@@ -281,22 +293,28 @@ impl<V: Value> ValueCx<'_, '_, V> {
         before_of(self.shown, *self.mixed)
     }
 
-    /// An edit of a read-only or disabled component reaches nothing.
-    fn refuses_edits(&self) -> bool {
-        self.core.resolved.read_only || !self.core.resolved.enabled
-    }
-
     /// Turns an adopted child event into the composite's own and records its gesture, as `begin`, `propose`, `commit`
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped, and so is the rest of a child gesture whose adopted gesture already ended here: the child does
     /// not see the composite's value change when its own value stays the same. A proposal after the child's `Set` opens a
-    /// gesture of its own.
+    /// gesture of its own. A read-only composite refuses a child gesture that begins, with all of its later events, and the
+    /// gesture that runs here goes on.
     #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
+        let read_only = self.core.resolved.read_only;
         let slot = self.gesture_slot();
+        if read_only && matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Set { .. }) {
+            // No gesture of the composite's has the id `fresh`, so what the child gesture sends later is dropped below.
+            if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = &event
+                && slot.adopted.is_none_or(|(child, _)| child != *id)
+            {
+                slot.adopted = Some((*id, fresh));
+            }
+            return None;
+        }
         if let EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } = &event
             && let Some((_, own)) = slot.adopted.filter(|(child, _)| child == id)
         {
@@ -379,7 +397,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// [`Edit::set`].
     #[inline(never)]
     pub(crate) fn set(&mut self, v: V) {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return;
         }
         let before = self.before();
@@ -392,7 +410,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// [`Edit::begin`].
     #[inline(never)]
     pub(crate) fn begin(&mut self) {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return;
         }
         let before = self.before();
@@ -658,7 +676,12 @@ impl<C: Component> Cx<'_, C> {
 
     /// Whether the running gesture is a wheel run.
     pub fn in_wheel_run(&self) -> bool {
+        self.wheel_run_id().is_some()
+    }
+
+    /// The edit gesture ID of the running wheel run, if any.
+    pub fn wheel_run_id(&self) -> Option<GestureId> {
         let slot = self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id));
-        slot.is_running() && slot.wheel
+        (slot.is_running() && slot.wheel).then_some(slot.id)
     }
 }

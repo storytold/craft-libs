@@ -33,10 +33,13 @@ const AT_LIMIT: f32 = 0.001;
 
 type DockWidthFn<'a, P> = dyn Fn(&[Column<P>]) -> f32 + 'a;
 
-/// What the maths asks of the app: each panel's limits, the width of a dock's columns and which panels have no
-/// strip.
+type RailHeightsFn<'a, P> = dyn Fn(&P) -> Option<[f32; 2]> + 'a;
+
+/// What the maths asks of the app: each panel's limits, the width of a dock's columns, the heights of its tool rails
+/// and which panels have no strip.
 pub struct FrameRules<'a, P> {
     limits: &'a dyn Fn(&P) -> SizeLimits,
+    rail_heights: Option<&'a RailHeightsFn<'a, P>>,
     dock_width: Option<&'a DockWidthFn<'a, P>>,
     dock_claim_width: Option<&'a dyn Fn(DockEdge) -> Option<f32>>,
     stripless: Option<&'a dyn Fn(&P) -> bool>,
@@ -57,7 +60,26 @@ impl<'a, P> FrameRules<'a, P> {
     /// Rules with the panels' `limits`. A dock is as wide as its columns' stored widths (the dock column width for
     /// a column without one) until a `dock_width` says otherwise, and every panel has a strip.
     pub fn new(limits: &'a dyn Fn(&P) -> SizeLimits) -> Self {
-        FrameRules { limits, dock_width: None, dock_claim_width: None, stripless: None, canvas: None, dock_gap: None, docks_over: false }
+        FrameRules {
+            limits,
+            rail_heights: None,
+            dock_width: None,
+            dock_claim_width: None,
+            stripless: None,
+            canvas: None,
+            dock_gap: None,
+            docks_over: false,
+        }
+    }
+
+    /// The least and the most height of a tool rail that is a row of the tree ([`stacked_leaves`]), its grip included:
+    /// it shows no tab strip, and a row taller than its buttons would leave empty room beside the canvas. The panel
+    /// keeps its `limits` for `None` or an invalid pair. Both heights must be finite and between zero and
+    /// [`SizeLimits::BOUND`], inclusive, with the least no greater than the most.
+    #[must_use]
+    pub fn rail_heights(mut self, heights: &'a dyn Fn(&P) -> Option<[f32; 2]>) -> Self {
+        self.rail_heights = Some(heights);
+        self
     }
 
     /// The room between a dock and the node beside it, in place of the dividers' gap (`DockSizes::dock_gap`).
@@ -197,20 +219,47 @@ impl<P> Default for Frames<'_, P> {
     }
 }
 
+/// Whether `least` and `most` are heights a rail can take: finite, between zero and [`SizeLimits::BOUND`], in order.
+pub(super) fn valid_heights([least, most]: &[f32; 2]) -> bool {
+    0.0 <= *least && least <= most && *most <= SizeLimits::BOUND
+}
+
+/// The groups of `root` that hold one panel and lie above or below their neighbor in the tree, each with the whole width
+/// of the split it is in. A tool rail among them may take its height from [`FrameRules::rail_heights`].
+pub fn stacked_leaves<P>(root: &Node<P>) -> Vec<(&Node<P>, &P)> {
+    fn walk<'n, P>(node: &'n Node<P>, stacked: bool, out: &mut Vec<(&'n Node<P>, &'n P)>) {
+        match node {
+            Node::Split { axis, first, second, .. } => {
+                let stacked = *axis == Axis::Y;
+                walk(first, stacked, out);
+                walk(second, stacked, out);
+            }
+            Node::Tabs { panels, .. } if stacked => {
+                if let [panel] = &panels[..] {
+                    out.push((node, panel));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, false, &mut out);
+    out
+}
+
 /// Where every group of `root` sits in `rect`, and the dividers between them. A minimized row under the canvas is as
 /// high as its tab strip, and the canvas has the rest of its height.
 pub fn frames<'a, P: Clone>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool) -> Frames<'a, P> {
-    let sizer = Sizer { rules, sizes, strips: true };
     let flow = Flow::new(rect, rtl);
     let mut out = match Shown::of(root, rect, sizes, rules) {
         Some(shown) => {
             let mut out = Frames::default();
-            sizer.collect(&shown.root, rect, &mut Vec::new(), &mut out);
+            Sizer::new(&shown.root, rules, sizes).stripped().collect(&shown.root, rect, &mut Vec::new(), &mut out);
             minimized::groups_of(root, out)
         }
         None => {
             let mut out = Frames::default();
-            sizer.collect(root, rect, &mut Vec::new(), &mut out);
+            Sizer::new(root, rules, sizes).stripped().collect(root, rect, &mut Vec::new(), &mut out);
             out
         }
     };
@@ -242,10 +291,9 @@ pub fn drag_sizes<P: Clone>(
     path: &[bool],
     delta: f32,
 ) -> Vec<(Vec<bool>, SplitSize)> {
-    let sizer = Sizer { rules, sizes, strips: true };
     match Shown::of(root, rect, sizes, rules) {
-        Some(shown) => shown.reopened(sizer.drag((&shown.root, rect), path, delta), rect, sizes, rules),
-        None => sizer.drag((root, rect), path, delta),
+        Some(shown) => shown.reopened(Sizer::new(&shown.root, rules, sizes).stripped().drag((&shown.root, rect), path, delta), rect, sizes, rules),
+        None => Sizer::new(root, rules, sizes).stripped().drag((root, rect), path, delta),
     }
 }
 
@@ -253,21 +301,21 @@ pub fn drag_sizes<P: Clone>(
 pub fn drag_range<P: Clone>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, path: &[bool]) -> (f32, f32) {
     let shown = Shown::of(root, rect, sizes, rules);
     let root = shown.as_ref().map_or(root, |shown| &shown.root);
-    Sizer { rules, sizes, strips: true }.range((root, rect), path)
+    Sizer::new(root, rules, sizes).stripped().range((root, rect), path)
 }
 
 /// Whether every divider across `axis` along a side of the group at `group` can travel `DROP_MARGIN` both ways.
 pub fn frees<P: Clone>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, group: Rect, axis: Axis) -> bool {
     let shown = Shown::of(root, rect, sizes, rules);
     let root = shown.as_ref().map_or(root, |shown| &shown.root);
-    Sizer { rules, sizes, strips: true }.frees((root, rect), group, axis)
+    Sizer::new(root, rules, sizes).stripped().frees((root, rect), group, axis)
 }
 
 /// Whether the split at `root` fits both its children in `rect` at their least sizes: their least extents along its
 /// axis with the divider between them, and the second child's least extent across it. A root that is no split fits.
 pub fn pair_fits<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> bool {
     let Node::Split { axis, second, .. } = root else { return true };
-    let sizer = Sizer { rules, sizes, strips: false };
+    let sizer = Sizer::new(root, rules, sizes);
     let (whole, second) = (sizer.bounds(root), sizer.bounds(second));
     let across = match axis {
         Axis::X => Axis::Y,
@@ -421,9 +469,35 @@ struct Sizer<'r, 'a, P> {
     sizes: &'r DockSizes,
     /// A minimized group is as high as its strip, as in a tree that [`Shown`] made; else as high as when open.
     strips: bool,
+    /// The tool rails of the tree that lie above or below their neighbor, with their least and most heights.
+    rails: Vec<(&'r Node<P>, [f32; 2])>,
 }
 
-impl<P> Sizer<'_, '_, P> {
+impl<'r, 'a, P> Sizer<'r, 'a, P> {
+    fn new(root: &'r Node<P>, rules: &'r FrameRules<'a, P>, sizes: &'r DockSizes) -> Self {
+        let rails = rules.rail_heights.map_or_else(Vec::new, |heights| {
+            stacked_leaves(root)
+                .into_iter()
+                .filter_map(|(node, panel)| {
+                    let heights = heights(panel).filter(valid_heights)?;
+                    Some((node, heights))
+                })
+                .collect()
+        });
+        Sizer { rules, sizes, rails, strips: false }
+    }
+
+    /// The sizer of a tree that [`Shown`] made, where a minimized group is as high as its strip.
+    fn stripped(mut self) -> Self {
+        self.strips = true;
+        self
+    }
+
+    /// The least and the most height of `node` where it is a tool rail that lies above or below its neighbor.
+    fn rail(&self, node: &Node<P>) -> Option<[f32; 2]> {
+        self.rails.iter().find(|(rail, _)| std::ptr::eq(*rail, node)).map(|(_, heights)| *heights)
+    }
+
     fn panel(&self, panel: &P) -> Bounds {
         let limits = (self.rules.limits)(panel);
         Bounds { min: limits.min, max: limits.max.unwrap_or(OPEN_MAX) }
@@ -463,7 +537,7 @@ impl<P> Sizer<'_, '_, P> {
             }
             // A group is as large as its largest panel allows: a panel without a maximum lifts the maximum of
             // the panels it joins.
-            Node::Tabs { panels, minimized, .. } => {
+            Node::Tabs { panels, minimized, tabs_hidden, .. } => {
                 let mut min = Vec2::ZERO;
                 let mut max = if panels.is_empty() { OPEN_MAX } else { Vec2::ZERO };
                 for panel in panels {
@@ -472,9 +546,12 @@ impl<P> Sizer<'_, '_, P> {
                     max = max.max(panel.max);
                 }
                 max = max.max(min);
-                if !self.stripless(panels) {
-                    min.y = (min.y + sizes.strip).min(bound);
-                    max.y = (max.y + sizes.strip).min(bound);
+                if let Some([least, most]) = self.rail(node) {
+                    (min.y, max.y) = (least, most);
+                // A hidden strip takes no room (`Node::Tabs::tabs_hidden`): the body starts at the group's top.
+                } else if !*tabs_hidden && !self.stripless(panels) {
+                    min.y = (min.y + sizes.open_strip()).min(bound);
+                    max.y = (max.y + sizes.open_strip()).min(bound);
                 }
                 let open = Bounds { min, max };
                 if self.strips && *minimized { self.strip_bounds(open) } else { open }
@@ -488,7 +565,7 @@ impl<P> Sizer<'_, '_, P> {
                 for entry in entries {
                     let panel = self.panel(&entry.panel);
                     min.x = min.x.max(panel.min.x).max(sizes.least_pane);
-                    min.y += if entry.open { panel.min.y.max(sizes.least_pane) } else { 0.0 } + sizes.strip;
+                    min.y += if entry.open { panel.min.y.max(sizes.least_pane) + sizes.open_strip() } else { sizes.strip };
                     max.x = max.x.max(panel.max.x);
                 }
                 min = min.min(Vec2::splat(bound));

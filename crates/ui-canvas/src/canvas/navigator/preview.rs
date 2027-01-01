@@ -85,14 +85,17 @@ struct Held {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NavigatorStyle {
+    /// The least size. The box itself is as high as `size.plot.height` where its room allows, and nothing in it is
+    /// inset by the padding.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// Between the box and the fitted document.
-    inset: f32,
+    pub inset: f32,
     /// The corners of an upright proxy.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
 }
 
 /// The preview box of the Navigator panel with the proxy rectangle of the view.
@@ -281,10 +284,10 @@ fn take_navigation(cx: &mut Cx<'_, Navigator<'_>>, next: &mut CanvasView, runnin
             next.center.y += by * visible.height();
         }
     }
-    if let Some(percent) = cx.intents().take_set_value_at(HORIZONTAL).filter(|percent| percent.is_finite() && !running) {
+    if let Some(percent) = cx.intents().take_set_value_at(HORIZONTAL).filter(|_| !running) {
         next.center.x = (percent / 100.0).clamp(0.0, 1.0) * document.width;
     }
-    if let Some(percent) = cx.intents().take_set_value_at(VERTICAL).filter(|percent| percent.is_finite() && !running) {
+    if let Some(percent) = cx.intents().take_set_value_at(VERTICAL).filter(|_| !running) {
         next.center.y = (percent / 100.0).clamp(0.0, 1.0) * document.height;
     }
 }

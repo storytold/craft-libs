@@ -8,10 +8,20 @@
 //! error the app shows, so the open documents stay in place.
 //!
 //! The crash log is `<dir>/crash-<days since 1970>.log`, appended to, one entry per panic:
-//! `=== <App> <version> (unix <secs>)`, the summary, the backtrace. On the web there is no file;
-//! the previous hook still prints to the browser console. Text a panic message quotes between
-//! backticks is left out everywhere the message goes: it can be the user's writing. The app can
-//! install `craft-native-crash` itself with the same directory to add native crash entries to this log.
+//! `=== <App> <version> (unix <secs>)`, the summary on one line, the backtrace. On the web there is
+//! no file; the previous hook still prints to the browser console. Text a panic message quotes
+//! between backticks and the paths in it are left out everywhere the message goes: they can be the
+//! user's writing and names. The app can install `craft-native-crash` itself with the same directory
+//! to add native crash entries to this log.
+//!
+//! A panic whose entry would take the file past 512 KiB first renames it to
+//! `crash-<days since 1970>.1.log`, in place of the one before it, so a day keeps its latest entries
+//! in at most two files. Several instances that write at once, and native crashes, can take a file a
+//! few entries over that. An entry whose file others replaced during the write is written again.
+//! Cleanup runs in [`install`] and with the first entry in a day's file.
+//! It removes files more than a week away and cuts longer files down to their latest entries.
+//! The files of the nearest other day with an entry stay at any age.
+//! [`log_paths`] lists the files.
 //!
 //! ```ignore
 //! crash::install("PhotoCraft", env!("CARGO_PKG_VERSION"), Some(log_dir));
@@ -19,6 +29,10 @@
 //!     .unwrap_or_else(|_| Err(t("Open failed with an internal error (logged); your open documents are unchanged")));
 //! if let Some(summary) = crash::take_last() { error_window.show(summary); }
 //! ```
+
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
+mod redact;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -43,8 +57,10 @@ const MAX_KEPT: usize = 16;
 const MAX_GONE: usize = 1024;
 /// The number of the next panic or [`catch`], in the order they start.
 static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
-/// What the hook reported last.
-static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
+/// The panics the hook reported in the last [`REPEAT_SECS`], each once, the latest report last.
+static REPORTED: Mutex<Vec<Report>> = Mutex::new(Vec::new());
+/// The number of panics [`REPORTED`] has before the oldest report gives way.
+const MAX_REPORTED: usize = 32;
 /// The number of the next report.
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
 /// The seconds after a report in which the hook does not report the same panic again.
@@ -109,7 +125,7 @@ impl Text {
     }
 }
 
-/// The panic the hook reported last and when.
+/// A panic the hook reported and when.
 struct Report {
     /// Its number in the process: a write that fails after a later report of the same panic leaves that one alone.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the file side is native only"))]
@@ -206,16 +222,23 @@ fn keep(text: Text, message: String, summary: String) {
 }
 
 /// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
-/// in seconds: none while it repeats the panic of the last report, except once in [`REPEAT_SECS`] and on another day,
-/// whose crash log has no report of it.
+/// in seconds: none while it repeats one of the last [`MAX_REPORTED`] panics reported, except once in [`REPEAT_SECS`] and
+/// on another day, whose crash log has no report of it.
 fn report_now(summary: &str, unix: u64, now: f64) -> Option<u64> {
     let day = unix / 86_400;
     let mut reported = lock(&REPORTED);
-    if reported.as_ref().is_some_and(|last| last.summary == summary && last.day == day && now - last.at < REPEAT_SECS) {
-        return None;
+    reported.retain(|last| now - last.at < REPEAT_SECS);
+    if let Some(last) = reported.iter().position(|last| last.summary == summary) {
+        if reported.get(last).is_some_and(|last| last.day == day) {
+            return None;
+        }
+        reported.remove(last);
+    }
+    if reported.len() >= MAX_REPORTED {
+        reported.remove(0);
     }
     let number = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
-    *reported = Some(Report { number, summary: summary.to_owned(), day, at: now, retry_at: None });
+    reported.push(Report { number, summary: summary.to_owned(), day, at: now, retry_at: None });
     Some(number)
 }
 
@@ -224,15 +247,15 @@ fn report_now(summary: &str, unix: u64, now: f64) -> Option<u64> {
 #[cfg(not(target_arch = "wasm32"))]
 fn take_retry(summary: &str, now: f64) -> Option<u64> {
     let mut reported = lock(&REPORTED);
-    let last = reported.as_mut().filter(|last| last.summary == summary)?;
+    let last = reported.iter_mut().find(|last| last.summary == summary)?;
     last.retry_at.take_if(|at| *at <= now).map(|_| last.number)
 }
 
 /// Lets a repeat write the report `number` again, [`RETRY_SECS`] after the write that failed at the monotonic time `now`
-/// in seconds. A report the hook made since then has its own write.
+/// in seconds. A report the hook made of the same panic since then has its own write.
 #[cfg(not(target_arch = "wasm32"))]
 fn retry_later(number: u64, now: f64) {
-    if let Some(last) = lock(&REPORTED).as_mut().filter(|last| last.number == number) {
+    if let Some(last) = lock(&REPORTED).iter_mut().find(|last| last.number == number) {
         last.retry_at = Some(now + RETRY_SECS);
     }
 }
@@ -249,23 +272,18 @@ fn write_report(summary: &str, number: u64) {
 /// Appends `summary` with a backtrace to today's crash log; without a directory there is nothing to write.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_log(summary: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let Some(path) = log_path() else { return Ok(()) };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-    let (app, version) = lock(&STATE).as_ref().map_or(("app", ""), |s| (s.app, s.version));
-    let backtrace = std::backtrace::Backtrace::force_capture();
-    // One write: a log that takes no more bytes gets no start of an entry for each try.
-    f.write_all(format!("=== {app} {version} (unix {})\n{summary}\n{backtrace}\n\n", unix_secs()).as_bytes())
+    let Some((app, version, dir)) = lock(&STATE).as_ref().and_then(|s| Some((s.app, s.version, s.dir.clone()?))) else { return Ok(()) };
+    let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+    let now = unix_secs();
+    let entry = files::entry(&format!("=== {app} {version} (unix {now})"), summary, &backtrace);
+    files::append(&dir, now / 86_400, &entry, files::MAX_FILE_BYTES)
 }
 
 /// A panic caught by [`catch`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Panicked {
-    /// The panic message with its backticked spans replaced by `…` (`"panic"` when it carried no
-    /// text).
+    /// The panic message with its backticked spans replaced by `…` and its paths by `<path>`
+    /// (`"panic"` when it carried no text).
     pub message: String,
 }
 
@@ -281,7 +299,7 @@ impl std::error::Error for Panicked {}
 impl Panicked {
     /// The panic a caught `payload` carries: its message decoded and redacted as the crash hook does.
     pub fn of(payload: &(dyn std::any::Any + Send)) -> Panicked {
-        Panicked { message: redact_quoted(&payload_message(payload)) }
+        Panicked { message: redact::message(&payload_message(payload)) }
     }
 }
 
@@ -290,21 +308,27 @@ impl Panicked {
 ///
 /// The hook stores `<message> (at <file>:<line>, thread <name>)` for [`take_last`], with the
 /// message's backticked spans replaced by `…` (std quotes the text it was handling there, which
-/// can be the user's), and appends it with a forced backtrace
-/// to the crash log. [`take_last`] has a panic on a thread that runs a [`catch`] once that has returned
+/// can be the user's) and its paths by `<path>`, and appends it with a forced backtrace
+/// to the crash log. A relative path in the message stays. [`take_last`] has a panic on a thread that runs a [`catch`] once that has returned
 /// something else. The hook reports the summary once as `<app> internal error: …`: through
 /// `log::error!` when a logger takes errors (the app's logger also prints it to standard error),
 /// otherwise straight to standard error. On the web it logs and then calls the previous hook, so
 /// the panic still reaches the browser console.
 ///
-/// A panic that repeats the last reported one within a minute is not reported again, only stored: work an app catches and
-/// runs again in each frame can panic in each frame, and one report and backtrace say all of it. When the crash log could
-/// not take that report, a repeat tries the log again once a second until it does. [`install`] called again reports the
-/// next panic whatever it is, so the new directory's log has it.
+/// A panic that repeats a reported one within a minute is not reported again, only stored: work an app catches and
+/// runs again in each frame can panic in each frame, and one report and backtrace say all of it. That holds for each of the
+/// last 32 panics reported, so the panics of several jobs that take turns have one report each. When the crash log could
+/// not take a report, a repeat tries the log again once a second until it does. [`install`] called again reports the
+/// next panic whatever it is, so the new directory's log has it. Each call with a directory removes the old crash logs
+/// there.
 pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
     // filmcraft: crates/ui-egui/src/crash.rs:15 with pc: apps/photocraft/src/crash_guard.rs:11 (log::error!)
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = &dir {
+        files::tidy(dir, unix_secs() / 86_400, files::MAX_FILE_BYTES);
+    }
     *lock(&STATE) = Some(State { app, version, dir });
-    *lock(&REPORTED) = None;
+    lock(&REPORTED).clear();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         #[cfg(target_arch = "wasm32")]
@@ -327,47 +351,30 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if log::log_enabled!(log::Level::Error) {
-                    log::error!("{app} internal error: {summary}");
+                    log::error!("{app} internal error: {}", super::one_line(&summary));
                 } else {
                     use std::io::Write as _;
                     // `eprintln!` panics on a closed standard error, and a panic inside the hook aborts.
-                    let _ = writeln!(std::io::stderr(), "{app} internal error: {summary}");
+                    let _ = writeln!(std::io::stderr(), "{app} internal error: {}", super::one_line(&summary));
                 }
                 write_report(&summary, number);
             }
             #[cfg(target_arch = "wasm32")]
             {
-                log::error!("{app} internal error: {summary}");
+                log::error!("{app} internal error: {}", super::one_line(&summary));
                 prev(info);
             }
         }));
     });
 }
 
-/// `message` with each backticked span replaced by `…`, so a panic text carries no quoted user
-/// data: std quotes the string it was slicing (``byte index 5 is not a char boundary; … of `<the
-/// string>` ``), and that string can be the user's writing. An unpaired backtick leaves the rest
-/// of the message out too.
-fn redact_quoted(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    for (i, part) in message.split('`').enumerate() {
-        if i % 2 == 1 {
-            out.push_str("`…");
-        } else {
-            if i > 0 {
-                out.push('`');
-            }
-            out.push_str(part);
-        }
-    }
-    out
-}
-
-/// Write a fatal error that isn't a panic (the window could not be created) to the crash log.
+/// Write a fatal error outside a panic to the crash log. The message takes one line, with paths replaced by `<path>`.
+/// This does nothing on the web or without a directory from [`install`]. A failed write is ignored.
+/// The app still has to show the error.
 pub fn record(message: &str) {
     // filmcraft: crates/ui-egui/src/crash.rs:45
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = write_log(message);
+    let _ = write_log(&redact::paths(message));
     #[cfg(target_arch = "wasm32")]
     let _ = message;
 }
@@ -399,10 +406,22 @@ pub fn log_path() -> Option<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let dir = lock(&STATE).as_ref()?.dir.clone()?;
-        Some(dir.join(format!("crash-{}.log", unix_secs() / 86_400)))
+        Some(dir.join(files::name(unix_secs() / 86_400)))
     }
     #[cfg(target_arch = "wasm32")]
     None
+}
+
+/// The crash log files there are in the directory given to [`install`], the one with the latest entries first. Earlier
+/// runs wrote to them too. Empty without a directory and on the web.
+pub fn log_paths() -> Vec<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = lock(&STATE).as_ref().and_then(|state| state.dir.clone());
+        dir.map(|dir| files::all(&dir)).unwrap_or_default()
+    }
+    #[cfg(target_arch = "wasm32")]
+    Vec::new()
 }
 
 /// Run `f`; a panic inside it is logged by the hook and comes back as [`Panicked`], its message

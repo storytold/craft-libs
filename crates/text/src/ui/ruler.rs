@@ -23,7 +23,7 @@ use craft_ui::contract::{
 };
 use craft_ui::primitives::RulerFace;
 use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, held};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 mod geometry;
@@ -347,59 +347,81 @@ pub(super) struct Report {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextRulerStyle {
+    /// The least size. The ruler draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strip round the centred face's bar.
-    strip: StyleColor,
+    pub strip: StyleColor,
     /// The column.
-    fill: StyleColor,
-    /// The margins beside the column.
-    margin: StyleColor,
-    /// The ticks.
-    tick: StyleColor,
+    pub fill: StyleColor,
+    /// The margins beside the column, the column gaps and the fill of the table column markers.
+    pub margin: StyleColor,
     /// The markers' fill.
-    marker_fill: StyleColor,
+    pub marker_fill: StyleColor,
     /// A stop dragged off the strip.
-    marker_off: StyleColor,
-    /// The markers' lines; the picked stop takes the accent.
-    marker: Stateful<StyleColor>,
-    /// The tick numbers.
+    pub marker_off: StyleColor,
+    /// The markers' lines and the mark in the tab selector; the picked stop takes the accent.
+    pub marker: Stateful<StyleColor>,
+    /// The tick numbers, a line of which deepens the strip where it needs more, and the column widths while a table column
+    /// is dragged.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The tab selector's box: the column's colour, the state layer over it under the pointer and pressed.
-    selector: Stateful<StyleColor>,
-    /// The side of the tab selector's box.
-    selector_side: f32,
+    pub selector: Stateful<StyleColor>,
+    /// The outline of the tab selector's box.
+    pub selector_edge: StyleColor,
+    /// The side of the tab selector's box, held inside the corner it stands in.
+    pub selector_side: f32,
     /// The rounding of the tab selector's box.
-    selector_radius: CornerRadius,
+    pub selector_radius: CornerRadius,
     /// The strip's depth.
+    #[style(closed = "a page's rulers show it in a strip as thick as the canvas rulers', from the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
-    /// The gap between a tick and its number.
-    pad: f32,
+    /// The gap between a tick and its number, and the least the tab selector's box keeps from its corner's edges.
+    pub pad: f32,
     /// The width of an indent marker.
-    marker_width: f32,
-    /// The width of a table column marker.
-    column_width: f32,
+    pub marker_width: f32,
+    /// The width of a table column marker, and of the area that takes a column gap's edge.
+    pub column_width: f32,
     /// The height of an indent triangle and of the left indent's box.
+    #[style(closed = "three markers of this height stack in the strip, which has no room for higher ones")]
     marker_height: f32,
-    /// The height of a stop's stem.
-    stem: f32,
+    /// The height of a stop's stem, at most what the strip has room for: its depth is the canvas rulers'.
+    pub stem: f32,
     /// The length of a stop's foot.
-    foot: f32,
+    pub foot: f32,
     /// The radius of a decimal stop's dot.
-    dot: f32,
+    pub dot: f32,
     /// The gap between the grip lines of a table column marker.
-    grip_gap: f32,
-    /// How far a grip line reaches above and below the marker's middle.
-    grip_reach: f32,
+    pub grip_gap: f32,
+    /// How far a grip line reaches above and below the marker's middle, at most to the strip's edges.
+    pub grip_reach: f32,
     /// The least side of a marker's press area, centred on the marker.
-    grab: f32,
-    /// The least length of the ruler, which spans the width it is given.
-    length: f32,
+    pub grab: f32,
+    /// The length the ruler takes in a flow that offers none; elsewhere it spans the width it is given.
+    pub length: f32,
+}
+
+impl TextRulerStyle {
+    /// What `stem` and `grip_reach` start from.
+    fn own_reach(&self) -> f32 {
+        self.marker_height * MARKER_SCALE
+    }
+
+    /// The height of a stop's stem in `strip`, which a bar stop's, the highest, fits in too.
+    fn stem_in(&self, strip: Rect) -> f32 {
+        held(self.stem, self.own_reach(), strip.height() / geometry::BAR_STEM)
+    }
+
+    /// How far a grip line reaches from a column marker's middle in `strip`.
+    fn grip_in(&self, strip: Rect) -> f32 {
+        held(self.grip_reach, self.own_reach(), strip.height() / 2.0)
+    }
 }
 
 /// The ruler for one paragraph, shown in the strip the app lays out (a canvas ruler, or the Tabs panel's own
@@ -564,9 +586,10 @@ impl<'a> TextRuler<'a> {
             let (a, b) = (from_start(extent.min), from_start(extent.max));
             egui::Rangef::new(a.min(b), a.max(b))
         });
+        let stem = style.stem_in(strip);
         Layout {
             g: Geometry { strip, scale, right_to_left, width: self.width, origin, extent },
-            shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem: style.stem, foot: style.foot },
+            shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem, foot: style.foot },
             corner,
             selector: corner.filter(|_| self.kind.is_some()).and_then(|corner| selector_box(corner, style)),
         }
@@ -634,7 +657,6 @@ impl Component for TextRuler<'_> {
             // column reads lighter than the margins in both modes.
             fill: cx.color(colors.surface.sunken),
             margin: cx.color(colors.surface.canvas),
-            tick: cx.color(colors.text.muted),
             marker_fill: cx.color(colors.surface.raised),
             marker_off: cx.color(colors.text.faint),
             marker: Stateful::new(cx.color(colors.text.normal)).when(Flags::SELECTED, cx.color(colors.accent.indicator)),
@@ -644,6 +666,7 @@ impl Component for TextRuler<'_> {
                 let (hover, pressed) = (cx.color(over(colors.state.hover, column)), cx.color(over(colors.state.pressed, column)));
                 Stateful::new(rest).off(States::new(rest, hover, pressed, rest))
             },
+            selector_edge: cx.color(colors.text.muted),
             selector_side: tokens.size.icon.md,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
             thickness: tokens.typography.get(TypeRole::Body).line_height,
@@ -668,7 +691,9 @@ impl Component for TextRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.length, cx.style.thickness)
+        // As deep as a line of numbers an app made larger.
+        let line = cx.style.label.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.style.length, cx.style.thickness.max(line))
     }
 
     fn sense(&self) -> Sense {

@@ -799,6 +799,14 @@ impl FontsPanel {
         self.subsets.loading()
     }
 
+    /// A revision of this panel's font index. Compare it with the previous value to invalidate
+    /// cached font lists, including when a panel view took up a source read before the host polled.
+    /// It changes whenever an index or a reason for having none is applied. A source error that
+    /// leaves the existing index in place does not change it.
+    pub fn index_revision(&self) -> u64 {
+        self.index_generation
+    }
+
     /// Shows `index` (after the host fetched the sources, say). The details close and no card is selected, as family
     /// positions change.
     ///
@@ -937,6 +945,7 @@ impl FontsPanel {
     /// for having none.
     /// [`FontSources`](crate::FontSources) and [`FontsPanelView`] call it in each pass; a host that shows neither calls it
     /// while [`FontsPanel::is_busy`] is true, so the list follows an update that ends after both were closed.
+    /// To detect updates a view may already have applied, compare [`FontsPanel::index_revision`] instead.
     pub fn poll_sources(&mut self) -> bool {
         let Some(job) = &self.sources_job else { return false };
         let answer = match job.answer.try_recv() {

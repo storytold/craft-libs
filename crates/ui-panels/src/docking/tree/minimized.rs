@@ -83,7 +83,7 @@ impl<P: Clone> Shown<P> {
         }
         let minimized = |path: &[bool]| node_at(root, path).is_some_and(is_minimized);
         let strip = |path: &[bool], height: f32| if minimized(path) { height.min(sizes.strip) } else { height };
-        let Settled { sizes: edits, rows, .. } = Sizer { rules, sizes, strips: false }.settled((root, rect), &strip);
+        let Settled { sizes: edits, rows, .. } = Sizer::new(root, rules, sizes).settled((root, rect), &strip);
         let open: HashMap<_, _> = rows.into_iter().filter(|(path, _)| minimized(path)).collect();
         let mut shown = root.clone();
         open_others(&mut shown, &mut Vec::new(), &open);
@@ -117,7 +117,7 @@ impl<P: Clone> Shown<P> {
 
     /// The sizes that give the layout `shown`, a tree as it shows in `rect`, with every minimized row open.
     fn open_sizes(&self, shown: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> Settled {
-        let sizer = Sizer { rules, sizes, strips: true };
+        let sizer = Sizer::new(shown, rules, sizes).stripped();
         let mut frames = Frames::default();
         sizer.collect(shown, rect, &mut Vec::new(), &mut frames);
         let canvases: Vec<_> = frames.groups.iter().filter(|group| sizer.holds_stripless(group.node)).collect();

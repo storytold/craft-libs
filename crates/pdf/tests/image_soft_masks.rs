@@ -146,15 +146,32 @@ fn a_device_with_only_the_older_knockout_hook_gets_the_unmasked_images() {
         (damaged("/SMaskInData 1"), 0),
     ];
     for (image, calls) in cases {
-        let keys = &image.0;
-        let pdf = open_slice(&page("/Masked gs", &image, None), None).unwrap();
-        let page = &pdf.pages()[0];
-        let cache = InterpreterCache::new();
-        let area = Rect::new(0.0, 0.0, 40.0, 40.0);
-        let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
-        let mut device = OlderHook(0);
-        craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
-        assert_eq!(device.0, calls, "{keys}");
+        assert_eq!(older_hook_calls(&image), calls, "{}", image.0);
+    }
+}
+
+/// How many times [`OlderHook`] is called for a page that draws `image` through a soft mask.
+fn older_hook_calls(image: &(String, Vec<u8>)) -> usize {
+    let pdf = open_slice(&page("/Masked gs", image, None), None).unwrap();
+    let page = &pdf.pages()[0];
+    let cache = InterpreterCache::new();
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
+    let mut device = OlderHook(0);
+    craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
+    device.0
+}
+
+/// An image whose dictionary gives more pixels than the limit, 2^28, isn't drawn. Its data isn't
+/// read for an opacity then, not through the filters before `JPXDecode` either. The data here has
+/// no opacity, so reading it would make this an unmasked image, which the device is told of.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_image_past_the_pixel_limit_is_not_read_for_its_opacity() {
+    let (keys, data) = in_hex(jpeg_2000(3, "/SMaskInData 1"));
+    for (width, calls) in [(1, 1), (1 << 28, 1), ((1 << 28) + 1, 0), (u32::MAX, 0)] {
+        let image = (keys.replace("/Width 1 ", &format!("/Width {width} ")), data.clone());
+        assert_eq!(older_hook_calls(&image), calls, "{}", image.0);
     }
 }
 
