@@ -65,17 +65,21 @@ impl SafeMargins<'_> {
         let (Some(outer), Some(inner)) = (zones.iter().copied().reduce(f64::max), zones.iter().copied().reduce(f64::min)) else {
             return Vec::new();
         };
-        let (w, h) = (document.width(), document.height());
+        let (hx, hy) = (document.width() / 2.0, document.height() / 2.0);
         let centre = document.center();
-        let past = if outer > inner { (outer - inner) / 4.0 } else { 0.02 * w.min(h) / w.max(h) };
-        // From `a` to `b` of the way out from the centre, as fractions of the half-size.
-        let (a, b) = ((inner - past).max(0.0), (outer + past).min(1.0));
-        let (hx, hy) = (w / 2.0, h / 2.0);
+        // How far each mark runs inside and outside the zones' edges, as fractions of the half-size on each axis: a
+        // quarter of the gap between the zones, or with one zone a fiftieth of the shorter side, the same document
+        // distance on both axes.
+        let reach = |half: f64| -> (f64, f64) {
+            let past = if outer > inner { (outer - inner) / 4.0 } else { 0.02 * (2.0 * hx.min(hy)) / half };
+            ((inner - past).max(0.0), (outer + past).min(1.0))
+        };
+        let ((ax, bx), (ay, by)) = (reach(hx), reach(hy));
         vec![
-            Line::new(Point::new(centre.x, centre.y - hy * a), Point::new(centre.x, centre.y - hy * b)),
-            Line::new(Point::new(centre.x, centre.y + hy * a), Point::new(centre.x, centre.y + hy * b)),
-            Line::new(Point::new(centre.x - hx * a, centre.y), Point::new(centre.x - hx * b, centre.y)),
-            Line::new(Point::new(centre.x + hx * a, centre.y), Point::new(centre.x + hx * b, centre.y)),
+            Line::new(Point::new(centre.x, centre.y - hy * ay), Point::new(centre.x, centre.y - hy * by)),
+            Line::new(Point::new(centre.x, centre.y + hy * ay), Point::new(centre.x, centre.y + hy * by)),
+            Line::new(Point::new(centre.x - hx * ax, centre.y), Point::new(centre.x - hx * bx, centre.y)),
+            Line::new(Point::new(centre.x + hx * ax, centre.y), Point::new(centre.x + hx * bx, centre.y)),
         ]
     }
 }

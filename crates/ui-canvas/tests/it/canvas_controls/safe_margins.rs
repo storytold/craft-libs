@@ -11,7 +11,22 @@ fn edge_marks_cross_both_zones_at_the_middle_of_each_side() {
     let document = Rect::new(0.0, 0.0, 1920.0, 1080.0);
     let centre = document.center();
     let lines = SafeMargins::new("Safe margins").edge_marks().edge_mark_lines(document);
-    assert_eq!(lines.len(), 4, "one mark per side");
+    assert_eq!(lines.len(), 4, "four marks");
+    let mut sides: Vec<&str> = lines
+        .iter()
+        .map(|line| {
+            let mid = line.midpoint();
+            if (line.p0.x - line.p1.x).abs() < 1e-9 {
+                if mid.y < centre.y { "top" } else { "bottom" }
+            } else if mid.x < centre.x {
+                "left"
+            } else {
+                "right"
+            }
+        })
+        .collect();
+    sides.sort_unstable();
+    assert_eq!(sides, ["bottom", "left", "right", "top"], "one mark on each side");
     // Each zone's edge, out from the centre along the mark's axis.
     let crosses = |from: f64, to: f64, edge: f64| from.min(to) < edge && edge < from.max(to);
     for line in &lines {
@@ -34,5 +49,17 @@ fn edge_marks_cross_both_zones_at_the_middle_of_each_side() {
         }
         assert!(document.contains(p0) && document.contains(p1), "the mark {line:?} stays on the document");
     }
+    // With one zone each mark reaches the same document distance past its edge on both axes.
+    let single = SafeMargins::new("Safe margins").zones(&[0.9]).edge_mark_lines(document);
+    let overhang = |line: &craft_behavior::kurbo::Line| {
+        let (far, half) = if (line.p0.x - line.p1.x).abs() < 1e-9 {
+            ((line.p1.y - centre.y).abs(), document.height() / 2.0)
+        } else {
+            ((line.p1.x - centre.x).abs(), document.width() / 2.0)
+        };
+        far - half * 0.9
+    };
+    let (first, rest) = (overhang(&single[0]), single.iter().map(overhang).collect::<Vec<_>>());
+    assert!(first > 0.0 && rest.iter().all(|o| (o - first).abs() < 1e-6), "one zone: an equal overhang on every side: {rest:?}");
     assert!(SafeMargins::new("Safe margins").zones(&[]).edge_mark_lines(document).is_empty(), "no zone, no mark");
 }
