@@ -118,7 +118,7 @@ pub fn bounds_for(ctx: &Context, bounds: Rect, scale: Option<f32>) -> Rect {
 pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> Option<f32> {
     let host = WindowHost::of(ctx);
     let live = host.viewport_of(group).and_then(|viewport| {
-        let on = host.monitor_of(viewport).or_else(|| monitor_for_facts(&host.monitors(), host.facts(viewport)?).cloned())?;
+        let on = host.monitor_of(viewport).or_else(|| monitor_showing(ctx, &host.monitors(), host.facts(viewport)?).cloned())?;
         Some((viewport, on))
     });
     let Some((viewport, on)) = live else {
@@ -132,9 +132,10 @@ pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> O
     Some(on.work_points_at(scale).height())
 }
 
-/// The monitor showing most of the reported window, or the nearest if none shows it.
-fn monitor_for_facts(monitors: &[Monitor], facts: WindowFacts) -> Option<&Monitor> {
-    let (scale, outer) = (facts.scale?, facts.outer.unwrap_or(facts.inner));
+/// The monitor of `monitors` that shows most of the window with `facts`, or the nearest one where none shows it. The
+/// window's rects are in points at the interface zoom. `None` for a window whose scale is not known.
+fn monitor_showing<'m>(ctx: &Context, monitors: &'m [Monitor], facts: WindowFacts) -> Option<&'m Monitor> {
+    let (scale, outer) = (facts.scale? * ctx.zoom_factor(), facts.outer.unwrap_or(facts.inner));
     monitor_of(monitors, Rect::from_min_max(outer.min * scale, outer.max * scale))
 }
 
@@ -170,7 +171,7 @@ fn restored<P>(
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
     let home =
-        main.and_then(|facts| monitor_for_facts(&monitors, facts)).and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
+        main.and_then(|facts| monitor_showing(ctx, &monitors, facts)).and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
     let mut saved = window.native.clone();
     if let (Some(saved), Some(size)) = (saved.as_mut(), chosen_at.or(shown)) {
         saved.normal.size = size.into();

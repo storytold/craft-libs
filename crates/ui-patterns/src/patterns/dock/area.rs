@@ -4910,6 +4910,38 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// The limits of the body of the floating `window`, whose first panel is `anchor`, for panels with `specs`. Its width
+    /// keeps the first panel's limits and the least width of every panel sized by its content. Its height holds each of
+    /// its groups under its strip ([`column_height_limits`]).
+    fn window_limits(&self, window: &Floating<P>, anchor: &P, specs: &[PanelSpec]) -> SizeLimits {
+        let scene = self.scene;
+        // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
+        // width limits, raising its width floor for content-sized panels just as the model raises each spec.
+        // A fitted stepped column still takes its steps' width instead of these limits.
+        let mut limits = specs
+            .iter()
+            .filter(|spec| spec.least_width_from_content && !spec.host_body)
+            .fold(scene.spec(anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
+            .limits;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let [least, most] = column_height_limits(&laid_in_window(scene.config, &window.column), &spec_of, &scene.sizes);
+        limits.min.y = least;
+        // The window has a most height or a most width where either one has a bound.
+        let widest = limits.max.map(|max| max.x);
+        limits.max =
+            (widest.is_some() || most.is_finite()).then(|| Vec2::new(widest.unwrap_or(SizeLimits::BOUND), most.min(SizeLimits::BOUND).max(least)));
+        limits
+    }
+
+    /// The most height that the body of the floating `window` of the group `group` has room for under `chrome`: in the
+    /// float area, or for an OS window (`os_window`) in the work area of its monitor. [`SizeLimits::BOUND`] where the
+    /// height of that area is not known.
+    fn window_room(&self, ctx: &Context, window: &Floating<P>, (group, os_window): (Id, bool), chrome: f32) -> f32 {
+        let bounds = self.scene.bounds;
+        let room = if os_window { native::work_height(ctx, window, group) } else { bounds.is_positive().then(|| bounds.height()) };
+        room.map_or(SizeLimits::BOUND, |room| (room - chrome).max(0.0))
+    }
+
     /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
     /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded. A window whose title
     /// row names its panel ([`named_by_window`]) has no strip, so its minimized group leaves the title row alone.
@@ -5493,21 +5525,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
             let sizes = scene.sizes.titled(named_by_window(scene.config, &window.column) && !scene.config.floating_grip);
             let os_chrome = os_scale.map_or(sizes, |scale| sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
-            // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
-            // width limits, raising its width floor for content-sized panels just as the model raises each spec.
-            // A fitted stepped column still takes its steps' width instead of these limits.
-            let mut limits = specs
-                .iter()
-                .filter(|spec| spec.least_width_from_content && !spec.host_body)
-                .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
-                .limits;
-            // The window's groups share its height, each under its own strip.
-            let [least, most] = column_height_limits(&laid_in_window(scene.config, &window.column), &spec_of, &scene.sizes);
-            limits.min.y = least;
-            // The window has a most height or a most width where either one has a bound.
-            let widest = limits.max.map(|max| max.x);
-            limits.max = (widest.is_some() || most.is_finite())
-                .then(|| Vec2::new(widest.unwrap_or(SizeLimits::BOUND), most.min(SizeLimits::BOUND).max(least)));
+            let mut limits = self.window_limits(window, &anchor, &specs);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), (os_chrome, limits));
             // The window's column lays out as it was measured at that width.
             let bare = self.bare_rail(ui, &window.column, width);
@@ -5588,15 +5606,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The height above the window's body at its scale: the title row, the rule under it unless the row is a
             // grip, and in the app window the band over it.
             let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
-            // Groups that need more than the float area, or the work area of an OS window's monitor, scroll in a window as
-            // tall as that.
-            let room = if opening.spec.is_some() {
-                native::work_height(&ctx, window, group_id)
-            } else {
-                scene.bounds.is_positive().then(|| scene.bounds.height())
-            };
-            let room = room.map_or(SizeLimits::BOUND, |room| (room - chrome).max(0.0));
-            limits.min.y = least.min(room);
+            // Groups that need more height than the window has room for scroll in a window as tall as that room.
+            limits.min.y = limits.min.y.min(self.window_room(&ctx, window, (group_id, opening.spec.is_some()), chrome));
             // The hold is for windows inside the main window: an OS window resizes as the system does it.
             let held = scene.holds_sizes() && opening.spec.is_none();
             let resizable = !held && specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content);

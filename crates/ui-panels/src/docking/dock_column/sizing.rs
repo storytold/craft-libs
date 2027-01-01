@@ -384,6 +384,9 @@ pub(crate) mod trials {
     use craft_behavior::dock::{Column, Group};
     use egui::Vec2;
 
+    /// The most width of the panels that have a most height.
+    const WIDEST: f32 = 400.0;
+
     /// The height limits of a column count every group: an open one its strip with the tallest minimum and maximum of its
     /// tabs, no strip where its tabs are hidden, and a minimized one its strip alone. A panel without a maximum takes the
     /// column's away, and so does a column with no open group. A height the user gave a group does not count, though the
@@ -394,12 +397,13 @@ pub(crate) mod trials {
         let (strip, shut) = (sizes.open_strip(), sizes.strip);
         // Panels 1 and 2 have both limits, panel 3 a maximum under the least height of a group, panel 4 one that is not a
         // number, any other panel none.
+        let limited = |least: f32, most: f32| SizeLimits::new(Vec2::new(0.0, least), Vec2::new(WIDEST, most));
         let spec = |panel: &u8| {
             let limits = match panel {
-                1 => SizeLimits::new(Vec2::new(0.0, 120.0), Vec2::new(400.0, 300.0)),
-                2 => SizeLimits::new(Vec2::new(0.0, 90.0), Vec2::new(400.0, 500.0)),
-                3 => SizeLimits::at_most(Vec2::new(400.0, 1.0)),
-                4 => SizeLimits::at_most(Vec2::new(400.0, f32::NAN)),
+                1 => limited(120.0, 300.0),
+                2 => limited(90.0, 500.0),
+                3 => limited(0.0, 1.0),
+                4 => limited(0.0, f32::NAN),
                 _ => SizeLimits::default(),
             };
             PanelSpec::new("Panel").limits(limits)
