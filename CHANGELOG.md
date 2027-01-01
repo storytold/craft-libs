@@ -16,6 +16,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   folder deeper than the scan walks. Before, such a font had `Source::System`.
 - New: `craft_font_os_windows::directwrite_font_files(check)`.
 
+### craft-font-catalog, craft-font-os-windows: an app can end the font scan before it quits
+
+- New: `app::stop()` ends the scans, the rescan of an activation and the watches of the global catalog, and waits at most
+  `app::STOP_LIMIT` (2 seconds) for them. Call it after the last window has closed and before `main` returns. Without it,
+  the process can end while a thread is inside the system's font service, and on Windows such a process can end with an
+  access violation (0xc0000005). A test program that starts the scan calls it at its end.
+- New: `Catalog::stop(limit)` does the same for any catalog. A scan stops between two fonts and keeps nothing it read,
+  and the saved font list stays as it was. The catalog starts no scan and no watch afterwards.
+- New: `craft_font_os_windows::gdi_font_files_while(refresh, go_on)` and `directwrite_font_files_while(check, go_on)`,
+  which stop before the next font.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the

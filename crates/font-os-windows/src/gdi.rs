@@ -33,8 +33,8 @@ const MAX_FACE_FILES: u32 = 8;
 /// The longest file path taken, in UTF-16 units (Windows' own path limit).
 const MAX_LEN: u32 = 32_767;
 
-pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
-    gdi_files(refresh).unwrap_or_default()
+pub fn gdi_font_files(refresh: bool, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
+    gdi_files(refresh, go_on).unwrap_or_default()
 }
 
 /// The path of `file`, when it is a local file.
@@ -78,9 +78,10 @@ impl Drop for MemoryDc {
     }
 }
 
-/// The files of the faces GDI lists. With `refresh`, every face's files are asked for anew.
+/// The files of the faces GDI lists. With `refresh`, every face's files are asked for anew. The list is empty
+/// once `go_on` says no, and the faces asked for until then are remembered.
 #[allow(unsafe_code)]
-fn gdi_files(refresh: bool) -> windows::core::Result<Vec<PathBuf>> {
+fn gdi_files(refresh: bool, go_on: &dyn Fn() -> bool) -> windows::core::Result<Vec<PathBuf>> {
     // SAFETY: DirectWrite calls checked for failure.
     let interop = unsafe {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -91,6 +92,9 @@ fn gdi_files(refresh: bool) -> windows::core::Result<Vec<PathBuf>> {
     enum_fonts(&dc, [0; 32], add_family, &mut families);
     let mut faces: Vec<LOGFONTW> = Vec::new();
     for family in &families {
+        if !go_on() {
+            return Ok(Vec::new());
+        }
         if faces.len() >= MAX_GDI_FONTS {
             break;
         }
@@ -112,6 +116,10 @@ fn gdi_files(refresh: bool) -> windows::core::Result<Vec<PathBuf>> {
     }
     let mut now = BTreeMap::new();
     for f in &faces {
+        if !go_on() {
+            *known = now;
+            return Ok(Vec::new());
+        }
         let key = face_key(f);
         let cached = known.remove(&key);
         let face = with_font(&dc, f, || {
@@ -334,7 +342,7 @@ mod tests {
         let file = renamed_font(temp.path(), "29457", family, false);
         let _look = one_look_at_a_time();
         let font = PrivateFont::load(&file).unwrap();
-        let files = super::gdi_font_files(true);
+        let files = super::gdi_font_files(true, &|| true);
         drop(font);
         (files, file)
     }
@@ -348,10 +356,32 @@ mod tests {
     #[test]
     fn gdi_lists_the_installed_font_files() {
         let _look = one_look_at_a_time();
-        let files = super::gdi_font_files(true);
+        let files = super::gdi_font_files(true, &|| true);
         assert!(files.iter().all(|f| f.is_absolute()), "{:?}", files.first());
         let fonts = Path::new(&std::env::var("WINDIR").unwrap()).join("Fonts").to_string_lossy().to_lowercase();
         assert!(files.iter().any(|f| f.to_string_lossy().to_lowercase().starts_with(&fonts)), "{} files, {:?}", files.len(), files.first());
+    }
+
+    /// A look that is told to stop at the first family, or at the last face, asks for no further font and gives no
+    /// files. The next look is whole.
+    #[test]
+    fn a_stopped_look_asks_for_no_further_font() {
+        let _look = one_look_at_a_time();
+        // The question at which the look is told to stop; 0 for never.
+        let look = |refresh: bool, stop_at: usize| {
+            let asked = std::cell::Cell::new(0);
+            let files = super::gdi_font_files(refresh, &|| {
+                asked.set(asked.get() + 1);
+                asked.get() != stop_at
+            });
+            (files, asked.get())
+        };
+        let (whole, questions) = look(true, 0);
+        assert!(!whole.is_empty() && questions > 1, "{} files, {questions} questions", whole.len());
+        for stop_at in [1, questions] {
+            assert_eq!(look(true, stop_at), (Vec::new(), stop_at));
+            assert_eq!(look(false, 0), (whole.clone(), questions));
+        }
     }
 
     /// A font only GDI has loaded is listed by its file: DirectWrite's system collection never
@@ -379,11 +409,11 @@ mod tests {
         let second = renamed_font(temp.path(), "second", "GdiMov", true);
         let _look = one_look_at_a_time();
         let font = PrivateFont::load(&first).unwrap();
-        let files = super::gdi_font_files(false);
+        let files = super::gdi_font_files(false, &|| true);
         drop(font);
         assert!(listed(&files, &first), "{} not in {} files", first.display(), files.len());
         let font = PrivateFont::load(&second).unwrap();
-        let files = super::gdi_font_files(false);
+        let files = super::gdi_font_files(false, &|| true);
         drop(font);
         assert!(listed(&files, &second), "{} not in {} files", second.display(), files.len());
         assert!(!listed(&files, &first), "{} still listed", first.display());

@@ -72,6 +72,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 ## Loading and threads
 
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
+- `stop(limit)` is for the end of the process. It tells the running scans, change checks and watches to stop, waits at most `limit` for them and returns whether all have ended. A scan stops between two fonts and keeps nothing it read. Afterwards the catalog starts no scan and no watch, and lookups find the fonts of the last finished scan and the added ones.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
 - `load_faces_within(faces, max)` loads several faces, each file within a byte limit. It opens the resource fork of a Mac suitcase font once for all its faces, where `load`, `load_within` and `load_single` open it for each face. All of them read the fork's list of fonts and only the fonts asked for. `load_family` loads its faces this way.
@@ -104,6 +105,8 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 `app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and follows the font store's folders, so a family the launcher installs shows without an activation. It waits for the system's notices as `watch` does, with `AppFonts::store_poll` (one second by default) as the `interval`. When notices are unavailable, it compares the folders' times every `store_poll`. On wasm32, `start` scans on the calling thread and watches nothing. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed or a font service turned a font on or off, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor watches the store.
 
+When the app quits, it calls `app::stop()` after its last window has closed and before `main` returns. This stops the global catalog and waits at most two seconds. When it returns `true`, no thread of the catalog is inside the system's font service any more. `false` means that one still was after that time. A test program that starts the scan calls it at its end.
+
 ## Shared collection for the UI and documents
 
 With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. On Windows a scan lists DirectWrite's files and the font store's, and does not build the collection: the first call of `collection()` does, or a scan for which DirectWrite gives no list. Elsewhere the first scan builds it and lists its files. craft-ui's font fallback queries the same collection on every system. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. If fontconfig has no fonts, the build leaves out fontique's system fonts. The collection is kept until a refresh, and on Linux and FreeBSD so is that file list. A rescan builds a new collection, on Windows only when there is one already. `system::generation()` tells holders of an older clone to take a new one.
@@ -115,4 +118,5 @@ cargo run -p craft-font-catalog --example fonts             # counts, folders, f
 cargo run -p craft-font-catalog --example fonts -- Arial     # a family's faces
 cargo run -p craft-font-catalog --example fonts -- --watch   # report fonts installed or removed
 cargo run --release -p craft-font-catalog --example launch_time   # time the font lookup, with and without a saved list
+cargo run --release -p craft-font-catalog --example quit_during_scan   # count how processes end that quit during the scan
 ```
