@@ -458,6 +458,8 @@ struct Injected {
     /// queues no step.
     requests: u64,
     withdrawn: bool,
+    /// The requests that lost steps to the withdrawals since [`take_withdrawn`].
+    withdrawn_requests: Vec<u64>,
     /// How a failure names the node of a node action withdrawn because its node is gone ([`take_gone`]).
     gone: Option<String>,
     /// The Caps Lock state injected input sets in place of the platform's.
@@ -499,6 +501,7 @@ impl Injected {
 /// with no event, whose releases went with the queue.
 fn withdraw_flight(injected: &mut Injected, viewport: ViewportId, events: &mut Vec<Event>) {
     let Some(lane) = injected.lanes.remove(&viewport) else { return };
+    injected.withdrawn_requests.extend(lane.flight.iter().map(|flight| &flight.step).chain(&lane.queue).map(|step| step.request));
     if let Some(flight) = lane.flight {
         remove_event_run(events, &flight.step.events);
         injected.held.insert(viewport, flight.before);
@@ -555,6 +558,7 @@ fn retarget(
     }
     if !stale.is_empty() {
         injected.withdrawn = true;
+        injected.withdrawn_requests.extend(stale);
         injected.gone = gone.or(injected.gone.take());
     }
     discard_held_pointer
@@ -605,8 +609,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
             let unrun = injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.pass >= pass_nr);
             if unrun {
                 withdraw_flight(injected, viewport, &mut input.events);
-            } else if injected.lanes.remove(&viewport).is_some_and(|lane| !lane.queue.is_empty()) {
+            } else if let Some(lane) = injected.lanes.remove(&viewport).filter(|lane| !lane.queue.is_empty()) {
                 injected.withdrawn = true;
+                injected.withdrawn_requests.extend(lane.queue.iter().map(|step| step.request));
             }
             injected.held.remove(&viewport);
             return false;
@@ -1282,7 +1287,15 @@ fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
 
 /// Whether a step was withdrawn since the last call.
 pub(crate) fn take_withdrawn(ctx: &Context) -> bool {
-    Service::<Injected>::run(ctx, |injected| std::mem::take(&mut injected.withdrawn))
+    Service::<Injected>::run(ctx, |injected| {
+        injected.withdrawn_requests.clear();
+        std::mem::take(&mut injected.withdrawn)
+    })
+}
+
+/// Whether request `request` lost a step to a withdrawal since the last [`take_withdrawn`].
+pub(crate) fn request_withdrawn(ctx: &Context, request: u64) -> bool {
+    Service::<Injected>::run(ctx, |injected| injected.withdrawn_requests.contains(&request))
 }
 
 /// How a failure names the node of a node action withdrawn since the last call because its node is gone.

@@ -466,6 +466,12 @@ impl WindowHost {
         injected::idle_at_pass_end(&self.ctx)
     }
 
+    /// Whether request `request` ([`injected_last_request`](Self::injected_last_request)) lost a step to a withdrawal
+    /// since the last [`take_injected_withdrawn`](Self::take_injected_withdrawn): it has not run to its end.
+    pub fn injected_request_withdrawn(&self, request: u64) -> bool {
+        injected::request_withdrawn(&self.ctx, request)
+    }
+
     /// Whether an injected step was withdrawn since the last call.
     pub fn take_injected_withdrawn(&self) -> bool {
         injected::take_withdrawn(&self.ctx)

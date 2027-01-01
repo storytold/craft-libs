@@ -1171,6 +1171,35 @@ fn a_request_that_runs_in_the_withdrawal_s_pass_keeps_its_reply() {
     assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
 }
 
+/// A move whose rest ends in the pass of a withdrawal has run, though that pass carries no step of it: only the request
+/// the withdrawal dropped is cancelled.
+#[trial]
+fn a_rest_that_ends_in_the_withdrawal_s_pass_keeps_its_reply() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_automation::synthetic::TARGET_CHANGED;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (mut rig, _) = refusing_rig(&channel, &[]);
+    rig.fx.settle();
+    let host = rig.host();
+    let queue = |method: &str, params: Value| {
+        input_method(method, &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new(method, params);
+        channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+        reply
+    };
+    let rested = queue("ui.move", json!({"x": 50, "y": 50, "rest": 0.5}));
+    let dropped = queue("ui.click", json!({"x": 20, "y": 20}));
+    rig.fx.frame(Vec::new());
+    assert!(rested.try_recv().is_err(), "the reply waits for the rest");
+    rig.fx.advance(1.0);
+    host.withdraw_injected(ViewportId::ROOT);
+    rig.fx.frame(Vec::new());
+    assert_eq!(rested.try_recv().expect("the move is answered"), json!({"ok": true, "result": null}));
+    let answer = dropped.try_recv().expect("the click is answered");
+    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+}
+
 /// A request that started and lost its remaining steps to a focus loss has not run: it is cancelled.
 #[trial]
 fn a_request_that_lost_its_remaining_steps_is_cancelled() {
