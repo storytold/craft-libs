@@ -211,7 +211,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             }
         });
         Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
-            format_row(ui, kit, options);
+            format_row(ui, kit, options, asked);
             format_options(ui, kit, options);
         });
         if options.format.indexed() {
@@ -254,6 +254,23 @@ pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) 
     };
 }
 
+/// Switches the format of `options` to `format`: to the preset of `presets` that a switch from the current format
+/// lands on ([`WebPreset::switched_from`]), the first of them in `presets` when several name the switch, else to
+/// `format` alone. Returns the name of the preset it applied, which the caller treats as a pick of that preset.
+pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPreset], format: WebFormat) -> Option<String> {
+    let from = options.format;
+    match presets.iter().find(|preset| from != format && preset.options.format == format && preset.switched_from.contains(&from)) {
+        Some(preset) => {
+            apply_preset(options, preset);
+            Some(preset.name.clone())
+        }
+        None => {
+            options.format = format;
+            None
+        }
+    }
+}
+
 /// One preset row per name, keyed by the name.
 fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
     names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
@@ -270,7 +287,8 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
-        .placeholder(words.unnamed.clone());
+        .placeholder(words.unnamed.clone())
+        .unmatched_row(words.unnamed.clone());
     let named = NamedPresetRow::new(words.preset.clone(), picker)
         .suggest_name(words.new_preset_name.as_str().to_owned())
         .check_name(NameCheck::new(names.as_slice(), |names, typed| {
@@ -365,12 +383,14 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
     });
 }
 
-fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, asked: &mut Asked) {
     let words = kit.words;
     let entries: Vec<Entry<WebFormat>> = kit.formats.iter().map(|format| Entry::new(*format, Label::from(format.name()))).collect();
     row(ui, &words.format, "format", |ui| {
-        if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned() {
-            options.format = format;
+        if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned()
+            && let Some(name) = switch_format(options, kit.presets, format)
+        {
+            asked.picked_preset = Some(name);
         }
     });
 }
