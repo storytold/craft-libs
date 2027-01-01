@@ -19,8 +19,8 @@ use super::picker::{catalog_of, open};
 struct Seen {
     /// The family the open list previews, as the last pass reported it.
     preview: Option<String>,
-    /// Every family a pass began to preview, in order.
-    shown: Vec<String>,
+    /// Every change of the preview that a pass reported, in order: the family it shows, or `None` where it ended.
+    changes: Vec<Option<String>>,
 }
 
 /// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
@@ -39,14 +39,13 @@ fn rig(mut settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, 
             .scripts(&FontScript::ALL)
             .show(ui);
         let mut seen = reported.borrow_mut();
-        match out.preview {
-            Preview::Shows(family) => {
-                seen.shown.push(family.clone());
-                seen.preview = Some(family);
-            }
-            Preview::Ended => seen.preview = None,
-            _ => {}
-        }
+        let change = match out.preview {
+            Preview::Shows(family) => Some(family),
+            Preview::Ended => None,
+            _ => return,
+        };
+        seen.changes.push(change.clone());
+        seen.preview = change;
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -83,7 +82,7 @@ fn the_pointer_on_an_open_filter_menu_previews_no_family_under_it() {
     for (family, at) in &covered {
         fx.frame(vec![moved(*at)]);
         fx.settle();
-        assert_eq!(seen.borrow().shown, Vec::<String>::new(), "the pointer is on the menu, over {family}");
+        assert!(seen.borrow().changes.is_empty(), "the pointer is on the menu, over {family}: {:?}", seen.borrow().changes);
     }
     fx.key(Key::Escape, Modifiers::NONE).settle();
     let (family, _) = covered.last().expect("a covered family");
@@ -91,7 +90,7 @@ fn the_pointer_on_an_open_filter_menu_previews_no_family_under_it() {
 }
 
 /// A family whose star is taken off leaves the favorites with its preview. The family that moves up under the pointer
-/// previews as the pointer's: its preview ends when the pointer leaves the rows.
+/// previews in the same pass, as the pointer's: its preview ends when the pointer leaves the rows.
 #[trial]
 fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     let mut settings = FontPickerSettings::default();
@@ -107,7 +106,8 @@ fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     assert_eq!(seen.borrow().preview.as_deref(), Some("Served 01"), "the family under the pointer previews");
     fx.click(&star).settle();
     assert_eq!(listed(&fx), ["Served 02", "Served 03"], "the family left the favorites");
-    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 02"), "the family now under the pointer previews");
+    let handed = ["Served 01", "Served 02"].map(|family| Some(family.to_owned()));
+    assert_eq!(seen.borrow().changes, handed, "the family now under the pointer previews, with no end between the two previews");
     fx.frame(vec![Event::PointerGone]);
     fx.settle();
     assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");

@@ -1378,6 +1378,33 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     }
 }
 
+/// Brings the live preview in line with the rows `slots` and the pointer. A preview the pointer proposed ends when the
+/// pointer leaves the rows (a keyed row keeps its preview). The collection keeps its lead on the row, so the pointer
+/// coming back to that row reports no move: the row under it proposes again. A preview of a family the rows no longer show
+/// (new results or a pending read left it out) ends however it was led, and the row now under the pointer proposes in the
+/// same pass.
+fn settle_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    slots: &[Slot],
+    over_rows: bool,
+    under_pointer: Option<&SlotKey>,
+) {
+    let typing = cx.memory::<Typing>();
+    let (by_pointer, led) = (typing.lead_by_pointer, typing.lead.is_some());
+    let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
+    let ends = gone || (by_pointer && !over_rows);
+    if ends {
+        end_preview(picker, cx);
+    }
+    if over_rows
+        && (ends || !led)
+        && let Some(shown) = under_pointer.and_then(|key| slot_of(slots, key)).and_then(previewed)
+    {
+        show_preview(picker, cx, shown, true);
+    }
+}
+
 /// What the list shows when no rows are left: no favorites yet, no match for the filters, or no match for the query.
 fn empty_message<'w>(words: &'w FontPickerWords, narrowing: &FontFilters, favorites_empty: bool) -> &'w str {
     if narrowing.favorites && favorites_empty {
@@ -1868,25 +1895,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
-    // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
-    // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
-    // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
-    // however it was led, and the row now under the pointer proposes in the same pass.
-    let (by_pointer, led, lead_gone) = {
-        let typing = cx.memory::<Typing>();
-        let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
-        (typing.lead_by_pointer, typing.lead.is_some(), gone)
-    };
-    let ends = lead_gone || (by_pointer && !over_rows);
-    if ends {
-        end_preview(picker, cx);
-    }
-    if over_rows
-        && (ends || !led)
-        && let Some(shown) = under_pointer.and_then(|key| slot_of(&slots, &key).and_then(previewed))
-    {
-        show_preview(picker, cx, shown, true);
-    }
+    settle_preview(picker, cx, &slots, over_rows, under_pointer.as_ref());
     write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)

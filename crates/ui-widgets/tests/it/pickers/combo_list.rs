@@ -221,6 +221,7 @@ fn an_option_the_typed_text_leaves_out_gives_its_preview_to_the_one_in_its_place
         let garamond = fixture.by_label("Garamond").expect("the Garamond row").center();
         fixture.frame(vec![moved(garamond)]).settle();
         assert_eq!(preview(&mut fixture), Preview::Shows("Garamond".to_owned()), "the pointer is on Garamond");
+        let before = reports(&mut fixture);
         let typed = if relabels {
             *fixture.data().value("label", String::new()) = "Arno".to_owned();
             "G"
@@ -231,6 +232,7 @@ fn an_option_the_typed_text_leaves_out_gives_its_preview_to_the_one_in_its_place
         fixture.settle();
         assert!(list_open(&mut fixture) && fixture.by_label("Garamond").is_none(), "relabels {relabels}: Garamond left the open list");
         assert_eq!(preview(&mut fixture), Preview::Shows("Georgia".to_owned()), "relabels {relabels}: Georgia is under the pointer now");
+        assert_eq!(reports(&mut fixture), before + 1, "relabels {relabels}: no end is reported between the two previews");
         assert_eq!(font(&mut fixture), typed, "relabels {relabels}: the field keeps the typed text");
     }
 }
