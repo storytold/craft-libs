@@ -1435,6 +1435,7 @@ fn an_arrow_shows_a_cell_clear_of_a_docked_bar() {
     assert!(docked > floating + 1.0 && docked < CELL_W, "scrolled {docked} beside the docked bar and {floating} without it");
 }
 
+/// A revealed cell shows clear of a docked scroll bar that appears only when the revealed row is measured.
 #[trial]
 fn a_cell_reveal_clears_the_gutter_that_appears_after_measuring() {
     let log = Log::new();
@@ -1460,6 +1461,8 @@ fn a_cell_reveal_clears_the_gutter_that_appears_after_measuring() {
     });
 }
 
+/// 17.7: a part of a merged cell that a range holds shows as selected after Ctrl+click takes out a cell outside the merged
+/// cell, though no range holds the first part.
 #[trial]
 fn an_unrelated_toggle_keeps_the_selected_part_of_a_merge() {
     let mut rig = SheetRig::new(0..4, CellAt::new(0, 1));
@@ -1475,22 +1478,22 @@ fn an_unrelated_toggle_keeps_the_selected_part_of_a_merge() {
     assert!(rig.log.selected_cells.borrow().contains(&covered), "the column still selects the covered cell");
 }
 
+/// 17.7: a secondary click on the last part of a selected merged cell leaves the lead at the first one.
 #[trial]
 fn a_secondary_release_keeps_the_lead_at_the_start_of_a_merge() {
     let first = CellAt::new(0, 0);
     let mut rig = SheetRig::new(0..60, first);
-    rig.merges = vec![CellRange::cells(first, CellAt::new(1, 1))];
-    rig.selection = CellSelection::range(rig.merges[0].clone());
+    rig.merges = vec![CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))];
+    rig.selection = CellSelection::range(CellRange::cells(first, CellAt::new(1, 1)));
     rig.secondary_picks = true;
     rig.idle(2);
     let point = ORIGIN + Vec2::new(1.5 * CELL_W, 1.5 * ROW_H);
     rig.pass(vec![pointer::moved(point)]);
-    rig.pass(vec![pointer::secondary(point, true)]);
-    assert_eq!(rig.log.leads().last(), Some(&first.row));
     rig.log.events.borrow_mut().clear();
+    rig.pass(vec![pointer::secondary(point, true)]);
     rig.pass(vec![pointer::secondary(point, false)]);
     assert!(rig.log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))));
-    assert_eq!(rig.log.leads().last(), Some(&first.row));
+    assert_eq!(rig.log.leads(), [first.row], "the lead is on the first part");
 }
 
 /// 17.7: a secondary press on a merged cell whose first row is hidden moves the lead to the row that it hits.
