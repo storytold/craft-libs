@@ -124,6 +124,27 @@ fn play_pressed_shows_play_stop_pressed_while_playing_and_the_default_does_not()
     assert_eq!(toggled(false, true), None, "by default Play-Stop is a plain button, with no pressed state");
 }
 
+/// A right click on a button with a menu asks the host for the menu and presses nothing; a click presses the button.
+#[trial]
+fn a_right_click_on_a_button_with_a_menu_asks_for_it_and_presses_nothing() {
+    use craft_ui::testing::pointer::{moved, secondary};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TransportBar::new("Transport", &TransportButton::PROGRAM).menus(&[TransportButton::PlayStop]).show(ui);
+        let asked = out.menu.map(|(button, _)| button);
+        if out.pressed.is_some() || asked.is_some() {
+            held.borrow_mut().push((out.pressed, asked));
+        }
+    });
+    fixture.room(vec2(900.0, 80.0)).settle();
+    let play = fixture.by_label("Play-Stop Toggle (Space)").expect("the Play-Stop button");
+    fixture.frame(vec![moved(play.center()), secondary(play.center(), true)]).frame(vec![secondary(play.center(), false)]).settle();
+    assert_eq!(seen.take(), [(None, Some(TransportButton::PlayStop))], "a right click asks for the menu alone");
+    fixture.click(&play).settle();
+    assert_eq!(seen.take(), [(Some(TransportButton::PlayStop), None)], "a click presses the button");
+}
+
 /// Button keys name each button `<prefix>.<id>` and leave the prefix itself to no node of the bar, so a picture above
 /// can hold it.
 #[trial]

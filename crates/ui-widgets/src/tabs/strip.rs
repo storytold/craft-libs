@@ -118,8 +118,10 @@ pub struct TabStripOutput<K> {
     /// A host makes the room a handle of its own, such as the room a dock group is dragged by. Never on the move band of
     /// a title bar, where the room moves the window.
     pub empty_drag: bool,
-    /// The second press of a double click went down on the strip's empty room this pass. Never on the move band of a
-    /// title bar, where the double click acts on the window as the band's does.
+    /// The second press of a double click went down on the strip's empty room this pass. Its first press went down there
+    /// or on another handle of the header (the band a dock group is dragged by): a click on a tab, on its close button
+    /// or on another control is no first press. Never on the move band of a title bar, where the double click acts on the
+    /// window as the band's does.
     pub empty_double: bool,
     /// The overflow button, when some tabs do not fit: its rect in screen space and the id of its accessibility node.
     pub overflow: Option<(Rect, Id)>,
@@ -1545,7 +1547,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             && self.empty_room(cx.core.content_rect, cx.flow.is_rtl()).contains(origin)
         {
             self.empty_drag = matches!(press.phase, PressPhase::DragStart { .. });
-            self.empty_double = press.double_pressed();
+            // A control over the room that only drags leaves the strip its click: such a press is not the strip's own.
+            self.empty_double = matches!(press.phase, PressPhase::Down { .. })
+                && cx.press_is_own(&press)
+                && crate::runtime::pointer::double_pressed_on(&cx.core.ctx, cx.core.id, &press);
         }
         for slot in self.report().ends {
             let Some(end) = self.trailing.get(slot.item) else { continue };

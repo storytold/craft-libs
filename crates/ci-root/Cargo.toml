@@ -287,7 +287,7 @@ x-craft-table = { package = "craft-table", path = "../table", features = ["defau
 x-craft-tablet = { package = "craft-tablet", path = "../tablet", features = ["egui", "wayland", "web", "wintab"], optional = true }
 x-craft-tar = { package = "craft-tar", path = "../tar", features = ["serde"], optional = true }
 x-craft-tcraft = { package = "craft-tcraft", path = "../tcraft", optional = true }
-x-craft-testkit = { package = "craft-testkit", path = "../testkit", features = ["corpus", "default", "font-coverage", "geom", "image", "log", "mcp", "prop"], optional = true }
+x-craft-testkit = { package = "craft-testkit", path = "../testkit", features = ["contract", "corpus", "default", "font-coverage", "geom", "image", "log", "mcp", "prop"], optional = true }
 x-craft-text = { package = "craft-text", path = "../text", features = ["all-languages", "bidi", "burmese", "default", "find", "font-picker", "khmer", "lao", "lstm", "positioned", "screen-testing", "segment", "spell", "suite", "thai", "ui"], optional = true }
 x-craft-texture = { package = "craft-texture", path = "../texture", features = ["dds", "decode", "default", "exr", "hdr", "parallel", "png", "tiff"], optional = true }
 x-craft-tga = { package = "craft-tga", path = "../tga", optional = true }
