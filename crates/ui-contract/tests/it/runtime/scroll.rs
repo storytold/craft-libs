@@ -351,6 +351,47 @@ fn resetting_an_exiting_end_anchored_layer_starts_it_at_the_top_when_reopened() 
     assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reopened layer starts at the reset offset");
 }
 
+/// A layer that closes scrolled keeps its place in every frame of its fade, and opens at the top again.
+#[trial]
+fn a_layer_that_fades_out_keeps_its_scroll_position() {
+    let mut frames = Frames::new();
+    let id = Id::unique("scrolled layer that fades out");
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0));
+    let open = Cell::new(true);
+    let content = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().bounds(bounds))).sizing(Sizing::Content).scroll(Scroll::vertical());
+        ScrollLayer { common: Common::new(), props, open: Bind::given(open.get()) }.id(id).show(ui, |ui, _| {
+            let block = Block::new(vec2(100.0, 800.0)).show(ui);
+            if !ui.is_sizing_pass() {
+                content.set(block.rect);
+            }
+        });
+    };
+    frames.idle(3, &mut show);
+    frames.advance(1.0);
+    frames.idle(1, &mut show);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the layer opens at the top");
+    frames.frame(vec![pointer::moved(Pos2::new(content.get().center().x, bounds.center().y))], &mut show);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    frames.idle(3, &mut show);
+    let scrolled = scroll_position(&frames.ctx, id);
+    assert!(scrolled.y > 0.0, "the wheel scrolls the open layer");
+
+    frames.still_clock();
+    open.set(false);
+    for frame in 1..=3 {
+        content.set(Rect::NOTHING);
+        frames.idle(1, &mut show);
+        assert_ne!(content.get(), Rect::NOTHING, "frame {frame} of the fade still draws the body");
+        assert_eq!(scroll_position(&frames.ctx, id), scrolled, "frame {frame} of the fade: the body keeps its place");
+    }
+
+    open.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the layer opened again starts at the top");
+}
+
 #[trial]
 fn resetting_a_scroll_body_preserves_other_bodies_and_handles_an_unshown_body() {
     let mut frames = Frames::new();

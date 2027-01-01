@@ -4685,6 +4685,51 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// Escape in the rename field gives the list the focus back, with a name typed or not and also where Escape leaves a
+/// field (`RootEnv::escape_leaves_fields`), so the next F2 opens the field again.
+#[trial]
+fn escape_in_the_rename_field_gives_the_list_the_focus_back() {
+    use craft_behavior::CancelReason;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::focus::egui_focused;
+    use egui::{Key, Modifiers};
+    for (leaves, typed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("Escape leaves a field: {leaves}, a name typed: {typed}");
+        let (mut fixture, seen) = rig(|_| None);
+        let mut root = RootEnv::new();
+        root.escape_leaves_fields = leaves;
+        fixture.root(root).settle();
+        let row = fixture.by_label(NAMES[1]).expect("the second row shows");
+        fixture.click(&row).settle();
+        let list = egui_focused(fixture.ctx()).expect("a click on a row focuses the list");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the rename field has the focus");
+        if typed {
+            fixture.type_text("Cover").settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let renames = |seen: &Events| {
+            let (mut begun, mut escaped, mut other) = (0, 0, 0);
+            for event in seen.borrow().iter() {
+                match event {
+                    CollectionEvent::Rename(EditEvent::Begin { .. }) => begun += 1,
+                    CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Escape, .. }) => escaped += 1,
+                    CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) => other += 1,
+                    _ => {}
+                }
+            }
+            (begun, escaped, other)
+        };
+        assert_eq!(renames(&seen), (1, 1, 0), "{case}: Escape cancels the rename");
+        assert_eq!(egui_focused(fixture.ctx()), Some(list), "{case}: the list has the focus back");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_eq!(renames(&seen), (2, 1, 0), "{case}: F2 renames the row again");
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the field has the focus again");
+    }
+}
+
 /// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the
 /// field and what was typed stay under it, Escape closes only the menu, and the menu's rows edit the name.
 #[trial]

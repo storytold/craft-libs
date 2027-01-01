@@ -335,6 +335,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
+    QualitySet,
     /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
     Preset(Option<String>),
 }
@@ -372,6 +374,10 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
+    /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
+    /// drops it, whatever the quality.
+    quality_before: Option<(u8, u8)>,
     /// The name Save Settings… is asking for, while its rows are open.
     save_settings: Option<options::SettingsDraft>,
     /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
@@ -416,6 +422,7 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            quality_before: None,
             save_settings: None,
             repopulate: false,
         }
@@ -472,6 +479,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::QualitySet => self.quality_before = None,
                 WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
         }
@@ -682,6 +690,10 @@ pub struct SaveForWebDialog<'a> {
     /// host opens its own settings.
     #[prop(flag)]
     output_settings: bool,
+    /// Shows the Blur field under the JPEG quality. Off by default: the field only sets [`SaveForWebOptions::blur`], so
+    /// an app turns it on once its encoder applies that blur to the preview and the saved file.
+    #[prop(flag)]
+    blur: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -735,6 +747,7 @@ impl<'a> SaveForWebDialog<'a> {
             table_files: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -775,6 +788,7 @@ impl<'a> SaveForWebDialog<'a> {
             table_files,
             profile_unavailable,
             output_settings,
+            blur,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -975,6 +989,7 @@ impl<'a> SaveForWebDialog<'a> {
                         table_files,
                         profile_unavailable,
                         output_settings,
+                        blur,
                         has_slices: !slices.is_empty(),
                         foreground,
                         background,
