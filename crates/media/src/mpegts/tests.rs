@@ -1259,6 +1259,7 @@ fn a_unit_with_a_lost_sync_byte_reads_at_its_indexed_size() {
             let clean = mux.out;
             let whole = open(&clean).unwrap();
             let s = whole.find(kind, |_| true).unwrap();
+            let all: Vec<_> = (0..whole.streams[s].units.len()).map(|i| whole.read_unit(&clean, s, i).unwrap()).collect();
             let packets = clean.len() / size;
             for k in [5, 9, 508, 509, 510, 511, 512, 513, 514, 515, 4091, 4092, 4093, 4094, 4095, 4096, 4097, packets - 2] {
                 let mut data = clean.clone();
@@ -1269,11 +1270,16 @@ fn a_unit_with_a_lost_sync_byte_reads_at_its_indexed_size() {
                 let case = format!("m2ts {m2ts}, {kind:?}, packet {k}");
                 assert!(f.warnings.iter().any(|w| w.contains("lost packet sync 1 time")), "{case}: {:?}", f.warnings);
                 let units = &f.streams[s].units;
-                let (left, all) = (units.len(), whole.streams[s].units.len());
-                assert!(left <= all && left + 2 >= all, "{case}: {left} of {all} units, and one packet touches two at most");
+                let mut read = Vec::new();
                 for (i, u) in units.iter().enumerate() {
-                    assert_eq!(f.read_unit(&data, s, i).unwrap().len(), u.size as usize, "{case}: unit {i}");
+                    let unit = f.read_unit(&data, s, i).unwrap();
+                    assert_eq!(unit.len(), u.size as usize, "{case}: unit {i}");
+                    read.push(unit);
                 }
+                // one packet touches two audio frames at most: the others, before and after it, are whole
+                let before = read.iter().zip(&all).take_while(|(a, b)| a == b).count();
+                let after = read.iter().rev().zip(all.iter().rev()).take_while(|(a, b)| a == b).count();
+                assert!(before + after + 2 >= all.len(), "{case}: {before} units before and {after} after, of {}", all.len());
                 if kind == Kind::Video {
                     let (want, at) = (whole.read_unit(&clean, s, 0).unwrap(), payload_before(&clean, size, sync, pid, k));
                     let got = f.read_unit(&data, s, 0).unwrap();
