@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a preset picker that keeps its size while it is searched
+
+- `PresetPicker::steady_search(true)` holds the popover at the size it had before the search, so it stays where it is as
+  fewer presets match, or none. The default is off, where it is as tall as its matches. A picker the user can resize
+  keeps its own size as before.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during

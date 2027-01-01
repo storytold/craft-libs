@@ -863,3 +863,42 @@ fn a_search_that_matches_nothing_says_so_while_the_unmatched_row_is_listed() {
     assert!(fixture.by_label("No presets match").is_some(), "the list says that nothing matches");
     assert!(fixture.by_label("Custom swatch").is_none(), "and does not list the unmatched row alone");
 }
+
+/// The popover's place over forty presets, then in every frame of a search that leaves one, then none, and is cleared.
+fn places_through_a_search(steady: bool) -> (egui::Rect, Vec<egui::Rect>) {
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (100..140).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+    let (mut value, mut state) = (Some(100u32), PresetState::<u32>::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetPicker::new("Preset", Bind::bound(&mut value), &rows, Bind::bound(&mut state))
+            .toolbar(true)
+            .max_rows(4)
+            .steady_search(steady)
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 1200.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let place = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the popover shows").rect;
+    let before = place(&fixture);
+    let mut places = Vec::new();
+    for text in ["Preset 107", "zzz"] {
+        fixture.frame(vec![Event::Text(text.into())]);
+        places.push(place(&fixture));
+        for _ in 0..3 {
+            fixture.idle(1);
+            places.push(place(&fixture));
+        }
+    }
+    (before, places)
+}
+
+/// texturecraft#1407: a picker shrank and jumped away from the pointer as its search was typed.
+#[trial]
+fn a_steady_search_keeps_the_popover_where_it_is() {
+    let (before, places) = places_through_a_search(true);
+    assert!(places.iter().all(|place| *place == before), "the popover stays at {before:?}: {places:?}");
+    let (before, places) = places_through_a_search(false);
+    assert!(places.iter().any(|place| place.height() < before.height() - 20.0), "otherwise it shrinks to its matches from {before:?}: {places:?}");
+}
