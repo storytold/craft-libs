@@ -102,11 +102,20 @@ impl Type1Font {
         }
     }
 
-    pub(crate) fn outline_glyph(&self, glyph: GlyphId) -> BezPath {
+    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u8) -> BezPath {
         match &self.1 {
-            Kind::Standard(s) => s.outline_glyph(glyph),
+            Kind::Standard(s) => s.outline_glyph(glyph, code),
             Kind::Cff(c) => c.outline_glyph(glyph),
             Kind::Type1(t) => t.outline_glyph(glyph),
+        }
+    }
+
+    /// Craft patch (outline widths): the width given for `code`. `None` for an embedded font, whose
+    /// glyphs keep their own width.
+    pub(crate) fn outline_width(&self, code: u8) -> Option<f32> {
+        match &self.1 {
+            Kind::Standard(s) => s.outline_width(code),
+            Kind::Cff(_) | Kind::Type1(_) => None,
         }
     }
 

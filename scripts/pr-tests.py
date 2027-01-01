@@ -11,7 +11,8 @@
                                                                  `timeout` stopped after so many minutes
 
 The workflow runs the copy of this file from its own commit on `main`, not the pull request's. `checkout`, `select` and
-`result` write their values to $GITHUB_OUTPUT.
+`result` write their values to $GITHUB_OUTPUT. SHA is a full commit SHA. FILE is in $RUNNER_TEMP, or in the current folder
+where that is not set.
 
 The crates to test are those that own a changed file and those whose Cargo.toml names it in `[package.metadata.craft]
 reads`. A package that builds the tests of another crate owns that crate's files too. The crates that depend on them are
@@ -89,7 +90,6 @@ GENERATED = "crates/ci-root/Cargo.toml"
 # GitHub's limit for the description of a commit status.
 DESCRIPTION = 140
 NAME = re.compile(r"[A-Za-z0-9_-]+")
-SHA = re.compile(r"[0-9a-f]{40}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # `3908/19541 tests run` has the number of all tests too, when some did not start.
 SUMMARY = re.compile(r"\s*Summary \[\s*[0-9.]+s\] (?P<ran>\d+)(?:/(?P<all>\d+))? tests? run: (?P<passed>\d+) passed\b")
@@ -124,6 +124,13 @@ def output(**values):
             file.write(lines)
 
 
+def commit(value):
+    """`value`, which has to be a full commit SHA. git would take a value such as `--output=FILE` for an option."""
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise SystemExit(f"::error::expected a commit SHA, got {clean(value)}")
+    return value
+
+
 def git(root, *arguments):
     return subprocess.run(["git", "-C", str(root), *arguments], check=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
@@ -148,9 +155,10 @@ def fetch(root, head, branch, wait=time.sleep):
 def checkout(root, head, branch, base="", wait=time.sleep):
     """Checks out `head` merged with `base`, or with the tip of `branch`. A head that conflicts is checked out alone.
     Returns the base commit, the commit to compare with, and a note for the status text."""
-    for sha in filter(None, (head, base)):
-        if not SHA.fullmatch(sha):
-            raise SystemExit(f"::error::expected a commit SHA, got {clean(sha)}")
+    head, base = commit(head), commit(base) if base else None
+    # The characters that git does not allow in a name, such as the `:` and `*` of a refspec.
+    if not re.fullmatch(r"[^\x00-\x20\x7f:?*\[\\^~]+", branch):
+        raise SystemExit(f"::error::unexpected branch name {clean(branch)}")
     fetch(root, head, branch, wait)
     base = base or git(root, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
     merge = subprocess.run(["git", "-C", str(root), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head],
@@ -171,7 +179,7 @@ def checkout(root, head, branch, base="", wait=time.sleep):
 
 def changed_files(root, compare):
     """The files that differ from `compare`, without GENERATED. A moved file is listed at both places."""
-    paths = git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0")
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", commit(compare), "HEAD").split("\0")
     return [path for path in paths if path and path != GENERATED]
 
 
@@ -347,8 +355,11 @@ def main():
         for command in lint_systems(changed_files(root, arguments.compare), workspace(root)):
             print(command)
     else:
+        file = arguments.log.resolve()
+        if not file.is_relative_to(Path(os.environ.get("RUNNER_TEMP") or root).resolve()):
+            raise SystemExit("::error::--log takes a file in $RUNNER_TEMP, or in the current folder where that is not set")
         # Not read_text(): it turns a carriage return that a test prints into a new line.
-        log = arguments.log.read_bytes().decode("utf-8", errors="replace")
+        log = file.read_bytes().decode("utf-8", errors="replace")
         passed, text = result(log, arguments.status, arguments.minutes, arguments.crates, arguments.left, arguments.note)
         output(text=text)
         return 0 if passed else 1

@@ -100,8 +100,8 @@ impl CacheKey for OutlineFont {
 impl OutlineFont {
     pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: CharCode) -> BezPath {
         match self {
-            Self::Type1(t) => t.outline_glyph(glyph),
-            Self::TrueType(t) => t.outline_glyph(glyph),
+            Self::Type1(t) => t.outline_glyph(glyph, code.value as u8),
+            Self::TrueType(t) => t.outline_glyph(glyph, code.value as u8),
             Self::Type0(t) => t.outline_glyph(glyph, code),
         }
     }
@@ -113,6 +113,17 @@ impl OutlineFont {
             Self::Type1(t) => t.names_blank_glyph(char_code.value),
             Self::TrueType(t) => t.names_blank_glyph(char_code.value),
             Self::Type0(_) => false,
+        }
+    }
+
+    /// Craft patch (outline widths): the width given for `code` in a font that stands in for one
+    /// the PDF doesn't embed. Codes that share a glyph can have different widths. `None` for an
+    /// outline that keeps its own width.
+    pub(crate) fn outline_width(&self, code: CharCode) -> Option<f32> {
+        match self {
+            Self::Type1(t) => t.outline_width(code.value as u8),
+            Self::TrueType(t) => t.outline_width(code.value as u8),
+            Self::Type0(t) => t.outline_width(code),
         }
     }
 

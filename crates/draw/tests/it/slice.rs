@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{Axis, CanvasView, EditEvent};
+use craft_behavior::{Axis, CanvasView, EditEvent, PixelSize};
 use craft_draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceCommandContext, SliceEvent, SliceItem, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
@@ -11,13 +11,15 @@ use craft_draw::ui::slice::{
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::Snap;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{CommandSet, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, ToolFixture, access, trial};
+use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::{Fixture, Target, ToolFixture, access, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -41,16 +43,16 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
 }
 
 /// A new slice is rounded by its style: Fixed Ratio is the ratio's largest rectangle inside the drag on whole pixels
-/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size
-/// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
-/// and no taller than two pixels is a click that selects.
+/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size is its whole pixels (a
+/// fraction dropped), on the press's pixel by a click or drawn up and left, on the pointer's pixel when dragged right
+/// and down; a Normal drag no wider and no taller than two pixels is a click that selects.
 /// A style case: its name, constraint, drag start, drag delta and the slice it draws.
 type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>);
 
 #[trial]
 fn a_slice_is_drawn_by_its_style() {
     // Starts have a fractional part so that float noise in the pointer's position cannot move a pixel edge.
-    let cases: [StyleCase; 9] = [
+    let cases: [StyleCase; 13] = [
         (
             "Fixed Ratio 3:1 inside a tall drag",
             Constraint::Ratio(3.0, 1.0),
@@ -76,6 +78,12 @@ fn a_slice_is_drawn_by_its_style() {
         ("Fixed Ratio click", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (0.0, 0.0), None),
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
+        ("Fixed Size dragged right and down", Constraint::Size(64.0, 64.0), (50.4, 20.6), (32.0, 40.0), Some(Rect::new(82.0, 60.0, 146.0, 124.0))),
+        ("Fixed Size 2.5 by 3.9 by a click", Constraint::Size(2.5, 3.9), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 52.0, 53.0))),
+        // 0.29 in at 100 ppi converts to 28.999999999999996 px, which is 29 px.
+        ("Fixed Size a hair under 29 px", Constraint::Size(0.29 * 100.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 79.0, 60.0))),
+        // A typed fraction is dropped however close to the next pixel it is.
+        ("Fixed Size just under 300 px", Constraint::Size(299.9999999, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 349.0, 60.0))),
         ("Normal drag of two pixels", Constraint::Free, (50.1, 50.1), (1.8, 1.8), None),
         ("Normal drag of three pixels", Constraint::Free, (50.1, 50.1), (3.0, 3.0), Some(Rect::new(50.0, 50.0, 54.0, 54.0))),
     ];
@@ -101,6 +109,141 @@ fn a_slice_is_drawn_by_its_style() {
             assert!(events.iter().any(|event| matches!(event, SliceEvent::Select { .. })), "{name}: a click selects: {events:?}");
         }
     }
+}
+
+/// A Fixed Size slice moves with the pointer while it is dragged right and down, and the rectangle the drag last
+/// proposed (the preview) is the slice the release makes (photocraft#26600).
+#[trial]
+fn a_fixed_size_drag_previews_the_slice_it_makes() {
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Size(64.0, 64.0)));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let (from, to) = (at(&mut fixture, 50.4, 20.6), at(&mut fixture, 82.4, 60.6));
+    let proposed = |events: &[SliceEvent]| {
+        events.iter().rev().find_map(|event| match event {
+            SliceEvent::Draw(EditEvent::Update { value, .. }) => Some(*value),
+            _ => None,
+        })
+    };
+    fixture.press_at(from);
+    let pressed = proposed(&fixture.tool_mut().take_events()).expect("the press previews the slice");
+    fixture.move_to(to);
+    let dragged = proposed(&fixture.tool_mut().take_events()).expect("the drag moves the preview");
+    assert_eq!(dragged.size(), pressed.size(), "the size is fixed");
+    assert!(dragged.x0 > pressed.x0 && dragged.y0 > pressed.y0, "the box follows the pointer: {pressed:?} to {dragged:?}");
+    assert!(dragged.contains(Point::new(82.4, 60.6)) && !dragged.contains(Point::new(50.4, 20.6)), "its top left is under the pointer: {dragged:?}");
+    fixture.release_at(to);
+    assert_eq!(drawn(&fixture.tool_mut().take_events()), Some(dragged), "the release makes the previewed slice");
+}
+
+/// The options bar's Slice members over `start`, with Fixed Size in `units` at their resolution when given, the unit
+/// following a pick as a host's does: the fixture, the settings the bar writes, and how many passes reported
+/// `settings_changed`.
+fn slice_bar(start: Constraint, units: Option<(UnitKind, f64)>) -> (Fixture, Rc<RefCell<SliceToolSettings>>, Rc<Cell<usize>>) {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(start)));
+    let changes = Rc::new(Cell::new(0));
+    let (held, counted) = (settings.clone(), changes.clone());
+    let mut units = units;
+    let mut fixture = Fixture::new(move |ui| {
+        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Percent, "Percent")];
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let mut settings = held.borrow_mut();
+            let bar = SliceBar::new(SliceMode::Slice, &mut settings);
+            let bar =
+                if let Some((unit, pixels_per_inch)) = units { bar.size_units(unit, &list, pixels_per_inch, PixelSize::new(1000, 500)) } else { bar };
+            let shown = bar.show(ui);
+            if shown.settings_changed {
+                counted.set(counted.get() + 1);
+            }
+            if let (Some((unit, _)), Some(picked)) = (&mut units, shown.unit_picked) {
+                *unit = picked;
+            }
+        });
+    });
+    fixture.room(Vec2::new(900.0, 80.0)).settle();
+    (fixture, settings, changes)
+}
+
+/// The Fixed Size Width field.
+fn width_field(fixture: &Fixture) -> Target {
+    let mut spins = fixture.by_role(Role::SPIN_BUTTON);
+    spins.sort_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x));
+    spins[0]
+}
+
+/// Types `keys` into the Width field one key a pass, as a keyboard does, and commits with Enter.
+fn type_width(fixture: &mut Fixture, keys: &str) {
+    let width = width_field(fixture);
+    fixture.click(&width);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    for key in keys.chars() {
+        fixture.type_text(key.encode_utf8(&mut [0; 4])).idle(1);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// The Fixed Size fields in pixels hold whole pixels: a typed fraction is dropped, in the settings and in what the
+/// field shows, also when it is typed key by key (photocraft#26600).
+#[trial]
+fn fixed_size_fields_hold_whole_pixels() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), None);
+    for (typed, whole) in [("2.5", 2.0), ("7.6", 7.0), ("2.75", 2.0)] {
+        type_width(&mut fixture, typed);
+        assert_eq!(settings.borrow().style, Constraint::Size(whole, 64.0), "typing {typed} holds {whole}");
+        let width = width_field(&fixture);
+        assert_eq!(fixture.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(whole), "typing {typed} shows {whole}");
+    }
+}
+
+/// Settings that already hold a fraction of a pixel show and hold whole pixels, and losing only
+/// the fraction is not reported as a change.
+#[trial]
+fn fixed_size_settings_with_a_fraction_are_whole_pixels_and_no_change() {
+    let (fixture, settings, changes) = slice_bar(Constraint::Size(7.6, 3.9), None);
+    assert_eq!(settings.borrow().style, Constraint::Size(7.0, 3.0));
+    assert_eq!(changes.get(), 0, "losing a fraction is no change of the settings");
+    let width = width_field(&fixture);
+    assert_eq!(fixture.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(7.0));
+}
+
+/// Fixed Size shown in another unit keeps the length typed in that unit, so the pixel grid does not replace the text
+/// while it is typed: `0.25` typed key by key in inches is a quarter inch.
+#[trial]
+fn fixed_size_in_another_unit_follows_typing() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Inches, 72.0)));
+    type_width(&mut fixture, "0.25");
+    assert_eq!(settings.borrow().style, Constraint::Size(18.0, 64.0), "a quarter inch at 72 ppi");
+}
+
+/// Text that names another unit of the menu in a pixel field is a length in that unit: the bar keeps its fraction of
+/// a pixel for the unit the field switches to.
+#[trial]
+fn fixed_size_typed_in_another_unit_keeps_its_length() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Pixels, 72.0)));
+    type_width(&mut fixture, "0.1 in");
+    let Constraint::Size(width, _) = settings.borrow().style else { panic!("Fixed Size stays: {:?}", settings.borrow().style) };
+    assert!((width - 7.2).abs() < 1e-9, "a tenth of an inch at 72 ppi is 7.2 px: {width}");
+}
+
+/// A scrub of the Width caption with Fixed Size in another unit keeps following the pointer: the bar gives the
+/// field back the length it proposed, not one cut to the pixel grid that would end the scrub.
+#[trial]
+fn fixed_size_in_another_unit_follows_a_scrub() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Inches, 300.0)));
+    let width_of = |settings: &RefCell<SliceToolSettings>| match settings.borrow().style {
+        Constraint::Size(width, _) => width,
+        other => panic!("Fixed Size stays: {other:?}"),
+    };
+    let caption = fixture.texts().iter().find(|text| text.text.starts_with("Width")).expect("the Width caption").rect.center();
+    fixture.frame(vec![moved(caption)]).frame(vec![press(caption)]);
+    let mut seen = vec![width_of(&settings)];
+    for step in 1..=6_u8 {
+        fixture.frame(vec![moved(caption + Vec2::new(f32::from(step) * 10.0, 0.0))]);
+        seen.push(width_of(&settings));
+    }
+    fixture.frame(vec![release(caption + Vec2::new(60.0, 0.0))]).settle();
+    assert!(seen.windows(2).skip(1).all(|pair| pair[1] > pair[0]), "each move widens the slice: {seen:?}");
 }
 
 /// A long Fixed Ratio drag draws its slice even when the slice is no larger than a click's slop: the slop is
