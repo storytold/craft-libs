@@ -4071,8 +4071,9 @@ fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
 }
 
 /// After a switch back to the window whose canvas a dialog in a window of its own keeps open, a turn over the canvas
-/// reaches it before the mouse moves: the system pointer says where it is. The dialog blocks the turn with the system
-/// pointer beside the canvas or over the dialog's own window in front of it, and one that comes after the pointer left.
+/// reaches it before the mouse moves, also when a move comes after it in the same input: the system pointer says where
+/// it is. The dialog blocks the turn with the system pointer beside the canvas or over the dialog's own window in front
+/// of it, and one that comes after the pointer left.
 #[trial]
 fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open() {
     use craft_ui::contract::Sampler as _;
@@ -4102,11 +4103,14 @@ fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open
         let reached = |system_at: Pos2, events: Vec<Event>| {
             let desktop = window_at + system_at.to_vec2();
             system.set_pointer(Some([desktop.x, desktop.y]));
+            // egui knows no pointer in the window, as after the switch back.
+            frame(vec![Event::PointerGone]);
             frame(events);
             turned.take()
         };
         let (over, beside, behind) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0), Pos2::new(240.0, 240.0));
         assert_eq!(reached(over, vec![turn.clone()]), 1, "{turn:?} over the canvas");
+        assert_eq!(reached(over, vec![turn.clone(), Event::PointerMoved(over)]), 1, "{turn:?} before a move over the canvas");
         assert_eq!(reached(over, vec![Event::PointerGone, turn.clone()]), 0, "{turn:?} after the pointer left");
         assert_eq!(reached(beside, vec![turn.clone()]), 0, "{turn:?} beside the canvas");
         assert_eq!(reached(behind, vec![turn.clone()]), 0, "{turn:?} over the dialog's window in front of the canvas");
