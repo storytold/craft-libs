@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-video: the H.264 encoder's Balanced and Quality presets code more detail in the same bits
+
+- With CABAC (Main and High), these presets choose each luma level by its error and by what it costs to code, instead of
+  rounding by a fixed threshold. Five natural 1080p clips measure 0.3 to 0.4 dB more luma PSNR on average in one pass at
+  8 and 25 Mbit/s, at the same bit rate.
+- Encoding takes longer: Balanced codes a fifth to a quarter fewer frames a second at 1080p and 8 Mbit/s.
+- The coded bytes change for these presets. The Speed preset and the Baseline profile write the same streams as before.
+  An app has to do nothing for it.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
