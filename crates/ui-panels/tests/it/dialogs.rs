@@ -585,6 +585,46 @@ fn an_alert_with_plain_dismissal_keys_gives_enter_after_tab_in_one_batch_to_the_
     assert!(fixture.by_label("The field holds text.").is_some(), "Enter after Tab in the same batch opens the details");
 }
 
+/// With plain dismissal keys, a plain Enter read in the frame that applies a focus request made between passes reaches
+/// the control the request focuses.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_a_pending_focus_request_to_the_focused_control() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    let (header, part) = fixture.focused_stop().expect("the header holds focus");
+    let target = part.map_or(FocusTarget::Id(header), |part| FocusTarget::Part(header, part));
+    // Focus leaves the header, then a request between passes brings it back in the frame that reads the Enter.
+    for _ in 0..6 {
+        if !on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(!on_header(&fixture), "focus has left the details header");
+    request(fixture.ctx(), target);
+    let press = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![press(true), press(false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after the request leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after the request opens the details");
+}
+
 /// An alert opened by a keyboard action can wait for a new, plain Enter press.
 #[trial]
 fn an_alert_can_require_plain_dismissal_keys() {

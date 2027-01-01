@@ -85,10 +85,11 @@ pub fn claim_primary_drag_escape(ctx: &Context, owner: Id) {
     });
 }
 
-/// Like [`capture`], but a press of `chord` that follows a Tab press in the same input batch is not held: the Tab moves
-/// focus after the input hook has read the batch, so the press is the focused control's and reaches the control the Tab
-/// lands on, as it would with no capture. A press with no Tab before it in its batch is held as with `capture`, and so
-/// is every press of another batch.
+/// Like [`capture`], but a press of `chord` that follows a Tab press in the same input batch, or that arrives while a
+/// focus request made between passes waits for the next pass, is not held: the Tab or the request moves focus after the
+/// input hook has read the batch, so the press is the focused control's and reaches the control the focus lands on, as
+/// it would with no capture. A press with no Tab before it in its batch and no request waiting is held as with
+/// `capture`.
 #[doc(hidden)]
 pub fn capture_unless_tabbed(ctx: &Context, owner: Id, chord: Chord) {
     crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| capture_unless_tabbed(ctx, owner, chord));

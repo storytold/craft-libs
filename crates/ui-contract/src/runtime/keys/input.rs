@@ -91,8 +91,9 @@ struct Strip<'a> {
     hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
-    /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input: focus is elsewhere when the
-    /// presses after it are routed, so the chords a capture releases then (`Claims::unless_tabbed`) are not claimed.
+    /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input, or a request made between
+    /// passes waits for the next begin hook: focus is elsewhere when the presses are routed, so the chords a capture
+    /// releases then (`Claims::unless_tabbed`) are not claimed.
     focus_moved: std::cell::Cell<bool>,
 }
 
@@ -1098,6 +1099,8 @@ pub(crate) fn input_hook(
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
+    // A request made between passes moves focus at the next pass's begin hook, before any press of this input is routed.
+    let focus_pending = focus::request_pending_in(ctx, viewport);
     let tab = Chord::plain(Key::Tab);
     let tab_shows_panels = !record.tab_in_egui
         && focus::canvas_empty(ctx, viewport)
@@ -1148,7 +1151,7 @@ pub(crate) fn input_hook(
             bound_any: &bound_any,
             hold_bound: &hold_bound,
             app_bound: &app_bound,
-            focus_moved: std::cell::Cell::new(false),
+            focus_moved: std::cell::Cell::new(focus_pending),
         };
         let mut batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };
         let mut keyed = None;
