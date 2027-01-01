@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
-use kurbo::{ParamCurve, ParamCurveArclen, Point, Vec2};
+use kurbo::{Affine, ParamCurve, ParamCurveArclen, Point, Vec2};
 
 use super::*;
 use crate::addons::simplify_anchors_keep_shape;
@@ -309,6 +309,33 @@ fn an_arc_ends_nearest_the_point() {
     // A point beside the other half of the circle is nearest the end of the half circle.
     let half = extend_length_to(&sp, false, pt(30.0, -150.0), ExtendMode::Arc).unwrap();
     assert!(near(half, std::f64::consts::PI * 100.0, 6.0), "{half}");
+}
+
+/// A cut moves nearer to the length asked for. Beside a cusp, where a small length is a large step of the parameter, it
+/// stays in place when that step would end farther away.
+#[test]
+fn a_cut_never_moves_away_from_the_length_asked_for() {
+    let cusp = CubicBez::new(pt(0.0, 0.0), pt(100.0, 100.0), pt(0.0, 100.0), pt(100.0, 0.0));
+    let to = |t: f64| cusp.subsegment(0.0..t).arclen(ACCURACY);
+    let off = |t: f64, by: f64| (to(extend::closer_cut(&cusp, to(t) + by, t)) - to(t) - by).abs();
+    for t in [0.5 - 1e-9, 0.5 + 1e-9] {
+        for by in [-1e-7_f64, -1e-8, 1e-8, 1e-7] {
+            assert!(off(t, by) <= by.abs() + 1e-12, "{by} pt at {t}: {}", off(t, by));
+        }
+    }
+    assert!(off(0.3, 1e-6) < 1e-9, "{}", off(0.3, 1e-6));
+}
+
+/// A point where the path meets the circle that its end bends along is on both. The end goes back along the path to it.
+#[test]
+fn an_end_goes_back_to_a_point_that_its_arc_also_meets() {
+    let mut path = PathData::single(quarter()).transformed(Affine::translate((1000.0, -100.0))).subpaths.pop().unwrap();
+    let far = extend_open(&path, false, 1e4, ExtendMode::Arc).unwrap().anchors.last().unwrap().p;
+    path.anchors.insert(0, Anchor::corner(far));
+    let len = extend_length_to(&path, false, far, ExtendMode::Arc).unwrap();
+    assert!(len < 0.0, "{len}");
+    let left = extend_open(&path, false, len, ExtendMode::Arc).unwrap();
+    assert!(length(&left) < 1.0, "{}", length(&left));
 }
 
 #[test]

@@ -93,8 +93,10 @@ fn extend_end(s: SubPath, length: f64, mode: ExtendMode) -> Option<SubPath> {
 }
 
 /// The length (pt) [`extend_open`] takes to bring the end of `sp` nearest `to`: positive along the
-/// way `mode` carries the end on, negative back along the path (never all of it). It is 0 when the
-/// end is less than a ten-thousandth of a point away from that place. `None` when there is no such end.
+/// way `mode` carries the end on, negative back along the path (never all of it). When a place on
+/// the path is as near as the nearest one on the extension, the end goes back to it. The length is
+/// 0 when the end is less than a ten-thousandth of a point away from its place. `None` when there is
+/// no such end.
 pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMode) -> Option<f64> {
     if !(to.x.is_finite() && to.y.is_finite()) {
         return None;
@@ -115,7 +117,7 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
     let ext = if arc.is_some() { s } else { extend_end(s, probe, mode)? };
     let (seg, t, off) = nearest_on(&ext, to)?;
     let change = match arc {
-        Some((len, left)) if left <= off => len,
+        Some((len, left)) if left < off => len,
         _ => {
             let before: f64 = (0..seg).map(|k| ext.segment(k).arclen(ACCURACY)).sum();
             let along = before + ext.segment(seg).subsegment(0.0..t).arclen(ACCURACY);
@@ -160,12 +162,13 @@ fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
 }
 
 /// The parameter at distance `want` along `c`, one step nearer to it than `t`, which is about there.
+/// It is `t` when the step would leave the curve or end no nearer to `want`, as it can beside a cusp.
 /// The direction of the end depends on the place of the cut, and with it how near a straight line
 /// from there passes a far point.
-fn closer_cut(c: &CubicBez, want: f64, t: f64) -> f64 {
-    let rest = want - c.subsegment(0.0..t).arclen(ACCURACY);
-    let next = t + rest / c.deriv().eval(t).to_vec2().hypot();
-    if (0.0..=1.0).contains(&next) { next } else { t }
+pub(super) fn closer_cut(c: &CubicBez, want: f64, t: f64) -> f64 {
+    let rest = |t: f64| want - c.subsegment(0.0..t).arclen(ACCURACY);
+    let next = t + rest(t) / c.deriv().eval(t).to_vec2().hypot();
+    if (0.0..=1.0).contains(&next) && rest(next).abs() < rest(t).abs() { next } else { t }
 }
 
 /// `sp` with a straight segment `len` pt long added at its end, along its end's direction.
