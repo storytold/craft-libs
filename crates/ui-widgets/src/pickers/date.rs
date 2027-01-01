@@ -23,7 +23,7 @@ use crate::contract::{
 };
 use crate::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
-use crate::text::{Adornment, FieldStyle, place, reserve};
+use crate::text::{Adornment, FieldStyle, adorned_height, place, reserve};
 use craft_behavior::{CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Mixed, PartKey, Sense};
 use craft_i18n::{CalendarDate, DateFormat, Weekday};
 use egui::{Rect, Vec2};
@@ -265,9 +265,10 @@ impl Component for DatePicker<'_> {
         use craft_behavior::Codec as _;
         let codec = self.codec(cx.env.dates(), false);
         let sample = codec.sample(&None);
-        let text = cx.field_text(&TextRun::new(sample.as_ref()));
+        let text = cx.field_text(&TextRun::new(sample.as_ref()).look(&FieldStyle::sample_text(&cx.style.text).as_written()));
         let name = cx.words::<PickerWords>().date_pick.clone();
-        Vec2::new(text.x + reserve(cx.style, &[], &Self::trailing(name)), text.y)
+        let trailing = Self::trailing(name);
+        Vec2::new(text.x + reserve(cx.style, &[], &trailing), text.y.max(adorned_height(cx.style, &[], &trailing)))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -276,7 +277,7 @@ impl Component for DatePicker<'_> {
         let placed = place(cx.content_rect, cx.style, &[], &trailing, cx.flow.is_rtl());
         let shown = cx.value();
         let codec = self.codec(cx.env.dates(), shown.is_none());
-        cx.text(text_key(), placed.text, &codec, shown.unwrap_or(&None), &TextOptions::new());
+        cx.text(text_key(), placed.text, &codec, shown.unwrap_or(&None), &TextOptions::new().set_in(&cx.style.text));
         if let Some(at) = placed.trailing.first() {
             cx.part(CALENDAR, *at)
                 .sense(Sense::CLICK | Sense::KEEP_FOCUS)

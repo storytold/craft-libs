@@ -14,10 +14,12 @@ workspace = true
 default = []
 # The HTTPS transport (rustls with the ring crypto provider, as craft-update, and the operating
 # system's certificate verifier). Off by default (and in wasm builds).
-net = ["dep:ureq"]
+net = ["dep:ureq", "dep:craft-http-log"]
 
 [dependencies]
-serde = { workspace = true }
+# Whether the log records requests, asked before each one.
+craft-http-log = { workspace = true, optional = true }
+serde ={ workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 base64 = "0.23"
@@ -32,3 +34,5 @@ getrandom = "0.3"
 [dev-dependencies]
 # The integration tests drive the real HTTP transport against a local fake server.
 craft-publish = { path = ".", features = ["net"] }
+craft-testkit = { workspace = true }
+log = { workspace = true }

@@ -5,10 +5,10 @@ use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
 use craft_ui::canvas::{AppPaint, Canvas, DetailPlan, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{MemoView, Outbox, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
 use craft_ui::style::DataColor;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_pass_memo_runs, trial};
 use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureFilter, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -471,6 +471,93 @@ fn a_pass_the_display_skipped_loses_no_damage() {
     assert!(!reads.is_empty() && reads.iter().all(|read| *read == (both, 1)), "the display reads both changes: {reads:?}");
 }
 
+/// Closing a hidden document releases its base and detail textures. Its successor can have the same
+/// size and revision, so the pixels kept for panning must go too.
+#[trial]
+fn releasing_a_hidden_display_drops_only_its_picture_and_rereads_detail_on_reuse() {
+    use craft_ui::contract::Props as _;
+
+    let document = || Document::new(MAX_TEXTURE * 3, 300);
+    let (first, peer, replacement) = (document(), document(), document());
+    let view = view_at(&first, 1.0, 1.0);
+    let active = Rc::new(Cell::new(0_usize));
+    let displayed = Rc::new(Cell::new(None));
+    let (tab, picture) = (Rc::clone(&active), Rc::clone(&displayed));
+    let tabs = [("main", first), ("peer", Rc::clone(&peer)), ("main", Rc::clone(&replacement))];
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let (key, source) = &tabs[tab.get()];
+            let output = RasterDisplay::new("Picture", source.as_ref()).id_salt(*key).show_at(ui, body.rect);
+            picture.set(output.detail.map(|plan| (output.response.id, plan)));
+        });
+    });
+    fixture.room(CANVAS).settle();
+    let textures = |fixture: &mut Fixture| textured(&fixture.frame_shapes()).into_iter().map(|mesh| mesh.texture_id).collect::<Vec<_>>();
+    let stale = textures(&mut fixture);
+    let (id, plan) = displayed.get().expect("the first picture has detail");
+    active.set(1);
+    let live = textures(&mut fixture);
+    let manager = fixture.ctx().tex_manager();
+    let allocated = |texture: &TextureId| manager.read().meta(*texture).is_some();
+    assert!(stale.len() > 1 && stale.iter().all(allocated), "hiding retains the base and detail");
+    RasterDisplay::release_cached(fixture.ctx(), id);
+    assert!(!stale.iter().any(allocated), "the closed display need not draw again to free its textures");
+    assert!(!live.is_empty() && live.iter().all(allocated), "the other display keeps its textures");
+    peer.reads.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    assert!(peer.reads.borrow().is_empty(), "the other display stays warm");
+    active.set(2);
+    fixture.frame(Vec::new());
+    assert_eq!(displayed.get(), Some((id, plan)), "the replacement uses the same display and detail region");
+    assert!(replacement.reads.borrow().contains(&(plan.region, plan.factor)), "detail comes from the new source");
+}
+
+/// The response id of the display, sent only when the view runs.
+fn memoized_picture(shown: &mut Outbox<'_, egui::Id>, ui: &mut egui::Ui) {
+    let document = Document::new(400, 300);
+    Canvas::new("Document").view(view_at(&document, 1.0, 1.0)).show(ui, |ui, body| {
+        shown.send(RasterDisplay::new("Picture", &*document).show_at(ui, body.rect).response.id);
+    });
+}
+
+fn empty_view(_: &mut (), _: &mut egui::Ui) {}
+
+/// A `MemoView` keeps its run while it is hidden. After the release that run names freed textures, so the view must
+/// run again instead of replaying it.
+#[trial]
+fn a_memoized_view_runs_again_after_its_hidden_display_is_released() {
+    let visible = Rc::new(Cell::new(true));
+    let displayed = Rc::new(Cell::new(None));
+    let (shown, picture) = (Rc::clone(&visible), Rc::clone(&displayed));
+    let mut fixture = Fixture::new(move |ui| {
+        // A view that stays shown, so the hidden one keeps its run.
+        MemoView::new("keeper", (), empty_view).show(ui);
+        if shown.get() {
+            let mut sent = Vec::new();
+            MemoView::new("picture", Outbox::new(&mut sent), memoized_picture).show(ui);
+            if let Some(id) = sent.pop() {
+                picture.set(Some(id));
+            }
+        }
+    });
+    fixture.room(CANVAS).settle();
+    let textures = |fixture: &mut Fixture| textured(&fixture.frame_shapes()).into_iter().map(|mesh| mesh.texture_id).collect::<Vec<_>>();
+    let stale = textures(&mut fixture);
+    let manager = fixture.ctx().tex_manager();
+    let allocated = |texture: &TextureId| manager.read().meta(*texture).is_some();
+    assert!(!stale.is_empty() && stale.iter().all(allocated));
+    let replayed = last_pass_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == MemoRun::Replayed).count();
+    assert_eq!(replayed, 2, "both settled views replay");
+
+    visible.set(false);
+    fixture.settle();
+    RasterDisplay::release_cached(fixture.ctx(), displayed.get().expect("the view ran"));
+    assert!(!stale.iter().any(allocated));
+    visible.set(true);
+    let fresh = textures(&mut fixture);
+    assert!(!fresh.is_empty() && fresh.iter().all(allocated), "the view paints textures that exist: {fresh:?}");
+}
+
 #[trial]
 fn the_checkerboard_paints_the_same_shapes_at_any_area() {
     let shapes = |document: Rc<Document>, zoom: f64| {
@@ -837,6 +924,45 @@ fn a_region_fill_shows_past_the_document_under_the_picture() {
         // A fill with nothing past the document draws nothing.
         let (document_only, _) = region_fill_shapes(&document, Extent::Document, Some(red), painted);
         assert!(!document_only.iter().any(filled), "painted {painted}: no region, no fill");
+    }
+}
+
+#[trial]
+fn an_outline_colour_replaces_the_divider_rule_and_nothing_else() {
+    use craft_theme::Mode;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::Frames;
+
+    let green = Color32::from_rgb(10, 200, 30);
+    // The straight lines a frame draws: their ends and their stroke.
+    let lines = |mode: Mode, color: Option<Color32>| {
+        let document = Document::new(40, 30);
+        let mut frames = Frames::new();
+        frames.root(RootEnv::default().mode(mode));
+        let shapes = frames.frame_shapes(|ui| {
+            let room = ui.available_rect_before_wrap();
+            Canvas::new("Document").view(CanvasView::new(room, Point::new(20.0, 15.0), 2.0)).show(ui, |ui, body| {
+                let display = RasterDisplay::new("Picture", &*document).outlined();
+                let display = match color {
+                    Some(color) => display.outline_color(color),
+                    None => display,
+                };
+                display.show_at(ui, body.rect);
+            });
+        });
+        let segments = |shape: &Shape| match shape {
+            Shape::LineSegment { points, stroke } => Some((*points, stroke.width, stroke.color)),
+            _ => None,
+        };
+        shapes.iter().filter_map(segments).collect::<Vec<_>>()
+    };
+    for mode in [Mode::Light, Mode::Dark] {
+        let (plain, colored) = (lines(mode, None), lines(mode, Some(green)));
+        assert_eq!(colored.len(), 4, "{mode:?}: one line a side");
+        assert!(colored.iter().all(|(_, _, color)| *color == green), "{mode:?}: every side has the colour: {colored:?}");
+        assert!(plain.iter().all(|(_, _, color)| *color != green), "{mode:?}: the divider rule stays the default");
+        let place = |lines: &[([Pos2; 2], f32, Color32)]| lines.iter().map(|(points, width, _)| (*points, *width)).collect::<Vec<_>>();
+        assert_eq!(place(&plain), place(&colored), "{mode:?}: the colour moves no line");
     }
 }
 

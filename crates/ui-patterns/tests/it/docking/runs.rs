@@ -1032,6 +1032,7 @@ fn a_host_view_shown_apart_keeps_its_place_in_tab_order() {
 /// record (where the hole is noted) and the tree's around it, which also closes before the view runs.
 #[trial]
 fn a_host_view_shown_apart_in_a_dock_column_replays_the_column_and_the_tree() {
+    use craft_ui::testing::pointer::release;
     let columns = vec![Column::new(vec![Group::new(vec![CANVAS], 0)]).with_width(400.0), Column::new(vec![Group::new(vec![2], 0)]).with_width(250.0)];
     let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
     let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
@@ -1044,6 +1045,12 @@ fn a_host_view_shown_apart_in_a_dock_column_replays_the_column_and_the_tree() {
     let over = fixture.by_label("Document").expect("the host view's button").center();
     fixture.frame(vec![moved(over)]).idle(SETTLE);
     assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "at rest the tree replays, its view's missing version aside: {:?}", memo_runs(&fixture));
+    // A column reads the press state during a drag of its dividers alone, so the press and the release run none.
+    for event in [press(over), release(over)] {
+        fixture.frame(vec![event]);
+        assert_eq!(memo_of(&fixture, "ColumnView").0, 0, "no column runs for a press in the view: {:?}", memo_runs(&fixture));
+    }
+    fixture.idle(SETTLE);
     fixture.drag_hold_at(over, Vec2::new(12.0, 6.0));
     assert!(memo_of(&fixture, "CanvasProps").0 >= 1, "the view under the held press runs: {:?}", memo_runs(&fixture));
     assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "the tree replays while a press is held in the column's view: {:?}", memo_runs(&fixture));

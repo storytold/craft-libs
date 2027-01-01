@@ -1,7 +1,7 @@
 //! What New Document needs of an app's settings: [`DocumentSettings`], the cards and the details rows built from it,
 //! and the raster implementation's setup and session memory.
 
-use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocumentPresetWords, Orientation, PresetCategory};
+use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocumentPresetWords, Orientation, PresetCategory, RESOLUTION_UNITS};
 use super::{NewDocumentWords, cards, details, restore_all};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::presets::PresetId;
@@ -43,8 +43,15 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
         let _ = (field, memory);
     }
     /// Sets the resolutions print and screen presets open at in `setup`, in pixels per inch, each the host gave
-    /// ([`NewDocumentDialog::print_resolution`](super::NewDocumentDialog::print_resolution)); nothing by default.
+    /// ([`NewDocumentDialog::print_resolution`](super::NewDocumentDialog::print_resolution)); nothing by default. A
+    /// preset marked with [`DocumentPreset::listed_resolution`] keeps its own resolution.
     fn set_resolutions(setup: &mut Self::Setup, print: Option<f64>, screen: Option<f64>) {
+        let _ = (setup, print, screen);
+    }
+    /// Sets the units print and screen presets show their resolution in, each the host gave
+    /// ([`NewDocumentDialog::print_resolution_unit`](super::NewDocumentDialog::print_resolution_unit)); nothing by
+    /// default.
+    fn set_resolution_units(setup: &mut Self::Setup, print: Option<UnitKind>, screen: Option<UnitKind>) {
         let _ = (setup, print, screen);
     }
     /// Fills what the dialog adds to the settings it opens on: the clipboard's size and the default name `untitled`.
@@ -247,10 +254,16 @@ pub struct RasterSetup {
     pub clipboard: Option<PixelSize>,
     /// The app's background colour.
     pub background: [f32; 3],
-    /// The resolution print presets open at, in pixels per inch.
+    /// The resolution print presets open at, in pixels per inch. A preset marked with
+    /// [`DocumentPreset::listed_resolution`] keeps its own resolution.
     pub print_ppi: f64,
-    /// The resolution screen presets open at, in pixels per inch.
+    /// The resolution screen presets open at, in pixels per inch. A preset marked with
+    /// [`DocumentPreset::listed_resolution`] keeps its own resolution.
     pub screen_ppi: f64,
+    /// The unit print presets show their resolution in: pixels per inch or per centimetre.
+    pub print_resolution_unit: UnitKind,
+    /// The unit screen presets show their resolution in: pixels per inch or per centimetre.
+    pub screen_resolution_unit: UnitKind,
     /// The colour profiles each mode offers.
     pub profiles: Vec<ColorProfiles>,
     /// The profile id of the Don't Color Manage entry, when the app offers one.
@@ -269,6 +282,8 @@ impl Default for RasterSetup {
             background: [1.0; 3],
             print_ppi: 300.0,
             screen_ppi: 72.0,
+            print_resolution_unit: UnitKind::PixelsPerInch,
+            screen_resolution_unit: UnitKind::PixelsPerInch,
             profiles: Vec::new(),
             unmanaged_profile: None,
             app_name: None,
@@ -332,11 +347,19 @@ impl DocumentSettings for DocumentOptions {
         setup.screen_ppi = screen.unwrap_or(setup.screen_ppi);
     }
 
+    fn set_resolution_units(setup: &mut Self::Setup, print: Option<UnitKind>, screen: Option<UnitKind>) {
+        // Another unit cannot show a resolution and leaves the setup's.
+        let usable = |unit: Option<UnitKind>| unit.filter(|unit| RESOLUTION_UNITS.contains(unit));
+        setup.print_resolution_unit = usable(print).unwrap_or(setup.print_resolution_unit);
+        setup.screen_resolution_unit = usable(screen).unwrap_or(setup.screen_resolution_unit);
+    }
+
     fn open(&mut self, setup: &Self::Setup, untitled: &str) {
         if let Some(size) = setup.clipboard {
             self.size = size;
             self.unit = UnitKind::Pixels;
             self.pixels_per_inch = setup.screen_ppi;
+            self.resolution_unit = setup.screen_resolution_unit;
         }
         if self.name.is_empty() {
             untitled.clone_into(&mut self.name);
@@ -355,7 +378,7 @@ impl DocumentSettings for DocumentOptions {
         cards::raster_saved_card(name, saved, cx)
     }
 
-    /// A recent document or saved preset restores everything but the name, a built-in card sets the size and unit.
+    /// A recent document or saved preset restores everything but the name, a built-in card sets the size and units.
     fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &Self::Setup, memory: &mut Self::Memory) {
         match &card.source {
             CardSource::Recent | CardSource::Saved(_) => {
@@ -366,6 +389,7 @@ impl DocumentSettings for DocumentOptions {
                 self.size = card.settings.size;
                 self.pixels_per_inch = card.settings.pixels_per_inch;
                 self.unit = card.settings.unit;
+                self.resolution_unit = card.settings.resolution_unit;
                 self.paper = card.settings.paper;
                 let artboard = match source {
                     CardSource::Preset { artboard } => *artboard,

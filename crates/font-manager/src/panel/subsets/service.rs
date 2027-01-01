@@ -2,8 +2,8 @@
 //!
 //! The rows on screen ask for their face's sample subset first, then the rows one screen above and two below; rows
 //! that leave that window are cancelled. Once the screen's samples are in, its Latin rows also get the ASCII subset, so
-//! typed ASCII and the presets draw at once. Other typed text asks for a subset of its own characters, for the rows on
-//! screen only, once the typing pauses. Without a service nothing is asked and the list keeps its whole-family
+//! typed ASCII and the presets draw at once. Other typed text asks for its characters and composed letters for rows
+//! on screen once typing pauses. Without a service nothing is asked and the list keeps its whole-family
 //! previews; with the previews setting off, only subsets in the disk cache are shown.
 //!
 //! The details sheet asks for each file it shows, before the list's rows: a static file's subset as the list would, a
@@ -19,13 +19,17 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_store::preview::{Codepoints, Instance, PreviewError, PreviewKey, Previews, SampleHash, Subset};
+use craft_font_catalog::{composition_characters, is_hidden};
+use craft_font_store::SERVICE_PAUSED;
+use craft_font_store::preview::{Codepoints, Instance, MAX_CODEPOINTS, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
-use skrifa::{FontRef, MetadataProvider as _};
+use skrifa::{FontRef, GlyphId, MetadataProvider as _};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{PreviewText, Row, SubsetFont};
 use crate::index::{Family, FontFile, Index};
 use crate::panel::app::list_file;
+use crate::picker::rank::shown_characters;
 use crate::store::{Installer, PreviewStore};
 
 /// Rows on screen.
@@ -62,7 +66,9 @@ impl Held {
         }
         let covers = FontRef::from_index(&self.bytes, 0).is_ok_and(|font| {
             let map = font.charmap();
-            glyph_chars(text).all(|c| map.map(c).is_some())
+            text.graphemes(true)
+                .filter(|cluster| glyph_chars(cluster).next().is_some())
+                .all(|cluster| shown_characters(cluster, |c| map.map(c).is_some_and(|glyph| glyph != GlyphId::NOTDEF)).is_some())
         });
         *coverage = Some((text.to_owned(), covers));
         covers
@@ -83,8 +89,9 @@ pub(crate) struct Subsets {
     settings_stale: bool,
     fonts: HashMap<PreviewKey, Held>,
     /// Subsets that didn't load, and when; kept until one loads, so a family whose subset is asked for again still
-    /// offers a session preview meanwhile.
-    failed: HashMap<PreviewKey, f64>,
+    /// offers a session preview meanwhile. One whose load panicked has no time: it would panic again and add to the
+    /// app's crash log each time, so it is asked for again only once the failures are forgotten or the settings change.
+    failed: HashMap<PreviewKey, Option<f64>>,
     /// Sample subsets the service doesn't have for the text this index gives (HTTP 404), so those faces draw from a
     /// subset of the sample text's characters. Keyed by the sample's hash too, so another sample text asks for the
     /// sample again.
@@ -187,12 +194,14 @@ impl Subsets {
         key.is_some_and(|key| !self.failed.contains_key(&key))
     }
 
-    /// Reads which service is set and whether previews are on; a change asks for everything again.
-    fn read_settings(&mut self) {
+    /// Reads which service is set and whether previews are on; a change asks for everything again. Returns whether they
+    /// changed.
+    fn read_settings(&mut self) -> bool {
         let service = self.installer.preview_service();
         let available = service.is_some();
         let fetching = self.pool.as_ref().is_some_and(Previews::available);
-        if (available, fetching, &service) != (self.available, self.fetching, &self.service) {
+        let changed = (available, fetching, &service) != (self.available, self.fetching, &self.service);
+        if changed {
             (self.available, self.fetching, self.service) = (available, fetching, service);
             self.failed.clear();
             self.detail.clear();
@@ -200,11 +209,28 @@ impl Subsets {
             self.unreachable = None;
             self.cancel_all();
         }
+        changed
     }
 
     /// The preview server and the error of its last failed request, while none has loaded since.
     pub(crate) fn unreachable(&self) -> Option<(&str, &str)> {
         self.unreachable.as_ref().map(|(service, error)| (service.as_str(), error.as_str()))
+    }
+
+    /// Asks for the failed subsets again from the next pass on, without waiting for their turn.
+    pub(crate) fn forget_failures(&mut self) {
+        self.failed.clear();
+        self.unreachable = None;
+    }
+
+    /// The user's Try Again: [`Subsets::forget_failures`], also for the requests still running, and without waiting for
+    /// the service's pause after a network failure. Installs share that pause, so nothing else ends it.
+    pub(crate) fn retry(&mut self) {
+        self.forget_failures();
+        self.asked.clear();
+        if let Some(pool) = &self.pool {
+            pool.retry_service();
+        }
     }
 
     /// Whether subsets are being fetched.
@@ -220,9 +246,7 @@ impl Subsets {
             let wake = wake.clone();
             self.pool = self.pool.take().map(|pool| pool.on_ready(move || wake.wake()));
         }
-        if std::mem::take(&mut self.settings_stale) {
-            self.read_settings();
-        }
+        let changed = std::mem::take(&mut self.settings_stale) && self.read_settings();
         let Some(pool) = &self.pool else { return };
         for preview in pool.poll() {
             // A result for a key no longer asked for still fills the cache in memory.
@@ -233,18 +257,21 @@ impl Subsets {
                     self.failed.remove(&preview.key);
                     self.fonts.insert(preview.key, Held { bytes: font.into(), used: self.pass, selection_coverage: Mutex::default() });
                 }
+                // It failed with the settings from before, and the pass asks for it again with the new ones.
+                Err(_) if changed => {}
                 Err(e) => {
                     log::debug!("preview {}: {e}", preview.key.path());
-                    if let (PreviewError::Failed(message), Some(service)) = (&e, &self.service) {
-                        if self.unreachable.as_ref().is_none_or(|(s, _)| s != service) {
-                            log::warn!("font preview server {service} didn't answer: {message}");
-                        }
+                    // The first failure of a request that was sent says why; a paused one doesn't.
+                    if let (PreviewError::Failed(message), Some(service)) = (&e, &self.service)
+                        && self.unreachable.as_ref().is_none_or(|(s, why)| s != service || (why == SERVICE_PAUSED && message != SERVICE_PAUSED))
+                    {
+                        log::warn!("font preview server {service} didn't answer: {message}");
                         self.unreachable = Some((service.clone(), message.clone()));
                     }
                     if e == PreviewError::NotFound && matches!(preview.key.subset(), Subset::Sample(_)) {
                         self.sample_missing.insert(preview.key);
                     } else {
-                        self.failed.insert(preview.key, self.now);
+                        self.failed.insert(preview.key, (e != PreviewError::Stopped).then_some(self.now));
                     }
                 }
             }
@@ -255,7 +282,7 @@ impl Subsets {
     /// failed.
     pub(crate) fn next_wake(&self) -> Option<f64> {
         let typed = self.waits.then_some(PAUSE_SECS - (self.now - self.typed.1));
-        let retries = self.failed.values().map(|at| RETRY_SECS - (self.now - at));
+        let retries = self.failed.values().flatten().map(|at| RETRY_SECS - (self.now - at));
         typed.into_iter().chain(retries).filter(|seconds| *seconds > 0.0).reduce(f64::min)
     }
 
@@ -461,7 +488,7 @@ impl Subsets {
     /// [`sample_fallback`]. `None` when there is neither.
     fn sample_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
         let sample = sample_subset(index, family, file, instance)?;
-        if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance) } else { Some(sample) }
+        if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance, "") } else { Some(sample) }
     }
 
     /// The stock subset for the selection, allowing one that can still load unless drawing now.
@@ -491,7 +518,7 @@ impl Subsets {
         None
     }
 
-    /// Uses the sample subset, ASCII, or the typed text's own codepoints.
+    /// Uses the sample subset, ASCII, or the typed and composed characters.
     fn ordinary_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
         let sample = index.sample_text(family, file);
         let in_sample = |c: char| c == ' ' || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
@@ -500,15 +527,12 @@ impl Subsets {
             if !self.sample_missing.contains(&key) {
                 return Some(key);
             }
-            if let Some(fallback) = sample_fallback(index, family, file, instance) {
+            if let Some(fallback) = sample_fallback(index, family, file, instance, ordinary) {
                 return Some(fallback);
             }
         }
-        let subset = if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) {
-            Subset::Ascii
-        } else {
-            Subset::Codepoints(Codepoints::from_text(ordinary))
-        };
+        let subset =
+            if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) { Subset::Ascii } else { text_subset(&[ordinary], true) };
         key_of(family, file, instance, subset)
     }
 
@@ -532,7 +556,7 @@ impl Subsets {
     }
 
     fn has_failed(&self, key: &PreviewKey) -> bool {
-        self.failed.get(key).is_some_and(|at| self.now - at < RETRY_SECS)
+        self.failed.get(key).is_some_and(|at| at.is_none_or(|at| self.now - at < RETRY_SECS))
     }
 
     /// Cancels everything the list asked for, as when it isn't shown.
@@ -587,15 +611,88 @@ fn sample_subset(index: &Index, family: &Family, file: &FontFile, instance: Inst
     key_of(family, file, instance, Subset::Sample(SampleHash::of(text)))
 }
 
+/// The characters of `text` that a subset has to draw: white space, controls and hidden characters show nothing. A
+/// hidden character that picks the form of its neighbours (a joiner, a variation selector, the Mongolian vowel separator)
+/// counts, as it needs its rules.
 fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().filter(|c| !c.is_whitespace() && !c.is_control())
+    let picks_form = |c| matches!(c, '\u{180B}'..='\u{180E}' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    text.chars().filter(move |c| !c.is_whitespace() && !c.is_control() && (!is_hidden(*c) || picks_form(*c)))
 }
 
-/// The subset of the sample text's characters and the family name, which the sample subset holds too. `None` when that
-/// is more characters than a request may name.
-fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
-    let text = index.sample_text(family, file)?;
-    key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(&format!("{text}{}", family.family))))
+/// The characters of `parts` plus the composition characters of each part, or the original
+/// characters alone if the expanded set exceeds the request limit. Includes spaces if `keep_space`.
+fn text_subset(parts: &[&str], keep_space: bool) -> Subset {
+    let chars = parts.iter().flat_map(|part| part.chars());
+    let composed = parts.iter().flat_map(|part| composition_characters(part));
+    let keep = |&c: &char| keep_space || c != ' ';
+    let expanded: Codepoints = chars.clone().chain(composed).filter(keep).collect();
+    Subset::Codepoints(if expanded.len() <= MAX_CODEPOINTS { expanded } else { chars.filter(keep).collect() })
+}
+
+/// The subset for the sample, family name, and ordinary text, omitting spaces unique to ordinary text
+/// from the request. Composition uses each part as written.
+fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
+    let sample = index.sample_text(family, file)?;
+    let name = &family.family;
+    key_of(family, file, instance, text_subset(&[sample, name, ordinary], sample.contains(' ') || name.contains(' ')))
+}
+
+#[cfg(feature = "suite")]
+impl Subsets {
+    /// Whether a held subset with the font `bytes` draws the selection `text`.
+    pub(crate) fn check_selection_coverage(bytes: Arc<[u8]>, text: &str) -> bool {
+        Held { bytes, used: 0, selection_coverage: Mutex::default() }.covers_selection(text)
+    }
+
+    /// Checks the subsets that typed text asks for. `None` when the test's index cannot be read.
+    pub(crate) fn check_preview_request_keys() -> Option<()> {
+        let index = Index::from_json(
+            br#"{"schema":1,"version":"1.2","source":"google/fonts","commit":"45e3d5269e4a17d823f6d84470bc084dc5ae46f6",
+            "base_url":"https://cdn.jsdelivr.net/gh/google/fonts@45e3d5269e4a17d823f6d84470bc084dc5ae46f6/",
+            "languages":[],"scripts":[],"samples":{},"families":[{"family":"Example","categories":["SANS_SERIF"],
+            "languages":[],"scripts":[],"license":"OFL","files":[{"path":"ofl/example/Example-Regular.ttf","size":1000,
+            "sha256":"abababababababababababababababababababababababababababababababab","style":"normal",
+            "weight":400,"axes":[],"postscript":[],"sample_text":"o\u0301"}]}]}"#,
+        )
+        .ok()?;
+        let family = index.families().first()?;
+        let file = family.files.first()?;
+        let store = Arc::new(crate::store::FakeStore::new(std::env::temp_dir(), HashMap::new()));
+        let mut subsets = Subsets::new(store);
+        let ordinary = |text: &str| subsets.ordinary_key(&index, family, file, Instance::List, text);
+        let expected = |text: &str| key_of(family, file, Instance::List, Subset::Codepoints(Codepoints::from_text(text)));
+
+        assert_eq!(ordinary("i\u{301}")?, expected("i\u{301}í")?);
+        assert_eq!(ordinary("è ")?, expected("è ")?);
+        let jamo = "\u{1112}\u{1161}\u{11AB}";
+        assert_eq!(ordinary(jamo)?, expected(&format!("{jamo}한"))?);
+        let fallback = expected("o\u{301}óExample")?;
+        assert_eq!(sample_fallback(&index, family, file, Instance::List, "")?, fallback);
+        assert_eq!(ordinary("o\u{301}"), sample_subset(&index, family, file, Instance::List));
+
+        let mut text = String::from("e\u{301}");
+        text.extend((0xE000..).filter_map(char::from_u32).take(MAX_CODEPOINTS - 3));
+        assert_eq!(ordinary(&text)?, expected(&format!("{text}é"))?);
+        text.push('\u{E100}');
+        assert_eq!(ordinary(&text)?, expected(&text)?);
+
+        subsets.sample_missing.insert(sample_subset(&index, family, file, Instance::List)?);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example")?, fallback);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example Example")?, fallback);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "e\u{301}")?, expected("o\u{301}óExampleé")?);
+        for text in ["\u{301}", "e \u{301}"] {
+            assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, text)?, fallback);
+        }
+
+        // The subset of the sample, "o\u{301}", also draws a selection with a word joiner. The Mongolian vowel separator
+        // picks the form of the letters beside it, by rules that this subset does not have.
+        subsets.sample_missing.clear();
+        subsets.fetching = true;
+        let selection = |text: &str| subsets.selection_key(&index, family, file, Instance::List, Some(text), false);
+        assert_eq!(selection("o\u{2060}\u{301}"), sample_subset(&index, family, file, Instance::List));
+        assert_eq!(selection("o\u{180E}\u{301}"), None);
+        Some(())
+    }
 }
 
 #[cfg(feature = "suite")]

@@ -69,6 +69,7 @@ craft_ui::words! {
         profile_inclusion: "pdfExportDialog.profileInclusion" = "Profile inclusion";
         profile_default: "pdfExportDialog.profileDefault" = "Default";
         long_pages: "pdfExportDialog.longPages" = "Write long pages in points";
+        tagged: "pdfExportDialog.tagged" = "Tag the PDF for accessibility";
         custom: "pdfExportDialog.custom" = "Custom…";
         custom_flattener: "pdfExportDialog.customFlattener" = "[Custom]";
         save_summary: "pdfExportDialog.saveSummary" = "Save Summary…";
@@ -156,6 +157,7 @@ craft_ui::words! {
         check_standard_editing: template "pdfExportDialog.checkStandardEditing" = "{standard} files can't carry editing data: turn off Preserve editing capabilities";
         /// `{standard}`.
         check_standard_layers: template "pdfExportDialog.checkStandardLayers" = "{standard} files can't have PDF layers: turn off Create PDF layers";
+        check_tagged_version: "pdfExportDialog.checkTaggedVersion" = "A tagged PDF needs PDF 1.4 or later: PDF 1.3, PDF/X-1a and PDF/X-3 files have no tags";
         /// `{standard}`.
         check_standard_password: template "pdfExportDialog.checkStandardPassword" = "{standard} files can't be password-protected: remove the passwords or choose no standard";
         check_passwords_equal: "pdfExportDialog.checkPasswordsEqual" = "The open and permissions passwords must differ";
@@ -193,6 +195,7 @@ craft_ui::words! {
         /// `{preset}`: the preset the settings are compared with.
         summary_matches: template "pdfExportDialog.summaryMatches" = "Every option matches {preset}.";
         warn_layers_version: "pdfExportDialog.warnLayersVersion" = "PDF layers need PDF 1.5 or later: every layer is plain page content";
+        warn_tags_left_out: "pdfExportDialog.warnTagsLeftOut" = "This app doesn't write tagged PDFs: the file is saved without the tags these settings ask for";
         warn_font_subset: "pdfExportDialog.warnFontSubset" = "Fonts are embedded as subsets of the characters used: a subset threshold below 100% is not applied";
         warn_permissions_password: "pdfExportDialog.warnPermissionsPassword" = "Permissions need a password: without one they are not applied";
         /// `{version}`.
@@ -270,6 +273,7 @@ impl PdfExportWords {
             "standardVersion" => fill(&self.check_standard_version),
             "standardEditing" => fill(&self.check_standard_editing),
             "standardLayers" => fill(&self.check_standard_layers),
+            "taggedVersion" => self.check_tagged_version.as_str().to_owned(),
             "standardPassword" => fill(&self.check_standard_password),
             "lowPrintingVersion" => fill(&self.check_low_printing),
             "passwordsEqual" => self.check_passwords_equal.as_str().to_owned(),
@@ -293,6 +297,7 @@ impl PdfExportWords {
         let version = warning.value("version").unwrap_or_default();
         match warning.id {
             "layersVersion" => self.warn_layers_version.as_str().to_owned(),
+            "tagsLeftOut" => self.warn_tags_left_out.as_str().to_owned(),
             "fontSubsetThreshold" => self.warn_font_subset.as_str().to_owned(),
             "permissionsNeedPassword" => self.warn_permissions_password.as_str().to_owned(),
             "plaintextMetadataVersion" => self.warn_plaintext_version.fill(&[("version", version)]),

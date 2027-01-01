@@ -11,10 +11,10 @@ use craft_host::{PickKind, PickRequest};
 pub(crate) enum Accept {
     /// Open these files (or, for a folder pick, answer this folder).
     Open(Vec<PathBuf>),
-    /// Save to this path; nothing is listed there, so no question is asked.
+    /// Save to this path; none of the shown entries is there. The chooser then looks for a file that is not shown.
     Save(PathBuf),
-    /// Save to this path, a file the shown listing has: ask Replace first. The rule that tells a listed file from a
-    /// new name lives here, so the chooser does not look again.
+    /// Save to this path, a file the shown listing has: ask Replace first. The chooser asks nothing when the service
+    /// settles the answer on another path.
     Replace(PathBuf),
     /// Enter this folder.
     Enter(PathBuf),
@@ -35,7 +35,8 @@ pub(crate) enum Accept {
 /// - A selected folder that is still listed is entered (a folder pick answers it); a selected folder never becomes
 ///   the typed name.
 /// - Several selected files of an Open Many answer all of them.
-/// - A selected file whose name is in the field keeps its exact path, leading spaces and all, listed or not.
+/// - A selected file, or the one a native dialog was given, keeps its exact path while its name is in the field, leading
+///   spaces and all, listed or not.
 /// - Otherwise the typed text, trimmed: `~` stands for `home`; a path outside `folder` is a [`Accept::Look`]; a
 ///   name in `folder` is entered when it is a listed folder, opened (or asked about on Save) when it is a listed
 ///   file, saved to when nothing is listed under it, and refused as not found on Open.

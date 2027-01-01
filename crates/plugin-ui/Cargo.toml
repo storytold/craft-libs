@@ -1,0 +1,37 @@
+[package]
+name = "craft-plugin-ui"
+description = "The panels of plug-ins, drawn by the app from the list of items a plug-in returns as JSON, and the question that asks before a plug-in is installed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lib]
+# The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
+# screen tests in tests/it.
+harness = false
+
+[features]
+suite = ["screen-testing", "craft-ui/suite"]
+default = []
+# `PluginPanel` and `InstallPrompt`. Without it the crate has the panel's data and checks only.
+ui = ["dep:craft-i18n", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
+# The stories and the screen tests (`tests/it`).
+screen-testing = ["ui", "craft-ui/testing"]
+
+[dependencies]
+craft-i18n = { workspace = true, optional = true }
+craft-theme = { workspace = true, optional = true }
+craft-ui = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+craft-behavior = { workspace = true }
+craft-ui = { workspace = true, features = ["suite"] }
+egui = { workspace = true }
+
+[lints]
+workspace = true

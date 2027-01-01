@@ -18,7 +18,7 @@ use egui::{Id, Response, Ui};
 
 use super::menu::OpenMenu;
 use super::panel::{ActionSelection, ActionsEvent, ActionsHost, ActionsPanelState, Session, StepCells};
-use super::rows::{ActionRows, DIALOG_COLUMN, INCLUDE_COLUMN, NAME_COLUMN, build_row, cells};
+use super::rows::{ActionRows, DIALOG_COLUMN, INCLUDE_COLUMN, NAME_COLUMN, build_row, cells, kept_columns};
 use super::words::ActionsWords;
 use crate::actions::{ActionList, moved_index};
 
@@ -150,7 +150,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     let Body { list, host, words, list_id, .. } = *body;
     let editable = !host.is_some_and(|host| host.playing());
     let recording = host.and_then(|host| host.recording());
-    let rows = ActionRows::build(list, state, host);
+    let rows = ActionRows::build(body, state);
     let order = rows.keys();
     let items = if state.selected_sets.is_empty() {
         state.selected.iter().cloned().collect()
@@ -162,7 +162,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         request_rename(ui.ctx(), list_id, &ActionSelection::Action(index));
     }
     let mut columns = vec![ColumnSpec::toggle(INCLUDE_COLUMN, Label::Empty, ToggleColumn::sweepable())];
-    if body.step_cells == StepCells::IncludeAndDialog {
+    if body.step_cells != StepCells::Include {
         columns.push(ColumnSpec::toggle(DIALOG_COLUMN, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("note")));
     }
     columns.push(ColumnSpec::new(NAME_COLUMN, Label::Empty, ColumnWidth::fill(1.0)));
@@ -191,9 +191,12 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     }
     let shown: &ActionsPanelState = state;
     let out = widget.show_items(ui, &rows, &mut |key, item| {
-        let mut row = build_row(body, shown, key).cells(item.cells()).state(item.row.clone()).depth(rows.depth_at(item.at));
+        let mut row = build_row(body, shown, key).cells(item.cells()).state(item.row.clone()).depth(rows.depth_at(item.at)).level_indent();
         for cell in cells(body, key) {
             row = row.toggle(cell);
+        }
+        for column in kept_columns(body, key) {
+            row = row.keep_column(column);
         }
         if rows.is_group(item.at) { row.group(rows.is_open(item.at)) } else { row }
     });
@@ -211,9 +214,28 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
                 }
                 _ => {}
             },
-            CollectionEvent::Toggle(edit) if editable => {
+            CollectionEvent::Toggle(edit) => {
                 let sweep = if toggle_column(&edit) == Some(&INCLUDE_COLUMN) { &mut session.include } else { &mut session.dialog };
-                events.extend(sweep.feed(&edit).map(ActionsEvent::Toggle));
+                let step = match &edit {
+                    // The end of a cell's gesture reports nothing and closes the sweep.
+                    EditEvent::Commit { id, .. } => {
+                        session.pressed.remove(id);
+                        sweep.feed(&edit)
+                    }
+                    // A cell the app was told to change is put back also while it plays; one crossed while it plays never
+                    // changed, so its cancel is dropped.
+                    EditEvent::Cancel { id, .. } => {
+                        let changed = session.pressed.remove(id);
+                        sweep.feed(&edit).filter(|_| changed)
+                    }
+                    EditEvent::Update { id, .. } if editable => {
+                        session.pressed.insert(*id);
+                        sweep.feed(&edit)
+                    }
+                    _ if editable => sweep.feed(&edit),
+                    _ => None,
+                };
+                events.extend(step.map(ActionsEvent::Toggle));
             }
             CollectionEvent::Rename(edit) if editable => {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit

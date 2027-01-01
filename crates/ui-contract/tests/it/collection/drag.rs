@@ -507,3 +507,49 @@ fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap()
         assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
     }
 }
+
+/// A drag scoped to siblings carries the selected rows that share the grabbed row's parent: never the grabbed row's
+/// own children, a row of another group between them, or the selection when the grabbed row is outside it.
+#[trial]
+fn a_sibling_drag_carries_the_selected_rows_of_the_grabbed_rows_group() {
+    let mut words = Words::flat(&["front", "G", "g1", "g2", "nested", "n1", "g3", "H", "h1", "h2"]);
+    words.tree = vec![(0, false), (0, true), (1, false), (1, false), (1, true), (2, false), (1, false), (0, true), (1, false), (1, false)];
+    *words.open.borrow_mut() = vec![true; words.words.len()];
+    let cases: [(&[usize], usize, &[usize]); 7] = [
+        (&[2], 3, &[3]),
+        (&[1, 2, 7], 1, &[1, 7]),
+        (&[1, 2, 7], 2, &[2]),
+        (&[2, 5, 6], 6, &[2, 6]),
+        (&[2, 5, 6], 5, &[5]),
+        (&[3, 8, 9], 3, &[3]),
+        (&[3, 8, 9], 9, &[8, 9]),
+    ];
+    for (selected, grabbed, carried) in cases {
+        let scene = Scene::default();
+        let pending = RefCell::new(None);
+        let selection = RefCell::new(Selection::new(selected.to_vec(), selected.last().copied(), selected.last().copied()));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let props =
+                    CollectionProps::new().select(SelectMode::Multi).reorder(ReorderRule::new().into_groups()).drag_scope(DragScope::Siblings);
+                let mut selected = selection.borrow_mut();
+                let out = PolicyList::new(props, Bind::bound(&mut selected)).id_salt("sibling-scope").show_items(ui, &words, &mut |key, cx| {
+                    let mut rows = scene.rows.borrow_mut();
+                    rows.retain(|(held, _)| held != key);
+                    rows.push((*key, cx.rect));
+                    Row::new()
+                });
+                *pending.borrow_mut() = out.pending_drop;
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let to = Pos2::new(scene.row(0).center().x, scene.row(0).top() + 1.0);
+        pull(&mut frames, scene.row(grabbed).center(), to, &mut show);
+        match pending.borrow().as_ref() {
+            Some(PendingDrop::Reorder(moved)) => assert_eq!(moved.keys, carried, "{selected:?} grabbed at {grabbed}"),
+            _ => panic!("the held drag previews its move"),
+        }
+    }
+}

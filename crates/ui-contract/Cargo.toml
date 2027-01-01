@@ -6,7 +6,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Runtime, style, fonts, primitives, the component contract, layout and the test kit of the craft UI library, on egui"
+# The package craft-ui-contract-tests builds `tests/it`.
+autotests = false
 
+# What the sources in `tests/it` read, which the platform selection looks for in the manifest of the folder they are in.
 # The icon-id test reads the sources of every crate under `crates/`.
 [package.metadata.craft]
 reads = ["crates/font-subset/tests/data/orbitron/Orbitron[wght].ttf"]
@@ -26,11 +29,14 @@ default = []
 testing = ["craft-platform/testing"]
 suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 # `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
-snapshot = ["dep:egui_kittest", "dep:image"]
+snapshot = ["testing", "dep:egui_kittest", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
+# Take egui's default faces (Hack, Ubuntu Light, egui's icons) from egui's `default_fonts`, for an app that builds egui
+# with it: the app then has one copy of them. Without this, the crate embeds copies of its own.
+egui_fonts = ["egui/default_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
-system_fonts = ["dep:fontique"]
+system_fonts = ["dep:fontique", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
 sha2 = "0.10"
@@ -62,6 +68,8 @@ craft-window = { workspace = true, features = ["ui"] }
 craft-quit = { workspace = true }
 # `appearance::SystemReader`, the OS appearance the root's `System` choices resolve from.
 craft-platform = { workspace = true, features = ["appearance", "clipboard"] }
+# `check_palette`, before a PNG app icon is decoded.
+craft-png = { workspace = true }
 craft-i18n = { workspace = true, features = ["collate"] }
 # `alt_code_char`, which the raw-input step decodes Alt+numpad codes with.
 
@@ -76,8 +84,8 @@ serde = { workspace = true }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # The installed font folders, for the on-demand font candidates (`fonts::SystemCandidates`).
 craft-font-catalog = { path = "../font-catalog", default-features = false }
-# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::ServedFace`).
-craft-fonts-build = { workspace = true }
+# The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::PackedFace`, `fonts::ServedFace`).
+craft-fonts-build = { workspace = true, features = ["packed"] }
 # Only `color_fonts` reads it: the feature turns on epaint's colour glyphs.
 epaint = { version = "0.37", default-features = false, optional = true }
 # The combining marks a clamped run looks past at the end of a row (`Wrap::Clamp`).
@@ -91,6 +99,8 @@ web-time = "1.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The versions egui_system_font_provider 0.37 uses.
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+# Tells whether fontconfig has any font before fontique asks it (`fonts/system/fontique.rs`).
+craft-font-os-fontconfig = { workspace = true, optional = true }
 # `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
 egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
@@ -117,30 +127,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 
 [dev-dependencies]
-craft-ui-contract = { path = ".", features = ["suite"] }
-craft-behavior = { workspace = true }
-craft-fonts-build = { workspace = true }
-craft-host = { workspace = true }
-craft-i18n = { workspace = true }
-craft-keymap = { workspace = true, features = ["egui"] }
-# A time limit on the trial that a hinter hang would stall (`tests/it/fonts/document.rs`).
-craft-testkit = { workspace = true }
-craft-theme = { workspace = true }
-craft-ui-test-kit = { workspace = true, features = ["suite"] }
-craft-window = { workspace = true }
-egui = { workspace = true }
-# The oracle for the deflated default faces (`tests/it/fonts/on_demand.rs`).
-epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-proc-macro2 = "1"
-syn = { version = "2", features = ["full"] }
-# A test face without hinting instructions (`tests/it/fonts/document.rs`).
-kurbo = { workspace = true }
-write-fonts = "0.54"
-
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-harness = false
+craft-ui-contract = { path = ".", features = ["testing"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 web-sys = { version = "0.3", features = ["KeyboardEventInit"] }

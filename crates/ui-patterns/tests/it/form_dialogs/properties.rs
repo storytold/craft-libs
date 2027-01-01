@@ -291,7 +291,13 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")));
     assert!(fixture.by_label("Indent").is_some(), "the dialog shows the tab the field named");
     assert!(set("tab", json!("nope")).is_err(), "an unknown tab key is refused");
+    for refused in [json!(0.5), json!(-1), json!(99)] {
+        assert!(set("tab", refused).is_err(), "no tab has that index");
+    }
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "a refused tab changes nothing");
+    assert_eq!(set("tab", json!(0.0)), Ok(()), "an index with a zero fraction switches the tab");
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("character")));
+    assert_eq!(set("tab", json!(1)), Ok(()));
 
     assert_eq!(set("size", json!(30.0)), Ok(()), "a field of another tab is set");
     assert_eq!(listed(&host, id).get("size"), Some(&json!(30.0)));
@@ -303,6 +309,59 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     let preview = fixture.by_label("Preview").expect("the dialog has the Preview check box");
     fixture.click(&preview).idle(4);
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
+}
+
+/// A batch whose last field is refused leaves a key without a value absent, a mixed key mixed, and a disabled row, the
+/// shown tab and the Preview check box as they were; the same batch without the refused field applies.
+#[trial]
+fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let mut fields = DialogFields::new();
+    fields.set("note", "kept");
+    fields.set_mixed("title");
+    let dialog = HostedPropertiesDialog::new("properties", fields, |values| {
+        let mut tabs = tabs();
+        tabs[0].rows.push(PropertyRow::field(Param::new("note", "Note", ParamKind::text("")).enabled_when("locked", true)));
+        PropertiesDialog::new("properties", "Properties", tabs, values)
+    });
+    let id = host.borrow_mut().open(dialog.previews());
+    fixture.idle(10);
+    let marks = || {
+        let host = host.borrow();
+        let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+        (fields.contains("extra"), fields.is_mixed("title"))
+    };
+
+    let before = listed(&host, id);
+    assert_eq!(marks(), (false, true), "extra opens without a value and title opens mixed");
+    // `note` takes a value only while `locked` is checked, so it can't be set back once `locked` is off again.
+    let mut batch: Vec<(String, Value)> = [
+        ("extra", json!(5.0)),
+        ("title", json!("typed")),
+        ("locked", json!(true)),
+        ("note", json!("written")),
+        ("tab", json!("paragraph")),
+        ("preview", json!(false)),
+        ("noSuchField", json!(1)),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field.to_owned(), value))
+    .collect();
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &batch).is_err(), "the unknown field refuses the batch");
+    assert_eq!(listed(&host, id), before, "the refused batch changes no listed field");
+    assert_eq!(marks(), (false, true), "extra has no value and title is mixed again");
+
+    batch.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &batch), Ok(()), "every other field is taken");
+    let after = listed(&host, id);
+    for (field, value) in &batch {
+        assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
+    }
+    assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
 }
 
 #[trial]
@@ -469,5 +528,65 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
         }
         assert!(viewport.contains_rect(ok.rect), "held={hold_ok}: footer must stay inside {viewport:?}");
         assert!(viewport.contains_rect(last.rect) && last.rect.bottom() <= ok.rect.top(), "held={hold_ok}: last option must be above the footer");
+    }
+}
+
+/// A properties dialog with its tabs in a list, a Preview box and a Reset Panel button, in a window `width` wide. The
+/// tab it opens on has a field captioned `position`, two text fields that share a line longer than a dialog's paragraph
+/// line, and two check boxes that share one.
+fn listed_tabs(width: f32, position: &'static str) -> Fixture {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(width, 900.0));
+    let check = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
+    let formats = vec![
+        PropertyRow::field(Param::number("position", position, 0.0, 1.0, 0)),
+        PropertyRow::field(Param::new("least", "Word Spacing Minimum:", ParamKind::text("")).beside_next()),
+        PropertyRow::field(Param::new("desired", "Word Spacing Desired:", ParamKind::text(""))),
+        PropertyRow::field(check("ligatures", "Standard Ligatures").beside_next()),
+        PropertyRow::field(check("alternates", "Contextual Alternates")),
+    ];
+    let mut tabs = vec![PropertiesTab::new("Advanced Character Formats", formats).resettable()];
+    tabs.extend(["Basic Paragraph Formats", "East Asian Composition Settings"].map(|title| PropertiesTab::new(title, Vec::new())));
+    let dialog = HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+        PropertiesDialog::new("properties", "Paragraph Style Options", tabs.clone(), values).tab_layout(TabLayout::List)
+    });
+    host.borrow_mut().open(dialog.previews());
+    fixture.settle();
+    fixture
+}
+
+/// The place of the painted text `text`, which must be whole: not shortened and not cut by a clip.
+fn whole_text(fixture: &Fixture, text: &str) -> egui::Rect {
+    let run = fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| {
+        let shown: Vec<_> = fixture.texts().iter().map(|run| (&run.text, run.rect, run.clip, run.elided)).collect();
+        panic!("{text:?} is painted: {shown:#?}")
+    });
+    assert!(!run.elided && run.clip.expand(0.5).contains_rect(run.rect), "{text:?} is cut: {run:?}");
+    run.rect
+}
+
+#[trial]
+fn listed_tabs_keep_paired_rows_on_one_line() {
+    let fixture = listed_tabs(1200.0, "Position:");
+    for (first, second) in [("Word Spacing Minimum", "Word Spacing Desired"), ("Standard Ligatures", "Contextual Alternates")] {
+        let (first, second) = (whole_text(&fixture, first), whole_text(&fixture, second));
+        assert!((first.center().y - second.center().y).abs() < 1.0 && first.right() < second.left(), "one line: {first:?}, {second:?}");
+    }
+    assert!(fixture.by_label("Basic Paragraph Formats").is_some(), "the list of tabs stands beside the rows");
+}
+
+#[trial]
+fn listed_tabs_keep_their_captions_and_footer_whole_in_a_narrow_window() {
+    let fixture = listed_tabs(420.0, "Adjust Horizontal Diacritic Position:");
+    let captions = ["Adjust Horizontal Diacritic Position", "Word Spacing Minimum", "Word Spacing Desired", "Standard Ligatures"];
+    for text in captions.into_iter().chain(["Contextual Alternates", "Preview", "Reset Panel", "Cancel", "OK"]) {
+        whole_text(&fixture, text);
+    }
+    for label in ["Cancel", "OK"] {
+        let button = fixture.by_label(label).expect(label);
+        let visible = fixture.platform_tree().bounds_of(button.node).expect("platform bounds");
+        assert!(visible.expand(0.5).contains_rect(button.rect), "{label} is cut: {button:?} shows {visible:?}");
     }
 }

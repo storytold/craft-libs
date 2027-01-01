@@ -15,7 +15,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, Flags, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
 
 /// The parts: `SYMMETRY.at(CENTRE)` and `SYMMETRY.at(HANDLE)`.
@@ -27,10 +27,12 @@ const HANDLE: u64 = 1;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SymmetryHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// A press within this radius of the centre or the rotation handle takes it.
-    hit: f32,
+    /// A press within this radius of the centre or the rotation handle takes it: `size.hit.target`. Change it with the
+    /// marks of [`SymmetryOverlay`](super::SymmetryOverlay)'s style.
+    pub hit: f32,
 }
 
 /// The drag a part is held with, kept from the press to the release.
@@ -158,6 +160,17 @@ impl<'a> SymmetryHandles<'a> {
                 self.discard = true;
             }
         }
+        // An assistive technology `SetValue` request on the rotation handle turns the axes. One during a drag is dropped.
+        let part = SYMMETRY.at(HANDLE);
+        let offered = cx.part_if_declared(part).is_some();
+        let asked = cx
+            .intents()
+            .take_set_value_at(part)
+            .filter(|value| offered && cx.resolved.enabled && !cx.resolved.read_only && *value != shown.rotation && cx.gesture().is_none());
+        if let Some(next) = asked.map(|rotation| Self::with(shown, shown.center, rotation.clamp(0.0, 360.0))).filter(|next| next != shown) {
+            cx.set(next);
+            return;
+        }
         let picked = cx.active_part().filter(|part| part.key == SYMMETRY).and_then(|part| part.index);
         let Some((direction, mods)) = cx.intents().take_nudge() else { return };
         let next = if picked == Some(HANDLE) {
@@ -244,7 +257,11 @@ impl Component for SymmetryHandles<'_> {
             Some(format!("{}, {}", across_x.format_value(&units, shown.center.x, zero_x), across_y.format_value(&units, shown.center.y, zero_y)));
         let handle = access.node(SYMMETRY.at(HANDLE), Role::SLIDER);
         handle.name = Name::Text(words.rotation_handle.as_str().to_owned());
-        handle.numeric = Some(Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation)));
+        let rotation = Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation));
+        if cx.resolved.read_only {
+            handle.flags |= Flags::READ_ONLY;
+        }
+        handle.numeric = Some(rotation);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SymmetryHandlesOutput {

@@ -18,6 +18,22 @@ fn contrast_moves_keep_greys_neutral() {
     }
 }
 
+/// A translucent colour is measured as it shows over its background: one that reads there stays, one that is too faint
+/// moves as the opaque colour it shows as, and a clear one, which draws nothing, stays clear.
+#[test]
+fn a_translucent_colour_is_measured_and_moved_as_it_shows() {
+    for (ink, bg) in [(Rgba::WHITE, Rgba::BLACK), (Rgba::BLACK, Rgba::WHITE)] {
+        let (reads, faint, clear) = (ink.with_alpha(0xe0), ink.with_alpha(0x40), ink.with_alpha(0));
+        assert_eq!(ensure_contrast(reads, bg, 4.5), reads, "{reads:?} reads on {bg:?} as it is");
+        assert_eq!(ensure_contrast(clear, bg, 4.5), clear, "a clear colour stays clear on {bg:?}");
+        let moved = ensure_contrast(faint, bg, 4.5);
+        assert_eq!(moved, ensure_contrast(over(faint, bg), bg, 4.5), "{faint:?} on {bg:?} moves as the colour it shows as");
+        assert_eq!(moved.a(), u8::MAX, "{moved:?} is opaque");
+        assert!(contrast_ratio(moved, bg) >= 4.5, "{moved:?} reads on {bg:?}");
+        assert_ne!(moved, ink, "a quiet ink moves no further than it has to");
+    }
+}
+
 #[test]
 fn non_text_contrast_min_matches_theme_values() {
     assert_eq!(non_text_contrast_min(Contrast::Standard), 3.0);

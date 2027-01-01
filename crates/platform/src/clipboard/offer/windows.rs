@@ -33,6 +33,10 @@ const MAX_FORMATS: usize = 64;
 /// marker is on the clipboard itself, so only that is recorded.
 static UNMARKED: AtomicBool = AtomicBool::new(false);
 
+pub(in crate::clipboard) fn sequence() -> Option<u64> {
+    raw::seq_num().map(|sequence| u64::from(sequence.get()))
+}
+
 /// The clipboard needs no state of its own: the clipboard and [`UNMARKED`] are the process's.
 pub(super) struct State;
 

@@ -82,9 +82,8 @@ pub fn follow_band(ctx: &Context, press: &PressState, hovered: bool) {
         act(ctx, viewport, WindowAction::StartMove);
     }
     if press.double_pressed() {
-        let shell = shell_of(ctx, viewport);
-        let frame = super::WindowHost::of(ctx).frame();
-        if let Some(action) = double_click_action(&frame, shell.double_click, shell.window.state == WindowState::Maximized) {
+        let host = super::WindowHost::of(ctx);
+        if let Some(action) = double_click_action(&host.frame(), shell_of(ctx, viewport).double_click, host.maximized_now(viewport)) {
             act(ctx, viewport, action);
         }
     }

@@ -1,9 +1,15 @@
 //! `Rule`: dividers, edges, grid lines and drop marks, with one pixel-snap rule.
 
-use crate::style::RuleLook;
-use egui::{Mesh, Pos2, Rect, Shape, Stroke, Vec2};
+use crate::style::{PanelRuleLook, RULE_GLOW_REACH, RuleLook};
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Vec2};
 
 pub use crate::style::RuleKind;
+
+/// The parts a glowing line is split in along its length, where its strength changes.
+const GLOW_STOPS: u32 = 12;
+
+/// The share of the ink in a glow at even steps from the line outward, at the middle of the line.
+const GLOW_SHARES: [f32; 4] = [0.27, 0.17, 0.08, 0.0];
 
 /// The rule painter.
 pub struct Rule;
@@ -67,6 +73,54 @@ impl Rule {
             (Pos2::new(snap(from.x), from.y), Pos2::new(snap(to.x), to.y))
         };
         vec![Shape::line_segment([from, to], Stroke::new(physical / pixels_per_point, look.color))]
+    }
+
+    /// The line between two parts of a panel in `look`, from `from` to `to`. A level line with a glow is one mesh: the
+    /// line snapped as [`shapes`](Self::shapes) snaps it, and the glow above and below it, at most `room` and
+    /// [`RULE_GLOW_REACH`] points far. Any other line is the plain `look.line`. Room of zero or less leaves only the
+    /// line in the mesh.
+    pub fn panel(look: &PanelRuleLook, from: Pos2, to: Pos2, room: f32, pixels_per_point: f32) -> Vec<Shape> {
+        let level = (from.y - to.y).abs() <= f32::EPSILON;
+        let Some(glow) = look.glow.filter(|_| level) else { return Self::shapes(&look.line, from, to, pixels_per_point) };
+        let physical = look.line.width.pixels(pixels_per_point);
+        let half = physical / pixels_per_point.max(f32::EPSILON) / 2.0;
+        let y = snap(from.y, physical, pixels_per_point);
+        let reach = room.clamp(0.0, RULE_GLOW_REACH);
+        let mut mesh = Mesh::default();
+        // Each band runs between two edges, with the share of its color at the line's middle and how much of it the ends
+        // keep: the ink's in the glow, and the line's own color over the panel, `base`, in the line.
+        let mut band = |[near, far]: [f32; 2], [near_share, far_share]: [f32; 2], ends: f32, base: Option<Color32>| {
+            let first = mesh.vertices.len() as u32;
+            for stop in 0..=GLOW_STOPS {
+                let along = stop as f32 / GLOW_STOPS as f32;
+                let middle = 1.0 - (2.0 * along - 1.0).powi(2);
+                let x = egui::lerp(from.x..=to.x, along);
+                for (y, share) in [(near, near_share), (far, far_share)] {
+                    let share = share * (ends + (1.0 - ends) * middle);
+                    let color = match base {
+                        Some(base) => base.lerp_to_gamma(glow.line, share),
+                        None => glow.ink.gamma_multiply(share),
+                    };
+                    mesh.colored_vertex(Pos2::new(x, y), color);
+                }
+                if stop < GLOW_STOPS {
+                    let at = first + 2 * stop;
+                    mesh.add_triangle(at, at + 1, at + 2);
+                    mesh.add_triangle(at + 1, at + 2, at + 3);
+                }
+            }
+        };
+        if reach > 0.0 {
+            let steps = GLOW_SHARES.len() - 1;
+            for (step, shares) in GLOW_SHARES.windows(2).enumerate() {
+                let [near, far] = [step, step + 1].map(|step| half + reach * step as f32 / steps as f32);
+                for side in [-1.0, 1.0] {
+                    band([y + side * near, y + side * far], [shares[0], shares[1]], 0.3, None);
+                }
+            }
+        }
+        band([y - half, y + half], [1.0, 1.0], 0.3125, Some(glow.panel));
+        vec![Shape::mesh(mesh)]
     }
 
     /// The dotted form of the line from `from` to `to`: square dots as wide as the line, `gap` points apart, the run

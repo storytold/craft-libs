@@ -3,6 +3,8 @@
 
 pub(crate) mod drag;
 pub(crate) mod drops;
+pub(crate) mod filtered;
+pub(crate) mod kept_axis;
 pub(crate) mod key_collision;
 pub(crate) mod keys;
 pub(crate) mod kit;

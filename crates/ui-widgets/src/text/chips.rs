@@ -12,9 +12,9 @@ use crate::contract::{
 };
 use crate::display::Badge;
 use crate::menu::Menu;
-use crate::primitives::TextOptions;
+use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::{Caret, Codec, Flow, Granularity, IconId, Intent, Metrics, NavShape, NotAValue, PartKey, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Rect, Response, Vec2, pos2, vec2};
@@ -101,14 +101,20 @@ impl Codec for ChipCodec {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ChipFieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size, and the gap between chips and between lines.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The draft and the placeholder; the letter case sets the placeholder alone. A chip is a `Badge`, in the badge's
+    /// text look. It is no `#[style(text)]`: that is the ink of the chips, which read in their own.
+    pub text: TextLook,
     /// The least width of the draft, so a full line of chips still leaves room to type.
-    draft_min: f32,
+    pub draft_min: f32,
 }
 
 /// Names the chips only some of the selection carries, by their text.
@@ -289,9 +295,9 @@ impl Arranged {
 /// room for "+N more" in the last line, the draft's line counted.
 fn arrange(cx: &MeasureCx<'_, ChipField<'_>>, field: &ChipField<'_>, chips: &[String], room: Option<f32>) -> Arranged {
     let metrics = &cx.style.metrics;
-    let sizes: Vec<Vec2> = chips.iter().enumerate().map(|(at, chip)| cx.child(("chip", at), &mut field.face(chip), Proposal::Ideal)).collect();
+    let sizes: Vec<Vec2> = chips.iter().enumerate().map(|(at, chip)| cx.built_child(("chip", at), field.face(chip), Proposal::Ideal)).collect();
     let words = cx.words::<ChipWords>();
-    let button = |key: &'static str, text: String| cx.child(key, &mut Badge::new(text), Proposal::Ideal).x;
+    let button = |key: &'static str, text: String| cx.built_child(key, Badge::new(text), Proposal::Ideal).x;
     // The widest count names every chip, so the button keeps its width whatever it counts.
     let more = field.max_lines.map(|_| button("more", more_text(&words, chips.len(), &cx.format().integer(chips.len() as u64))));
     let clear = (field.clear_all && !chips.is_empty()).then(|| button("clear", words.clear_all.as_str().to_owned()));
@@ -320,7 +326,8 @@ fn arrange(cx: &MeasureCx<'_, ChipField<'_>>, field: &ChipField<'_>, chips: &[St
             shown -= 1;
         }
     }
-    Arranged { wants, side, line: metrics.min_size.y.max(side), gap, shown, clear: clear.is_some(), placement }
+    let draft = cx.layout(&TextRun::new("M").look(&cx.style.text)).size().y;
+    Arranged { wants, side, line: metrics.min_size.y.max(side).max(draft), gap, shown, clear: clear.is_some(), placement }
 }
 
 /// "+N more" for `hidden` chips, `integer` the count in the installed number format.
@@ -335,11 +342,12 @@ impl Component for ChipField<'_> {
     type Output = ChipFieldOutput;
 
     fn style(cx: &StyleCx<'_>, _: ChipFieldStyleKey) -> ChipFieldStyle {
-        let field = FieldStyle::at(cx);
+        let field = cx.adjusted_style(FieldStyle::at(cx));
         ChipFieldStyle {
             surface: field.surface,
-            metrics: field.metrics.gap(cx.control().gap),
+            metrics: field.metrics,
             focus: cx.focus_look(),
+            text: field.text,
             draft_min: cx.tokens.size.length.short,
         }
     }
@@ -392,7 +400,7 @@ impl Component for ChipField<'_> {
         }
         let (line, start, width) = arranged.placement.draft;
         let draft = Flow::new(line_rect(line), rtl).span(start, width);
-        let mut options = self.options.clone();
+        let mut options = self.options.clone().set_in(&cx.style.text);
         options.placeholder = self.placeholder.clone().filter(|_| chips.is_empty());
         cx.text(text_part::<Vec<String>>(), draft, &ChipCodec, chips, &options);
         if !chips.is_empty() {

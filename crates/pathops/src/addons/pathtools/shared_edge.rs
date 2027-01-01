@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 
 use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
-use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point};
+use kurbo::{CubicBez, ParamCurveArclen, ParamCurveNearest, Point};
 
 use super::crossings::control_box;
 use super::extend::finite;
-use super::{ACCURACY, TINY, insert_at, unit};
+use super::{ACCURACY, TINY, insert_at, part, unit};
 use crate::fit::{end_tangent, is_straight, start_tangent};
 
 #[cfg(test)]
@@ -334,7 +334,7 @@ fn cut(chain: &[CubicBez], mut at: Vec<f64>) -> Vec<CubicBez> {
             }
         }
         ts.push(1.0);
-        out.extend(ts.windows(2).filter_map(|w| Some(c.subsegment(*w.first()?..*w.get(1)?))));
+        out.extend(ts.windows(2).filter_map(|w| Some(part(c, *w.first()?, *w.get(1)?))));
         run += len;
     }
     out
@@ -465,7 +465,7 @@ fn side_at(path: &PathData, side: EndSide) -> Option<Point> {
         EndSide::Anchor { subpath, anchor } => Some(path.subpaths.get(subpath)?.anchors.get(anchor)?.p),
         EndSide::Insert { subpath, segment, t } => {
             let sp = path.subpaths.get(subpath)?;
-            (segment < sp.segment_count()).then(|| sp.segment(segment).eval(t.clamp(0.0, 1.0)))
+            (segment < sp.segment_count()).then(|| sp.segment_point(segment, t.clamp(0.0, 1.0)))
         }
     }
 }

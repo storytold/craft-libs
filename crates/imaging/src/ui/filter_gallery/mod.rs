@@ -462,6 +462,21 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
         self.set_field(source.catalog(), &name, field, value)
     }
 
+    /// Sets the fields in turn, each over the stack the ones before it left. A refusal puts back the stack, its undo and
+    /// redo steps, the selected layer and the zoom as they were before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.session.clone(), self.history.clone(), self.selected, self.revision, self.view);
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.selected, self.revision, self.view) = before;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _: &Context, _: &Self::Source) -> Option<FilterGallerySession> {
         Some(self.session.clone())
     }

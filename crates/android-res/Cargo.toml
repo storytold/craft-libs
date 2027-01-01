@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-xml = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

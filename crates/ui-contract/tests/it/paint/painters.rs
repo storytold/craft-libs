@@ -785,6 +785,42 @@ fn a_concave_polygon_fills_its_area_once_in_either_winding() {
 }
 
 #[trial]
+fn a_small_polygon_far_from_the_origin_fills_clockwise_in_either_winding() {
+    let at = |x: f32, y: f32| pos2(100_000.0 + x, 100_000.0 + y);
+    let square = [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0), at(1.0, 0.0)];
+    let mut reversed = square;
+    reversed.reverse();
+    for ring in [square, reversed] {
+        let mesh = craft_ui::primitives::fill_polygon(&ring, egui::Color32::WHITE, 0.0);
+        assert_eq!(mesh.indices.len(), 6, "{ring:?}");
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| mesh.vertices[index as usize].pos);
+            let (ab, ac) = (b - a, c - a);
+            assert!(ab.x * ac.y - ab.y * ac.x > 0.0, "{ring:?}");
+        }
+    }
+}
+
+#[trial]
+fn the_focus_ring_of_a_small_polygon_far_from_the_origin_is_outside_it_in_either_winding() {
+    use craft_ui::primitives::{FocusKind, FocusRing, PaintShape};
+    use craft_ui::style::FocusLook;
+    use egui::{Color32, Pos2, Shape, Stroke};
+
+    let at = |x: f32, y: f32| pos2(100_000.0 + x, 100_000.0 + y);
+    let square = vec![at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+    let around = vec![at(-1.0, -1.0), at(2.0, -1.0), at(2.0, 2.0), at(-1.0, 2.0)];
+    let look = FocusLook::new(Stroke::new(1.0, Color32::WHITE), 1.0);
+    let ring = |points: Vec<Pos2>| match FocusRing::shapes(&look, FocusKind::Ring, &PaintShape::Polygon(points), 1.0).as_slice() {
+        [Shape::Path(path)] => path.points.clone(),
+        other => panic!("one path, got {other:?}"),
+    };
+    let reversed = |points: &[Pos2]| points.iter().rev().copied().collect::<Vec<_>>();
+    assert_eq!(ring(square.clone()), around);
+    assert_eq!(ring(reversed(&square)), reversed(&around));
+}
+
+#[trial]
 fn a_rounded_ramp_keeps_inside_its_corners_and_a_square_one_fills_its_rect() {
     use craft_behavior::Axis;
     use craft_ui::style::DataColor;
@@ -1279,8 +1315,10 @@ fn a_swept_disc_paints_its_footprint_once_and_nothing_past_it() {
         let (inner, outer) = ((radius - feather / 2.0).max(0.0), (radius - feather / 2.0).max(0.0) + feather);
         let (min, max) = points.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let mut y = min.y - outer - 1.0 + 0.0529;
+        #[expect(clippy::while_float, reason = "four turns for each point of a small shape's height")]
         while y < max.y + outer + 1.0 {
             let mut x = min.x - outer - 1.0 + 0.0371;
+            #[expect(clippy::while_float, reason = "four turns for each point of a small shape's width")]
             while x < max.x + outer + 1.0 {
                 let at = pos2(x, y);
                 let (count, covered, alpha) = mesh_at(&mesh, at);

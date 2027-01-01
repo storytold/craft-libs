@@ -558,6 +558,73 @@ fn preferences_announces_only_the_description_that_survives_a_nested_discard() {
     assert_eq!(said.iter().filter(|text| text.contains(ZOOM)).count(), 1, "the accepted description is announced once: {said:?}");
 }
 
+/// Presses `key` and lets the window settle.
+fn press(fixture: &mut Fixture, key: Key) {
+    fixture.key(key, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// Whether the text of the description line has the keyboard focus.
+fn caption_focused(fixture: &Fixture, text: &str) -> bool {
+    let line = fixture.by_label("Setting description").zip(fixture.by_label(text));
+    line.is_some_and(|(caption, line)| caption.rect.intersects(line.rect) && fixture.tree().focused_key() == line.node)
+}
+
+/// Tab goes from a row to its description when the line cuts it, in each layout, and Page Down, End, Page Up and Home
+/// scroll it. The line keeps the text while it has the focus, with the pointer on another row.
+#[trial]
+fn the_keyboard_scrolls_a_cut_description() {
+    for layout in [PreferencesLayout::Paged, PreferencesLayout::Classic, PreferencesLayout::Cards, PreferencesLayout::ClassicFooter] {
+        let (mut fixture, model) = window_at_height(layout, true, true, 400.0);
+        let text = [ZOOM; 16].join(" ");
+        model.borrow_mut().zoom_description.clone_from(&text);
+        fixture.frame(Vec::new()).settle();
+        tab_to(&mut fixture, "Zoom with wheel");
+        press(&mut fixture, Key::Tab);
+        assert!(caption_focused(&fixture, &text), "{layout:?}: Tab goes from the row to its description");
+        assert!(caption_offset(&fixture, &text).abs() < 1.0, "{layout:?}: the description starts at the top");
+        press(&mut fixture, Key::PageDown);
+        let page = caption_offset(&fixture, &text);
+        assert!(page > 10.0, "{layout:?}: Page Down scrolls the description: {page}");
+        press(&mut fixture, Key::End);
+        let end = caption_offset(&fixture, &text);
+        assert!(end > page, "{layout:?}: End scrolls on to the end: {end} after {page}");
+
+        let snap = control(&fixture, "Snap to grid");
+        point(&mut fixture, snap.rect.center());
+        assert!((caption_offset(&fixture, &text) - end).abs() < 1.0, "{layout:?}: the pointer on another row leaves the text being read");
+        press(&mut fixture, Key::PageUp);
+        assert!(caption_offset(&fixture, &text) < end, "{layout:?}: Page Up scrolls back");
+        press(&mut fixture, Key::Home);
+        assert!(caption_offset(&fixture, &text).abs() < 1.0, "{layout:?}: Home returns to the top");
+
+        press(&mut fixture, Key::Tab);
+        assert_eq!(fixture.tree().focused_key(), control(&fixture, "Use the tablet").node, "{layout:?}: Tab goes on to the next row");
+        assert!(painted(&fixture, TABLET), "{layout:?}: the line shows the description of the row the focus went to");
+    }
+}
+
+/// A description that fits the line is no Tab stop: Tab goes round the window without it.
+#[trial]
+fn tab_passes_a_description_that_fits() {
+    let (mut fixture, _) = window(true, true);
+    let snap = control(&fixture, "Snap to grid");
+    point(&mut fixture, snap.rect.center());
+    assert!(painted(&fixture, SNAP), "the line shows the description");
+    tab_to(&mut fixture, "Plain row");
+    let start = fixture.tree().focused_key();
+    let mut rounds = 0;
+    for _ in 0..40 {
+        press(&mut fixture, Key::Tab);
+        assert!(ALL.iter().all(|text| !caption_focused(&fixture, text)), "Tab never stops at a description that fits");
+        if fixture.tree().focused_key() == start {
+            rounds += 1;
+            break;
+        }
+    }
+    assert_eq!(rounds, 1, "Tab went once round the window");
+}
+
 /// Updating the selected row's text resets scrolling too, without a hover or focus change.
 #[trial]
 fn updating_the_selected_description_resets_its_scroll_position() {

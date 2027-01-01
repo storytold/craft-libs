@@ -947,6 +947,60 @@ fn scrolling_form(mut first: impl FnMut(&mut Ui) + 'static) -> Fixture {
     fixture
 }
 
+/// Home and End move the caret of a text field, so they leave the form around it where it is. Page Down scrolls the form.
+#[trial]
+fn end_in_a_text_field_keeps_the_form_still_and_page_down_scrolls_it() {
+    let mut fixture = scrolling_form(|_| {});
+    let field = fixture.by_label("Field 0").expect("the first field");
+    fixture.click(&field).settle();
+    let top = |fixture: &Fixture| fixture.by_label("Field 0").expect("the first field").rect.top();
+    let before = top(&fixture);
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!((top(&fixture) - before).abs() <= SNAP, "End keeps the form still");
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert!(top(&fixture) < before - 1.0, "Page Down scrolls the form");
+}
+
+#[trial]
+fn end_in_the_pass_that_tabs_into_a_text_field_keeps_the_form_still() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let mut fixture = scrolling_form(|ui| {
+        Button::new("Before").show(ui);
+    });
+    let button = fixture.by_label("Before").expect("the button shows");
+    fixture.access(AccessActionKind::Focus, &button).settle();
+    assert_eq!(fixture.tree().focused_key(), button.node);
+    let top = |fixture: &Fixture| fixture.by_label("Field 0").expect("the first field").rect.top();
+    let before = top(&fixture);
+    fixture.frame(vec![input::key_press(Key::Tab, Modifiers::NONE), input::key_press(Key::End, Modifiers::NONE)]).settle();
+    assert_eq!(fixture.tree().focused_key(), fixture.by_label("Field 0").expect("the first field").node);
+    assert!((top(&fixture) - before).abs() <= SNAP, "End keeps the form still after Tab enters the field");
+}
+
+#[trial]
+fn page_keys_move_the_multiline_caret_and_keep_the_form_still() {
+    let text = Rc::new(RefCell::new("a\nb\nc".to_owned()));
+    let caret = Rc::new(Cell::new(0usize));
+    let (shown, bound) = (text.clone(), caret.clone());
+    let mut fixture = scrolling_form(move |ui| {
+        let mut at = bound.get();
+        TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(2).max_lines(2).caret(Bind::bound(&mut at)).show(ui);
+        bound.set(at);
+    });
+    let field = fixture.by_label("Notes").expect("the Notes field");
+    fixture.click(&field).settle();
+    let top = |fixture: &Fixture| fixture.by_label("Notes").expect("the Notes field").rect.top();
+    let before = top(&fixture);
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert_eq!(caret.get(), text.borrow().len(), "Page Down moves the caret to the end");
+    assert!((top(&fixture) - before).abs() <= SNAP, "Page Down keeps the form still");
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    assert_eq!(caret.get(), 0, "Page Up moves the caret to the start");
+    assert!((top(&fixture) - before).abs() <= SNAP, "Page Up keeps the form still");
+}
+
 /// The wheel over a focused single-line text field, which has nothing to scroll or step, scrolls the form around it,
 /// as native fields do; a focused number field under the pointer still steps by the wheel and keeps the form still.
 #[trial]

@@ -9,10 +9,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-craft-fonts-build = { path = "../.." }
+craft-fonts-build = { path = "../..", features = ["packed"] }
 
 [build-dependencies]
-craft-fonts-build = { path = "../.." }
+craft-fonts-build = { path = "../..", features = ["packed"] }
 
 [lints]
 workspace = true

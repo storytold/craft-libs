@@ -1,13 +1,16 @@
 //! Waveform reduction, the direction of a drag, the tools' lanes and times, the grips and the In/Out shade.
 
 use super::panel::{FRAME_POINTS_PER_SECOND, MARK_IN_FRAME, MARK_OUT_FRAME, SLACK, fills_from};
-use craft_behavior::{EditEvent, MotionMode};
+use craft_behavior::{EditEvent, GesturePhase, MotionMode};
 use craft_timeline::ui::{
     DragEvent, RegionLook, RulerLook, TimelineRuler, TimelineView, WaveData, WaveGrip, WaveInk, WaveRegion, WaveStroke, WaveTool, WaveformStrip,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
 use craft_ui::runtime::drag::{self, DragPreview};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -411,6 +414,38 @@ impl GripRig {
     }
 }
 
+/// Assistive technology sets a grip's value as one `Set`, between 0 and 1; a request during a drag is dropped.
+#[trial]
+fn a_set_value_request_sets_its_grip() {
+    let mut rig = grip_rig(vec![0.2, 0.5, 0.8]);
+    let grip = rig.fixture.by_label("Loop start").expect("the grip is in the access tree");
+    for (asked, expected) in [(0.625, 0.625), (7.0, 1.0)] {
+        rig.events.borrow_mut().clear();
+        rig.fixture.access(AccessActionKind::SetValue(asked), &grip).settle();
+        assert_eq!(*rig.values.borrow(), [0.2, expected, 0.8]);
+        assert!(matches!(rig.events.borrow()[..], [(1, EditEvent::Set { .. })]), "{:?}", rig.events.borrow());
+    }
+    rig.events.borrow_mut().clear();
+    rig.fixture.access(AccessActionKind::SetValue(1.0), &grip).settle();
+    assert!(rig.events.borrow().is_empty(), "the value it has is no edit");
+
+    let from = rig.at(0.2);
+    rig.fixture.drag_hold_at(from, vec2(20.0, 0.0));
+    rig.fixture.access(AccessActionKind::SetValue(0.0), &grip).settle();
+    assert_eq!(rig.values.borrow()[1], 1.0, "a request while a grip is dragged is dropped");
+
+    rig.events.borrow_mut().clear();
+    let release = pointer::release(from + vec2(20.0, 0.0));
+    rig.fixture.frame(vec![release, access_request_on(AccessActionKind::SetValue(0.0), &grip)]).settle();
+    assert!(matches!(rig.events.borrow()[..], [(0, EditEvent::Commit { .. })]), "{:?}", rig.events.borrow());
+
+    let mut rig = grip_rig(vec![0.2, 1.1, 0.8]);
+    let grip = rig.fixture.by_label("Loop start").expect("the grip is in the access tree");
+    let shown = rig.fixture.tree().numeric_of(grip.node).and_then(|number| number.value).expect("the grip has a value");
+    rig.fixture.access(AccessActionKind::SetValue(shown), &grip).settle();
+    assert!(rig.events.borrow().is_empty());
+}
+
 /// Coincident grips give the press to the later index and a nearer grip beats both; a drag is one gesture under one
 /// id that Escape cancels; the fine modifier moves a grip less than the same drag without it; a double click resets.
 #[trial]
@@ -559,6 +594,162 @@ fn a_grip_keeps_focus_through_fine_and_coarse_steps_limits_and_reset() {
     assert_eq!(press(Key::Delete, Modifiers::NONE), RESET);
 }
 
+/// A strip under one tool in a scrolling column, with whether it is read-only and the phase of each edit it reported
+/// (`None` for a `Set`). Its grips stand at 0.25 and 0.5 of the extent, and its envelope line at 0.8 of the height.
+struct EditRig {
+    fixture: Fixture,
+    read_only: Rc<Cell<bool>>,
+    edits: Rc<RefCell<Vec<Option<GesturePhase>>>>,
+}
+
+fn edit_rig(tool: WaveTool, read_only: bool) -> EditRig {
+    use craft_timeline::{ValueKey, ValueLineInfo};
+    let read_only = Rc::new(Cell::new(read_only));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (locked, seen) = (read_only.clone(), edits.clone());
+    let mut values = vec![0.25, 0.5];
+    let peaks: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
+    let grips = [WaveGrip::new("start", "Start"), WaveGrip::new("end", "End").reset(RESET)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, 0.5);
+        let points = [(Tick::ZERO, 0.8), (Tick::from_seconds_f64(400.0), 0.8), (Tick::from_seconds_f64(1200.0), 0.8)];
+        let keys = [ValueKey::new(Tick::from_seconds_f64(400.0), 0.8)];
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let time = TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(1200.0));
+            time.strip().show(ui, |ui, _| {
+                let strip = WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO)).tool(tool).read_only(locked.get());
+                let strip = match tool {
+                    WaveTool::View => strip.grips(&grips, Bind::bound(&mut values)),
+                    WaveTool::Envelope => strip.envelope(ValueLineInfo::new(&points, &keys, "strip.envelope")),
+                    _ => strip,
+                };
+                let out = strip.show(ui);
+                let mut seen = seen.borrow_mut();
+                seen.extend(out.grips.iter().map(|(_, edit)| edit.phase()));
+                seen.extend(out.stroke.iter().map(|stroke| match stroke {
+                    DragEvent::Begin(_) => Some(GesturePhase::Begin),
+                    DragEvent::Update(_) => Some(GesturePhase::Update),
+                    DragEvent::Commit(_) => Some(GesturePhase::Commit),
+                    DragEvent::Cancel => Some(GesturePhase::Cancel),
+                    _ => None,
+                }));
+                seen.extend(out.envelope.iter().map(EditEvent::phase));
+            });
+            for n in 0..20 {
+                Text::new(format!("Line {n}")).show(ui);
+            }
+        });
+    });
+    fixture.room(vec2(800.0, 120.0)).motion(MotionMode::Off).pixels_per_point(1.0).settle();
+    EditRig { fixture, read_only, edits }
+}
+
+impl EditRig {
+    fn rect(&self) -> Rect {
+        self.fixture.by_label("Waveform").expect("waveform").rect
+    }
+
+    /// Moves the focus to the grip "End" with Tab.
+    fn focus_grip(&mut self) {
+        let grip = self.fixture.by_label("End").expect("the end grip").node;
+        for _ in 0..self.fixture.tree().keys().len() {
+            if self.fixture.tree().focused_key() == grip {
+                break;
+            }
+            self.fixture.key(Key::Tab, Modifiers::NONE);
+        }
+        assert_eq!(self.fixture.tree().focused_key(), grip, "Tab reaches the grip");
+    }
+}
+
+/// How many edits a strip under `tool`, read-only or not, reports for `act`, given the rig and the strip's rect.
+fn edits_of(tool: WaveTool, read_only: bool, act: impl Fn(&mut EditRig, Rect)) -> usize {
+    let mut rig = edit_rig(tool, read_only);
+    let rect = rig.rect();
+    act(&mut rig, rect);
+    rig.fixture.settle();
+    rig.edits.take().len()
+}
+
+/// Keys on a read-only strip's grip move nothing: neither the grip nor the column that scrolls the strip. The grip's
+/// node offers no action that would set its value.
+#[trial]
+fn a_read_only_grip_offers_no_step_and_its_keys_scroll_nothing() {
+    use craft_ui::runtime::egui::access::Declared;
+    for read_only in [false, true] {
+        let mut rig = edit_rig(WaveTool::View, read_only);
+        let grip = rig.fixture.by_label("End").expect("the end grip").node;
+        for action in [Declared::Increment, Declared::Decrement, Declared::SetValue] {
+            let offered = rig.fixture.tree().declares_key(grip, action);
+            assert!(!(read_only && offered), "a read-only grip offers {action:?}");
+            assert!(read_only || offered || !matches!(action, Declared::SetValue), "a grip offers to set its value");
+        }
+        rig.focus_grip();
+        let before = rig.rect();
+        rig.fixture.key(Key::End, Modifiers::NONE).settle();
+        assert_eq!(rig.rect(), before, "End on a grip scrolls the column (read-only: {read_only})");
+    }
+}
+
+/// An envelope, grip or Draw drag under way when the strip turns read-only ends with one cancel, as a clip lane's does,
+/// and its later moves and release report nothing. One that begins on a read-only strip reports nothing, its Escape
+/// included.
+#[trial]
+fn a_drag_on_a_strip_that_turns_read_only_ends_cancelled() {
+    for tool in [WaveTool::Envelope, WaveTool::View, WaveTool::Draw] {
+        let mut rig = edit_rig(tool, false);
+        let rect = rig.rect();
+        let (from, by) = match tool {
+            WaveTool::Envelope => (pos2(rect.left() + 400.0, rect.bottom() - 0.8 * rect.height()), vec2(0.0, 8.0)),
+            _ => (pos2(rect.left() + 300.0, rect.center().y), vec2(40.0, 4.0)),
+        };
+        rig.fixture.drag_hold_at(from, by);
+        let begun = rig.edits.take();
+        assert_eq!(begun.first(), Some(&Some(GesturePhase::Begin)), "{tool:?}: the drag began: {begun:?}");
+        rig.read_only.set(true);
+        rig.fixture.frame(Vec::new()).release_at(from + by * 1.5).settle();
+        assert_eq!(rig.edits.take(), [Some(GesturePhase::Cancel)], "{tool:?}: the drag ends cancelled");
+
+        rig.fixture.drag_hold_at(from, by).key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+        assert_eq!(rig.edits.take(), [], "{tool:?}: a drag on a read-only strip");
+    }
+}
+
+/// A read-only strip reports no edit: its grips take no drag, double click or key, the Draw tool begins no stroke and
+/// the Envelope tool changes no key. The same input edits a strip that is not read-only.
+#[trial]
+fn a_read_only_strip_reports_no_edit() {
+    type Act = fn(&mut EditRig, Rect);
+    let drag_grip: Act = |rig, rect| {
+        rig.fixture.drag_at(pos2(rect.left() + 300.0, rect.center().y), vec2(40.0, 0.0));
+    };
+    let double_click_grip: Act = |rig, rect| {
+        let grip = pos2(rect.left() + 300.0, rect.center().y);
+        rig.fixture.click_at(grip).click_at(grip);
+    };
+    let key_grip: Act = |rig, _| {
+        rig.focus_grip();
+        rig.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    };
+    let draw: Act = |rig, rect| {
+        rig.fixture.drag_at(rect.center(), vec2(40.0, 10.0));
+    };
+    let add_key: Act = |rig, rect| {
+        rig.fixture.click_at(pos2(rect.left() + 400.0, rect.bottom() - 4.0));
+    };
+    let cases = [
+        ("a grip's drag", WaveTool::View, drag_grip),
+        ("a grip's double click", WaveTool::View, double_click_grip),
+        ("a grip's key", WaveTool::View, key_grip),
+        ("a stroke", WaveTool::Draw, draw),
+        ("an envelope key", WaveTool::Envelope, add_key),
+    ];
+    for (what, tool, act) in cases {
+        assert!(edits_of(tool, false, act) > 0, "{what} edits the strip");
+        assert_eq!(edits_of(tool, true, act), 0, "{what} edits a read-only strip");
+    }
+}
+
 /// A waveform strip and a monitor's ruler given the same marks shade the same span: the strip's shade starts and ends
 /// where the ruler's band does, the Out frame in.
 #[trial]
@@ -585,4 +776,62 @@ fn a_strip_shades_the_span_a_monitor_ruler_marks() {
         (shade.left() - band.left()).abs() < SLACK && (shade.right() - band.right()).abs() < SLACK,
         "the strip's shade {shade:?} and the ruler's band {band:?} share both edges"
     );
+}
+
+/// A slow click on a grip beside its middle leaves it where it is, still or with a drift smaller than slop: a drag puts
+/// the grip under the pointer. A drag past slop moves it, and a double click resets it however long its second press is
+/// held.
+#[trial]
+fn a_slow_click_moves_no_grip_and_a_slow_double_click_resets_it() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let beside = grips.at(0.5) + vec2(2.0, 0.0);
+    for drift in [egui::Vec2::ZERO, vec2(1.0, 0.0)] {
+        grips.fixture.advance(1.0).drag_slowly_at(beside, drift).settle();
+        assert!(grips.events.borrow().is_empty(), "a slow click that drifts by {drift:?} edits nothing: {:?}", grips.events.borrow());
+    }
+    grips.fixture.advance(1.0).drag_at(beside, vec2(30.0, 0.0)).settle();
+    let moved = grips.values.borrow()[2];
+    assert!(moved > 0.5, "a drag past slop moves it");
+    let at = grips.at(moved as f32);
+    grips.fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
+}
+
+/// The middle of the strip a fixture shows.
+fn middle(fixture: &Fixture) -> Pos2 {
+    fixture.by_label("Waveform").expect("waveform").center()
+}
+
+/// A slow drag smaller than slop scrubs on from where the press set the playhead; over a drag source it is a click that
+/// sets the playhead and begins no drag of the source.
+#[trial]
+fn a_slow_small_drag_scrubs() {
+    let by = vec2(2.0, 0.0);
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, false, false);
+    let at = middle(&fixture);
+    fixture.click_at(at).settle();
+    let clicked = playhead.get();
+    assert!(clicked > Tick::ZERO, "premise: a click sets the playhead");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(playhead.get() > clicked, "a slow small drag scrubs on");
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, true, false);
+    fixture.drag_slowly_at(at, vec2(0.0, 2.0)).settle();
+    assert_eq!(playhead.get(), clicked, "a slow click sets the playhead over a drag source");
+}
+
+/// A slow click draws no stroke and selects no range, still or with a drift smaller than slop; a drag past slop draws.
+#[trial]
+fn a_slow_click_draws_and_selects_nothing() {
+    let by = vec2(2.0, 0.0);
+    let mut draw = lane_rig(WaveTool::Draw);
+    let at = middle(&draw.fixture);
+    for drift in [egui::Vec2::ZERO, by] {
+        draw.fixture.advance(1.0).drag_slowly_at(at, drift).settle();
+        assert!(draw.stroke.borrow().is_empty(), "a slow click that drifts by {drift:?} draws nothing: {:?}", draw.stroke.borrow());
+    }
+    draw.fixture.advance(1.0).drag_at(at, vec2(30.0, 0.0)).settle();
+    assert!(draw.stroke.borrow().iter().any(|event| matches!(event, DragEvent::Commit(_))), "a drag past slop draws");
+    let mut select = lane_rig(WaveTool::Select);
+    select.fixture.drag_slowly_at(at, by).settle();
+    assert!(select.selection.borrow().is_empty(), "a slow click selects no range: {:?}", select.selection.borrow());
 }

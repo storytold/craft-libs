@@ -84,6 +84,17 @@ pub(crate) fn register_keeps_focus(ctx: &Context, node: Id) {
     });
 }
 
+/// Marks the node registered by `register_node` as one whose Expand and Collapse are a click on its part
+/// (`SubNode::expands_by_click`); a part with a focus stop still takes them as its activation.
+pub(crate) fn register_expands_by_click(ctx: &Context, node: Id) {
+    crate::runtime::replay::journal(ctx, || node, |ctx, &node| register_expands_by_click(ctx, node));
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.expands_by_click = true;
+        }
+    });
+}
+
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool, numeric: bool) {
     crate::runtime::replay::journal(
@@ -92,6 +103,9 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
         |ctx, &(node, owner, part, focusable, numeric)| register_node(ctx, node, owner, part, focusable, numeric),
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
+    // A node drawn while its layer fades out takes no request from the next pass on: a stale Focus cannot move the
+    // focus the user has left the layer for.
+    let exiting = crate::runtime::overlay::drawing_exiting(ctx);
     current(ctx, |stage| {
         stage.nodes.insert(
             node_key(node),
@@ -104,9 +118,11 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
                 keeps_focus: false,
                 expanded: None,
                 submenu: false,
+                expands_by_click: false,
                 toggle: None,
                 item: None,
                 inert: false,
+                exiting,
             },
         );
     });

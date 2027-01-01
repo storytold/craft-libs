@@ -295,6 +295,8 @@ pub fn fixture<A: ShellApp + 'static>(app: std::rc::Rc<std::cell::RefCell<A>>) -
 /// app does.
 struct Driver<A> {
     app: A,
+    /// The root window lies over the desktop, so its frames are cleared to nothing.
+    over_desktop: bool,
     #[cfg(not(target_arch = "wasm32"))]
     requests: OpenRequests,
 }
@@ -321,6 +323,12 @@ impl<A: ShellApp> eframe::App for Driver<A> {
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.app.ui(ui);
+        self.over_desktop = crate::runtime::windows::WindowHost::of(ui.ctx()).over_desktop();
+    }
+
+    /// Nothing while the root lies over the desktop; else eframe's own color, which the shell paints over.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.over_desktop { [0.0; 4] } else { egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32() }
     }
 }
 
@@ -473,6 +481,7 @@ fn create<A: ShellApp + 'static>(
         let _ = requests.ctx.set(cc.egui_ctx.clone());
         Ok(Box::new(Driver {
             app: make(&cc.egui_ctx),
+            over_desktop: false,
             #[cfg(not(target_arch = "wasm32"))]
             requests,
         }))

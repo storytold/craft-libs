@@ -14,7 +14,7 @@ use crate::ui::drops::{DropHover, DropPreview};
 use crate::ui::transition::{TransitionEdit, TransitionInfo};
 use craft_behavior::{ColumnWidth, IconId, Proposal, Selection, SelectionModel as _};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::IconSpec;
@@ -466,7 +466,7 @@ fn timeline_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TopStrip, covers = [Default], drive = Drive::Never)]
 fn top_strip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     // The head column is as wide as its text, as the panel's is as wide as the headers.
-    let head = Text::new("Head").measure_in(ui, Proposal::Ideal).x;
+    let head = Text::new("Head").with_changes(ui).measure_in(ui, Proposal::Ideal).x;
     let out = TopStrip::new(head).show(ui, |ui, _| {
         Text::new("Head").show(ui);
         Text::new("Ruler").show(ui);
