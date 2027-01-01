@@ -7,7 +7,7 @@ use crate::runtime::egui::memory::FastMap;
 use crate::runtime::moment::Moment;
 use craft_behavior::nav::step;
 use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavShape, NavStep, ScopeKind};
-use egui::{Context, Id};
+use egui::{Context, Id, ViewportId};
 use std::collections::HashSet;
 
 /// One Tab stop: a component or part, a roving group entered at its arrival member, or one row of a roving group whose
@@ -963,8 +963,8 @@ impl State {
     /// does not take passes to its parent.
     fn taker(&self, current: &StopRec, (mv, mods, horizontal): (NavMove, MoveMods, bool)) -> Option<Taker> {
         let (mut group, member) = match current.stop.group {
-            Some(group) => (self.group(group)?, true),
-            None => (self.group(current.stop.body?)?, false),
+            Some(group) => (self.current_group(group)?, true),
+            None => (self.current_group(current.stop.body?)?, false),
         };
         let hands_on = || {
             current.stop.text
@@ -991,7 +991,7 @@ impl State {
             {
                 return Some(Taker { group, inner, mv, grid: Some(grid) });
             }
-            let parent = self.group(group.parent?)?;
+            let parent = self.current_group(group.parent?)?;
             inner = Some(group.id);
             group = parent;
         }
@@ -1718,6 +1718,19 @@ pub(crate) fn leave_row(ctx: &Context, from: StopKey) -> Option<Id> {
     let (owner, acts) = super::with(ctx, |state| state.leave_row(from))?;
     super::apply(ctx, acts);
     Some(owner)
+}
+
+/// Whether the move that `mv` reads from a key for the focused stop takes the focus off a text field of `viewport`: from
+/// a collection's row to the collection (`leave_row`), or along the roving group around the field (`roving_move`). Read
+/// by the input hook, before the begin hook rotates the registrations.
+pub(crate) fn field_left_by(ctx: &Context, viewport: ViewportId, mv: impl FnOnce(&Stop) -> Option<(NavMove, MoveMods)>) -> bool {
+    super::with_viewport(ctx, viewport, |state| {
+        let Some(rec) = state.stop_of_focus().filter(|rec| rec.stop.text && !rec.stop.host) else { return false };
+        let Some((mv, mods)) = mv(&rec.stop) else { return false };
+        let row = rec.stop.group.and_then(|group| state.current_group(group)).filter(|group| group.row);
+        let kept = rec.stop.part.is_none() && rec.stop.keys.keep.keeps_arrow(mv);
+        row.is_some_and(|row| state.row_owner(&row).is_some()) || (!kept && state.taker(&rec, (mv, mods, false)).is_some())
+    })
 }
 
 /// Moves focus into the first child or part of the row group `group`; `false` when it has none.

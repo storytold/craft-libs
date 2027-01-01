@@ -1,15 +1,16 @@
 //! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, the modifiers
-//! of a move, and the keys of the Select tool.
+//! of a move, the keys of the Select tool, the Slice tool's bar and the gate of Slices From Guides.
 
 use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog,
-    SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceCommandContext, SliceEvent, SliceItem, SliceMode, SliceOptions,
+    SliceOptionsDialog, SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::Snap;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
@@ -609,8 +610,8 @@ fn the_stacking_commands_follow_the_selection_in_the_stack() {
     }
     for command in STACKING {
         assert!(command.stacking(), "{command:?} is a stacking command");
-        assert!(!command.enabled(Some(SliceOrigin::Auto), false, true), "{command:?} is off on an auto slice");
-        assert!(!command.enabled(Some(SliceOrigin::Layer), false, true), "{command:?} is off on a layer slice");
+        assert!(!command.enabled_in(&SliceCommandContext::new(Some(SliceOrigin::Auto))), "{command:?} is off on an auto slice");
+        assert!(!command.enabled_in(&SliceCommandContext::new(Some(SliceOrigin::Layer))), "{command:?} is off on a layer slice");
     }
     assert!(!SliceCommand::Promote.enabled_in_stack(&[false, true, false], false), "the stack gates only the stacking commands");
 }
@@ -794,4 +795,71 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
     host.borrow_mut().open(DivideSlicesDialog::new(draft));
     assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(fixture.ctx()), "ordinary callers close immediately");
     assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(draft));
+}
+
+/// PhotoCraft #26609: Slices From Guides needs guides, and the lock still turns it off.
+#[trial]
+fn slices_from_guides_is_available_only_with_guides() {
+    let context = SliceCommandContext::new(None);
+    assert!(!SliceCommand::FromGuides.enabled_in(&context), "no guides: nothing to slice by");
+    assert!(SliceCommand::FromGuides.enabled_in(&context.has_guides(true)));
+    assert!(!SliceCommand::FromGuides.enabled_in(&context.has_guides(true).locked(true)), "the lock turns every command off");
+    // The other commands follow the selected slice, with or without guides.
+    for guides in [false, true] {
+        let user = SliceCommandContext::new(Some(SliceOrigin::User)).has_guides(guides);
+        assert!(SliceCommand::Delete.enabled_in(&user) && SliceCommand::Divide.enabled_in(&user) && !SliceCommand::Promote.enabled_in(&user));
+        assert!(!SliceCommand::Delete.enabled_in(&SliceCommandContext::new(None).has_guides(guides)));
+    }
+}
+
+/// PhotoCraft #26609: the Slice tool's bar lists Normal, Fixed Aspect Ratio and Fixed Size, has no swap button, shows
+/// empty greyed fields in Normal, and Slices From Guides says what it does in its tooltip.
+#[trial]
+fn the_slice_bar_has_its_own_style_names_no_swap_and_a_from_guides_tooltip() {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(Constraint::Free)));
+    let kept = settings.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            SliceBar::new(SliceMode::Slice, &mut kept.borrow_mut()).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let buttons: Vec<String> =
+        fixture.by_role(Role::BUTTON).iter().filter_map(|button| fixture.tree().name_of(button.node).map(str::to_owned)).collect();
+    assert_eq!(buttons, ["Slices From Guides"], "the bar's only button is Slices From Guides: no swap");
+    let sides = fixture.by_role(Role::SPIN_BUTTON);
+    assert_eq!(sides.len(), 2, "Width and Height");
+    for side in &sides {
+        assert!(fixture.tree().is_disabled_key(side.node), "Normal greys the sides");
+        assert_eq!(fixture.tree().numeric_of(side.node).and_then(|numeric| numeric.value), None, "Normal shows them empty");
+    }
+
+    let from_guides = fixture.by_label("Slices From Guides").expect("the button");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from_guides.center())]);
+    fixture.advance(DELAY).settle();
+    let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next().expect("the resting pointer shows the tooltip");
+    assert!(
+        fixture.texts().iter().any(|run| tooltip.rect.contains(run.rect.center()) && run.text == "Create slices from guides"),
+        "the tooltip says what the command does"
+    );
+    fixture.frame(vec![craft_ui::testing::pointer::gone()]);
+    fixture.settle();
+
+    let style = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&style).settle();
+    let mut rows: Vec<_> = ["Normal", "Fixed Ratio", "Fixed Aspect Ratio", "Fixed Size"]
+        .into_iter()
+        .filter_map(|name| fixture.by_label(name).map(|row| (row.rect.min.y, name, row)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(rows.iter().map(|row| row.1).collect::<Vec<_>>(), ["Normal", "Fixed Aspect Ratio", "Fixed Size"]);
+    let ratio = rows[1].2;
+    fixture.click(&ratio).settle();
+    assert!(matches!(settings.borrow().style, Constraint::Ratio(..)), "Fixed Aspect Ratio picks the ratio style");
+    let sides = fixture.by_role(Role::SPIN_BUTTON);
+    assert_eq!(sides.len(), 2, "Fixed Aspect Ratio keeps Width and Height");
+    for side in &sides {
+        assert!(!fixture.tree().is_disabled_key(side.node), "the ratio's sides take input");
+        assert!(fixture.tree().numeric_of(side.node).and_then(|numeric| numeric.value).is_some(), "and show their values");
+    }
 }
