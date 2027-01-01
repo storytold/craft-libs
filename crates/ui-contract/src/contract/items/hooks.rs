@@ -860,6 +860,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         flags,
                         position,
                         columns: column_keys,
+                        column_row: (!shown_cells.is_empty()).then_some((row, rtl && layout.mirrors())),
                         toggles: toggle_keys,
                         toggle_keys: self.header.toggle_keys(),
                         closed_toggles,
@@ -1726,6 +1727,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            focus::registration::record_rename(ctx, editor.response.id);
             let accepted_name = editor.events.iter().rev().find_map(|event| match event {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,
@@ -1982,6 +1984,7 @@ fn install_member_facts(members_ui: &Ui, item: Id, flags: crate::style::Flags, p
         flags,
         position,
         columns: Vec::new(),
+        column_row: None,
         toggles: Vec::new(),
         toggle_keys: Vec::new(),
         closed_toggles: Vec::new(),

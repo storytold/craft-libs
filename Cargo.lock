@@ -1731,6 +1731,7 @@ dependencies = [
  "craft-ui-shell",
  "craft-ui-test-kit",
  "craft-ui-widgets",
+ "craft-unix-connect",
  "craft-update",
  "craft-usd",
  "craft-vbox",
@@ -3581,6 +3582,7 @@ dependencies = [
  "craft-keymap",
  "craft-theme",
  "craft-ui",
+ "craft-ui-test-kit",
  "egui",
  "epaint_default_fonts",
  "log",
@@ -4107,6 +4109,7 @@ dependencies = [
  "craft-owner-only",
  "craft-platform",
  "craft-testkit",
+ "craft-unix-connect",
  "craft-win32",
  "getrandom 0.2.17",
  "interprocess",
@@ -4123,6 +4126,9 @@ dependencies = [
 [[package]]
 name = "craft-ipp"
 version = "0.1.0"
+dependencies = [
+ "craft-unix-connect",
+]
 
 [[package]]
 name = "craft-iso9660"
@@ -5119,6 +5125,7 @@ name = "craft-print"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-codepage",
  "craft-host",
  "craft-jpeg",
  "craft-pdf 0.1.0",
@@ -5126,6 +5133,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-unix-connect",
  "craft-win32",
  "craft-winprint-gdi",
  "egui",
@@ -6010,6 +6018,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-platform",
+ "craft-png",
  "craft-quit",
  "craft-settings",
  "craft-svg",
@@ -6230,6 +6239,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-unix-connect"
+version = "0.1.0"
+dependencies = [
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-update"
 version = "0.1.0"
 dependencies = [
@@ -6383,6 +6400,7 @@ dependencies = [
 name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
+ "craft-unix-connect",
  "raw-window-handle",
  "rustix 1.1.6",
  "wayland-backend",
@@ -16545,9 +16563,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -16591,9 +16609,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

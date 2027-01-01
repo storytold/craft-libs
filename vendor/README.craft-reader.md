@@ -412,6 +412,10 @@ ported.
   debug builds and can mean billions of code blocks in release builds. Test:
   `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
   hayro-syntax.
+- A panic in the JPEG 2000 decoder counts as an error of the decoder, so the image is refused and the
+  rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
+  indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::jpx::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
   components, with at most four components. Otherwise the palette output uses the channel count
@@ -808,6 +812,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -885,6 +894,18 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
+
+## CMaps that use another CMap
+
+A craft-libs patch, labeled `Craft patch (used CMaps)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/mod.rs` and `font/cid.rs`). `read_cmap` reads the CMap that the `/UseCMap` entry of an embedded CMap's stream dictionary names or holds (ISO 32000-2 §9.7.5.3), for `/Encoding` and for `/ToUnicode` (§9.10.3). That CMap gives the codes, and where its user has no codespace ranges also the ranges, that the user leaves out. Its writing mode does not count. A CMap that the data of the stream names with `usecmap` counts where the dictionary gives none, or one that can't be read or has no entries. With the `logging` feature of `hayro-interpret`, a `/UseCMap` entry that can't be used is logged as a warning. A stream that uses itself through the `/UseCMap` entries of other streams is read once. Any chain is read up to `hayro_cmap::MAX_NESTING_DEPTH` CMaps, and a binary CMap that uses one past that limit is left out too. A CID above 65535 has no glyph. Its code draws `.notdef`, except in a substitute font that has a glyph for the text of the code. Bytes of a `/CIDToGIDMap` stream after the entry of CID 65535 are ignored. `CMap::parse_with_base` takes the used CMap, and `CMap::is_empty` tells one that gives nothing. A `.notdef` range is for the codes that no CMap of the chain maps (§9.7.6.3), so it does not hide a CID of the used CMap. Tests: `crates/pdf/tests/interpretation/used_cmaps.rs`.
+
+## Glyphs that several codes show with different widths
+
+A craft-libs patch, labeled `Craft patch (outline widths)` in code comments of `hayro-interpret` (`font/`). A font that stands in for one the PDF doesn't embed fits a glyph to the width of the character code that it is drawn for. In one of the 14 standard fonts that is the width in the standard metrics, in another simple font the `/Widths` entry where it is narrower than the glyph, and in a composite font with an OpenType substitute the `/W` entry of the CID. All other glyphs keep their own width. `OutlineFont::outline_width` returns the width given for a code, and `OutlineGlyph::identifier` includes it, so the renderer's outline cache keeps an outline for each of these widths. Tests: `crates/pdf/tests/interpretation/outline_widths.rs`.
 
 ## PNG palettes that end inside a color
 

@@ -105,6 +105,32 @@ fn reconcile_drops_unknown_panels_and_places_missing_registered_ones() {
     assert_eq!(broken.layout(), default.layout());
 }
 
+/// Panels that only the default layout has go behind the tabs that the loaded one shows, in a frame, a dock column
+/// and a floating window. One that cannot close shows, and so does one with a group of its own. In a window that is
+/// new as a whole, the default's tab shows.
+#[test]
+fn reconcile_keeps_the_selected_tabs_in_front_of_new_panels() {
+    let default = Workspace::new(docked());
+    let shown = |new: &[u32], permissions: &dyn Fn(&u32) -> Permissions| {
+        let mut old = docked();
+        for panel in new {
+            old.apply(Action::close(*panel)).unwrap();
+        }
+        let mut workspace = Workspace::from_parts(old, Vec::new(), Vec::new());
+        workspace.reconcile(|_| true, permissions, &default);
+        workspace.validate().unwrap();
+        let layout = workspace.layout();
+        for tabs in [[2, 3], [6, 7], [11, 12]] {
+            assert_eq!(group_members(layout, tabs[0]), tabs);
+        }
+        ALL.into_iter().filter(|p| layout.panel_state(p) == PanelState::Front).collect::<Vec<_>>()
+    };
+    let fixed = |p: &u32| Permissions::ALL.closable(![3, 7, 12].contains(p));
+    assert_eq!(shown(&[3, 5, 7, 12], &allow), [1, 2, 4, 5, 6, 8, 11]);
+    assert_eq!(shown(&[3, 5, 7, 12], &fixed), [1, 3, 4, 5, 7, 8, 12]);
+    assert_eq!(shown(&[6, 7, 8], &allow), [1, 3, 4, 5, 7, 8, 12]);
+}
+
 #[test]
 fn a_workspace_set_with_a_floating_group_round_trips_through_json() {
     let layout = Layout::new(Some(Node::tabs(vec![1u32, 2], 0)), vec![Floating::single(5, vec![3u32], 0, rect(1.0, 2.0, 300.0, 200.0))]);

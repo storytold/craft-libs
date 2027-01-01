@@ -1,6 +1,6 @@
 //! When a layer closes by itself (15.4): presses outside, Escape, and activations that keep it open.
 
-use super::host::{Layer, LayerMemory};
+use super::host::{FocusSeen, Layer, LayerMemory};
 use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, Place};
 use super::props::{OpenerEscape, Outside, Overlay, UnfocusedEscape};
@@ -27,9 +27,9 @@ pub(super) fn dismissal(
     let dismiss = layer.overlay.dismiss;
     // Both start from actual layer membership; any opt-in opener Escape eligibility is handled separately.
     let inside = focus::focus_in_layer(ctx, layer.id);
-    let was_inside = memory.focus_inside;
+    let was_inside = memory.focus.inside;
     if let Some(now) = inside {
-        memory.focus_inside = now;
+        memory.focus.inside = now;
     }
     if let Some(reason) = escape(ctx, layer, scope, inside, was_inside) {
         return Some(reason);
@@ -94,20 +94,9 @@ pub(super) fn dismissal(
     if dismiss.enter && scope.is_some() && overlay::top(ctx) == Some(layer.id) && keys::take_submit(ctx) {
         return Some(CloseReason::Enter);
     }
-    // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
-    // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
-    let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
-    if dismiss.focus_left
-        && !under_modal
-        && let Some(policy) = scope
-        && policy.kind != craft_behavior::ScopeKind::Group
-        && was_inside
-        && inside == Some(false)
-        && !back_on_kept
-        && overlay::is_open(ctx, layer.id)
-        && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
-    {
-        return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+    let left = was_inside && inside == Some(false) && !under_modal;
+    if let Some(reason) = focus_left(ctx, layer, scope, left, memory, |memory| &mut memory.focus) {
+        return Some(reason);
     }
     if let Some(timeout) = dismiss.timeout {
         let now = frame::clock(ctx);
@@ -119,6 +108,74 @@ pub(super) fn dismissal(
         crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), due - now);
     }
     None
+}
+
+/// The dismissal of a layer that leaves the focus on its opener (`Initial::KeepAnchor`) and shows in a popup window of
+/// its own, decided in its opener's pass: the opener's window has the keys, so the Escape, the Enter and the focus
+/// moves that close the layer are read there. The popup's own pass decides the rest, and the same three for the keys its
+/// window gets after a press in it ([`dismissal`]).
+pub(super) fn opener_dismissal(ctx: &Context, layer: &Layer<'_>, scope: FocusPolicy, memory: &mut LayerMemory) -> Option<CloseReason> {
+    let dismiss = layer.overlay.dismiss;
+    let inside = focus::focus_in_layer(ctx, layer.id);
+    let was_inside = memory.focus_at_opener.inside;
+    if let Some(now) = inside {
+        memory.focus_at_opener.inside = now;
+    }
+    if let Some(reason) = escape(ctx, layer, Some(scope), inside, was_inside) {
+        return Some(reason);
+    }
+    if dismiss.enter && overlay::top(ctx) == Some(layer.id) && keys::take_submit(ctx) {
+        return Some(CloseReason::Enter);
+    }
+    let under_modal = !dismiss.modal && overlay::modal_above(ctx, layer.id);
+    let left = was_inside && inside == Some(false) && !under_modal;
+    focus_left(ctx, layer, Some(scope), left, memory, |memory| &mut memory.focus_at_opener)
+}
+
+/// The close of `Dismiss::focus_left`, where the focus has `left` the layer in the running viewport since its last pass.
+/// `seen` picks the record of the focus that viewport keeps in the layer's memory.
+fn focus_left(
+    ctx: &Context,
+    layer: &Layer<'_>,
+    scope: Option<FocusPolicy>,
+    left: bool,
+    memory: &mut LayerMemory,
+    seen: fn(&mut LayerMemory) -> &mut FocusSeen,
+) -> Option<CloseReason> {
+    let dismiss = layer.overlay.dismiss;
+    // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
+    // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
+    let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
+    let pressed_before = std::mem::take(&mut seen(memory).opener_pressed);
+    if !dismiss.focus_left
+        || !left
+        || scope.is_none_or(|policy| policy.kind == craft_behavior::ScopeKind::Group)
+        || back_on_kept
+        || !overlay::is_open(ctx, layer.id)
+        || (dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
+    {
+        return None;
+    }
+    let on_opener = opener_focus(ctx, layer, memory.opening);
+    if on_opener.is_none() || !(on_opener == Some(true) || pressed_before) {
+        return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
+    }
+    // The click of a press on the opener that took the focus is the opener's to answer: it closes the layer, and
+    // one that found the layer closed by the press already would open it again. The focus counts as inside until
+    // the pass after the release, which closes a layer the release left open (the pointer had left the opener).
+    let opener_pressed = on_opener == Some(true);
+    *seen(memory) = FocusSeen { inside: true, opener_pressed };
+    crate::runtime::replay::note_unsettled(ctx);
+    if !opener_pressed {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+    None
+}
+
+/// Whether the opener of `layer` is pressed with the primary button, `None` when the focus is not on it.
+fn opener_focus(ctx: &Context, layer: &Layer<'_>, opening: Option<Opening>) -> Option<bool> {
+    let (opener, _) = layer.overlay.opener.as_ref()?.active(ctx, layer.id, opening);
+    focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == opener.id).then_some(opener.pressed)
 }
 
 /// Whether a press in another window closes the popup `layer`, which its own window shows. A popup that stays open under

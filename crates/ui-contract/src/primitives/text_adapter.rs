@@ -1221,6 +1221,12 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     }
 }
 
+/// Whether this pass edits the text of a part that does not have the focus, which then shows the value's own text: the
+/// host replaces its selection or puts a draft in, or a composition ends.
+pub(crate) fn edits_idle(ctx: &Context, widget: Id, state: &TextState, options: &TextOptions) -> bool {
+    options.replace_selection.is_some() || state.change.is_some() || state.preedit.is_some() || ime::waits_for(ctx, widget)
+}
+
 /// Runs the text widget for one pass.
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
     let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
@@ -1229,8 +1235,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
     // value's own text. A pass that edits an idle part's text (the host replacing its selection or putting a draft in, or
     // the end of a composition the focus left) edits the value's own text, not the resting text drawn in its place.
-    let edits_idle = || input.options.replace_selection.is_some() || state.change.is_some() || state.preedit.is_some() || ime::waits_for(ctx, widget);
-    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle());
+    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle(ctx, widget, state, input.options));
     let mut base =
         state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
     // A cleared history starts at the text this pass begins with, so a paste or a typed text applied below, before the
@@ -1322,13 +1327,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let env = crate::runtime::env::Env::of(input.ui);
     let multiline = input.options.multiline();
     let scroll = if multiline { scroll_before(ctx, widget) } else { 0.0 };
-    // A multiline field keeps Tab for the widget but needs all four arrows: KeepKeys::Tab sets both
-    // arrow flags false. BlockArrows already has them true.
+    // `KeepKeys::Tab` sets both arrow flags false, but the caret of a part that keeps Tab still takes Left and Right,
+    // and a multi-line one's Up and Down too. BlockArrows already has them true.
     let mut filter = egui_focus::event_filter(input.keys.keep, false);
-    if multiline {
-        filter.horizontal_arrows = true;
-        filter.vertical_arrows = true;
-    }
+    filter.horizontal_arrows |= multiline || filter.tab;
+    filter.vertical_arrows |= multiline;
     // A part that reports Up and Down keeps them for the report, not for its caret: its widget never reads them, or
     // the widget's single line would take Up and Down to its start and end.
     filter.vertical_arrows &= !reports_up_down(input.options);

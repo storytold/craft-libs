@@ -302,6 +302,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             flags,
             position,
             columns,
+            column_row: (column_count > 0).then_some((rect, false)),
             toggles: self.header.toggle_columns().map(|(key, _)| key).collect(),
             toggle_keys: Vec::new(),
             closed_toggles: Vec::new(),

@@ -30,7 +30,7 @@ pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
-mod paint_ui;
+pub(crate) mod paint_ui;
 mod props;
 mod registry;
 #[doc(hidden)]
@@ -118,7 +118,7 @@ pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
     GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
-    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    LinkLabelInk, LinkLabelLook, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]

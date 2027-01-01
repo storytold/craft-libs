@@ -454,8 +454,8 @@ fn fan(
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
-        let (a, b) = (scr[i].0, scr[(i + 1) % scr.len()].0);
-        area += a[0] * b[1] - b[0] * a[1];
+        let (first, a, b) = (scr[0].0, scr[i].0, scr[(i + 1) % scr.len()].0);
+        area += (a[0] - first[0]) * (b[1] - first[1]) - (b[0] - first[0]) * (a[1] - first[1]);
     }
     if area == 0.0 || !area.is_finite() {
         return Ok(());

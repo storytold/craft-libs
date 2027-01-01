@@ -34,7 +34,7 @@ fn the_noted_least_height_of_a_group_is_the_height_it_is_squeezed_to() {
         let limits = |_: &usize| spec.limits;
         let frames = frames(&root, room, &sizes, &FrameRules::new(&limits), false);
         let group = frames.groups.iter().find(|group| group.anchor() == Some(&2)).expect("the lower group shows");
-        let [noted, _] = leaf_height_limits(group.node, &sizes, &|_| &spec);
+        let [noted, _] = leaf_height_limits(group.node, &sizes, None, &|_| &spec);
         assert!((noted - group.rect.height()).abs() < SLACK, "hidden {hidden}: {noted} noted for {} drawn", group.rect.height());
         noted
     });
