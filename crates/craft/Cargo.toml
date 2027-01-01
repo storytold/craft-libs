@@ -302,6 +302,7 @@ craft-vdi = { workspace = true, optional = true }
 craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
+craft-spdx = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
 
@@ -1006,6 +1007,8 @@ publish = ["dep:craft-publish"]
 publish-net = ["publish", "craft-publish/net"]
 
 qcow2 = ["dep:craft-qcow2"]
+
+spdx = ["dep:craft-spdx"]
 
 qmp = ["dep:craft-qmp"]
 

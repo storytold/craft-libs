@@ -2027,6 +2027,7 @@ dependencies = [
  "craft-snappy",
  "craft-sniff",
  "craft-sourcemap",
+ "craft-spdx",
  "craft-sqlite",
  "craft-ssip",
  "craft-stencilcraft-document",
@@ -5098,6 +5099,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-spdx"
+version = "0.1.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 
