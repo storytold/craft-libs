@@ -213,7 +213,9 @@ impl Lp {
                     self.i += 1;
                     let s = paint_if_set(self.arg(), color, &self.lost);
                     if out.last().is_some_and(too_deep) {
-                        // Too deep to wrap (`x^1^1^1…`): the operator is dropped, the script kept.
+                        // Too deep to wrap (`x^1^1^1…`): the operator is dropped, the script kept,
+                        // and the loss is reported like any other the tree cannot carry.
+                        self.lose("The input is nested too deeply".into());
                         out.extend(s);
                     } else {
                         let base = out.pop();
@@ -756,6 +758,7 @@ impl Lp {
             self.i += 1;
             let s = paint_if_set(self.arg(), color, &self.lost);
             if any_too_deep(&e) {
+                self.lose("The input is nested too deeply".into());
                 e.extend(s);
                 continue;
             }
@@ -1844,6 +1847,11 @@ mod tests {
         let err = parse_latex_checked(&deep).expect_err("nested past MAX_DEPTH");
         assert!(err.contains("nested too deeply"), "{err}");
         assert!(!parse_latex(&deep).is_empty());
+        // A script chain past WRAP_DEPTH flattens the same way, and reports it too.
+        let chain = format!("x{}", "^1".repeat(40));
+        let err = parse_latex_checked(&chain).expect_err("script chain past WRAP_DEPTH");
+        assert!(err.contains("nested too deeply"), "{err}");
+        assert!(!parse_latex(&chain).is_empty());
     }
 
     #[test]
