@@ -763,6 +763,31 @@ fn an_injected_step_held_behind_a_press_arrives_in_an_injected_pass() {
     assert_eq!(carrying, [true], "one pass carries the text, and it is the client's: {log:?}");
 }
 
+/// A held injected text ends its step when it arrives: the user's own equal text, held behind a second press, is not
+/// taken for the client's.
+#[trial]
+fn a_users_text_equal_to_a_held_injected_one_is_not_the_clients() {
+    let log: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let typed = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text == "x")));
+        sink.borrow_mut().push((typed, craft_ui::runtime::windows::WindowHost::of(&ctx).injected_pass()));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    craft_ui::runtime::windows::WindowHost::of(&frames.ctx).inject_text(egui::ViewportId::ROOT, "x");
+    log.borrow_mut().clear();
+    let at = Pos2::new(20.0, 20.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::release(at), pointer::press(at), egui::Event::Text("x".into())], &mut show);
+    frames.frame(vec![pointer::release(at)], &mut show);
+    frames.idle(2, &mut show);
+    let log = log.borrow();
+    let carrying: Vec<bool> = log.iter().filter(|(typed, _)| *typed).map(|(_, injected)| *injected).collect();
+    assert_eq!(carrying, [true, false], "the client's text, then the user's: {log:?}");
+}
+
 /// A step an app injects while a frame's first pass runs (eframe runs `App::logic`, where an app drains its control
 /// channel, inside the pass) waits for the next frame's first pass, though that frame reruns. Guards the step entering
 /// the rerun: that pass is the frame's last, so nothing the step changes could show in the frame, as for an automation

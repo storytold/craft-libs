@@ -12,6 +12,7 @@ use craft_ui::runtime::env::{AltCodeKeys, AltCodePages, RootEnv};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::keys::{claim_alt_tap, leftover_events, take_alt_tap};
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{named_id, take_claimed, widget};
 use craft_ui::testing::input::{key_press, text};
@@ -1064,4 +1065,89 @@ fn an_alt_hold_whose_digits_the_host_took_out_is_no_lone_alt() {
         frames.idle(1, &mut show);
         assert_eq!(taps.get(), 1, "{os:?}: the next lone Alt is a tap");
     }
+}
+
+/// Cancels the injected step that the next frame takes behind a real press, which holds it for the frame after.
+fn cancel_held(session: &mut Session) {
+    let mut show = session.show();
+    let at = AT.center();
+    session.frames.frame(vec![craft_ui::testing::pointer::moved(at), craft_ui::testing::pointer::press(at)], &mut show);
+    assert!(WindowHost::of(&session.frames.ctx).cancel_injected(), "the step was still pending");
+}
+
+/// An injected Alt release that completes a code owns the character it types: cancelled while held, it types nothing.
+#[trial]
+fn a_cancelled_alt_release_types_no_character() {
+    for cancelled in [false, true] {
+        let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+        let mut show = session.show();
+        // A chord is two steps: the press, then the release of the key and Alt together.
+        WindowHost::of(&session.frames.ctx).inject_key(ViewportId::ROOT, craft_keymap::Key::Num6, craft_keymap::Mods::ALT, false);
+        session.frames.frame(Vec::new(), &mut show);
+        if cancelled {
+            cancel_held(&mut session);
+        }
+        session.frames.frame(vec![craft_ui::testing::pointer::release(AT.center())], &mut show);
+        session.frames.idle(3, &mut show);
+        assert_eq!(session.typed.borrow().is_empty(), cancelled, "cancelled: {cancelled}, typed {:?}", session.typed.borrow());
+    }
+}
+
+/// A cancelled Alt+digit press of which nothing arrived holds nothing after, though the Alt-code fold took its digit out.
+#[trial]
+fn a_cancelled_alt_digit_holds_nothing() {
+    let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+    let host = WindowHost::of(&session.frames.ctx);
+    host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num6, craft_keymap::Mods::ALT, true);
+    cancel_held(&mut session);
+    host.end_injection();
+    let seen: Rc<RefCell<Vec<Event>>> = Rc::default();
+    let log = Rc::clone(&seen);
+    session.frames.idle(4, move |ui| ui.input(|input| log.borrow_mut().extend(input.events.iter().cloned())));
+    let released = seen.borrow().iter().any(|event| matches!(event, Event::Key { .. } | Event::ModifiersChanged(_)));
+    assert!(!released, "ending the session has nothing to release: {:?}", seen.borrow());
+}
+
+/// A cancelled Alt+digit press of which nothing arrived leaves the Alt code too: the next code is only its own digits,
+/// whether or not the input session ended in between.
+#[trial]
+fn a_cancelled_alt_digit_is_not_in_the_next_code() {
+    for ended in [false, true] {
+        let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+        let mut show = session.show();
+        let host = WindowHost::of(&session.frames.ctx);
+        host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num6, craft_keymap::Mods::ALT, true);
+        cancel_held(&mut session);
+        if ended {
+            host.end_injection();
+        }
+        session.frames.frame(vec![craft_ui::testing::pointer::release(AT.center())], &mut show);
+        session.frames.idle(3, &mut show);
+        host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num5, craft_keymap::Mods::ALT, false);
+        session.frames.idle(4, &mut show);
+        assert_eq!(*session.typed.borrow(), "♣", "session ended: {ended}");
+    }
+}
+
+/// A cancelled injected digit leaves the code the user is typing as the user typed it, digits typed while the
+/// injected one was held included.
+#[trial]
+fn a_cancelled_alt_digit_keeps_the_users_own_code() {
+    use craft_ui::testing::pointer::{press, release};
+    let mut session = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+    let mut show = session.show();
+    for events in [vec![alt(true)], digit('0'), digit('2')] {
+        session.frames.frame(events, &mut show);
+    }
+    let host = WindowHost::of(&session.frames.ctx);
+    host.inject_key(ViewportId::ROOT, craft_keymap::Key::Num9, craft_keymap::Mods::ALT, true);
+    // One press arrives in each frame, so the step behind the third is still held after the next frame.
+    let at = AT.center();
+    session.frames.frame(vec![press(at), release(at), press(at), release(at), press(at)], &mut show);
+    session.frames.frame(digit('3'), &mut show);
+    assert!(host.cancel_injected(), "the step was still pending");
+    session.frames.frame(digit('3'), &mut show);
+    session.frames.frame(vec![release(at), alt(false)], &mut show);
+    session.frames.idle(3, &mut show);
+    assert_eq!(*session.typed.borrow(), "é");
 }

@@ -282,6 +282,35 @@ impl WindowHost {
         injected::in_pass(&self.ctx)
     }
 
+    /// The number of the latest injected request: each `inject_*` call is one request and takes the next number,
+    /// also when it adds no step (a move to where the pointer already is). A call refused before queuing (a
+    /// non-finite point) and [`set_caps_lock`](Self::set_caps_lock) take none. Read it right after queuing a request
+    /// to know that request's number.
+    pub fn injected_last_request(&self) -> u64 {
+        injected::last_request(&self.ctx)
+    }
+
+    /// The number ([`injected_last_request`](Self::injected_last_request)) of the request whose step the running
+    /// pass's input carries, when it carries one: what that pass triggers, such as a refused command, was that
+    /// request's doing.
+    pub fn injected_running_request(&self) -> Option<u64> {
+        injected::running_request(&self.ctx)
+    }
+
+    /// Whether a step of request `request` ([`injected_last_request`](Self::injected_last_request)) is still queued,
+    /// in any viewport. A step handed to the input is no longer queued, unless it still rests or its events are held for
+    /// the next frame behind a real press: at the end of the pass that ran a request's last step, the request is not queued. A
+    /// withdrawal or cancel drops the queued steps it covers.
+    pub fn injected_request_queued(&self, request: u64) -> bool {
+        injected::request_queued(&self.ctx, request)
+    }
+
+    /// Whether a released drag's drop is still on its way: the input that released the drag has not taken effect yet.
+    /// Asked in a pass, after its UI.
+    pub fn drop_pending(&self) -> bool {
+        crate::runtime::drag::awaiting_delivery(&self.ctx)
+    }
+
     /// Adds `equivalent` to the next input of `viewport`: a key equivalent the platform's menu took from the window
     /// reaches the application as the key press the user made.
     pub fn key_equivalent(&self, viewport: ViewportId, equivalent: KeyEquivalent) {
@@ -435,6 +464,18 @@ impl WindowHost {
     /// carried counts as run, unless egui runs the pass again. Outside a pass it is `injected_idle`.
     pub fn injected_idle_at_pass_end(&self) -> bool {
         injected::idle_at_pass_end(&self.ctx)
+    }
+
+    /// Whether egui runs the running pass again: a reply to injected input waits for the rerun, which draws what the
+    /// input did. False outside a pass.
+    pub fn injected_pass_reruns(&self) -> bool {
+        injected::pass_reruns(&self.ctx)
+    }
+
+    /// Whether request `request` ([`injected_last_request`](Self::injected_last_request)) lost a step to a withdrawal
+    /// since the last [`take_injected_withdrawn`](Self::take_injected_withdrawn): it has not run to its end.
+    pub fn injected_request_withdrawn(&self, request: u64) -> bool {
+        injected::request_withdrawn(&self.ctx, request)
     }
 
     /// Whether an injected step was withdrawn since the last call.

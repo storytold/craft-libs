@@ -152,7 +152,8 @@ enum Hold {
 }
 
 /// One step of injected input: a frame of events, how long the step stays in flight after its pass (a hover that
-/// rests before the reply), the pen's reading its pass reads, and the key it holds or lets go of with no event.
+/// rests before the reply), the pen's reading its pass reads, the key it holds or lets go of with no event, and the
+/// request that queued it ([`last_request`]).
 #[derive(Clone, Debug, Default)]
 struct Step {
     events: Frame,
@@ -179,6 +180,12 @@ impl Step {
 
     fn has_pointer(&self) -> bool {
         self.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }))
+    }
+
+    /// Whether input of this step, handed to the input, is still held for the next frame, by the ownership its held
+    /// events carry: an equal event of the user's is not this step's.
+    fn held_back(&self, held: &HeldBack) -> bool {
+        if self.has_pointer() { held.pointer } else { held.steps.contains(&self.id()) }
     }
 
     /// Whether the step acts at a screen point: a pointer move, a button, a wheel turn, or files hovered or dropped.
@@ -227,12 +234,33 @@ pub(crate) struct StepId {
 /// counts pointer records and modifier announcements, which preparation preserves in order.
 pub(crate) struct AppendedStep {
     id: StepId,
-    records: std::ops::Range<usize>,
+    pub(crate) records: std::ops::Range<usize>,
+    /// Its other events ([`other_record`]), counted the same way. Preparation can fold these (an Alt code), so it
+    /// brings the range up to date.
+    pub(crate) others: std::ops::Range<usize>,
 }
 
 impl AppendedStep {
+    pub(crate) fn id(&self) -> StepId {
+        self.id
+    }
+
     pub(crate) fn at(&self, ordinal: usize) -> Option<StepId> {
         self.records.contains(&ordinal).then_some(self.id)
+    }
+
+    pub(crate) fn other_at(&self, ordinal: usize) -> Option<StepId> {
+        self.others.contains(&ordinal).then_some(self.id)
+    }
+
+    /// The ownership of `step`, whose events lie in `events` from `at` on.
+    fn of(step: &Step, events: &[Event], at: usize) -> Self {
+        let end = (at + step.events.len()).min(events.len());
+        let range = |counts: fn(&Event) -> bool| {
+            let count = |events: &[Event]| events.iter().filter(|event| counts(event)).count();
+            count(&events[..at])..count(&events[..end])
+        };
+        Self { id: step.id(), records: range(owned_record), others: range(other_record) }
     }
 }
 
@@ -243,6 +271,12 @@ pub(crate) struct HookInput {
 
 pub(crate) fn owned_record(event: &Event) -> bool {
     matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::ModifiersChanged(_))
+}
+
+/// An event ownership counts apart from the [`owned_record`] ones: a key, text, wheel, IME or access event. A pointer
+/// hold drops `PointerGone`, which no step carries, so it is not counted.
+pub(crate) fn other_record(event: &Event) -> bool {
+    !owned_record(event) && !matches!(event, Event::PointerGone)
 }
 
 /// The steps of one request, written from what is held before it. A request names the modifiers held during it:
@@ -339,6 +373,20 @@ pub enum Released {
     All,
 }
 
+/// The input of a viewport held for its next frame (H0 and the key stage).
+struct HeldBack {
+    /// Whether it includes pointer records an injected step owns.
+    pointer: bool,
+    /// The injected steps that own an event of it.
+    steps: Vec<StepId>,
+}
+
+impl HeldBack {
+    fn of(ctx: &Context, viewport: ViewportId) -> Self {
+        Self { pointer: crate::runtime::frame::held_injected_pointer(ctx, viewport), steps: crate::runtime::frame::held_steps(ctx, viewport) }
+    }
+}
+
 /// A step handed to the input and waiting for its pass.
 struct Flight {
     step: Step,
@@ -353,9 +401,21 @@ struct Flight {
     until: Option<f64>,
     /// What was held before the step: the state again when the step is withdrawn.
     before: Held,
+    /// Where the step's events start in the raw input they were appended to.
+    at: usize,
+    /// How many events the step has once the input is prepared: the Alt-code fold takes a digit out and types a character.
+    prepared: usize,
 }
 
 impl Flight {
+    /// Where the step's events are in `events`, the input of a pass the integration skipped and preserved: the place
+    /// they were appended at, so an equal event of the user's before or after them is not taken for the step's.
+    fn preserved_in(&self, events: &[Event]) -> Option<usize> {
+        let step = &self.step.events;
+        let there = events.get(self.at..self.at + step.len()).is_some_and(|run| !run.is_empty() && *run == step[..]);
+        there.then_some(self.at)
+    }
+
     fn has_not_run(&self, pass_nr: u64) -> bool {
         if self.step.has_pointer() { self.pointer_pass.is_none() } else { self.pass >= pass_nr }
     }
@@ -394,9 +454,12 @@ struct Injected {
     /// pass) makes a lane that frame's first hook never saw. A hook whose pass the integration skipped ran no pass, so
     /// the next hook of that frame is still its first.
     hooked: HashMap<ViewportId, (u64, u64)>,
-    /// How many requests were queued: the serial of the latest.
+    /// How many requests were queued: the serial of the latest. Each request gets the next one, also one that
+    /// queues no step.
     requests: u64,
     withdrawn: bool,
+    /// The requests that lost steps to the withdrawals since [`take_withdrawn`].
+    withdrawn_requests: Vec<u64>,
     /// How a failure names the node of a node action withdrawn because its node is gone ([`take_gone`]).
     gone: Option<String>,
     /// The Caps Lock state injected input sets in place of the platform's.
@@ -418,16 +481,13 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count and pending tagged pointer ownership. H0's pending records
-    /// outlive their scheduled pass, including a discard rerun and a pass-end idle poll.
-    /// A resting step ends in the input hook, which reads the input time.
-    fn settle(&mut self, passes: &[(ViewportId, u64, bool)]) {
-        for (viewport, nr, pending_pointer) in passes {
+    /// each lane's viewport pass count and the input it holds for the next frame. A resting step ends in the input hook,
+    /// which reads the input time; so does a step whose input is still held ([`Step::held_back`]), including across a
+    /// discard rerun and a pass-end idle poll: it runs in a later pass, which the step's request waits for.
+    fn settle(&mut self, passes: &[(ViewportId, u64, HeldBack)]) {
+        for (viewport, nr, held) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane
-                    .flight
-                    .as_ref()
-                    .is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !(flight.step.has_pointer() && *pending_pointer))
+                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.step.held_back(held))
             {
                 lane.flight = None;
             }
@@ -441,6 +501,7 @@ impl Injected {
 /// with no event, whose releases went with the queue.
 fn withdraw_flight(injected: &mut Injected, viewport: ViewportId, events: &mut Vec<Event>) {
     let Some(lane) = injected.lanes.remove(&viewport) else { return };
+    injected.withdrawn_requests.extend(lane.flight.iter().map(|flight| &flight.step).chain(&lane.queue).map(|step| step.request));
     if let Some(flight) = lane.flight {
         remove_event_run(events, &flight.step.events);
         injected.held.insert(viewport, flight.before);
@@ -497,6 +558,7 @@ fn retarget(
     }
     if !stale.is_empty() {
         injected.withdrawn = true;
+        injected.withdrawn_requests.extend(stale);
         injected.gone = gone.or(injected.gone.take());
     }
     discard_held_pointer
@@ -505,12 +567,17 @@ fn retarget(
 /// Removes one contiguous run equal to `step` from `events` (the integration preserves events of a pass it
 /// skipped). A no-op when the run is not present.
 fn remove_event_run(events: &mut Vec<Event>, step: &[Event]) {
-    if step.is_empty() || step.len() > events.len() {
-        return;
-    }
-    if let Some(at) = events.windows(step.len()).position(|window| window == step) {
+    if let Some(at) = event_run(events, step) {
         events.drain(at..at + step.len());
     }
+}
+
+/// Where the first contiguous run equal to `step` starts in `events`.
+fn event_run(events: &[Event], step: &[Event]) -> Option<usize> {
+    if step.is_empty() {
+        return None;
+    }
+    events.windows(step.len()).position(|window| window == step)
 }
 
 /// The input hook's first step: appends the next queued step of `input.viewport_id` to `input.events`. Returns
@@ -523,14 +590,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
     let (pass_nr, focused) = (pass::pass_nr(ctx, viewport), crate::runtime::focus::record(ctx, viewport).focused);
     let frame = pass::frame_nr(ctx, viewport);
     let blurred = input.events.iter().any(|event| matches!(event, Event::WindowFocused(false)));
-    let held = crate::runtime::frame::held_for(ctx, viewport, frame);
-    let held_pointer = crate::runtime::frame::held_injected_pointer(ctx, viewport);
+    let held = HeldBack::of(ctx, viewport);
+    let takes_held = crate::runtime::frame::takes_held(ctx, viewport, frame);
+    let held_pointer = held.pointer;
     let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.has_not_run(pass_nr) && flight.focus != focused);
     // A target change reads the kept tree for the nodes its node actions address.
     let changed = Service::<Injected>::run(ctx, |injected| injected.lanes.get(&viewport).is_some_and(retargets));
     let tree = changed.then(|| super::access::kept_tree(ctx, viewport)).flatten();
     let mut wake = None;
     let mut discard_held_pointer = None;
+    let mut discard_held_keys = None;
     let mut appended = None;
     let follow = Service::<Injected>::run(ctx, |injected| {
         let rerun = injected.hooked.get(&viewport).is_some_and(|&(hooked, passes)| hooked == frame && passes < pass_nr);
@@ -541,8 +610,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
             let unrun = injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.pass >= pass_nr);
             if unrun {
                 withdraw_flight(injected, viewport, &mut input.events);
-            } else if injected.lanes.remove(&viewport).is_some_and(|lane| !lane.queue.is_empty()) {
-                injected.withdrawn = true;
+            } else if let Some(lane) = injected.lanes.remove(&viewport) {
+                // A step whose rest the focus loss cuts short, or whose events are still held, is not done either. Held
+                // keys and text go with the queue; held pointer records still arrive, as after a cancel.
+                let unfinished =
+                    |flight: &&Flight| flight.until.is_some_and(|until| input.time.is_none_or(|now| now < until)) || flight.step.held_back(&held);
+                let cut = lane.flight.as_ref().filter(unfinished).map(|flight| &flight.step);
+                discard_held_keys = cut.filter(|step| !step.has_pointer()).map(Step::id);
+                if cut.is_some() || !lane.queue.is_empty() {
+                    injected.withdrawn = true;
+                    injected.withdrawn_requests.extend(cut.into_iter().chain(&lane.queue).map(|step| step.request));
+                }
             }
             injected.held.remove(&viewport);
             return false;
@@ -573,14 +651,21 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
                 if flight.step.has_pointer() && held_pointer {
                     return !lane.queue.is_empty();
                 }
-                // Non-pointer steps retain their existing held-input scheduling.
-                if !flight.step.has_pointer() && flight.step.events.iter().any(|event| held.contains(event)) {
-                    flight.pass = pass_nr;
-                    flight.raw_in_pass = false;
+                // A non-pointer step acts in the pass that gets its held events: the next frame's first. A rerun of the
+                // frame that held them gets none and leaves the step in flight.
+                if !flight.step.has_pointer() && flight.step.held_back(&held) {
+                    if takes_held {
+                        flight.pass = pass_nr;
+                        flight.raw_in_pass = false;
+                    }
                     return !lane.queue.is_empty();
                 }
                 lane.flight = None;
             } else {
+                // The integration skipped the step's pass and preserved its events: they are still the step's.
+                if flight.raw_in_pass && !flight.step.has_pointer() {
+                    appended = flight.preserved_in(&input.events).map(|at| AppendedStep::of(&flight.step, &input.events, at));
+                }
                 return !lane.queue.is_empty();
             }
         }
@@ -596,10 +681,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
             return !lane.queue.is_empty();
         }
         if let Some(step) = lane.queue.pop_front() {
-            let first = input.events.iter().filter(|event| owned_record(event)).count();
+            let at = input.events.len();
             input.events.extend(step.events.iter().cloned());
-            let end = input.events.iter().filter(|event| owned_record(event)).count();
-            appended = Some(AppendedStep { id: step.id(), records: first..end });
+            appended = Some(AppendedStep::of(&step, &input.events, at));
             if let Some(files) = &step.files {
                 give_files(input, files);
             }
@@ -608,7 +692,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
             let before = held.clone();
             held.apply(&step);
             lane.running = Some(step.request);
-            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, raw_in_pass: true, pointer_pass: None, until, before });
+            lane.flight = Some(Flight {
+                prepared: step.events.len(),
+                step,
+                pass: pass_nr,
+                focus: focused,
+                raw_in_pass: true,
+                pointer_pass: None,
+                until,
+                before,
+                at,
+            });
             return !lane.queue.is_empty();
         }
         false
@@ -616,13 +710,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> HookInput
     if let Some(step) = discard_held_pointer {
         crate::runtime::frame::discard_held_injected_step(ctx, viewport, step);
     }
+    if let Some(step) = discard_held_keys {
+        crate::runtime::frame::take_held_step(ctx, viewport, step);
+    }
     if let Some(seconds) = wake {
         repaint::request_after(ctx, viewport, seconds);
     }
     HookInput { follow, appended }
 }
 
-/// Queues the steps `request` writes from what `viewport` holds once its queue has run, and asks for a pass of it.
+/// Queues the steps `request` writes from what `viewport` holds once its queue has run, marked with the request's
+/// number, and asks for a pass of it.
 fn queue(ctx: &Context, viewport: ViewportId, request: impl FnOnce(&mut Request)) {
     Service::<Injected>::run(ctx, |injected| {
         let mut writing = Request::new(injected.projected(viewport));
@@ -1047,9 +1145,50 @@ fn with_running<R>(ctx: &Context, f: impl FnOnce(Option<&Step>) -> R) -> R {
     })
 }
 
+/// Notes how many events of `step` the prepared input of `viewport` has, before H0 holds any back.
+pub(crate) fn note_prepared(ctx: &Context, viewport: ViewportId, step: StepId, events: usize) {
+    Service::<Injected>::run(ctx, |injected| {
+        if let Some(flight) = injected.lanes.get_mut(&viewport).and_then(|lane| lane.flight.as_mut()).filter(|flight| flight.step.id() == step) {
+            flight.prepared = events;
+        }
+    });
+}
+
 /// Whether the running pass's input carries an injected step: the pass acts for an automation client.
 pub(crate) fn in_pass(ctx: &Context) -> bool {
     with_running(ctx, |step| step.is_some())
+}
+
+/// The number of the request whose step the running pass's input carries, when it carries one ([`last_request`]).
+pub(crate) fn running_request(ctx: &Context) -> Option<u64> {
+    with_running(ctx, |step| step.map(|step| step.request))
+}
+
+/// Whether a step of request `request` still waits in any viewport: queued, resting, or handed to the input with events
+/// held for the next frame (behind a real press, H0). A step whose events its pass got does not wait, so at the end of a pass
+/// whose step was its request's last the request has run.
+pub(crate) fn request_queued(ctx: &Context, request: u64) -> bool {
+    let flies = |lane: &Lane| lane.flight.as_ref().is_some_and(|flight| flight.step.request == request);
+    let rests = |lane: &Lane| flies(lane) && lane.flight.as_ref().is_some_and(|flight| flight.until.is_some());
+    let (queued, flying) = Service::<Injected>::run(ctx, |injected| {
+        let queued = injected.lanes.values().any(|lane| rests(lane) || lane.queue.iter().any(|step| step.request == request));
+        let flying: Vec<ViewportId> = injected.lanes.iter().filter(|(_, lane)| flies(lane)).map(|(viewport, _)| *viewport).collect();
+        (queued, flying)
+    });
+    queued
+        || flying.into_iter().any(|viewport| {
+            // Read outside the service, which holds the context's data while it runs.
+            let held = HeldBack::of(ctx, viewport);
+            Service::<Injected>::run(ctx, |injected| {
+                injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.step.held_back(&held))
+            })
+        })
+}
+
+/// The number of the latest request queued: a request queued after it gets a higher one. Requests are numbered in
+/// the order they are queued, across viewports; a request that queues no step still takes its number.
+pub(crate) fn last_request(ctx: &Context) -> u64 {
+    Service::<Injected>::run(ctx, |injected| injected.requests)
 }
 
 /// The pen's reading the running pass's injected step carries: the pass reads it in place of the tablet's.
@@ -1076,17 +1215,34 @@ pub(crate) fn withdraw(ctx: &Context, viewport: ViewportId) {
 }
 
 /// Drops every queue and step in flight, and the keys held with no event; true when anything was pending. The buttons
-/// and keys the delivered steps hold stay held until a release.
+/// and keys the delivered steps hold stay held until a release. Events of a step in flight that are held for the next
+/// frame (behind a real press, H0) are dropped too, so a cancelled key or text never arrives; what a wholly undelivered
+/// step held is let go, and its digits leave the Alt code under way. Held pointer records still arrive, with their
+/// injected origin.
 pub(crate) fn cancel(ctx: &Context) -> bool {
-    Service::<Injected>::run(ctx, |injected| {
+    let (pending, flights) = Service::<Injected>::run(ctx, |injected| {
         let pending = injected.lanes.values().any(|lane| lane.flight.is_some() || !lane.queue.is_empty());
-        injected.lanes.clear();
+        let flights: Vec<(ViewportId, Flight)> =
+            injected.lanes.drain().filter_map(|(viewport, lane)| lane.flight.map(|flight| (viewport, flight))).collect();
         injected.gone = None;
+        (pending, flights)
+    });
+    // Outside the service, which holds the context's data while it runs.
+    let mut undelivered = Vec::new();
+    for (viewport, flight) in flights.into_iter().filter(|(_, flight)| !flight.step.has_pointer()) {
+        let dropped = crate::runtime::frame::take_held_step(ctx, viewport, flight.step.id());
+        if dropped > 0 && dropped == flight.prepared {
+            super::input::forget_alt_code_step(ctx, viewport, flight.step.id());
+            undelivered.push((viewport, flight.before));
+        }
+    }
+    Service::<Injected>::run(ctx, |injected| {
+        injected.held.extend(undelivered);
         for held in injected.held.values_mut() {
             held.silent.clear();
         }
-        pending
-    })
+    });
+    pending
 }
 
 /// Ends the injection session of the context: drops every queue and step in flight ([`cancel`]), queues the release of
@@ -1122,19 +1278,21 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
     settled(ctx, ending)
 }
 
+/// Whether egui runs the running pass again (`request_discard`), so the pass after it draws what an injected step did.
+pub(crate) fn pass_reruns(ctx: &Context) -> bool {
+    crate::runtime::frame::running(ctx).is_some() && ctx.will_discard()
+}
+
 /// Settles the steps whose pass has run, `ending`'s running pass included, and says whether nothing is left. A drag
 /// the input released whose drop waits for the next pass is not done: a reply in the release's pass would let a
 /// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
-    let passes: Vec<(ViewportId, u64, bool)> = viewports
+    let passes: Vec<(ViewportId, u64, HeldBack)> = viewports
         .into_iter()
         .map(|viewport| {
-            (
-                viewport,
-                pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))),
-                crate::runtime::frame::held_injected_pointer(ctx, viewport),
-            )
+            let nr = pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport)));
+            (viewport, nr, HeldBack::of(ctx, viewport))
         })
         .collect();
     let empty = Service::<Injected>::run(ctx, |injected| {
@@ -1146,7 +1304,15 @@ fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
 
 /// Whether a step was withdrawn since the last call.
 pub(crate) fn take_withdrawn(ctx: &Context) -> bool {
-    Service::<Injected>::run(ctx, |injected| std::mem::take(&mut injected.withdrawn))
+    Service::<Injected>::run(ctx, |injected| {
+        injected.withdrawn_requests.clear();
+        std::mem::take(&mut injected.withdrawn)
+    })
+}
+
+/// Whether request `request` lost a step to a withdrawal since the last [`take_withdrawn`].
+pub(crate) fn request_withdrawn(ctx: &Context, request: u64) -> bool {
+    Service::<Injected>::run(ctx, |injected| injected.withdrawn_requests.contains(&request))
 }
 
 /// How a failure names the node of a node action withdrawn since the last call because its node is gone.
@@ -1168,4 +1334,26 @@ pub fn hook_without_pass(ctx: &Context, viewport: ViewportId) -> Vec<Event> {
 #[cfg(feature = "testing")]
 pub fn move_focus_without_pass(ctx: &Context, viewport: ViewportId, id: Id) {
     crate::runtime::focus::with_viewport(ctx, viewport, |state| state.record.focused = Some(id));
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod ownership_tests {
+    use super::{Event, ViewportId, input_hook};
+    use crate::testing::{Frames, trial};
+
+    /// The integration skips a pass and preserves its input: the step keeps its own event there, not the user's equal
+    /// one before it, so a cancel does not drop what the user typed.
+    #[trial]
+    fn a_preserved_step_keeps_its_own_event_beside_an_equal_one() {
+        let mut frames = Frames::new();
+        frames.idle(2, |_| {});
+        let ctx = frames.ctx.clone();
+        crate::runtime::windows::WindowHost::of(&ctx).inject_text(ViewportId::ROOT, "x");
+        let mut input = egui::RawInput { events: vec![Event::Text("x".into())], ..egui::RawInput::default() };
+        for pass in ["the pass that took the step", "the pass that replays it"] {
+            let owned = input_hook(&ctx, &mut input).appended.map(|step| step.others);
+            assert_eq!(input.events.len(), 2, "{pass}: the user's text and the step's");
+            assert_eq!(owned, Some(1..2), "{pass}: the step owns the second one");
+        }
+    }
 }

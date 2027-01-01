@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation, craft-ui-contract: a reply to injected input says what that input was refused
+
+- `Reply::AfterInputRequest` (`Reply::after_input_request`) waits for one request's input, and
+  `ControlChannel::input_refused` adds a refusal, such as a disabled shortcut, to that request's reply. The reply is then
+  `{"ok": false, "error": <first>, "errors": [...]}`, with `"truncated": true` past `MAX_INPUT_REFUSALS` (64).
+  `input_reply` builds it. `Reply::AfterInput` answers as before.
+- `WindowHost::injected_last_request` and `injected_running_request` name the latest request and the one whose input the
+  running pass carries. `injected_request_queued` and `injected_request_withdrawn` say whether a request still has input
+  waiting, or lost some to a withdrawal.
+- A request whose input had run when the rest was cancelled gets its own reply and not `input cancelled`. Input withdrawn
+  from one window no longer cancels such a request that waits in another.
+- An injected key or text held for the next frame, behind a real pointer press, no longer arrives after it was
+  cancelled or the window lost the focus, and a cancelled Alt+digit is not part of the next Alt code.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
