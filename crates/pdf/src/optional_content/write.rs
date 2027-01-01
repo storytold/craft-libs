@@ -44,9 +44,10 @@ pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
     if layers.is_empty() {
         return Ok(());
     }
-    // Built on a copy and kept only when the whole edit succeeds.
-    let mut staged = doc.clone();
+    // Built on a copy and kept only when the whole edit succeeds; the copy is charged first.
     let work = Rc::new(Work::of(doc));
+    work.charge_dict(doc.trailer())?;
+    let mut staged = doc.clone();
     work.finish(edit_layers(&mut staged, layers, edit, &RefCounts::of(doc), &work))?;
     *doc = staged;
     Ok(())
@@ -62,9 +63,14 @@ pub(super) fn edit_layers(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
         require_group(&mut reader, &listed, *layer)?;
     }
     let switched = edit.visible.map(|visible| shown_otherwise(&mut reader, &layers, visible)).unwrap_or_default();
-    let before = doc.clone();
+    let before = if edit.sets_outputs() {
+        work.charge_dict(doc.trailer())?;
+        Some(doc.clone())
+    } else {
+        None
+    };
     apply(doc, &layers, edit, &switched, counts, work)?;
-    if edit.sets_outputs() {
+    if let Some(before) = before {
         if let Some(visible) = edit.visible {
             follow_view_state(doc, &layers, visible, work)?;
         }
@@ -231,7 +237,8 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let work = Rc::new(Work::of(doc));
     // The new group is a value this call makes, charged like a copied one.
     work.charge(&group)?;
-    // Built on a copy and kept only when the whole addition succeeds.
+    // Built on a copy and kept only when the whole addition succeeds; the copy is charged first.
+    work.charge_dict(doc.trailer())?;
     let mut staged = doc.clone();
     let layer = staged.add(group);
     let mut counts = RefCounts::of(doc);
@@ -291,7 +298,7 @@ fn push(list: &mut Object, item: Object) {
 }
 
 fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, switched: bool, work: &Rc<Work>) -> Result<(), LayerError> {
-    if let Some(name) = &edit.name {
+    if let Some(name) = edit.name.as_deref().filter(|name| !has_name(&mut work.reader(doc), group, name)) {
         let name = Object::String(PdfString::text(name));
         work.charge(&name)?;
         group.set("Name", name);
@@ -308,6 +315,11 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, switched: 
         states.push(("View", "ViewState", Some(if visible { "ON" } else { "OFF" })));
     }
     set_usage(doc, group, &states, work)
+}
+
+/// Whether `group`'s `/Name`, followed through references, is a string that decodes to `name`.
+fn has_name(reader: &mut Reader, group: &Dict, name: &str) -> bool {
+    matches!(&*reader.entry(group, b"Name"), Object::String(s) if s.text_eq(name))
 }
 
 fn has_view_state(reader: &mut Reader, group: &Dict) -> bool {

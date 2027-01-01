@@ -325,3 +325,22 @@ fn the_name_of_a_new_layer_counts_against_the_work_of_the_call() {
     let new = add_layer(&mut doc, &"n".repeat(1_000_000), &edit()).unwrap();
     assert_eq!(properties(&doc, new).unwrap().name.len(), 1_000_000);
 }
+
+/// A document whose trailer holds a string too large to be copied within the limit on one call.
+fn with_a_huge_trailer() -> (Document, Vec<ObjRef>) {
+    let (mut doc, l) = many(1, Dict::new());
+    let huge = craft_pdf::cos::PdfString { bytes: vec![b'x'; 40_000_000], hex: false };
+    doc.trailer_mut().set("Huge", Object::String(huge));
+    (doc, l)
+}
+
+#[test]
+fn a_trailer_too_large_to_copy_is_refused_before_it_is_copied_and_the_document_is_as_it_was() {
+    let (mut doc, l) = with_a_huge_trailer();
+    let before = written(&doc);
+    for change in [LayerEdit { locked: Some(true), ..edit() }, print(OutputState::Never)] {
+        assert_eq!(set_properties_all(&mut doc, &l, &change), Err(LayerError::TooMuchWork));
+    }
+    assert_eq!(add_layer(&mut doc, "New", &edit()), Err(LayerError::TooMuchWork));
+    assert_eq!(written(&doc), before);
+}

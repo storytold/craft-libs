@@ -1410,3 +1410,36 @@ fn many_applications_that_share_a_list_within_the_budget_are_all_edited() {
     assert_eq!(apps.len(), 300);
     assert!(apps.iter().all(|a| !lists(&doc.resolve(a.as_dict().unwrap().get(b"OCGs").unwrap()), layer)));
 }
+
+/// The `/Name` entry of `layer`'s group as stored.
+fn stored_name(doc: &Document, layer: ObjRef) -> Option<Object> {
+    doc.get(layer).as_dict().and_then(|g| g.get(b"Name").cloned())
+}
+
+#[test]
+fn a_name_that_reads_as_asked_is_kept_as_stored() {
+    use craft_pdf::cos::PdfString;
+    let utf16 = PdfString { bytes: vec![0xFE, 0xFF, 0, b'W', 0, b'a', 0, b'l', 0, b'l', 0, b's'], hex: false };
+    let hex = PdfString { bytes: b"Walls".to_vec(), hex: true };
+    for stored in [Object::String(utf16), Object::String(hex), Object::Ref(ObjRef::new(900, 0))] {
+        let (mut doc, l) = layered(&["Other"], Dict::new(), true);
+        let stored = match stored {
+            Object::Ref(_) => Object::Ref(doc.add(Object::String(PdfString::text("Walls")))),
+            direct => direct,
+        };
+        let mut group = doc.get(l[0]).as_dict().unwrap().clone();
+        group.set("Name", stored.clone());
+        doc.set(l[0], Object::Dict(group));
+        let name_only = LayerEdit { name: Some("Walls".into()), ..edit() };
+        set_properties(&mut doc, l[0], &name_only).unwrap();
+        assert_eq!(stored_name(&doc, l[0]), Some(stored.clone()));
+        let both = LayerEdit { name: Some("Walls".into()), locked: Some(true), ..edit() };
+        set_properties(&mut doc, l[0], &both).unwrap();
+        assert_eq!(stored_name(&doc, l[0]), Some(stored), "the name stays as stored while the lock changes");
+        let p = properties(&doc, l[0]).unwrap();
+        assert!(p.locked);
+        assert_eq!(p.name, "Walls");
+        set_properties(&mut doc, l[0], &LayerEdit { name: Some("Doors".into()), ..edit() }).unwrap();
+        assert_eq!(properties(&doc, l[0]).unwrap().name, "Doors");
+    }
+}

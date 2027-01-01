@@ -292,6 +292,28 @@ impl Work {
     }
 }
 
+impl Work {
+    /// Charges a copy of `dict`, about to be made, at what [`Work::charge`] gives `Object::Dict(dict)`,
+    /// without making one.
+    pub(crate) fn charge_dict(&self, dict: &Dict) -> Result<(), LayerError> {
+        self.finish(Ok(()))?;
+        let limit = self.opened.get();
+        let mut size = 1usize;
+        for (key, value) in dict.iter() {
+            size = size.saturating_add(1).saturating_add(key.len().div_ceil(BYTES_PER_VALUE));
+            let rest = limit.checked_sub(size).ok_or(LayerError::TooMuchWork)?;
+            size = size.saturating_add(values_in(value, rest).ok_or(LayerError::TooMuchWork)?);
+        }
+        if size > limit {
+            return Err(LayerError::TooMuchWork);
+        }
+        #[cfg(test)]
+        CHARGED.set(CHARGED.get().saturating_add(size));
+        self.opened.set(limit - size);
+        Ok(())
+    }
+}
+
 /// The bytes of `object`'s own text, when it is a name or a string.
 pub(crate) fn text_len(object: &Object) -> usize {
     match object {
@@ -370,6 +392,52 @@ mod tests {
         assert_eq!(values_in(&text, 1000), Some(101));
         assert_eq!(values_in(&Object::name("A"), 100), Some(2), "a short name is an allocation too");
         assert_eq!(values_in(&Object::name(""), 100), Some(1));
+    }
+
+    #[test]
+    fn a_dictionary_is_charged_as_the_value_that_holds_it_without_being_copied() {
+        let mut dict = Dict::new();
+        dict.set("Key", Object::Array(vec![nulls(10), Object::String(PdfString { bytes: vec![b'a'; 3200], hex: false })]));
+        dict.set("Other", Object::name("A"));
+        let (by_dict, by_value) = (Work::with_limits(1000, 0), Work::with_limits(1000, 0));
+        assert_eq!(by_dict.charge_dict(&dict), Ok(()));
+        assert_eq!(by_value.charge(&Object::Dict(dict.clone())), Ok(()));
+        assert_eq!(by_dict.opened.get(), by_value.opened.get());
+        assert!(by_dict.opened.get() < 1000 - 100, "the text of the string is charged");
+        assert_eq!(Work::with_limits(50, 0).charge_dict(&dict), Err(LayerError::TooMuchWork));
+    }
+
+    #[test]
+    fn every_copy_of_the_trailer_an_edit_keeps_is_charged_and_none_is_made_for_a_plain_edit_twice() {
+        let trailer = |doc: &Document| {
+            let work = Work::with_limits(usize::MAX, 0);
+            work.charge_dict(doc.trailer()).unwrap();
+            usize::MAX - work.opened.get()
+        };
+        let mut doc = Document::new_empty();
+        doc.trailer_mut().set("Big", Object::String(PdfString { bytes: vec![b'a'; 32_000], hex: false }));
+        let weight = trailer(&doc);
+        assert!(weight > 1000);
+        let mut group = Dict::new();
+        group.set("Type", Object::name("OCG"));
+        let layer = doc.add(Object::Dict(group));
+        let list = Object::Array(vec![Object::Ref(layer)]);
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", list);
+        let mut catalog = Dict::new();
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        let weight = trailer(&doc);
+        let charged_by = |edit: &LayerEdit| {
+            CHARGED.set(0);
+            set_properties_all(&mut doc.clone(), &[layer], edit).unwrap();
+            CHARGED.get()
+        };
+        let plain = charged_by(&LayerEdit { locked: Some(true), ..LayerEdit::default() });
+        let outputs = charged_by(&LayerEdit { print: Some(OutputState::Never), ..LayerEdit::default() });
+        assert!((weight..2 * weight).contains(&plain), "one copy: {plain} values, the trailer is {weight}");
+        assert!(outputs >= 2 * weight, "two copies: {outputs} values, the trailer is {weight}");
     }
 
     #[test]

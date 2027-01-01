@@ -47,7 +47,7 @@ impl RefCounts {
         }
         let mut counts: HashMap<u32, u32> = numbers.into_iter().map(|num| (num, 0)).collect();
         let mut nodes = 0usize;
-        me.tally(&Object::Dict(doc.trailer().clone()), &mut counts, &mut nodes);
+        me.tally_all(doc.trailer().iter().map(|(_, value)| value).collect(), &mut counts, &mut nodes);
         let mut left = max_read;
         let mut objects = doc.scan_objects_checked();
         while let (Some((_, object)), read) = measured(|| objects.next()) {
@@ -68,7 +68,11 @@ impl RefCounts {
     }
 
     fn tally(&mut self, root: &Object, counts: &mut HashMap<u32, u32>, nodes: &mut usize) {
-        let mut stack = vec![root];
+        self.tally_all(vec![root], counts, nodes);
+    }
+
+    /// Counts the references in every one of `stack`'s values and what they hold.
+    fn tally_all(&mut self, mut stack: Vec<&Object>, counts: &mut HashMap<u32, u32>, nodes: &mut usize) {
         while let Some(object) = stack.pop() {
             *nodes = nodes.saturating_add(1 + text_len(object) / BYTES_PER_VALUE);
             let nested = object.as_array().map_or(0, Vec::len);
