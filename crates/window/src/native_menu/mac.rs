@@ -107,25 +107,6 @@ pub(super) fn begin_system_panel(app: &AppMenu, edit: &Menu, wake: Wake) -> Opti
             panel.open.fetch_add(1, Ordering::AcqRel);
             return Some(SystemPanelGuard { open: panel.open.clone(), wake });
         }
-        // A caller cannot smuggle application commands into the system responder menu.
-        if edit.children.iter().any(|node| {
-            !matches!(
-                node,
-                Node::Separator
-                    | Node::Platform {
-                        kind: Platform::Undo
-                            | Platform::Redo
-                            | Platform::Cut
-                            | Platform::Copy
-                            | Platform::Paste
-                            | Platform::Delete
-                            | Platform::SelectAll,
-                        ..
-                    }
-            )
-        }) {
-            return None;
-        }
         let nsapp = NSApplication::sharedApplication(mtm);
         let original = nsapp.mainMenu()?;
         let windows = nsapp.windowsMenu();

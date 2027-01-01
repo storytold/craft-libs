@@ -71,7 +71,31 @@ impl Drop for SystemPanelGuard {
 /// modal loop. The menu contains only platform responder commands and no app command IDs.
 /// Call on the main thread. Returns `None` without a full native bar or if AppKit refused it.
 pub fn begin_system_panel(app: &AppMenu, edit: &Menu, wake: Wake) -> Option<SystemPanelGuard> {
+    if !system_panel_edit_is_safe(edit) {
+        return None;
+    }
     imp::begin_system_panel(app, edit, wake)
+}
+
+/// Only plain, standard responder commands may enter the panel menu, including on nested calls.
+fn system_panel_edit_is_safe(edit: &Menu) -> bool {
+    edit.kind == MenuKind::Plain
+        && edit.children.iter().all(|node| {
+            matches!(
+                node,
+                Node::Separator
+                    | Node::Platform {
+                        kind: Platform::Undo
+                            | Platform::Redo
+                            | Platform::Cut
+                            | Platform::Copy
+                            | Platform::Paste
+                            | Platform::Delete
+                            | Platform::SelectAll,
+                        ..
+                    }
+            )
+        })
 }
 
 /// Whether an explicit system-panel guard is still holding the responder menu. On the main
@@ -432,5 +456,58 @@ impl NativeBar {
     /// thread and on platforms without such panels.
     pub fn system_panel_has_keys(&self) -> bool {
         self.0.system_panel_has_keys()
+    }
+}
+
+#[cfg(test)]
+mod system_panel_tests {
+    use super::*;
+
+    #[test]
+    fn only_standard_text_responder_commands_are_admitted() {
+        let item = |kind| Node::Platform { kind, title: format!("{kind:?}") };
+        let edit = Menu::new(
+            "Edit",
+            MenuKind::Plain,
+            [Platform::Undo, Platform::Redo, Platform::Cut, Platform::Copy, Platform::Paste, Platform::Delete, Platform::SelectAll]
+                .into_iter()
+                .map(item)
+                .chain([Node::Separator])
+                .collect(),
+        );
+        assert!(system_panel_edit_is_safe(&edit));
+        for node in [
+            Node::Item(Item::new("file.close", "Close")),
+            item(Platform::CloseWindow),
+            item(Platform::Services),
+            Node::Submenu { label: "Nested".into(), children: vec![item(Platform::Paste)] },
+        ] {
+            let invalid = Menu::new("Edit", MenuKind::Plain, vec![node]);
+            assert!(!system_panel_edit_is_safe(&invalid));
+            assert!(begin_system_panel(&AppMenu::english("Sample"), &invalid, Arc::new(|| {})).is_none());
+        }
+        for kind in [MenuKind::Windows, MenuKind::Help] {
+            assert!(!system_panel_edit_is_safe(&Menu::new("Edit", kind, edit.children.clone())));
+        }
+    }
+
+    #[test]
+    fn last_guard_wakes_once_even_when_released_on_a_worker() {
+        let open = Arc::new(AtomicUsize::new(2));
+        let count = Arc::new(AtomicUsize::new(0));
+        let wake: Wake = {
+            let count = count.clone();
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::AcqRel);
+            })
+        };
+        let first = SystemPanelGuard { open: open.clone(), wake: wake.clone() };
+        let second = SystemPanelGuard { open: open.clone(), wake };
+        drop(first);
+        assert_eq!(open.load(Ordering::Acquire), 1);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        std::thread::spawn(move || drop(second)).join().unwrap();
+        assert_eq!(open.load(Ordering::Acquire), 0);
+        assert_eq!(count.load(Ordering::Acquire), 1);
     }
 }
