@@ -114,16 +114,23 @@ pub struct SliceRules {
     pub modifiers: bool,
     /// Shift-click in Select adds or removes a slice from the selection.
     pub multi_select: bool,
+    /// Shift's square has the drag's shorter side (from the centre, the shorter half extent) instead of the longer one.
+    pub square_shorter: bool,
+    /// Space held moves the Normal-style slice being drawn, and letting it go resumes sizing.
+    pub space_moves: bool,
     /// Shift held during a move of a user slice keeps it horizontal or vertical (the axis the pointer travelled
     /// further along), and Alt held at the press makes the move a copy ([`SliceEvent::Move`]'s `copy`).
     pub move_modifiers: bool,
 }
 
 impl SliceRules {
-    /// Photoshop's: no drawing modifiers, one selected slice, Shift and Alt on a move.
-    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false, move_modifiers: true };
-    /// Illustrator's: Shift square, Alt from the centre, Shift-click multi-select.
-    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true, move_modifiers: false };
+    /// Photoshop's: Shift square of the shorter dragged side, Alt from the centre and Space moves the slice being
+    /// drawn; one selected slice, Shift and Alt on a move.
+    pub const PHOTOSHOP: SliceRules =
+        SliceRules { modifiers: true, multi_select: false, square_shorter: true, space_moves: true, move_modifiers: true };
+    /// Illustrator's: Shift square of the longer dragged side, Alt from the centre, Shift-click multi-select.
+    pub const ILLUSTRATOR: SliceRules =
+        SliceRules { modifiers: true, multi_select: true, square_shorter: false, space_moves: false, move_modifiers: false };
 }
 
 impl Default for SliceRules {
@@ -530,5 +537,7 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     snap_both(by.y, x_at, y_at, x_holds).to_vec2()
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod modifier_tests;
 #[cfg(test)]
 pub(crate) mod snapped_handle_tests;
