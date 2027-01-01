@@ -32,10 +32,11 @@ const SIZES: [(f32, f32); 3] = [(200.0, 160.0), (150.0, 200.0), (220.0, 120.0)];
 fn inter() -> Option<Vec<u8>> {
     let dir = std::env::var_os(reference::FONT_DIR_ENV)
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/craft-pdf-test-fonts")))?;
-    let font = std::fs::read(dir.join(reference::FONT_FILE)).ok();
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/craft-pdf-test-fonts")));
+    let font = dir.as_ref().and_then(|dir| std::fs::read(dir.join(reference::FONT_FILE)).ok());
     if font.is_none() {
-        eprintln!("skipped: no {} in {}", reference::FONT_FILE, dir.display());
+        let place = dir.map(|dir| format!(" in {}", dir.display())).unwrap_or_default();
+        eprintln!("SKIPPED: no {}{place}; set {} to its folder", reference::FONT_FILE, reference::FONT_DIR_ENV);
     }
     font
 }

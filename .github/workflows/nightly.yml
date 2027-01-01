@@ -93,9 +93,9 @@ jobs:
       dev-strip: true
       timeout-minutes: 120
       tools: cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: WGPU_BACKEND=vulkan
+      linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
       # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
         GIT_HTTP_LOW_SPEED_LIMIT=1000

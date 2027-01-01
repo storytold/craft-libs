@@ -26,6 +26,14 @@ def load(name):
 
 gen, stage = load("gen-ci-root"), load("library-stage")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+# The start of a program in place of cargo: in a test run it writes a report without tests where its settings want one.
+WRITE_REPORT = """import sys, tomllib
+if "--tool-config-file" in sys.argv:
+    with open(sys.argv[sys.argv.index("--tool-config-file") + 1].partition(":")[2], "rb") as settings:
+        report = tomllib.load(settings)["profile"]["default"]["junit"]["path"]
+    with open(report, "w") as file:
+        file.write("<testsuites/>")
+"""
 
 
 def dependency(name, req="^1.2.3", kind="dev", source=REGISTRY, path=None, target=None, features=(), default=True):
@@ -195,8 +203,8 @@ class Stage(unittest.TestCase):
             plan, summary = Path(folder) / "plan.json", Path(folder) / "summary"
             summary.touch()
             plan.write_text(json.dumps({"groups": [GROUP]}))
-            program = [sys.executable, "-c", cargo]
-            stub = mock.patch.object(stage, "nextest", lambda group, root: program)
+            program = [sys.executable, "-c", WRITE_REPORT + cargo]
+            stub = mock.patch.object(stage, "nextest", lambda group, root: [*program, "nextest", "run"])
             env = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)})
             with stub, env, mock.patch.object(stage, "LIBRARIES", program), contextlib.redirect_stdout(io.StringIO()) as printed:
                 status = stage.main([word.replace("PLAN", str(plan)) for word in arguments])
@@ -223,6 +231,11 @@ class Stage(unittest.TestCase):
         for given in ({}, {"CRAFT_UI_AUDIT_REPLAY": "1"}):
             with self.subTest(given), mock.patch.dict(os.environ, given):
                 self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=audited)[0], 0)
+
+    def test_every_test_run_lists_the_tests_that_skip_something(self):
+        """scripts/early-tests.py runs the command, with its own settings for the report."""
+        listed = "import sys; raise SystemExit('--tool-config-file' not in sys.argv)"
+        self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=listed)[0], 0)
 
     def test_a_group_outside_the_plan_is_refused(self):
         for number in ("0", "2"):

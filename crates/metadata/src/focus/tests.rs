@@ -412,7 +412,10 @@ fn cameras_that_can_have_a_point() {
 /// to; skipped without it. No user file is part of the repository.
 #[test]
 fn real_sony_files_match_exiftool() {
-    let Ok(dir) = std::env::var("LIGHTCRAFT_FOCUS_SAMPLES") else { return };
+    let Ok(dir) = std::env::var("LIGHTCRAFT_FOCUS_SAMPLES") else {
+        eprintln!("SKIPPED: set LIGHTCRAFT_FOCUS_SAMPLES to the photo folder that has the files of this test");
+        return;
+    };
     let dir = std::path::Path::new(&dir);
     type Want = Option<([f64; 4], [f64; 2], &'static [&'static str])>;
     // (file, EXIF orientation, ExifTool's FocusLocation and FocusFrameSize, the words we show; None = no point)

@@ -433,8 +433,7 @@ fn address(ui: &mut Ui, words: &FontSourcesWords, row: &mut SourceRow, called: &
     let before = edit.draft.clone();
     let field = rename_field(Bind::bound(&mut edit.draft), &words.address_of.fill(&[("source", called)]))
         .id_salt(("address-field", edit.key))
-        .sizing(Sizing::FillWidth)
-        .submits();
+        .sizing(Sizing::FillWidth);
     let field = match &edit.error {
         Some(error) => field.description(error.clone()),
         None => field,
