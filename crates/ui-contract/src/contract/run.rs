@@ -2178,6 +2178,12 @@ fn extent_step(
     stage: &mut MemoryStage,
 ) -> Vec2 {
     let (ctx, facts, shape, sizing, id) = (&begun.ctx, &begun.facts, begun.shape, begun.sizing, begun.id);
+    // As in measure_shape, leaves have no children to measure. Their own size still comes
+    // from measure_step. Avoid opening a nested measuring run and saving its Auto ids.
+    if sizing && shape == ShapeKind::Leaf {
+        return Vec2::ZERO;
+    }
+
     let env = begun.env();
     // A body root with parts steps its press machine before its measuring run, so the body reads this pass's part
     // presses in both runs (`BodyCx::part_press`) and its host reads them before it places the body. Step 8 finds the
