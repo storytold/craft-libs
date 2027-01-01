@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -658,6 +658,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
     /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
     /// host opens its own settings.
     #[prop(flag)]
@@ -705,6 +709,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
@@ -742,6 +747,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
             output_settings,
             browser_preview,
             optimize_start,
@@ -938,6 +944,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
                         output_settings,
                         has_slices: !slices.is_empty(),
                     };
@@ -1163,9 +1170,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG and lossy WebP at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {

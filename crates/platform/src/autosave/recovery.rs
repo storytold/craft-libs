@@ -227,7 +227,8 @@ impl RecoveryStore {
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
-    /// under its key with what the file system knows, unless it is empty.
+    /// under its key with what the file system knows, unless it is empty. A folder, a FIFO or another thing with the name
+    /// of a copy is not listed, so every path is one that a program can read to its end.
     // pc: crates/format/src/autosave.rs:361 recover
     pub fn leftovers(&self) -> Vec<RecoveryEntry> {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return Vec::new() };
@@ -236,7 +237,7 @@ impl RecoveryStore {
         for e in read.flatten() {
             let Ok(name) = e.file_name().into_string() else { continue };
             let Some((stem, ext)) = name.split_once('.') else { continue };
-            if stem.is_empty() || ext == "lock" || sanitize_key(stem) != stem {
+            if stem.is_empty() || ext == "lock" || sanitize_key(stem) != stem || migrate::is_no_file(&e.path()) {
                 continue;
             }
             keys.entry(stem.to_owned()).or_default().push((ext.to_owned(), e.path()));

@@ -239,6 +239,20 @@ fn the_zoom_field_reads_ratios_and_one_separator_and_refuses_the_rest() {
     }
 }
 
+/// Left moves the caret in a zoom that is being typed, so a digit goes in before the last one (#3163).
+#[trial]
+fn left_moves_the_caret_in_a_typed_zoom() {
+    let (mut fixture, kept) = focused(false, false);
+    fixture.type_text("20");
+    fixture.settle();
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    fixture.type_text("5");
+    fixture.settle();
+    assert_eq!(text(&fixture), "250");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(close(kept.zoom(), 250.0), "Enter applies the corrected zoom: {}", kept.zoom());
+}
+
 /// A press on a part declared `holds_drafts` keeps the field's focus and its draft, which it writes in the field's own
 /// form and selects; the next Enter applies it. The part is inert and no shape wins the press, so the rule is that of
 /// the part under the point. A press on a button applies the draft.

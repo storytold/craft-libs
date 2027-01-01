@@ -34,7 +34,7 @@ mod words;
 pub(crate) mod label_click_tests;
 
 pub use bar::{ArtboardBar, ArtboardBarOutput, ArtboardBarTarget, ArtboardCommand};
-pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput};
+pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput, ArtboardOverlayStyle};
 pub use properties::{ArtboardProperties, ArtboardPropertiesOutput};
 pub use tool::ArtboardTool;
 pub use words::{ArtboardToolWords, ArtboardWords};

@@ -13,9 +13,11 @@ workspace = true
 [features]
 default = []
 # The chat panel (egui, on craft-ui components and theme tokens).
-ui = ["dep:craft-ui", "dep:egui", "dep:craft-theme"]
+ui = ["dep:craft-atomic", "dep:craft-ui", "dep:egui", "dep:craft-theme"]
 
 [dependencies]
+# The rename that gives a saved chat its name back and never replaces a newer file.
+craft-atomic = { workspace = true, optional = true }
 # The agent folders every tool call is confined to (`Roots`), and the MCP initialize handshake.
 craft-mcp = { workspace = true }
 # The JSON-RPC envelopes of the loopback MCP endpoint, and bounded line reads of the agents' output.

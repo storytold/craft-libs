@@ -6,7 +6,7 @@ use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
     DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, HeaderPlace, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea,
-    Splitter, Titles, WindowMenuRows,
+    Splitter, Titles, WindowMenuRows, ZoneRule,
 };
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
@@ -181,7 +181,7 @@ fn two_panels(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(DockGroup<'static, usize>, covers = [Default])]
 fn a_group_in_a_window(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let panels = titles(&[LAYERS, CHANNELS]);
-    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).in_window().show(ui, |_, _| ()).output.into()
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).zones(ZoneRule::Window).show(ui, |_, _| ()).output.into()
 }
 
 /// A group in an iconic column's flyout: its header shows the Float button, which floats the shown panel where the

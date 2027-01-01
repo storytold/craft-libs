@@ -15,19 +15,29 @@ use egui::{Rect, Vec2};
 /// since touching slots have no spacing around them.
 pub(super) const SLOT_SIZE: Vec2 = Vec2::splat(24.0);
 
+/// The style of the layer filter's icon toggles: the kinds, and the Smart Object filter's.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(crate) struct KindButtonStyle {
+#[non_exhaustive]
+pub struct KindButtonStyle {
+    /// The whole slot: clear, with the corners of the plate and of the focus ring.
     #[style(surface)]
-    surface: SurfaceLook,
-    plate: SurfaceLook,
-    plate_visible: Stateful<f32>,
-    press_preview: Stateful<f32>,
+    pub surface: SurfaceLook,
+    /// The plate behind the glyph of a hovered, pressed or chosen toggle: its fill and border. Its
+    /// corners are `surface`'s.
+    pub plate: SurfaceLook,
+    /// The states the plate shows in: 1 to show it, 0 to leave it out, with no fade between them.
+    pub plate_visible: Stateful<f32>,
+    /// The states in which the plate takes its pressed look at once, without the fade: above 0 while held down.
+    pub press_preview: Stateful<f32>,
+    /// The size of a slot (the least size), which the plate fills. Padding only makes a slot larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The glyph: `size.icon.md` in `text.normal`, no larger than the slot.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
 }
 
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -74,7 +84,7 @@ impl Component for KindButton<'_> {
             // The root keeps its corners for the standard focus ring. The filter plate is painted
             // below, so an idle off button cannot retain an animated fill or edge after cancellation.
             surface: SurfaceLook::new(Stateful::new(clear)).radius(dropdown.radius),
-            plate: SurfaceLook::new(fill).radius(dropdown.radius).border(border, cx.tokens.stroke.thin),
+            plate: SurfaceLook::new(fill).border(border, cx.tokens.stroke.thin),
             plate_visible: Stateful::new(1.0).off(States::new(0.0, 1.0, 1.0, 1.0)).when(Flags::CHECKED, 1.0),
             press_preview: Stateful::new(0.0).off(States::new(0.0, 0.0, 1.0, 0.0)),
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
@@ -108,7 +118,7 @@ impl Component for KindButton<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(state) = plate_state(cx.state(), &cx.style.plate_visible, &cx.style.press_preview) {
-            ui.draw().surface_look(cx.rect, &cx.style.plate, &state);
+            ui.draw().surface_look(cx.rect, &cx.style.plate.clone().radius(cx.style.surface.radius), &state);
         }
         let side = Vec2::splat(cx.style.icon.side.min(cx.rect.width()).min(cx.rect.height()));
         // The slot is an odd number of points high: start the glyph on a whole pixel, or it paints a pixel short.

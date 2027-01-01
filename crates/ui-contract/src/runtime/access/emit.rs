@@ -539,7 +539,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty() || node.read_by_text)
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())

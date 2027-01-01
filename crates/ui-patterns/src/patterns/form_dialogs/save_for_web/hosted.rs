@@ -6,7 +6,7 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::apply_preset;
+use super::options::{apply_preset, switch_format};
 use super::{
     BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
@@ -76,6 +76,7 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    profile_unavailable: bool,
     output_settings: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
@@ -153,6 +154,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn table_files(mut self) -> Self {
         self.table_files = true;
+        self
+    }
+
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file (a CMYK document, say). The box shows unticked meanwhile; the setting stays as it is, and the host writes
+    /// no profile.
+    #[must_use]
+    pub fn profile_unavailable(mut self) -> Self {
+        self.profile_unavailable = true;
         self
     }
 
@@ -270,6 +280,7 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             ok_label: None,
             done: false,
@@ -528,6 +539,17 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            "format" => {
+                let format: WebFormat = parsed(field, &value)?;
+                let landed = switch_format(&mut self.options, &self.presets, format);
+                self.options.clamp_exact_size(self.size);
+                self.restore_if_reduced(before);
+                if let Some(name) = landed {
+                    self.inputs.push(WebInput::Preset(Some(name.clone())));
+                    self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+                }
+                Ok(())
+            }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
@@ -608,14 +630,19 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
-    /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
-    /// [`json_fields`](StackDialog::json_fields) does not list.
+    /// A refused batch restores the options and destination directly: replaying the old format can apply a preset,
+    /// and replaying an unset destination is refused. It also drops the presses, edits and inputs that its earlier
+    /// fields filed, which [`json_fields`](StackDialog::json_fields) does not list.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done);
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
         let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
         if set.is_err() {
-            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done) = shown;
+            self.options = options;
+            self.path = path;
+            (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
             self.inputs.truncate(filed.0);
             self.table_events.truncate(filed.1);
             self.output_settings_pressed = filed.2;
@@ -657,6 +684,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },

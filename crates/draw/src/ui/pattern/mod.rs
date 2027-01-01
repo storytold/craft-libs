@@ -11,7 +11,7 @@ pub(crate) mod stories;
 mod words;
 
 pub use dialog::PatternFillDialog;
-pub use editor::{PatternFillEditor, PatternFillOutput};
+pub use editor::{PatternFillEditor, PatternFillOutput, PatternPickerFn};
 pub use words::PatternWords;
 
 /// A pattern the editor offers: the app's pattern library (PhotoCraft's Patterns, a bitmap each)
@@ -62,7 +62,7 @@ pub struct PatternFillOptions {
     pub pattern: String,
     /// Bitmap mode: the scale in percent, [`SCALE`](Self::SCALE).
     pub scale: f64,
-    /// Bitmap mode: the angle in degrees, −180 to 180.
+    /// Bitmap mode: the angle in degrees, −360 to 360.
     pub angle: f64,
     /// Bitmap mode: Link with Layer (the pattern moves with the layer).
     pub link: bool,

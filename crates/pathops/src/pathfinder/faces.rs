@@ -58,20 +58,24 @@ pub(super) struct Rest<'a> {
 
 impl Faces {
     /// Gathers the contours of every face of `arr`, a contour pass for each batch of coverages, finds
-    /// which are slivers and what lies beside them, and pairs up the edges that faces share.
+    /// which are slivers and what lies beside them, and pairs up the edges that faces share. A
+    /// coverage whose contour pass fails has no faces, and [`Self::pick`] finds none for its regions.
     pub(super) fn new(arr: &Arrangement) -> Self {
         let (lists, sides) = coverages(arr);
         let mut by_cover: Vec<Vec<Face>> = lists.iter().map(|_| Vec::new()).collect();
-        Self::gather(arr, lists.len(), &sides, |m, face| {
+        // The coverages that a failed pass leaves without faces are told by their empty lists.
+        let _ = each_classified_face(arr, lists.len(), &sides, |m, c, group| {
+            #[cfg(test)]
+            FACE_CONTOURS.with(|n| n.set(n.get() + 1));
+            let mut path = BezPath::new();
+            for &i in group {
+                path.extend(c[i].path.iter());
+            }
+            let sliver = contours_to_path(c, group.iter().copied(), &arr.tidy).is_empty();
             if let Some(faces) = by_cover.get_mut(m) {
-                faces.push(face);
+                faces.push(Face { bounds: path.bounding_box(), path, sliver });
             }
         });
-        // A contour pass that fails gives no contours for any coverage in its batch: each of them
-        // gets a pass of its own.
-        for (m, faces) in by_cover.iter_mut().enumerate().filter(|(_, f)| f.is_empty()) {
-            *faces = Self::of_one_cover(arr, &sides, m, lists.len());
-        }
         let (mut faces, mut of_cover) = (Vec::new(), Vec::with_capacity(lists.len()));
         for found in by_cover {
             let start = faces.len();
@@ -82,31 +86,6 @@ impl Faces {
         let thin = Self::thin(arr, &sides, &faces, &of_cover);
         let seams = Seams::new(&faces, &arr.tidy);
         Self { covers, faces, of_cover, thin, seams }
-    }
-
-    /// Calls `f` with each face that `sides` puts in one of the classes `0..classes`, and its class.
-    fn gather(arr: &Arrangement, classes: usize, sides: &Sides, mut f: impl FnMut(usize, Face)) {
-        each_classified_face(arr, classes, sides, |m, c, group| {
-            #[cfg(test)]
-            FACE_CONTOURS.with(|n| n.set(n.get() + 1));
-            let mut path = BezPath::new();
-            for &i in group {
-                path.extend(c[i].path.iter());
-            }
-            let sliver = contours_to_path(c, group.iter().copied(), &arr.tidy).is_empty();
-            f(m, Face { bounds: path.bounding_box(), path, sliver });
-        });
-    }
-
-    /// The faces of coverage `cover`, one of the `covers` in `sides`, from a contour pass without the
-    /// other coverages.
-    fn of_one_cover(arr: &Arrangement, sides: &Sides, cover: usize, covers: usize) -> Vec<Face> {
-        let classes: Vec<Option<usize>> = (0..covers).map(|m| (m == cover).then_some(0)).collect();
-        let mut alone = sides.clone();
-        renumber(arr, &mut alone, &classes);
-        let mut found = Vec::new();
-        Self::gather(arr, 1, &alone, |_, face| found.push(face));
-        found
     }
 
     fn thin(arr: &Arrangement, sides: &Sides, faces: &[Face], of_cover: &[Range<usize>]) -> Vec<Thin> {
@@ -268,7 +247,7 @@ impl Faces {
             let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && goes(cover_of(i)))).collect();
             keep(&mut found, left);
         }
-        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.area().abs()).sum();
+        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| signed_area(&f.path).abs()).sum();
         (found, area)
     }
 
@@ -516,43 +495,42 @@ mod tests {
         })
     }
 
-    /// Every coverage of a batch whose contour pass fails gets its faces from a pass of its own.
+    /// Every coverage of a batch whose contour pass fails gets its faces from the passes of its halves.
     #[test]
     fn a_batch_that_fails_leaves_no_coverage_without_faces() {
-        use crate::boolean::{CONTOUR_PASSES, FAILING_PASSES};
+        use crate::boolean::{CONTOUR_PASSES, with_failing_passes};
         let arr = arrangement(&pairs_of_squares(), DEFAULT_PRECISION).unwrap();
-        let found = |failing: usize| {
+        let found = |failing: Range<usize>| {
             CONTOUR_PASSES.with(|n| n.set(0));
-            FAILING_PASSES.with(|n| n.set(failing));
-            let all = Faces::new(&arr);
-            assert_eq!(FAILING_PASSES.with(std::cell::Cell::get), 0);
+            let all = with_failing_passes(failing, || Faces::new(&arr));
             let paths: Vec<BezPath> = all.faces.into_iter().map(|f| f.path).collect();
             (all.of_cover, paths, CONTOUR_PASSES.with(std::cell::Cell::get))
         };
-        let (of_cover, paths, passes) = found(0);
+        let (of_cover, paths, passes) = found(0..0);
         assert!(of_cover.len() == 6 && of_cover.iter().all(|r| !r.is_empty()), "{of_cover:?}");
-        let again = found(1);
-        assert_eq!((&again.0, &again.1), (&of_cover, &paths));
-        assert!(again.2 > passes + 1, "the batch that failed has more than one coverage: {} passes", again.2);
+        for batch in 0..passes {
+            let again = found(batch..batch + 1);
+            assert_eq!((&again.0, &again.1), (&of_cover, &paths), "batch {batch}");
+            assert!(again.2 > passes + 1, "batch {batch} has more than one coverage: {} passes", again.2);
+        }
     }
 
     /// When a coverage has no faces because its own pass fails too, a merge keeps its region.
     #[test]
     fn a_merge_keeps_a_region_whose_contour_passes_all_failed() {
-        use crate::boolean::FAILING_PASSES;
+        use crate::boolean::with_failing_passes;
         let shapes = pairs_of_squares();
         let faces = regions(&shapes);
         let picked: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0)).collect();
         assert_eq!(picked.len(), 2);
         let merger = FaceMerger::new(&shapes);
-        FAILING_PASSES.with(|n| n.set(usize::MAX));
-        let mut lost = Faces::new(merger.arr.as_ref().unwrap());
-        FAILING_PASSES.with(|n| n.set(0));
-        assert!(lost.faces.is_empty());
+        let arr = merger.arr.as_ref().unwrap();
+        assert!(with_failing_passes(0..usize::MAX, || Faces::new(arr)).faces.is_empty());
         // Only the coverage of the first square alone keeps its faces.
+        let mut lost = Faces::new(arr);
         let alone = lost.covers.find(&[0]).unwrap();
-        let (lists, sides) = coverages(merger.arr.as_ref().unwrap());
-        lost.faces = Faces::of_one_cover(merger.arr.as_ref().unwrap(), &sides, alone, lists.len());
+        lost.faces = lost.faces.drain(lost.of_cover[alone].clone()).collect();
+        assert_eq!(lost.faces.len(), 1);
         for (cover, range) in lost.of_cover.iter_mut().enumerate() {
             *range = if cover < alone { 0..0 } else { usize::from(cover > alone)..1 };
         }
@@ -560,22 +538,6 @@ mod tests {
         assert!(merger.faces.set(lost).is_ok());
         let area = crate::area(&merger.merge(&picked), FillRule::NonZero);
         assert!((area - 400.0).abs() < 1e-3, "{area}");
-    }
-
-    /// A pass for one coverage finds the faces that the pass for its batch finds, so it can stand in
-    /// for a batch that failed.
-    #[test]
-    fn a_pass_for_one_coverage_finds_its_faces() {
-        let arr = arrangement(&pairs_of_squares(), DEFAULT_PRECISION).unwrap();
-        let all = Faces::new(&arr);
-        let (lists, sides) = coverages(&arr);
-        assert_eq!(lists.len(), 6);
-        for (cover, range) in all.of_cover.iter().enumerate() {
-            let alone: Vec<BezPath> = Faces::of_one_cover(&arr, &sides, cover, lists.len()).into_iter().map(|f| f.path).collect();
-            let batch: Vec<BezPath> = all.faces[range.clone()].iter().map(|f| f.path.clone()).collect();
-            assert!(!alone.is_empty(), "{:?}", lists[cover]);
-            assert_eq!(alone, batch, "{:?}", lists[cover]);
-        }
     }
 
     #[test]
@@ -630,7 +592,7 @@ mod tests {
         for left in [x, x + side] {
             assert_ne!(outline.winding(Point::new(left + side / 2.0, side / 2.0)), 0);
         }
-        assert!((outline.area().abs() - 2.0 * side * side).abs() < 1.0);
+        assert!((signed_area(&outline).abs() - 2.0 * side * side).abs() < 1.0);
     }
 
     /// A point is crowded when any point lies within the tolerance, also one that shares its cell of

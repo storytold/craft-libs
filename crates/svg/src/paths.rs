@@ -1333,19 +1333,6 @@ pub(crate) struct CssRule {
     order: usize,
 }
 
-#[cfg(feature = "tree-core")]
-impl CssRule {
-    /// Whether matching one of its selectors can walk to a parent, ancestor or sibling.
-    pub(crate) fn has_combinator(&self) -> bool {
-        self.selectors.iter().any(|selector| !selector.combinators.is_empty())
-    }
-
-    /// The properties it sets, with their values.
-    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.declarations.iter().map(|(property, value)| (property.as_str(), value.as_str()))
-    }
-}
-
 /// Style rules, with an index of what their selectors ask of the element they style.
 pub(crate) struct IndexedRules<'a> {
     /// Each selector that can change a style or take a step, with its rule, in the order of the rules.
@@ -1477,6 +1464,10 @@ impl SimpleSelector {
     /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops and later calls make none (the
     /// caller then refuses the document), so a flat run of siblings under `a ~ b` cannot cost one walk per
     /// element or selector unbounded.
+    ///
+    /// A descendant or later-sibling step that found its element looks farther when the rest of the selector does not
+    /// match from there. Only the last step of each kind can still find another element: once the ancestors of an element
+    /// have run out, those farther up have only some of the same ones, and so it is with siblings.
     fn matches<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>, checks: &mut usize) -> bool {
         let Some(last) = self.compounds.last() else {
             return false;
@@ -1484,31 +1475,40 @@ impl SimpleSelector {
         if *checks > MAX_CSS_SELECTOR_CHECKS || !last.matches(node) {
             return false;
         }
-        let mut current = node;
-        for index in (0..self.combinators.len()).rev() {
-            let (Some(previous), Some(combinator)) = (self.compounds.get(index), self.combinators.get(index)) else {
-                return false;
-            };
-            // shortcut: descendant and later-sibling steps take the nearest match without
-            // backtracking, which misses a few long selector chains; fine for SVG styling.
-            let next = |n: roxmltree::Node<'a, 'input>| if matches!(combinator, '>' | ' ') { n.parent_element() } else { n.prev_sibling_element() };
-            let mut candidate = next(current);
+        let toward = |at: usize, n: roxmltree::Node<'a, 'input>| {
+            let is_up = matches!(self.combinators.get(at), Some('>' | ' '));
+            (at, if is_up { n.parent_element() } else { n.prev_sibling_element() })
+        };
+        // The compounds before this one are still to match, and it matched `current`.
+        let (mut matched, mut current) = (self.combinators.len(), node);
+        // The last element looked at by a descendant step and by a later-sibling step after it, with the compound of each.
+        let (mut ancestor, mut sibling) = (None, None);
+        while let Some(before) = matched.checked_sub(1) {
+            let mut candidate = toward(before, current);
             loop {
-                let Some(n) = candidate else {
+                let (at, found) = candidate;
+                match (self.combinators.get(at), found) {
+                    (Some(' '), Some(n)) => (ancestor, sibling) = (Some((at, n)), None),
+                    (Some(' '), None) => return false,
+                    (Some('~'), _) => sibling = found.map(|n| (at, n)),
+                    // The siblings farther back have the same parent.
+                    (Some('>'), _) => sibling = None,
+                    _ => {}
+                }
+                if let Some(n) = found {
+                    *checks = checks.saturating_add(1);
+                    if *checks > MAX_CSS_SELECTOR_CHECKS {
+                        return false;
+                    }
+                    if self.compounds.get(at).is_some_and(|compound| compound.matches(n)) {
+                        (matched, current) = (at, n);
+                        break;
+                    }
+                }
+                let Some((at, n)) = sibling.or(ancestor) else {
                     return false;
                 };
-                *checks = checks.saturating_add(1);
-                if *checks > MAX_CSS_SELECTOR_CHECKS {
-                    return false;
-                }
-                if previous.matches(n) {
-                    current = n;
-                    break;
-                }
-                if matches!(combinator, '>' | '+') {
-                    return false;
-                }
-                candidate = next(n);
+                candidate = toward(at, n);
             }
         }
         true
@@ -1806,7 +1806,9 @@ fn parse_attribute_selector(content: &str) -> Option<AttributeSelector> {
     if name.is_empty() {
         return None;
     }
-    let value = value.trim().trim_matches(['"', '\'']);
+    let value = value.trim();
+    let quoted = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    let value = quoted.unwrap_or_else(|| value.trim_matches(['"', '\'']));
     Some((name.to_string(), Some((op, value.to_string()))))
 }
 
@@ -2934,6 +2936,85 @@ mod tests {
         // A short run of siblings still matches.
         let got = read(r#"<svg><style>a ~ path{data-kind:engrave}</style><a/><path d="M0 0L1 1"/></svg>"#);
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
+    }
+
+    /// Whether the compounds of `selector` up to `at` match `node` from any of the elements that each step can take.
+    fn matches_from_any(selector: &SimpleSelector, at: usize, node: roxmltree::Node<'_, '_>) -> bool {
+        let step = |before: usize| {
+            let is_match = |n: roxmltree::Node<'_, '_>| n.is_element() && matches_from_any(selector, before, n);
+            match selector.combinators[before] {
+                ' ' => node.ancestors().skip(1).any(is_match),
+                '~' => node.prev_siblings().skip(1).any(is_match),
+                '>' => node.parent_element().is_some_and(is_match),
+                _ => node.prev_sibling_element().is_some_and(is_match),
+            }
+        };
+        selector.compounds[at].matches(node) && at.checked_sub(1).is_none_or(step)
+    }
+
+    #[test]
+    fn a_step_tries_farther_elements_when_the_nearest_does_not_lead_to_a_match() {
+        fn elements(depth: usize, count: &mut u32) -> String {
+            let one = |count: &mut u32| {
+                *count += 1;
+                let class = if count.count_ones() % 2 == 0 { "a" } else { "b" };
+                let inner = if depth == 0 { String::new() } else { elements(depth - 1, count) };
+                format!("<g class='{class}'>{inner}</g>")
+            };
+            (0..3).map(|_| one(count)).collect()
+        }
+        let text = format!("<svg>{}</svg>", elements(3, &mut 0));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let (mut matched, mut tried) = (0, 0);
+        // Four classes with three steps between them, in every combination.
+        for number in 0..4usize.pow(3) * 2usize.pow(4) {
+            let class = |place: u32| if (number >> place) & 1 == 0 { ".a" } else { ".b" };
+            let step = |place: u32| [" ", ">", "+", "~"][(number >> (4 + 2 * place)) & 3];
+            let text = format!("{}{}{}{}{}{}{}", class(0), step(0), class(1), step(1), class(2), step(2), class(3));
+            let selector = parse_selector(&text).unwrap();
+            for node in xml.descendants().filter(|n| n.is_element()) {
+                let expected = matches_from_any(&selector, 3, node);
+                assert_eq!(selector.matches(node, &mut 0), expected, "{text} on {node:?}");
+                matched += usize::from(expected);
+                tried += 1;
+            }
+        }
+        assert!(matched > 1000 && matched < tried, "{matched} of {tried}");
+    }
+
+    #[test]
+    fn an_imported_shape_takes_the_style_of_a_farther_match() {
+        for css in [".a > .b path", ".q ~ .b path", ".a + .c ~ path"] {
+            let text = format!(
+                "<svg><style>{css}{{data-kind:engrave}}</style><g class='a'><g class='q'/><g class='b'><g><g class='b'>
+                <g class='a'/><g class='c'/><g class='c'/><path d='M0 0L1 1'/></g></g></g></g></svg>"
+            );
+            assert_eq!(read(&text).shapes[0].kind, Tag::Engrave, "{css}");
+        }
+        assert_eq!(
+            read("<svg><style>.a > .b path{data-kind:engrave}</style><g class='b'><g class='b'><path d='M0 0L1 1'/></g></g></svg>").shapes[0].kind,
+            Tag::Cut
+        );
+    }
+
+    #[test]
+    fn siblings_with_one_parent_do_not_test_it_again() {
+        let text = format!("<svg>{}</svg>", "<a/>".repeat(100));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let last = xml.root_element().last_element_child().unwrap();
+        for (selector, expected) in [("q > a ~ a", 2), ("q a ~ a", 2), ("q ~ a", 99), ("q > a a", 1)] {
+            let mut checks = 0;
+            assert!(!parse_selector(selector).unwrap().matches(last, &mut checks), "{selector}");
+            assert_eq!(checks, expected, "{selector}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_selector_keeps_the_other_quote() {
+        let value = |content: &str| parse_attribute_selector(content).and_then(|(_, test)| test);
+        for (content, op, expected) in [("id=\"a'\"", '=', "a'"), ("id='a\"'", '=', "a\""), ("id='a'", '=', "a"), ("class~=a", '~', "a")] {
+            assert_eq!(value(content), Some((op, expected.to_string())), "{content}");
+        }
     }
 
     /// A `<style>` element of another type styles nothing, and its selectors take nothing from the budget.
