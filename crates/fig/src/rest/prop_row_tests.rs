@@ -13,6 +13,8 @@ use crate::kiwi::{Schema, encode};
 const ICON: u64 = 80;
 const LABEL: u64 = 81;
 const DOT: u64 = 82;
+/// The Wrap's property: its title.
+const TITLE: u64 = 83;
 
 /// The empty property value current files write next to the variable form.
 fn unset() -> Kv<'static> {
@@ -20,7 +22,11 @@ fn unset() -> Kv<'static> {
 }
 
 fn set_label(text: &str) -> Kv<'static> {
-    o(vec![("defID", g(LABEL)), ("value", o(vec![("textValue", o(vec![("characters", s(text))]))]))])
+    set_text(LABEL, text)
+}
+
+fn set_text(def: u64, text: &str) -> Kv<'static> {
+    o(vec![("defID", g(def)), ("value", o(vec![("textValue", o(vec![("characters", s(text))]))]))])
 }
 
 fn set_icon(main: u64) -> Kv<'static> {
@@ -58,16 +64,21 @@ fn characters(text: &str) -> (&'static str, Kv<'static>) {
 
 /// A List holds one Item set to the Star icon, the label "Second" and no dot, all through the
 /// Item's properties. The page holds a List with `rows` over its layers (the Item is 41, its icon
-/// 31, its label 32 and its dot 33).
+/// 31, its label 32 and its dot 33). The Item is a variant of a set, whose other variant (36) keeps
+/// copies of the set's definitions, as files write them, and shows its icon and label only. A Wrap
+/// (60) holds a title and an Item set to the Circle icon, the label "Inner" and a dot.
 fn map_rows(rows: Vec<Kv<'static>>) -> Value {
     let def = |id: u64, name: &str, ty: &'static str, initial: Fields| {
         o(vec![("id", g(id)), ("name", s(name)), ("type", e(ty)), ("initialValue", o(initial))])
     };
+    let copy = |id: u64, of: u64| o(vec![("id", g(id)), ("parentPropDefId", g(of))]);
     let defs = vec![
         def(ICON, "Icon", "INSTANCE_SWAP", vec![("guidValue", g(10))]),
         def(LABEL, "Label", "TEXT", vec![("textValue", o(vec![("characters", s("Label"))]))]),
         def(DOT, "Dot", "BOOL", vec![("boolValue", Kv::Bool(true))]),
     ];
+    let title = def(TITLE, "Title", "TEXT", vec![("textValue", o(vec![("characters", s("Title"))]))]);
+    let wrapped = vec![("symbolData", symbol(30, vec![])), ("componentPropAssignments", arr(vec![set_icon(10), set_label("Inner"), show_dot(true)]))];
     let item = vec![
         ("symbolData", symbol(30, vec![row(&[31], vec![bindings(vec![variable_entry("WIDTH")])])])),
         ("componentPropAssignments", arr(vec![set_icon(20), set_label("Second"), show_dot(false)])),
@@ -79,7 +90,8 @@ fn map_rows(rows: Vec<Kv<'static>>) -> Value {
         node(11, Some(10), "ELLIPSE", "Circle shape", vec![]),
         node(20, Some(2), "SYMBOL", "Star", vec![]),
         node(21, Some(20), "STAR", "Star shape", vec![]),
-        node(30, Some(2), "SYMBOL", "Item", vec![("componentPropDefs", arr(defs))]),
+        node(29, Some(2), "FRAME", "Items", vec![("isStateGroup", Kv::Bool(true)), ("componentPropDefs", arr(defs))]),
+        node(30, Some(29), "SYMBOL", "Item", vec![]),
         node(
             31,
             Some(30),
@@ -89,8 +101,14 @@ fn map_rows(rows: Vec<Kv<'static>>) -> Value {
         ),
         node(32, Some(30), "TEXT", "Caption", vec![characters("Label"), bindings(vec![prop_entry(LABEL, "TEXT_DATA"), prop_entry(DOT, "VISIBLE")])]),
         node(33, Some(30), "RECTANGLE", "Dot", vec![("visible", Kv::Bool(true)), bindings(vec![prop_entry(DOT, "VISIBLE")])]),
+        node(36, Some(29), "SYMBOL", "Compact", vec![("componentPropDefs", arr(vec![copy(84, ICON), copy(85, LABEL)]))]),
+        node(37, Some(36), "INSTANCE", "Glyph", vec![("symbolData", symbol(10, vec![])), bindings(vec![prop_entry(84, "OVERRIDDEN_SYMBOL_ID")])]),
+        node(38, Some(36), "TEXT", "Caption", vec![characters("Label"), bindings(vec![prop_entry(85, "TEXT_DATA")])]),
         node(40, Some(2), "SYMBOL", "List", vec![]),
         node(41, Some(40), "INSTANCE", "Item", item),
+        node(60, Some(2), "SYMBOL", "Wrap", vec![("componentPropDefs", arr(vec![title]))]),
+        node(61, Some(60), "INSTANCE", "Item", wrapped),
+        node(62, Some(60), "TEXT", "Heading", vec![characters("Title"), bindings(vec![prop_entry(TITLE, "TEXT_DATA")])]),
         node(50, Some(2), "INSTANCE", "Placed", vec![("symbolData", symbol(40, rows))]),
     ];
     mapped(nodes)
@@ -108,7 +126,12 @@ fn mapped(nodes: Vec<Kv<'static>>) -> Value {
 
 /// What the placed List's Item shows: its icon's shape, its label and whether its dot shows.
 fn shown(json: &Value) -> (String, String, bool) {
-    let item = &named(json, "Placed")["children"][0]["children"];
+    parts(&named(json, "Placed")["children"][0])
+}
+
+/// What an Item shows.
+fn parts(item: &Value) -> (String, String, bool) {
+    let item = &item["children"];
     let text = |v: &Value| v.as_str().unwrap().to_string();
     (text(&item[0]["children"][0]["name"]), text(&item[1]["characters"]), item[2]["visible"] == true)
 }
@@ -160,6 +183,34 @@ fn a_row_can_still_drop_a_property_binding() {
 }
 
 #[test]
+fn a_row_that_swaps_the_component_drops_the_values_of_the_old_one() {
+    let swap = ("overriddenSymbolID", g(60));
+    let json = map_rows(vec![row(&[41], vec![swap, ("componentPropAssignments", arr(vec![set_text(TITLE, "Heading set")]))])]);
+    let wrap = &named(&json, "Placed")["children"][0];
+    // The Item inside the Wrap keeps its own values, not those of the Item the Wrap replaced.
+    assert_eq!(parts(&wrap["children"][0]), expect("Circle shape", "Inner", true));
+    assert_eq!(wrap["children"][1]["characters"], "Heading set");
+    assert_eq!(wrap["componentProperties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["Title#1:83"]);
+}
+
+#[test]
+fn a_swap_without_property_values_drops_those_of_the_old_component() {
+    let json = map_rows(vec![row(&[41], vec![("overriddenSymbolID", g(60))])]);
+    let wrap = &named(&json, "Placed")["children"][0];
+    assert_eq!(parts(&wrap["children"][0]), expect("Circle shape", "Inner", true));
+    assert_eq!(wrap["children"][1]["characters"], "Title");
+    assert!(wrap.get("componentProperties").is_none());
+}
+
+#[test]
+fn a_row_that_picks_another_variant_keeps_the_values_the_set_shares() {
+    let json = map_rows(vec![row(&[41], vec![("overriddenSymbolID", g(36)), ("componentPropAssignments", arr(vec![set_label("Third")]))])]);
+    let compact = &named(&json, "Placed")["children"][0];
+    assert_eq!(compact["children"][0]["children"][0]["name"], "Star shape");
+    assert_eq!(compact["children"][1]["characters"], "Third");
+}
+
+#[test]
 fn a_row_that_spaces_a_slot_keeps_the_content_the_instance_put_there() {
     const SLOT: u64 = 84;
     let content = o(vec![("slotContentIdValue", o(vec![("guid", g(20))]))]);
@@ -184,4 +235,23 @@ fn a_row_that_spaces_a_slot_keeps_the_content_the_instance_put_there() {
     let slot = &named(&json, "Placed")["children"][0]["children"][0];
     let content: Vec<_> = slot["children"].as_array().unwrap().iter().map(|n| &n["name"]).collect();
     assert_eq!(content, ["Own content"]);
+}
+
+#[test]
+fn the_variants_of_a_set_share_its_definitions() {
+    // A set of many definitions may have many instances of its variants: reading the definitions
+    // again for each would multiply the two.
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(1, None, "DOCUMENT", "Document", vec![]),
+            node(29, Some(1), "FRAME", "Items", vec![("isStateGroup", Kv::Bool(true)), ("componentPropDefs", arr(vec![o(vec![("id", g(ICON))])]))]),
+            node(30, Some(29), "SYMBOL", "Item", vec![]),
+            node(36, Some(29), "SYMBOL", "Compact", vec![]),
+        ]),
+    )]);
+    let options = Options::default();
+    let mut m = Mapper::new(&msg, &options);
+    let ([_, item], [_, compact]) = (m.main_props("1:30"), m.main_props("1:36"));
+    assert!(item.contains("1:80") && Rc::ptr_eq(&item, &compact));
 }

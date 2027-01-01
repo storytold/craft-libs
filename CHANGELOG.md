@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-fig: nested instances keep their icons, labels and visibility
+
+- A row that an outer instance writes for a layer of a nested one lists only what it changes. `rest::to_rest` took its
+  `componentPropAssignments` and `parameterConsumptionMap` as the whole list, so a row that only gave an icon another
+  width, or an item another label, put back the component's default icon, label and visibility. The property values and
+  bindings that a row does not list now stay. An empty list still drops them all.
+- A nested instance swapped to another component no longer hands the property values of the old one to the layers of the
+  new one.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

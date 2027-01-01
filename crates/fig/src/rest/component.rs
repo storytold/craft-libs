@@ -292,25 +292,66 @@ impl<'a> Mapper<'a> {
         }
     }
 
+    /// The properties node `id` defines, by original definition. Read once per node: a component set
+    /// with many definitions can have many instances of its variants.
+    fn defined_props(&mut self, id: &str) -> Rc<BTreeSet<String>> {
+        if let Some(props) = self.defined_props.get(id) {
+            return Rc::clone(props);
+        }
+        let Some(node) = self.nodes.get(id).copied() else { return Rc::default() };
+        let defs = node.get("componentPropDefs").map(Kv::list).unwrap_or_default();
+        let props: Rc<BTreeSet<String>> = Rc::new(defs.iter().filter_map(|d| Some(self.prop_root(&d.get("id").and_then(guid)?))).collect());
+        self.defined_props.insert(id.to_string(), Rc::clone(&props));
+        props
+    }
+
+    /// The properties main `sym` has: its own and, for a variant, its set's. Kept apart, so the
+    /// variants of a set share the set's.
+    pub(super) fn main_props(&mut self, sym: &str) -> [Rc<BTreeSet<String>>; 2] {
+        let set = self.nodes.get(sym).and_then(|n| n.get("parentIndex")?.get("guid")).and_then(guid);
+        [self.defined_props(sym), set.map(|set| self.defined_props(&set)).unwrap_or_default()]
+    }
+
     /// The property values set on an instance, each with the factor its lengths take. An override
     /// row lists only the properties it changes, so each property takes its value from the topmost
     /// layer that sets it: a nested instance given another label keeps the icon its main chose. An
     /// empty list clears the values below it.
-    fn prop_assignments(&self, v: &View<'a>) -> Vec<(&'a Kv<'a>, f64)> {
+    ///
+    /// A row, or a property value of an outer instance, may also swap the instance to another
+    /// component: of a list written for another main than `sym`, the one it shows, only the values
+    /// of properties `sym` has are kept. The others would win over the ones an instance of the
+    /// replaced component inside `sym` sets.
+    fn prop_assignments(&mut self, v: &View<'a>, sym: &str) -> Vec<(&'a Kv<'a>, f64)> {
+        // Each list with the factor of its layer and whether it was written for `sym`: the main the
+        // layers up to its own give, a swap before the instance's own main.
+        let mut lists = Vec::new();
+        let (mut swapped, mut own) = (None, None);
+        for (layer, scale) in v.layers.iter().copied().zip(v.scales.iter().copied()) {
+            swapped = layer.get("overriddenSymbolID").and_then(swap_guid).or(swapped);
+            own = layer.get("symbolData").and_then(|s| s.get("symbolID")).and_then(guid).or(own);
+            if let Some(list) = layer.get("componentPropAssignments").map(Kv::list) {
+                lists.push((list, scale, swapped.as_ref().or(own.as_ref()).is_none_or(|main| main == sym)));
+            }
+        }
         let mut out = Vec::new();
         let mut set: BTreeSet<String> = BTreeSet::new();
-        for (layer, scale) in v.layers.iter().copied().zip(v.scales.iter().copied()).rev() {
-            let Some(list) = layer.get("componentPropAssignments").map(Kv::list) else { continue };
+        // What `sym` defines, once a list written for another main has values to check against it.
+        let mut defined: Option<[Rc<BTreeSet<String>>; 2]> = None;
+        for (list, scale, same_main) in lists.into_iter().rev() {
             if list.is_empty() {
                 break;
             }
-            let own: Vec<(String, &'a Kv<'a>)> = list
+            if !same_main && defined.is_none() {
+                defined = Some(self.main_props(sym));
+            }
+            let has = |def: &String| same_main || defined.iter().flatten().any(|props| props.contains(def));
+            let kept: Vec<(String, &'a Kv<'a>)> = list
                 .iter()
                 .filter_map(|a| Some((self.prop_root(&a.get("defID").and_then(guid)?), a)))
-                .filter(|(def, _)| !set.contains(def))
+                .filter(|(def, _)| !set.contains(def) && has(def))
                 .collect();
-            out.extend(own.iter().map(|(_, a)| (*a, scale)));
-            set.extend(own.into_iter().map(|(def, _)| def));
+            out.extend(kept.iter().map(|(_, a)| (*a, scale)));
+            set.extend(kept.into_iter().map(|(def, _)| def));
         }
         out
     }
@@ -331,7 +372,7 @@ impl<'a> Mapper<'a> {
             return None;
         };
         o.insert("componentId".into(), json!(sym));
-        let assignments = self.prop_assignments(v);
+        let assignments = self.prop_assignments(v, &sym);
         let mut props = Obj::new();
         for &(a, _) in &assignments {
             let Some((name, ty)) = a.get("defID").and_then(guid).and_then(|d| self.prop_def(&d).cloned()) else { continue };
