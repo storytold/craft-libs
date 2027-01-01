@@ -520,6 +520,11 @@ impl<V: NumberValue> Ruled<V> {
         })
     }
 
+    /// The number of `v` as the codec writes it, without the unit around it.
+    pub(super) fn number_text(&self, v: &V) -> String {
+        self.inner.format(&self.shown(v))
+    }
+
     /// `text` with the unit written around it; empty text stays empty.
     fn written(&self, text: String) -> String {
         match &self.affixes {
@@ -602,7 +607,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         match v.named().and_then(|id| self.names.iter().find(|(name, _)| *name == id)) {
             Some((_, label)) => label.clone(),
-            None => self.written(self.inner.format(&self.shown(v))),
+            None => self.written(self.number_text(v)),
         }
     }
 
