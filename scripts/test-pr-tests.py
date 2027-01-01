@@ -520,12 +520,15 @@ class Steps(unittest.TestCase):
         """`run_step` of the Test step, with the commands `cargo` as cargo."""
         for script in ("pr-tests.py", "early-tests.py"):
             shutil.copy(ROOT / "scripts" / script, self.folder)
-        self.program("python3", f'"{Path(sys.executable).as_posix()}" "$@"')
+        python = f'"{Path(sys.executable).as_posix()}" "$@"'
+        if os.name == "nt":
+            # A Python program does not start these programs there, since they have no file extension. The shell does.
+            python = f'if [[ "$2" == */early-tests.py ]]; then shift 2; "$@"; else {python}; fi'
+        self.program("python3", python)
         self.program("cargo", cargo)
         env = {"MINUTES": minutes, "PACKAGES": "craft-a craft-b", "CRATES": "2", "LEFT": "0", "NOTE": ""} | env
         return self.run_step(block(WORKFLOW, "      - name: Test\n", "run"), **env)
 
-    @unittest.skipIf(os.name == "nt", "early-tests.py starts these programs, which have no file extension")
     def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
         # In place of `timeout`: it only runs the command after its options and the seconds.
         self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
@@ -535,7 +538,7 @@ class Steps(unittest.TestCase):
         build, run = f"{nextest} --no-run", f"{nextest} --no-fail-fast --no-tests=warn"
         code, calls, outputs = self.run_tests(cargo, LOG=FAILED, BUILT="0", STATUS="100")
         self.assertEqual((code, outputs), (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 2 crates\n"))
-        # early-tests.py starts the tests, and adds its settings for nextest to their command.
+        # early-tests.py starts the tests. It adds its settings for nextest to their command.
         self.assertTrue(calls[2].startswith(f"python3 -I {self.folder.as_posix()}/early-tests.py timeout --foreground "), calls[2])
         calls = [re.sub(r" --tool-config-file craft-early-tests:\S+", "", call) for call in calls]
         self.assertEqual((calls[1], calls[4]), (build, run))
