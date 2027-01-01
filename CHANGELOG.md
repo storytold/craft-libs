@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `test-lint` compares the files of vendored copies with their recorded hashes
+
+- New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
+  `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- Git keeps the line endings of the files in `vendor` as committed on every system.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
