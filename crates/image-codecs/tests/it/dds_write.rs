@@ -348,7 +348,10 @@ fn fidelity_warnings_follow_the_compression() {
     for c in BLOCKS {
         assert!(warns(c).contains(&FidelityWarning::LossyCompression), "{c:?}");
     }
-    assert!(warns(DdsCompression::Bc1).contains(&FidelityWarning::AlphaBinarized));
+    for c in [DdsCompression::Bc1, DdsCompression::Bc1a] {
+        assert!(warns(c).contains(&FidelityWarning::AlphaBinarized), "{c:?}");
+        assert!(warns(c).contains(&FidelityWarning::LossyCompression), "{c:?}");
+    }
     assert!(!warns(DdsCompression::Bc3).contains(&FidelityWarning::AlphaBinarized));
     // BC4 is gray and BC5 has no alpha: translucent colour loses what they don't hold.
     let bc4 = warns(DdsCompression::Bc4);
