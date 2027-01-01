@@ -71,6 +71,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   its title row alone.
 - Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
   column. It set a toolbar with more steps to one.
+- At an interface zoom, a floating OS window reopens inside the work area of its monitor. Its saved size and place were
+  compared with the monitors without the zoom, so it could open past the end of the work area or be moved without need.
 - `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
   window lands on.
 

@@ -187,41 +187,47 @@ fn restored<P>(
     let home = main
         .and_then(|facts| monitor_showing(ctx, &monitors, facts.outer.unwrap_or(facts.inner), facts.scale?))
         .and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
+    // The dock keeps the size of a window in points at the interface zoom, and its place as those points times its scale.
+    // The placement takes the size in points at zoom 1 and the place in desktop pixels.
+    let zoom = ctx.zoom_factor();
     let mut saved = window.native.clone();
-    if let (Some(saved), Some(size)) = (saved.as_mut(), chosen_at.or(shown)) {
-        saved.normal.size = size.into();
+    if let Some(saved) = saved.as_mut() {
+        saved.normal.size = (chosen_at.or(shown).unwrap_or(saved.normal.size.into()) * zoom).into();
+        saved.position_px = saved.position_px.map(|at| at.map(|v| (f64::from(v) * f64::from(zoom)).round() as i32));
     }
     let size = shown.unwrap_or(window.rect.size());
-    let (mut placed, lands_on) = place_with_monitor(saved.as_ref(), &monitors, home, &Defaults::new(size.into(), [1.0; 2]));
-    // A window placed on its saved monitor at `chosen_at` starts from its saved place there, in pixels at the scale
-    // the placement chose, which the work area below moves only as far as `shown` needs.
-    if chosen_at.is_some()
-        && let Some(own) = window.native.as_ref().filter(|own| own.position().is_some() && own.monitor.is_some() && own.monitor == placed.monitor)
-    {
-        placed.normal.pos = own.normal.pos;
-        placed.position_px = own.position_px;
-    }
-    let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
-    let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
-    let rect_scale = placed.position().map(|_| placed.scale).or_else(|| main.and_then(|facts| facts.scale));
+    let (placed, lands_on) = place_with_monitor(saved.as_ref(), &monitors, home, &Defaults::new((size * zoom).into(), [1.0; 2]));
+    // A window the placement leaves at its saved place opens exactly there. One placed on its saved monitor at
+    // `chosen_at` starts from its saved place there too, at the scale the placement chose, which the work area below
+    // moves only as far as `shown` needs.
+    let stays = saved.is_some_and(|saved| saved.position_px == placed.position_px);
+    let own = window.native.as_ref().filter(|own| stays || chosen_at.is_some() && own.monitor.is_some() && own.monitor == placed.monitor);
+    let points = |at: [i32; 2], scale: f32| Pos2::new(at[0] as f32, at[1] as f32) / scale;
+    let placed_at = own
+        .and_then(|own| own.position_px)
+        .map(|at| points(at, placed.scale))
+        .or_else(|| placed.position_px.map(|at| points(at, placed.scale * zoom)));
+    let at = placed_at.or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
+    let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size) / zoom));
+    let rect_scale = placed_at.map(|_| placed.scale).or_else(|| main.and_then(|facts| facts.scale));
     let Some(size) = shown else { return (rect, None, rect_scale) };
-    // The scale that takes the rect to a monitor's desktop pixels: a saved place's is the placement's scale. A place in
-    // the main window's points is at the interface zoom and, on macOS, where points are shared desktop points, at that
+    // The scale that takes the rect to a monitor's desktop pixels, at the interface zoom: a saved place's is the
+    // placement's scale. A place in the main window's points is on macOS, where points are shared desktop points, at that
     // monitor's own scale; elsewhere at the main window's scale. A placement with no place can name another monitor,
     // whose scale is not the one the main window's points are in.
-    let zoom = ctx.zoom_factor();
-    let saved_place = placed.position().is_some();
+    let saved_place = placed_at.is_some();
     let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
     let main_scale = main.and_then(|facts| facts.scale).and_then(positive).unwrap_or(placed.scale);
     let mac = host.shell().os == Os::Mac;
     let scale_on = |monitor: &Monitor| {
-        if saved_place {
+        let scale = if saved_place {
             placed.scale
         } else if mac {
-            positive(monitor.scale).unwrap_or(main_scale) * zoom
+            positive(monitor.scale).unwrap_or(main_scale)
         } else {
-            main_scale * zoom
-        }
+            main_scale
+        };
+        scale * zoom
     };
     // A window with no saved place is on the monitor under its top-left corner, which a wrap to more steps does not move,
     // else on the one that shows most of it.
