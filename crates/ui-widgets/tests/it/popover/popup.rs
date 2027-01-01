@@ -618,11 +618,11 @@ fn a_field_inside_a_popup_list_keeps_its_keys() {
     }
 }
 
-/// Alt+Up closes a popup list from a field in one of its rows and from one in the body below them, as it does from the
-/// button that opened the popup.
+/// Alt+Up closes a popup list from a field in one of its rows, from one in the body below them and from one in a popover
+/// opened from inside the popup, as it does from the button that opened the popup.
 #[trial]
 fn alt_up_in_a_field_of_a_popup_list_closes_the_popup() {
-    for name in ["Note 1", "Below"] {
+    for name in ["Note 1", "Below", "Filter"] {
         let (mut fixture, open, _, _) = popup_list_field(name);
         assert!(open.get(), "{name}: a click on the field leaves the popup open");
         fixture.key(Key::ArrowUp, Modifiers::ALT).settle();

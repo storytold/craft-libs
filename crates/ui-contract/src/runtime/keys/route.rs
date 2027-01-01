@@ -1220,8 +1220,8 @@ struct Driven {
     layer: Option<Id>,
     /// The collection that takes the keys.
     list: Id,
-    /// The focused stop is a field of the collection itself: it keeps these keys, and only the key that closes the layer
-    /// (Alt+Up) is not its own.
+    /// The focused stop is a field of the collection itself, or one in a popover opened from inside the layer: it keeps
+    /// these keys, and only the key that closes the layer (Alt+Up) is not its own.
     inside: bool,
     /// The focused stop is a text opener: its typing and caret keys stay with it, and Tab goes to the list.
     text: bool,
@@ -1235,26 +1235,29 @@ struct Driven {
 }
 
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
-/// one hands its list keys to. The layer is the innermost one around the stop, so a field in a popover opened from
-/// inside a dropdown keeps its keys. Without a driven collection the list is found as for the layer's opener, and Home
-/// and End go to it; the layer's popup window does not show the opener, so there the list is the one the layer names.
+/// one hands its list keys to. The layer is the innermost `KeepAnchor` scope above the stop; without a driven
+/// collection the list is found as for the layer's opener, and Home and End go to it. The layer's popup window does not
+/// show the opener, so there the list is the one the layer names.
 ///
-/// A field of a collection (in a row, in the body below the rows, or the one that renames an item) keeps its keys too
-/// (`Driven::inside`), as in a collection outside a dropdown: Home and End move its caret, Enter submits it, and Up, Down
-/// and the Page keys take the focus out of a row.
+/// A field of a collection (in a row, in the body below the rows, or the one that renames an item) and a field in a
+/// popover opened from inside the dropdown keep their keys (`Driven::inside`), as outside a dropdown: Home and End move
+/// the caret, Enter submits the field, and Up, Down and the Page keys take the focus out of a row.
 ///
 /// Typed text stays with the field, so the result's `text` is false.
 fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
     if !matches!(rec.stop.keys.owner, OwnerClass::Text) {
         return None;
     }
+    // Whether a layer above the dropdown, such as a popover opened from inside it, shows the field.
+    let mut above = false;
     let layer = focus::scope_chain(ctx, rec).into_iter().find_map(|scope| {
         focus::with(ctx, |state| {
-            let record = state.last_scopes.get(&scope).filter(|record| record.entering.is_some())?;
-            Some((scope, record.policy.initial, record.opener))
+            let record = state.last_scopes.get(&scope)?;
+            let dropdown = record.policy.initial == focus::Initial::KeepAnchor;
+            above |= !dropdown && record.entering.is_some();
+            dropdown.then_some((scope, record.opener))
         })
     });
-    let layer = layer.and_then(|(layer, initial, opener)| (initial == focus::Initial::KeepAnchor).then_some((layer, opener)));
     match (focus::registration::driven(ctx, rec.stop.id), layer) {
         (Some(drive), layer) => Some(Driven {
             layer: layer.map(|(layer, _)| layer),
@@ -1271,7 +1274,8 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
                 Some(opener) => focus::registration::dropdown_target(ctx, opener).map(|(layer, list, _)| (layer, list))?,
                 None => (layer, focus::registration::list_in_popup(ctx, layer)?),
             };
-            let inside = rec.stop.arena == Some(list) || focus::is_row_child(ctx, &rec.stop) || focus::registration::renames(ctx, rec.stop.id);
+            let inside =
+                above || rec.stop.arena == Some(list) || focus::is_row_child(ctx, &rec.stop) || focus::registration::renames(ctx, rec.stop.id);
             Some(Driven { layer: Some(layer), list, inside, text: false, ends: true, tree: false, enter: true })
         }
         (None, None) => None,
