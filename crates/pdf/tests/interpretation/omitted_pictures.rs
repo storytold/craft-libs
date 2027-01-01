@@ -84,6 +84,11 @@ pub(super) fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
 
 /// As [`draw`], on a device that `culls` what lies outside the view or not.
 fn draw_on(bytes: &[u8], times: usize, culls: bool) -> Vec<Drawn> {
+    draw_with(bytes, times, culls, |_| {})
+}
+
+/// As [`draw_on`], with `settings` adjusted by `tune` first.
+pub(super) fn draw_with(bytes: &[u8], times: usize, culls: bool, tune: impl Fn(&mut InterpreterSettings)) -> Vec<Drawn> {
     let pdf = craft_pdf::open_slice(bytes, None).unwrap();
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
@@ -91,7 +96,8 @@ fn draw_on(bytes: &[u8], times: usize, culls: bool) -> Vec<Drawn> {
         .map(|_| {
             let warnings = Arc::new(Mutex::new(Vec::new()));
             let sink = warnings.clone();
-            let settings = InterpreterSettings { warning_sink: Arc::new(move |w| sink.lock().unwrap().push(w)), ..Default::default() };
+            let mut settings = InterpreterSettings { warning_sink: Arc::new(move |w| sink.lock().unwrap().push(w)), ..Default::default() };
+            tune(&mut settings);
             let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), settings);
             let mut counter = Counter { culls, ..Counter::default() };
             craft_pdf::interpret_page(page, &mut context, &mut counter).unwrap();

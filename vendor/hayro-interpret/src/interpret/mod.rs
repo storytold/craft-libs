@@ -1034,15 +1034,16 @@ fn interpret_window<'a>(
                 // 2) In case it's `None` because we were unable to resolve the font
                 // (for whatever reason), leave it as `None`. Better showing no
                 // text at all than garbage text.
-                let font = if let Some(font_dict) = resources.get_font(name) {
-                    context.resolve_font(&font_dict)
-                } else {
-                    Font::new_standard(StandardFont::Helvetica, &context.settings.font_resolver)
-                        .map(TextStateFont::Fallback)
-                };
-
                 context.get_mut().text_state.font_size = t.1.as_f32();
-                context.get_mut().text_state.font = font;
+                if let Some(font_dict) = resources.get_font(name) {
+                    context.set_text_font(&font_dict);
+                } else {
+                    let font = Font::new_standard(StandardFont::Helvetica, &context.settings.font_resolver)
+                        .map(TextStateFont::Fallback);
+                    let text_state = &mut context.get_mut().text_state;
+                    text_state.font = font;
+                    text_state.unreadable = None;
+                }
             }
             TypedInstruction::ShowText(s) => {
                 if context.get().text_state.font.is_none() {

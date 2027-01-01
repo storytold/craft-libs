@@ -164,8 +164,13 @@ fn show_string_pass<'a>(
 
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
-        // Craft patch (omission reports): the text is not drawn.
-        report_text_not_drawn(ctx, shows_a_character(bytes));
+        // Craft patch (omission reports): the text is not drawn; an unreadable composite font
+        // keeps the reading of its codes whether or not a stand-in loaded.
+        let shows = match ctx.get().text_state.unreadable {
+            Some(type3) => unreadable_shows_text(bytes, type3),
+            None => shows_a_character(bytes),
+        };
+        report_text_not_drawn(ctx, shows);
 
         return;
     };
@@ -174,9 +179,9 @@ fn show_string_pass<'a>(
     // in the content stream, or an invalid one), we only want to show the glyphs
     // using Helvetica if the bytes are actually valid ASCII.
     let show_glyphs = matches!(font, TextStateFont::Font(_))
-        || (matches!(font, TextStateFont::Fallback(_) | TextStateFont::Unreadable(..)) && bytes.is_ascii());
+        || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
 
-    if let TextStateFont::Unreadable(_, type3) = font {
+    if let Some(type3) = ctx.get().text_state.unreadable {
         // Craft patch (omission reports): no stand-in reads the codes of this font.
         report_text_not_drawn(ctx, unreadable_shows_text(bytes, type3));
     } else if !show_glyphs {

@@ -118,10 +118,6 @@ pub(crate) enum TextStateFont<'a> {
     Font(Font<'a>),
     /// The font was not set or an invalid font was set.
     Fallback(Font<'a>),
-    /// Craft patch (omission reports): a composite or Type 3 font that could not be read. Its
-    /// text is shown as with `Fallback`, but no stand-in reads its codes, so it is reported.
-    /// The flag is set for a Type 3 font (a Type 0 font otherwise).
-    Unreadable(Font<'a>, bool),
 }
 
 impl<'a> Deref for TextStateFont<'a> {
@@ -130,7 +126,7 @@ impl<'a> Deref for TextStateFont<'a> {
     fn deref(&self) -> &Self::Target {
         match self {
             TextStateFont::Font(f) => f,
-            TextStateFont::Fallback(f) | TextStateFont::Unreadable(f, _) => f,
+            TextStateFont::Fallback(f) => f,
         }
     }
 }
@@ -143,6 +139,10 @@ pub(crate) struct TextState<'a> {
     pub(crate) horizontal_scaling: f32,
     pub(crate) leading: f32,
     pub(crate) font: Option<TextStateFont<'a>>,
+    /// Craft patch (omission reports): the font last set is a composite or Type 3 font that could
+    /// not be read, whatever stand-in is in `font` (`Some(true)` for Type 3, a Type 0 font
+    /// otherwise). No stand-in reads its codes, so its text is reported.
+    pub(crate) unreadable: Option<bool>,
     pub(crate) font_size: f32,
     pub(crate) rise: f32,
     pub(crate) render_mode: TextRenderingMode,
@@ -238,6 +238,7 @@ impl Default for TextState<'_> {
             horizontal_scaling: 100.0,
             leading: 0.0,
             font: None,
+            unreadable: None,
             // Not in the specification, but we just define it so we don't need to use an option.
             font_size: 1.0,
             render_mode: TextRenderingMode::default(),
@@ -418,9 +419,8 @@ pub(crate) fn handle_gs_single<'a>(
             let font_dict = iter.next()?.into_dict()?;
             let size = iter.next()?.into_number()?.as_f32();
 
-            let font = context.resolve_font(&font_dict);
             context.get_mut().text_state.font_size = size;
-            context.get_mut().text_state.font = font;
+            context.set_text_font(&font_dict);
         }
         "D" => {
             let arr = dict.get::<Array<'_>>(key)?;

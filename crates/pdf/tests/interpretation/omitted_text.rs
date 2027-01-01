@@ -2,12 +2,13 @@
 //! procedures skipped for a limit as `ContentTruncated`. Text that is drawn, even with a stand-in
 //! font, and text that is left out on purpose (mode 3, hidden content, spaces) stays silent.
 
-use super::omitted_pictures::{draw, file, has, stream};
+use super::omitted_pictures::{draw, draw_with, file, has, stream};
 use craft_pdf::interpret::InterpreterWarning;
 use craft_pdf::{
     open_slice,
     raster::{self, Diagnostics, Options, RenderCache},
 };
+use std::sync::Arc;
 
 /// What rendering the page of `bytes` twice with one cache reported; both draws must agree.
 fn diagnostics(bytes: &[u8]) -> Diagnostics {
@@ -253,4 +254,43 @@ fn a_glyph_the_encoding_names_as_nothing_is_silent_in_a_standard_true_type_font_
         );
         silent(shown(&plain, "", "(A)"));
     }
+}
+
+/// Whether each of two draws of `content` over `font_object` reports the text as not drawn, when no
+/// stand-in font can be loaded.
+fn reported_without_stand_in(font_object: &str, resources: &str, content: &str) -> bool {
+    let bytes = file(resources, content, "", font_object);
+    let runs = draw_with(&bytes, 2, false, |settings| settings.font_resolver = Arc::new(|_| None));
+    let reported: Vec<bool> = runs.iter().map(|run| has(run, InterpreterWarning::UnsupportedFont)).collect();
+    assert_eq!(reported[0], reported[1], "the second draw reports what the first did");
+    reported[0]
+}
+
+fn without_stand_in(font_object: &str, text: &str) -> bool {
+    reported_without_stand_in(font_object, RES, &format!("BT /F1 2 Tf 0 0 Td {text} Tj ET"))
+}
+
+#[test]
+fn a_composite_font_keeps_its_codes_when_no_stand_in_loads() {
+    // Small codes are glyphs of the font: the two bytes are one code, not two controls.
+    for text in ["<0001>", "<00010002>", "<0012001F>", "<41>", "<00200003>"] {
+        assert!(without_stand_in(CID_NO_DESCENDANT, text), "{text}");
+    }
+    for text in ["<0020>", "<0000>", "<00A0>", "<00000020>", "<>"] {
+        assert!(!without_stand_in(CID_NO_DESCENDANT, text), "{text}");
+    }
+}
+
+#[test]
+fn an_unreadable_composite_font_is_reported_from_every_way_of_showing_text_and_setting_the_font() {
+    let gs = "/ExtGState << /G1 << /Font [10 0 R 2] >> >>";
+    let res = format!("{RES} {gs}");
+    let shown = |before: &str, show: &str| reported_without_stand_in(CID_NO_DESCENDANT, &res, &format!("BT {before} 0 0 Td {show} ET"));
+    assert!(shown("/F1 2 Tf", "[<0001> 5] TJ"));
+    assert!(shown("/G1 gs", "<0001> Tj"));
+    assert!(!shown("/F1 2 Tf 3 Tr", "<0001> Tj"));
+    // A font set inside a saved state is not the font after it is restored.
+    assert!(!shown("q /F1 2 Tf Q", "<0001> Tj"));
+    // Nor is it the font after another one is selected, named or not.
+    assert!(!shown("/F1 2 Tf /Nothing 2 Tf", "<0001> Tj"));
 }

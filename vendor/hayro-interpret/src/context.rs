@@ -817,18 +817,34 @@ impl<'a> Context<'a> {
         if let Some(resolved) = resolved {
             Some(TextStateFont::Font(resolved))
         } else {
-            // Craft patch (omission reports): a stand-in can only read a simple font's codes.
-            let subtype = font_dict.get::<Name<'_>>(hayro_syntax::object::dict::keys::SUBTYPE);
-            let kind = |key: &[u8]| subtype.as_ref().is_some_and(|n| {
-                let n: &[u8] = n;
-                n == key
-            });
-            let type3 = kind(hayro_syntax::object::dict::keys::TYPE3);
-            let composite = type3 || kind(hayro_syntax::object::dict::keys::TYPE0);
-            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver).map(|f| {
-                if composite { TextStateFont::Unreadable(f, type3) } else { TextStateFont::Fallback(f) }
-            })
+            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver).map(TextStateFont::Fallback)
         }
+    }
+
+    /// Craft patch (omission reports): sets the text state's font to the one `font_dict` gives,
+    /// and notes whether it is a composite or Type 3 font that could not be read, which a stand-in
+    /// cannot read the codes of, and which the stand-in's absence does not change.
+    pub(crate) fn set_text_font(&mut self, font_dict: &Dict<'a>) {
+        let font = self.resolve_font(font_dict);
+        let unreadable = if matches!(font, Some(TextStateFont::Font(_))) { None } else { composite_kind(font_dict) };
+        let text_state = &mut self.get_mut().text_state;
+        text_state.font = font;
+        text_state.unreadable = unreadable;
+    }
+}
+
+/// Craft patch (omission reports): `Some(true)` for a Type 3 font dictionary, `Some(false)` for a
+/// Type 0 one, `None` for any other.
+fn composite_kind(font_dict: &Dict<'_>) -> Option<bool> {
+    use hayro_syntax::object::dict::keys::{SUBTYPE, TYPE0, TYPE3};
+    let subtype = font_dict.get::<Name<'_>>(SUBTYPE)?;
+    let subtype: &[u8] = &subtype;
+    if subtype == TYPE3 {
+        Some(true)
+    } else if subtype == TYPE0 {
+        Some(false)
+    } else {
+        None
     }
 }
 
