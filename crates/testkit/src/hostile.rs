@@ -384,8 +384,8 @@ fn read_variable(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }
 
-/// Whether [`divisor`] is 1, for a test whose input has no smaller part. When it is above 1, this
-/// prints one `SKIPPED:` line with `what`, the input that only a full run has, as
+/// Whether [`divisor`] is 1, for a test, or a part of one, whose input cannot be smaller. When it is
+/// above 1, this prints one `SKIPPED:` line with `what`, the input that only a full run has, as
 /// [`skip`](crate::skip::skip) does. Panics as [`divisor`] does.
 ///
 /// ```

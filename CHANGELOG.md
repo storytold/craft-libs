@@ -498,7 +498,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-testkit, craft-media-testkit: `hostile::full_run` names a test that waits for the nightly run
 
 - `hostile::full_run("a table of 1,000,000 cells")` is true when `CRAFT_HOSTILE_DIVISOR` is 1 or not set. Otherwise it
-  prints a `SKIPPED:` line with that text and returns `false`. It is for a test whose input has no smaller part.
+  prints a `SKIPPED:` line with that text and returns `false`. It is for a test, or a part of one, whose input cannot be
+  smaller.
 
 ### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
 
