@@ -1042,8 +1042,9 @@ struct Typing {
     lead: Option<String>,
     /// The style of the style row the lead previews; `None` on a family row.
     lead_style: Option<String>,
-    /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
-    lead_by_pointer: bool,
+    /// The row on which the pointer proposed the lead's family, so its preview ends when the pointer leaves the rows or the
+    /// row leaves the list. `None` for a family that the keys led.
+    lead_row: Option<rows::SlotKey>,
     /// The family of the last family row the lead moved to while the list is open, kept after its preview ends: the
     /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
     /// A host or action row leaves it on the earlier family.

@@ -14,9 +14,10 @@ use egui::{Event, Key, Modifiers, Pos2, Rect};
 
 use super::picker::{catalog_of, open};
 
-/// What the picker reported over the passes.
+/// The picker's settings, and what it reported over the passes.
 #[derive(Default)]
 struct Seen {
+    settings: FontPickerSettings,
     /// The family the open list previews, as the last pass reported it.
     preview: Option<String>,
     /// Every change of the preview that a pass reported, in order: the family it shows, or `None` where it ended.
@@ -24,21 +25,21 @@ struct Seen {
 }
 
 /// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
-fn rig(mut settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, Rc<RefCell<Seen>>) {
+fn rig(settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, Rc<RefCell<Seen>>) {
     let catalog = catalog_of(&[epaint_default_fonts::HACK_REGULAR]);
     let served: Vec<String> = (1..=12).map(|n| format!("Served {n:02}")).collect();
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Rc::new(RefCell::new(Seen { settings, ..Seen::default() }));
     let reported = Rc::clone(&seen);
     let mut family = "Hack".to_owned();
     let mut fx = Fixture::new(move |ui| {
+        let mut seen = reported.borrow_mut();
         let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
-            .settings(Bind::bound(&mut settings))
+            .settings(Bind::bound(&mut seen.settings))
             .filters(Bind::bound(&mut filters))
             .filter_layout(FilterLayout::Toolbar)
             .served(&served)
             .scripts(&FontScript::ALL)
             .show(ui);
-        let mut seen = reported.borrow_mut();
         let change = match out.preview {
             Preview::Shows(family) => Some(family),
             Preview::Ended => None,
@@ -89,8 +90,18 @@ fn the_pointer_on_an_open_filter_menu_previews_no_family_under_it() {
     assert_eq!(seen.borrow().preview.as_deref(), Some(*family), "the menu closed, so the row under the pointer previews");
 }
 
-/// A family whose star is taken off leaves the favorites with its preview. The family that moves up under the pointer
-/// previews in the same pass, as the pointer's: its preview ends when the pointer leaves the rows.
+/// The preview went from "Served 01" to "Served 02", the family now under the pointer, in one pass. It is the pointer's: it
+/// ends when the pointer leaves the rows.
+fn assert_handed_over(fx: &mut Fixture, seen: &RefCell<Seen>) {
+    let handed = ["Served 01", "Served 02"].map(|family| Some(family.to_owned()));
+    assert_eq!(seen.borrow().changes, handed, "the family now under the pointer previews, with no end between the two previews");
+    fx.frame(vec![Event::PointerGone]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+}
+
+/// A family whose star is taken off leaves the favorites with its preview, and the family that moves up under the pointer
+/// previews.
 #[trial]
 fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     let mut settings = FontPickerSettings::default();
@@ -106,9 +117,23 @@ fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     assert_eq!(seen.borrow().preview.as_deref(), Some("Served 01"), "the family under the pointer previews");
     fx.click(&star).settle();
     assert_eq!(listed(&fx), ["Served 02", "Served 03"], "the family left the favorites");
-    let handed = ["Served 01", "Served 02"].map(|family| Some(family.to_owned()));
-    assert_eq!(seen.borrow().changes, handed, "the family now under the pointer previews, with no end between the two previews");
-    fx.frame(vec![Event::PointerGone]);
+    assert_handed_over(&mut fx, &seen);
+}
+
+/// A family that the app takes out of the recent families stays in the list among all families. The preview that the
+/// pointer proposed on its recent row goes to the family that takes the place of that row.
+#[trial]
+fn a_recent_row_that_leaves_hands_its_preview_to_the_pointer() {
+    let mut settings = FontPickerSettings::default();
+    settings.recent = ["Served 01", "Served 02"].map(str::to_owned).to_vec();
+    let (mut fx, seen) = rig(settings, FontFilters::default());
+    let rows_of = |fx: &Fixture, family: &str| families(fx).into_iter().filter(|(name, _)| name == family).map(|(_, row)| row).collect::<Vec<_>>();
+    let rows = rows_of(&fx, "Served 01");
+    assert_eq!(rows.len(), 2, "the list shows the family as a recent one and among all families");
+    fx.frame(vec![moved(rows[0].center())]);
     fx.settle();
-    assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+    seen.borrow_mut().settings.recent.remove(0);
+    fx.settle();
+    assert_eq!(rows_of(&fx, "Served 01").len(), 1, "the family left the recent rows only");
+    assert_handed_over(&mut fx, &seen);
 }

@@ -58,7 +58,7 @@ const SAMPLE: ColumnKey = ColumnKey::new("sample");
 
 /// The headings of the `Plain` list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Heading {
+pub(super) enum Heading {
     Recent,
     /// Over the group of the families that cover the interface language's script.
     Language(FontScript),
@@ -68,7 +68,7 @@ enum Heading {
 /// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
 /// recents, the one between the language's group and the other families, or the one after the emoji section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Gap {
+pub(super) enum Gap {
     Host(usize),
     Recents,
     Language,
@@ -101,7 +101,7 @@ struct Layout {
 /// What names a slot across passes. A family opening shifts the positions after it, so the list keys its rows by what
 /// they are and the lead stays on its row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum SlotKey {
+pub(super) enum SlotKey {
     Gap(Gap),
     Heading(Heading),
     HostHeading(usize),
@@ -1346,12 +1346,17 @@ fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mu
     if enters_results { list.keyboard_lead(Bind::bound(no_lead)) } else { list }
 }
 
-/// Shows `family` (in `style` for a style row) as the live preview, led by the pointer or by the keys; the pass reports
-/// it when the family or the style changes.
-fn show_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, (family, style): (String, Option<String>), by_pointer: bool) {
+/// Shows `family` (in `style` for a style row) as the live preview, led by the pointer on the row `pointed` or by the keys;
+/// the pass reports it when the family or the style changes.
+fn show_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    (family, style): (String, Option<String>),
+    pointed: Option<SlotKey>,
+) {
     let (ctx, owner) = (cx.stage().ctx().clone(), cx.base());
     let typing = cx.memory::<Typing>();
-    typing.lead_by_pointer = by_pointer;
+    typing.lead_row = pointed;
     typing.highlight = Some(family.clone());
     if typing.lead.as_ref() != Some(&family) || typing.lead_style != style {
         typing.lead = Some(family.clone());
@@ -1370,7 +1375,7 @@ fn previewed(slot: &Slot) -> Option<(String, Option<String>)> {
 /// Ends the live preview, if one runs; the pass reports the end.
 pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>) {
     let typing = cx.memory::<Typing>();
-    typing.lead_by_pointer = false;
+    typing.lead_row = None;
     typing.watch.disarm();
     typing.lead_style = None;
     if typing.lead.take().is_some() {
@@ -1379,29 +1384,27 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
 }
 
 /// Brings the live preview in line with the rows `slots` and the pointer. A preview the pointer proposed ends when the
-/// pointer leaves the rows (a keyed row keeps its preview). The collection keeps its lead on the row, so the pointer
-/// coming back to that row reports no move: the row under it proposes again. A preview of a family the rows no longer show
-/// (new results or a pending read left it out) ends however it was led, and the row now under the pointer proposes in the
-/// same pass.
-fn settle_preview<'a>(
-    picker: &mut FontPicker<'a>,
-    cx: &mut Cx<'_, FontPicker<'a>>,
-    slots: &[Slot],
-    over_rows: bool,
-    under_pointer: Option<&SlotKey>,
-) {
+/// pointer leaves the rows, and when the row it was on leaves the list, also where another row shows the same family (a
+/// recent one among all families). The collection keeps its lead on the row, so the pointer coming back to that row
+/// reports no move: the row under it proposes again. A preview the keys led ends when no row shows its family (new results
+/// or a pending read left it out). The row under the pointer proposes in the pass that ends a preview.
+fn settle_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, slots: &[Slot], over_rows: bool, under_pointer: Option<SlotKey>) {
     let typing = cx.memory::<Typing>();
-    let (by_pointer, led) = (typing.lead_by_pointer, typing.lead.is_some());
-    let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
-    let ends = gone || (by_pointer && !over_rows);
+    let led = typing.lead.is_some();
+    let ends = match (&typing.lead_row, typing.lead.as_deref()) {
+        (Some(row), _) => !over_rows || slot_of(slots, row).is_none(),
+        (None, Some(family)) => !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))),
+        (None, None) => false,
+    };
     if ends {
         end_preview(picker, cx);
     }
     if over_rows
         && (ends || !led)
-        && let Some(shown) = under_pointer.and_then(|key| slot_of(slots, key)).and_then(previewed)
+        && let Some(row) = under_pointer
+        && let Some(shown) = slot_of(slots, &row).and_then(previewed)
     {
-        show_preview(picker, cx, shown, true);
+        show_preview(picker, cx, shown, Some(row));
     }
 }
 
@@ -1835,7 +1838,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 search_lead.moved_by(by);
                 if let Some(slot) = slot_of(&slots, &key) {
                     match previewed(slot) {
-                        Some(shown) => show_preview(picker, cx, shown, by == LeadSource::Pointer),
+                        Some(shown) => show_preview(picker, cx, shown, (by == LeadSource::Pointer).then_some(key)),
                         // A host row previews nothing, so the family the lead left stops showing.
                         None => end_preview(picker, cx),
                     }
@@ -1895,7 +1898,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
-    settle_preview(picker, cx, &slots, over_rows, under_pointer.as_ref());
+    settle_preview(picker, cx, &slots, over_rows, under_pointer);
     write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)
