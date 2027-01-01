@@ -30,7 +30,8 @@
 //! Where they differ, by design (each has a test in the same file):
 //! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
 //!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
-//! - Only groups listed in `/OCProperties /OCGs` whose object is a dictionary are layers here;
+//! - Only groups listed in `/OCProperties /OCGs` whose object is a plain dictionary (a stream is none,
+//!   as for the renderer) are layers here;
 //!   the renderer takes any reference in `/ON` and `/OFF`, so it hides a group that `/OCGs` does
 //!   not list, or lists as a null or a reference to the group.
 //! - The renderer applies the View state only when its `view_auto_state` setting is on (the
@@ -65,6 +66,11 @@
 //! name, a string or a key is one more for every 32 bytes or part of them. An object is counted
 //! each time it is copied: several usage applications may name one shared object, and each gets its
 //! own copy. A value inside an object is counted once, with that object.
+//! A name an edit writes counts the same, once for each layer it is written to, as does the new group of
+//! [`add_layer`].
+//!
+//! References are followed as far as the reader follows them (32 hops); an edit that meets a longer
+//! chain returns [`LayerError::Damaged`] and does not take its end for absent.
 //!
 //! An edit also scans the file once for shared references. That scan has its own limits, and when
 //! it reaches one every object counts as shared. Not counted: what opening the file took, and the
@@ -198,14 +204,14 @@ fn properties_with(reader: &mut Reader, layer: ObjRef) -> Result<LayerProperties
     let listed = listed_layers(reader)?;
     let group = require_group(reader, &listed, layer)?;
     let empty = Dict::new();
-    let group = group.as_dict().unwrap_or(&empty);
+    let group = plain_dict(&group).unwrap_or(&empty);
     // A group with no usable name is listed as "Layer", as a viewer lists it.
     let name = match &*reader.entry(group, b"Name") {
         Object::String(s) => s.to_text(),
         _ => "Layer".to_string(),
     };
     let usage = reader.entry(group, b"Usage");
-    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
+    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, plain_dict(&usage), config.unwrap_or(&empty), layer)))
 }
 
 /// The properties of `layer`, called `name` and with the `/Usage` `usage`, under `config`.
@@ -261,7 +267,7 @@ fn with_default_config<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Op
 fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
     let Some(usage) = usage else { return OutputState::WhenVisible };
     let sub = reader.entry(usage, category);
-    let Some(sub) = sub.as_dict() else { return OutputState::WhenVisible };
+    let Some(sub) = plain_dict(&sub) else { return OutputState::WhenVisible };
     match reader.name_at(sub, key).as_deref() {
         Some(b"ON") => OutputState::Always,
         Some(b"OFF") => OutputState::Never,
@@ -283,11 +289,25 @@ fn listed_layers(reader: &mut Reader) -> Result<HashSet<ObjRef>, LayerError> {
 
 /// The object of `layer`, a group dictionary; refused unless it is among those `listed`.
 fn require_group(reader: &mut Reader, listed: &HashSet<ObjRef>, layer: ObjRef) -> Result<Arc<Object>, LayerError> {
-    let group = reader.get(layer);
-    if listed.contains(&layer) && group.as_dict().is_some_and(|d| !is_membership(reader, d)) {
-        return Ok(group);
+    match as_group(reader, layer) {
+        Some(group) if listed.contains(&layer) => Ok(group),
+        _ => Err(LayerError::NotALayer(layer.num, layer.generation)),
     }
-    Err(LayerError::NotALayer(layer.num, layer.generation))
+}
+
+/// The object at `at` when it is a group: a plain dictionary that is no `/OCMD`. Every place that
+/// lists, reads or edits layers decides by this, and an alias of a group is none.
+fn as_group(reader: &mut Reader, at: ObjRef) -> Option<Arc<Object>> {
+    let group = reader.get(at);
+    plain_dict(&group).is_some_and(|d| !is_membership(reader, d)).then_some(group)
+}
+
+/// A dictionary that is not a stream's: what the renderer reads as one, and what an edit writes.
+fn plain_dict(object: &Object) -> Option<&Dict> {
+    match object {
+        Object::Dict(d) => Some(d),
+        _ => None,
+    }
 }
 
 /// Whether `dict` is a visibility membership dictionary, which is not a group even where `/OCGs`

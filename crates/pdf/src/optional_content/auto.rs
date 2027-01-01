@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::cos::{Dict, ObjRef, Object};
 
+use super::plain_dict;
 use super::work::Reader;
 
 /// How much of `/AS` a reader looks at: applications, categories in each, and items (groups,
@@ -82,7 +83,7 @@ pub(crate) fn categories(reader: &mut Reader, application: &Dict, caps: &Caps, l
 
 /// Whether `application` is a usage application for `event`.
 pub(crate) fn is_for(reader: &mut Reader, application: &Object, event: &[u8]) -> bool {
-    application.as_dict().is_some_and(|d| reader.name_at(d, b"Event").as_deref() == Some(event))
+    plain_dict(application).is_some_and(|d| reader.name_at(d, b"Event").as_deref() == Some(event))
 }
 
 /// Whether an application in `config`'s `/AS` for `event` with `category` among its categories
@@ -125,7 +126,7 @@ pub(crate) fn walk_applied(
         if !is_for(reader, &application, event) {
             continue;
         }
-        let Some(application) = application.as_dict() else { continue };
+        let Some(application) = plain_dict(&application) else { continue };
         let named = categories(reader, application, caps, &mut left);
         let requested = named.may_read(category);
         // Printing reads the groups of a Print application for any category it recommends from, so

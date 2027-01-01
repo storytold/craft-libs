@@ -203,9 +203,125 @@ fn a_file_without_layers_has_none() {
 }
 
 #[test]
-fn a_new_order_does_not_name_a_membership_dictionary() {
+fn a_new_order_names_only_the_layers_the_file_lists() {
     let (mut doc, l, membership) = with_a_listed_membership_dictionary(false);
+    let number = doc.add(Object::Int(7));
+    let missing = ObjRef::new(9999, 0);
+    let alias = doc.add(Object::Ref(l[1]));
+    let stream = plain_stream(&mut doc);
+    let mut listed = refs(&[l[0], membership, number, missing, alias, stream, l[1], l[0]]).as_array().cloned().unwrap();
+    listed.insert(1, Object::Null);
+    set_ocp(&mut doc, "OCGs", Object::Array(listed));
+    assert_eq!(layers(&doc).unwrap(), l);
     let new = add_layer(&mut doc, "New", &edit()).unwrap();
     assert_eq!(config_entry(&doc, b"Order"), refs(&[l[0], l[1], new]));
     assert!(!lists(&config_entry(&doc, b"Order"), membership));
+}
+
+/// A group-like object that is a stream.
+fn plain_stream(doc: &mut Document) -> ObjRef {
+    let mut dict = Dict::new();
+    dict.set("Type", Object::name("OCG"));
+    dict.set("Name", Object::String(craft_pdf::cos::PdfString::text("Stream")));
+    doc.add(Object::Stream(craft_pdf::cos::Stream { dict, raw: b"data".to_vec().into() }))
+}
+
+#[test]
+fn a_stream_the_file_lists_is_no_layer_to_list_read_or_edit() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let stream = plain_stream(&mut doc);
+    set_ocp(&mut doc, "OCGs", refs(&[l[0], stream]));
+    assert_eq!(layers(&doc).unwrap(), l);
+    let gone = Err(LayerError::NotALayer(stream.num, stream.generation));
+    assert_eq!(properties(&doc, stream).map(|_| ()), gone);
+    let before = written(&doc);
+    let rename = LayerEdit { name: Some("Renamed".into()), ..edit() };
+    assert_eq!(set_properties(&mut doc, stream, &rename), gone);
+    assert_eq!(written(&doc), before);
+}
+
+#[test]
+fn a_usage_application_that_is_a_stream_is_none_for_reading_and_editing() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut usage = Dict::new();
+    let mut sub = Dict::new();
+    sub.set("PrintState", Object::name("OFF"));
+    usage.set("Print", Object::Dict(sub));
+    let mut group = doc.get(l[0]).as_dict().cloned().unwrap();
+    group.set("Usage", Object::Dict(usage));
+    doc.set(l[0], Object::Dict(group));
+    let app = print_app(refs(&[l[0]]));
+    let app = doc.add(Object::Stream(craft_pdf::cos::Stream { dict: app, raw: b"data".to_vec().into() }));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Ref(app)]));
+    let streamed = doc.get(app);
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "as the renderer reads it");
+    set_properties(&mut doc, l[0], &print(OutputState::Always)).unwrap();
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Always);
+    assert_eq!(doc.get(app), streamed, "the stream is left as it was");
+}
+
+/// `aliases` objects in a row that lead to a configuration with a base state, a lock and an order.
+fn configuration_behind(aliases: usize) -> (Document, Vec<ObjRef>, ObjRef) {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut config = Dict::new();
+    config.set("BaseState", Object::name("OFF"));
+    config.set("Locked", refs(&[l[1]]));
+    config.set("Order", refs(&l));
+    let config = doc.add(Object::Dict(config));
+    let mut at = config;
+    for _ in 0..aliases {
+        at = doc.add(Object::Ref(at));
+    }
+    set_ocp(&mut doc, "D", Object::Ref(at));
+    (doc, l, config)
+}
+
+#[test]
+fn a_configuration_behind_as_many_aliases_as_readers_follow_is_edited_and_not_replaced() {
+    for aliases in [1, 31, 32] {
+        let (mut doc, l, config) = configuration_behind(aliases);
+        set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() }).unwrap();
+        let config = doc.get(config).as_dict().cloned().unwrap();
+        assert_eq!(config.get(b"BaseState"), Some(&Object::name("OFF")), "{aliases} aliases");
+        assert_eq!(config.get(b"Order"), Some(&refs(&l)), "{aliases} aliases");
+        assert!(lists(config.get(b"Locked").unwrap(), l[0]) && lists(config.get(b"Locked").unwrap(), l[1]), "{aliases} aliases");
+        assert!(properties(&doc, l[0]).unwrap().locked, "{aliases} aliases");
+    }
+}
+
+#[test]
+fn a_configuration_behind_more_aliases_than_readers_follow_is_not_taken_for_absent() {
+    let (mut doc, l, _) = configuration_behind(33);
+    let before = written(&doc);
+    let refused = set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() });
+    assert!(matches!(refused, Err(LayerError::Damaged(_))), "{refused:?}");
+    assert_eq!(written(&doc), before);
+}
+
+/// Layers named `size` bytes each, and what editing every one of them to a name of that size leaves.
+fn renamed(layers: usize, size: usize) -> (Result<(), LayerError>, bool) {
+    let names: Vec<String> = (0..layers).map(|i| format!("Layer {i}")).collect();
+    let (mut doc, l) = layered(&names.iter().map(String::as_str).collect::<Vec<_>>(), Dict::new(), true);
+    let before = written(&doc);
+    let rename = LayerEdit { name: Some("n".repeat(size)), ..edit() };
+    let result = set_properties_all(&mut doc, &l, &rename);
+    (result, written(&doc) == before)
+}
+
+#[test]
+fn names_the_app_supplies_count_against_the_work_of_an_edit() {
+    assert_eq!(renamed(1, 1_000_000), (Ok(()), false));
+    assert_eq!(renamed(20, 1_000_000), (Ok(()), false), "20 names of 31,250 values are inside the limit");
+    assert_eq!(renamed(1, 40_000_000), (Err(LayerError::TooMuchWork), true));
+    assert_eq!(renamed(40, 1_000_000), (Err(LayerError::TooMuchWork), true), "each layer's name is a copy of its own");
+}
+
+#[test]
+fn the_name_of_a_new_layer_counts_against_the_work_of_the_call() {
+    let (mut doc, _) = layered(&["Walls"], Dict::new(), true);
+    let before = written(&doc);
+    assert_eq!(add_layer(&mut doc, &"n".repeat(40_000_000), &edit()), Err(LayerError::TooMuchWork));
+    assert_eq!(written(&doc), before);
+    let new = add_layer(&mut doc, &"n".repeat(1_000_000), &edit()).unwrap();
+    assert_eq!(properties(&doc, new).unwrap().name.len(), 1_000_000);
 }

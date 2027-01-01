@@ -14,7 +14,7 @@ use super::outputs::set_applied;
 use super::owners::RefCounts;
 use super::slot::{DictSlot, Shared, Slot};
 use super::work::{Reader, Work};
-use super::{LayerEdit, LayerError, OutputState, is_membership, listed_layers, output_state, require_group, with_default_config};
+use super::{LayerEdit, LayerError, OutputState, as_group, listed_layers, output_state, plain_dict, require_group, with_default_config};
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
@@ -109,9 +109,9 @@ fn keeps_others(mut old: Reader, mut new: Reader, edited: &HashSet<ObjRef>, edit
     // The edited layers count too unless the edit asked for their visibility to change.
     let mut changed = was.symmetric_difference(&now).filter(|g| edit.visible.is_none() || !edited.contains(g));
     let shows_by_state = |g: &ObjRef| {
-        let group = old.look(&Object::Ref(*g)).as_dict().map(|d| {
+        let group = plain_dict(&old.look(&Object::Ref(*g))).map(|d| {
             let usage = old.entry(d, b"Usage");
-            output_state(&mut old, usage.as_dict(), b"View", b"ViewState")
+            output_state(&mut old, plain_dict(&usage), b"View", b"ViewState")
         });
         group.is_some_and(|state| state != OutputState::WhenVisible)
     };
@@ -162,11 +162,14 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let mut group = Dict::new();
     group.set("Type", Object::name("OCG"));
     group.set("Name", Object::String(PdfString::text(name)));
+    let group = Object::Dict(group);
+    let work = Rc::new(Work::of(doc));
+    // The new group is a value this call makes, charged like a copied one.
+    work.charge(&group)?;
     // Built on a copy and kept only when the whole addition succeeds.
     let mut staged = doc.clone();
-    let layer = staged.add(Object::Dict(group));
+    let layer = staged.add(group);
     let mut counts = RefCounts::of(doc);
-    let work = Rc::new(Work::of(doc));
     work.finish(register(&mut staged, root, layer, &mut counts, &work))?;
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
     work.finish(edit_layers(&mut staged, &[layer], &rest, &counts, &work))?;
@@ -206,18 +209,12 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCou
     Ok(())
 }
 
-/// The groups `/OCGs` lists, each once. A membership dictionary is none, so a new `/Order` does
-/// not name it.
+/// The groups `/OCGs` lists, each once: the entries [`layers`](super::layers) keeps, so a new
+/// `/Order` names no layer that call leaves out.
 fn earlier_layers(reader: &mut Reader, ocgs: &Object) -> Vec<Object> {
     let mut seen = HashSet::new();
     let listed = ocgs.as_array().into_iter().flatten().filter(|o| o.as_ref().is_some_and(|r| seen.insert(r)));
-    listed
-        .filter(|o| {
-            let group = reader.look(o);
-            !group.as_dict().is_some_and(|d| is_membership(reader, d))
-        })
-        .cloned()
-        .collect()
+    listed.filter(|o| o.as_ref().is_some_and(|r| as_group(reader, r).is_some())).cloned().collect()
 }
 
 /// Append to an array, replacing anything that is not one.
@@ -230,7 +227,9 @@ fn push(list: &mut Object, item: Object) {
 
 fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, work: &Rc<Work>) -> Result<(), LayerError> {
     if let Some(name) = &edit.name {
-        group.set("Name", Object::String(PdfString::text(name)));
+        let name = Object::String(PdfString::text(name));
+        work.charge(&name)?;
+        group.set("Name", name);
     }
     let mut states: Vec<UsageState> = Vec::new();
     states.extend(edit.print.map(|state| ("Print", "PrintState", state.state_name())));
@@ -247,8 +246,8 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, work: &Rc<
 
 fn has_view_state(reader: &mut Reader, group: &Dict) -> bool {
     let usage = reader.entry(group, b"Usage");
-    let Some(usage) = usage.as_dict() else { return false };
-    reader.entry(usage, b"View").as_dict().is_some_and(|v| v.get(b"ViewState").is_some())
+    let Some(usage) = plain_dict(&usage) else { return false };
+    plain_dict(&reader.entry(usage, b"View")).is_some_and(|v| v.get(b"ViewState").is_some())
 }
 
 /// A category of `/Usage`, its key, and the name to write there, or `None` to remove it.

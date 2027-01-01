@@ -281,7 +281,7 @@ impl Work {
         self.store.try_borrow().is_ok_and(|store| store.spent)
     }
 
-    /// Charges `value`, about to be copied or read whole.
+    /// Charges `value`, about to be copied, read whole, or written as made by this call.
     pub(crate) fn charge(&self, value: &Object) -> Result<(), LayerError> {
         self.finish(Ok(()))?;
         let size = values_in(value, self.opened.get()).ok_or(LayerError::TooMuchWork)?;
