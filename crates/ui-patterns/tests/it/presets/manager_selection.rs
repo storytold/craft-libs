@@ -3,7 +3,7 @@
 
 use craft_ui::contract::{Entry, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
-use craft_ui::patterns::presets::HostedPresetManager;
+use craft_ui::patterns::presets::{HostedPresetManager, PresetRow};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, vec2};
@@ -71,6 +71,40 @@ fn the_hosted_manager_keeps_a_selection_and_gates_its_selection_actions() {
     fixture.idle(2);
     assert!(with(&host, |manager| manager.selected()).is_empty(), "new rows clear the selection");
     assert!(!save_set_enabled(&fixture), "Save Set… is disabled again");
+}
+
+/// The rows of `names()`, those at the indices in `groups` as groups.
+fn rows_with_groups(groups: &[usize]) -> Vec<PresetRow<usize>> {
+    let row = |(at, name)| if groups.contains(&at) { PresetRow::group(at, name, 0) } else { PresetRow::item(at, name, 0) };
+    names().into_iter().enumerate().map(row).collect()
+}
+
+/// Rows under the same names keep the selected presets, except one whose row is now a group.
+#[trial]
+fn a_selected_preset_replaced_by_a_group_of_its_name_is_deselected() {
+    let (mut fixture, host) = rig();
+    click(&mut fixture, "Preset 1", Modifiers::NONE);
+    click(&mut fixture, "Preset 3", Modifiers::COMMAND);
+    click(&mut fixture, "Preset 4", Modifiers::COMMAND);
+    for (groups, selected) in [(vec![], vec![0, 2, 3]), (vec![1], vec![0, 2, 3]), (vec![2], vec![0, 3]), (vec![0, 3], vec![])] {
+        with(&host, |manager| manager.rows(rows_with_groups(&groups)));
+        fixture.idle(2);
+        assert_eq!(with(&host, |manager| manager.selected()), selected, "the rows at {groups:?} are groups");
+        assert_eq!(save_set_enabled(&fixture), !selected.is_empty(), "Save Set… follows the selection with groups at {groups:?}");
+    }
+}
+
+/// A Shift range starts at a preset that is still selected when the one it started at became a group.
+#[trial]
+fn a_shift_range_starts_at_a_selected_preset_after_its_start_became_a_group() {
+    let (mut fixture, host) = rig();
+    let ctx = fixture.ctx().clone();
+    with(&host, |manager| manager.set_json_field(&ctx, "selected", serde_json::json!([0, 2]))).expect("two rows are taken");
+    fixture.idle(2);
+    with(&host, |manager| manager.rows(rows_with_groups(&[0])));
+    fixture.idle(2);
+    click(&mut fixture, "Preset 4", Modifiers::SHIFT);
+    assert_eq!(with(&host, |manager| manager.selected()), [2, 3], "the range runs from Preset 3, not from the group");
 }
 
 #[trial]
