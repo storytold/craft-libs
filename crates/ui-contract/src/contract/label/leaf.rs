@@ -334,9 +334,12 @@ impl Component for LabelLeaf {
         let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).look(&cx.style.name)).size().x);
         let icon = self.lead_width(cx.style.icon, cx.style.gap);
         let trailing = self.trailing_width(cx.style.gap);
-        // A name wider than the room the icon, colon, content and slot leave wraps there.
+        // A name wider than the room the icon, colon, content and slot leave wraps there. The label step proposes a width
+        // only for a name that wraps in it, so the answer to one does not depend on `wrap_name`, which the step sets
+        // after it measured the name's natural width.
+        let proposed = matches!(cx.proposal, craft_behavior::Proposal::Width(_));
         let mut name = name;
-        if (self.after || self.wrap_name)
+        if (self.after || self.wrap_name || proposed)
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);

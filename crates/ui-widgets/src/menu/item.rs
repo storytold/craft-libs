@@ -255,8 +255,8 @@ pub struct MenuItemOutput {
     pub submenu_open: bool,
     /// The row is its level's active row: the pointer moved onto it, or the keyboard moved to it.
     pub active: bool,
-    /// The row's rect grown by the menu's padding: where a submenu hangs from, so its first row is level with this one
-    /// and it starts at the popup's edge.
+    /// The row's rect grown by the menu's padding and by the lane of the menu's scroll bar: where a submenu hangs from,
+    /// so its first row is level with this one and it starts at the popup's edge.
     pub(crate) frame: Rect,
     level: MenuLevel,
     id: Id,
@@ -1244,9 +1244,9 @@ impl Component for MenuItem<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> MenuItemOutput {
         let level = cx.env.get::<MenuLevel>();
-        // The frame is where a submenu hangs: the row with the popup padding, widened by `gap.tight` on both sides so a
-        // submenu that flips to the other side keeps the gap.
-        let frame = cx.response.rect.expand(level.pad()).expand2(egui::vec2(cx.style.submenu_gap, 0.0));
+        // The frame is where a submenu hangs: the row with the popup padding and the scroll bar beside it, widened by
+        // `gap.tight` on both sides so a submenu that flips to the other side keeps the gap.
+        let frame = level.submenu_frame(cx.response.rect).expand2(egui::vec2(cx.style.submenu_gap, 0.0));
         MenuItemOutput {
             response: cx.response.clone(),
             ran: self.ran,

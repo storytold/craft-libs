@@ -3,8 +3,8 @@
 use craft_behavior::{EditEvent, Insets};
 use craft_color_ui::AreaMode;
 use craft_color_ui::ui::{
-    ColorHud, ColorStrip, ColorStripStyle, ColorWarning, ColorWarningChipStyle, ColorWheel, CompareSwatch, Paint, PaintChip, PaintChipSize,
-    PaintChipStyle, WheelInner,
+    ColorHud, ColorStrip, ColorStripStyle, ColorWarning, ColorWarningChipStyle, ColorWheel, ColorWheelStyle, CompareSwatch, Paint, PaintChip,
+    PaintChipSize, PaintChipStyle, WheelInner,
 };
 use craft_theme::{ColorModel as _, HsbModel, ModelValues, Srgba};
 use craft_ui::buttons::PopupMark;
@@ -131,6 +131,24 @@ fn the_hud_picks_what_its_padded_field_shows_under_the_pointer() {
             "{across}, {down}: {saturation} {brightness}"
         );
     }
+}
+
+/// Room above and below the wheel.
+static AROUND_WHEEL: Adjust<ColorWheelStyle> = Adjust::new("test.around-wheel", |style, _| style.metrics.padding = Insets::vertical(20.0));
+
+/// The height a host leaves for a wheel holds the wheel's padding too.
+#[trial]
+fn a_padded_wheel_stays_within_the_height_its_host_leaves() {
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = Bind::given(ModelValues::new(HsbModel.id(), &[200.0, 80.0, 20.0]));
+        let wheel = |ui: &mut Ui| ColorWheel::new("Color wheel", values).room_height(400.0).show(ui);
+        seen.set(with_env(ui, |scope| _ = scope.adjust(&AROUND_WHEEL), wheel).edit.response.rect);
+    });
+    fixture.room(vec2(600.0, 900.0)).settle();
+    let height = shown.get().height();
+    assert!((height - 400.0).abs() < 1e-3, "{height}");
 }
 
 /// A press between the wheel's square and its ring picks the closest colour drawn, also where the field is further inside

@@ -666,7 +666,8 @@ impl Builder {
             }
             _ => (0.0, false),
         };
-        let area: f64 = (0..count).filter_map(|k| Some(q(k)?.perp_dot(q(k + 1)?))).sum();
+        let from_first = |k: usize| Some(q(k)? - q(0)?);
+        let area: f64 = (0..count).filter_map(|k| Some(from_first(k)?.perp_dot(from_first(k + 1)?))).sum();
         let convex = |sign: f64| (0..count).all(|k| step(k).1 && step(k).0 * sign >= 0.0);
         if area != 0.0 && convex(area.signum()) {
             Ok(())

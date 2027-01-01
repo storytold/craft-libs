@@ -2,7 +2,7 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, DockError, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Bind, Component, ContainerStyle, Looks, Numeric, Props as _, Role, ShowContainer as _, SizeLimits};
@@ -15,7 +15,7 @@ use craft_ui::docking::{
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Env, Overrides, with_env};
-use craft_ui::sections::{TitleRow, TitleRowStyle};
+use craft_ui::sections::{HeaderAction, TitleRow, TitleRowStyle};
 use craft_ui::style::{Adjust, RuleLook, RuleWidth, TypeRole};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
@@ -382,6 +382,28 @@ fn a_dock_column_edge_with_an_inverted_range_refuses_set_value_and_arrow_keys() 
 }
 
 #[trial]
+fn a_dock_column_holding_sizes_hides_its_step_arrow() {
+    use craft_ui::docking::ColumnArrow;
+
+    let held = Rc::new(Cell::new(false));
+    let hold = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![EXPLORER], 0)]);
+        let spec = |_: &usize| PanelSpec::new("Explorer");
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(260.0, 360.0));
+        DockColumn::new("Panels", global("dock", "stepped column"), &column, &spec)
+            .arrow(ColumnArrow::Steps(1))
+            .hold_sizes(hold.get())
+            .show_groups_at(ui, rect, |_, _, _, _| ());
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    assert!(fixture.by_label("Show in two columns").is_some());
+    held.set(true);
+    fixture.settle();
+    assert!(fixture.by_label("Show in two columns").is_none());
+}
+
+#[trial]
 fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
     let sizes = sizes();
     let rect = Rect::from_min_size(Pos2::new(sizes.least, 0.0), vec2(sizes.column, sizes.column * 2.0));
@@ -537,6 +559,34 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
 }
 
+/// A divider whose sizes start to be held in the pass of a double click's second press asks for no reset: the press
+/// still reaches the divider that the pass before declared.
+#[trial]
+fn a_double_click_as_the_sizes_start_to_be_held_asks_for_no_reset() {
+    for holds in [false, true] {
+        let held = Rc::new(Cell::new(false));
+        let resets = Rc::new(RefCell::new(Vec::<Vec<bool>>::new()));
+        let mut fixture = Fixture::new({
+            let (held, resets) = (held.clone(), resets.clone());
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::at_least(vec2(40.0, 40.0));
+                let area = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::FixedFirst(200.0), FrameRules::new(&limits), 0);
+                let area = area.hold_sizes(held.get()).show(ui, |_, _| ());
+                resets.borrow_mut().extend(area.output.reset);
+            }
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let at = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").center();
+        fixture.click_at(at);
+        assert!(resets.borrow().is_empty(), "one click asks for no reset");
+        held.set(holds);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        let expected = if holds { Vec::new() } else { vec![Vec::<bool>::new()] };
+        assert_eq!(*resets.borrow(), expected, "only a pair that gives up its sizes resets, holds={holds}");
+    }
+}
+
 /// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
 /// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
 #[trial]
@@ -625,6 +675,26 @@ fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     run(&mut workspace, DockCommands::DockPanel);
     assert_eq!(workspace.layout().root, docked.root, "Library is back below Explorer in its own frame, at the split size it had");
     assert!(workspace.layout().floating.is_empty(), "its window closes");
+}
+
+/// A stacked rail with invalid heights keeps the minimum and maximum of an ordinary group.
+#[trial]
+fn a_stacked_rail_with_invalid_heights_keeps_its_panel_limits() {
+    let sizes = sizes();
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |panel: &usize| {
+        if *panel == EXPLORER { SizeLimits::new(vec2(80.0, 60.0), vec2(600.0, 100.0)) } else { SizeLimits::at_least(vec2(80.0, 20.0)) }
+    };
+    let base = FrameRules::new(&limits);
+    for wanted in [0.0, 240.0] {
+        let root = Node::split(Axis::Y, SplitSize::FixedFirst(wanted), Node::tabs(vec![EXPLORER], 0), Node::tabs(vec![LIBRARY], 0));
+        let shown = |rules: &FrameRules<'_, usize>| frames(&root, room, &sizes, rules, false).groups[0].rect;
+        let ordinary = shown(&base);
+        for pair in [[f32::NAN, 70.0], [0.0, f32::INFINITY], [-1.0, 70.0], [0.0, SizeLimits::BOUND + 1.0], [50.0, 40.0]] {
+            let heights = |panel: &usize| (*panel == EXPLORER).then_some(pair);
+            assert_eq!(shown(&base.rail_heights(&heights)), ordinary, "{pair:?} leaves the group at its ordinary size when it asks for {wanted}");
+        }
+    }
 }
 
 #[trial]
@@ -777,6 +847,38 @@ fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
     assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
 }
 
+/// Hide Tabs is a toggle: its state is checked while the strip is hidden, and running it again shows the strip, so a
+/// shortcut brings the tabs back. An accordion section and a panel shown in a flyout have no strip to hide.
+#[trial]
+fn hide_tabs_toggles_and_is_off_where_no_strip_hides() {
+    let state = |workspace: &Workspace<usize>| {
+        let space = space();
+        let states = dock_states(&DockScene::new(workspace.layout(), &space, false, &allow), &LIBRARY);
+        let state = states.iter().find(|(command, _)| *command == DockCommands::HideTabs).map(|(_, state)| state.clone());
+        state.map(|state| (state.is_enabled(), state.is_checked())).expect("Hide Tabs has a state")
+    };
+    let mut workspace = workspace();
+    assert_eq!(state(&workspace), (true, Some(false)), "the strip shows");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(true)), "the command hides it");
+    run(&mut workspace, DockCommands::HideTabs);
+    assert_eq!(state(&workspace), (true, Some(false)), "the command shows it again");
+    let room = space();
+    let scene = DockScene::new(workspace.layout(), &room, false, &allow);
+    assert!(matches!(actions(&scene, DockCommands::HideTabs, &0), Err(DockError::MissingPanel)), "the absent panel is refused");
+
+    let mut icons = Column::new(vec![Group::new(vec![LIBRARY], 0)]);
+    icons.iconic = true;
+    let accordion = Node::stack(vec![craft_behavior::dock::StackEntry::new(LIBRARY)]);
+    for root in [accordion, Node::dock(DockEdge::End, vec![icons])] {
+        let workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        assert!(!state(&workspace).0, "no strip hides: {:?}", workspace.layout());
+        let space = space();
+        let scene = DockScene::new(workspace.layout(), &space, false, &allow);
+        assert!(matches!(actions(&scene, DockCommands::HideTabs, &LIBRARY), Err(DockError::InvalidPlacement)), "the placement is refused");
+    }
+}
+
 /// Title rows six points taller, padding included.
 static TALL_TITLES: Adjust<TitleRowStyle> = Adjust::new("test.tall-titles", |style, _| {
     style.metrics.min_size.y += 4.0;
@@ -874,6 +976,25 @@ static TALL_NAMES: Adjust<TitleRowStyle> = Adjust::new("test.tall-names", |style
         style.metrics.min_size.y += 12.0;
     }
 });
+
+/// The title row of a floating window is a heading with the window's name, and its menu button starts with that name, also
+/// where the row paints no title because the tabs below name the panels.
+#[trial]
+fn a_floating_windows_title_row_has_the_windows_name() {
+    for titled in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(200.0, 200.0));
+            let group = FloatingGroup::new("Layers", rect).actions(vec![HeaderAction::Menu]);
+            let group = if titled { group.titled() } else { group };
+            let _ = group.show_group(ui, |_, _| {});
+        });
+        fixture.room(vec2(400.0, 400.0)).settle();
+        let tree = fixture.tree();
+        let names = |role| fixture.by_role(role).iter().map(|target| tree.name_of(target.node).map(str::to_owned)).collect::<Vec<_>>();
+        assert_eq!(names(Role::HEADING), [Some("Layers".to_owned())], "titled: {titled}");
+        assert!(names(Role::BUTTON).contains(&Some("Layers menu".to_owned())), "titled: {titled}: {:?}", names(Role::BUTTON));
+    }
+}
 
 /// A window that names itself keeps the room of its own title row, whose role a plain bar's isn't: its fitted content
 /// shows whole when an app makes that row higher.

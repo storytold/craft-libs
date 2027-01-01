@@ -6,6 +6,7 @@ use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, S
 use craft_ui::docking::{DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::{Adjust, ComponentStyle, RuleLook, RuleWidth, StyleColor, StyleCx};
+use craft_ui::tabs::PanelTabLook;
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
@@ -35,6 +36,63 @@ fn a_minimized_group_runs_no_body() {
     let (runs, found) = body(false);
     assert!(runs > 0 && found, "an expanded group shows its body: {runs} runs, node {found}");
     assert_eq!(body(true), (0, false), "a minimized group runs no body and leaves no node");
+}
+
+#[trial]
+fn a_minimized_group_keeps_its_tabs_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).minimized() } else { group.minimized().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |_, _| {});
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Color").is_some(), "the tab shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+#[trial]
+fn a_headless_group_has_no_reveal_mark_in_either_builder_order() {
+    for hide_first in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let title = PanelTitle::new(PanelKey::new(1), "Color");
+            let group = DockGroup::new(1usize, Titles::from_content(vec![title.clone()]), title.key);
+            let group = if hide_first { group.tabs_hidden(true).headless() } else { group.headless().tabs_hidden(true) };
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Body button").is_some(), "the body shows with hide_first={hide_first}");
+        assert!(fixture.by_label("Show Tabs").is_none(), "the reveal mark is absent with hide_first={hide_first}");
+    }
+}
+
+/// The top of the body's button in a group that `with` changes: under the header, or at the group's own top.
+fn body_top(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Option<f32> {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Color")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = with(DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key));
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 200.0)), |ui, _| {
+            Button::new("Body button").show(ui);
+        });
+    });
+    fixture.settle();
+    fixture.by_label("Body button").map(|button| button.rect.top())
+}
+
+/// The last `tabs_hidden` counts: a group hidden and then shown has its header back, and one hidden before its titled
+/// header or its tab look is set stays hidden.
+#[trial]
+fn a_group_whose_tabs_are_shown_after_hiding_them_has_its_header() {
+    let shown = body_top(|group| group);
+    let hidden = body_top(|group| group.tabs_hidden(true));
+    assert!(hidden.is_some() && hidden < shown, "the body takes the header's room: {hidden:?}, {shown:?}");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tabs_hidden(false)), shown, "the header is back");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).titled()), hidden, "a titled header stays hidden");
+    assert_eq!(body_top(|group| group.tabs_hidden(true).tab_look(PanelTabLook::Pill)), hidden, "a look brings no header");
 }
 
 // A panel's count follows its name on its tab and in the tab's name; the shown panel's caption sits in the header

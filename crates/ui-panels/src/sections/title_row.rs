@@ -6,14 +6,14 @@ use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::{Checkbox, CheckboxStyle, Switch, SwitchStyle};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Outcome, OutlineLevel, PaintUi, PartsCx,
-    Pointer as _, Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _, style_of,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Name, Outcome, OutlineLevel, PaintUi,
+    PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _, style_of,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureStyle};
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun};
 use crate::runtime::commands::CommandRef;
-use crate::runtime::env::{EnvValue, Label};
+use crate::runtime::env::{EnvValue, EnvView, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, LetterCase, StyleColor, StyleCx, TextLook, TypeRole, grown, within};
 use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
@@ -394,6 +394,10 @@ pub struct TitleRow<'a> {
     /// parts.
     #[prop]
     fill: bool,
+    /// Replaces the title as the row's accessible name and in the name of its Menu action.
+    /// Use it for a row that paints no title.
+    #[prop(into)]
+    spoken: Option<Label>,
     /// The accessible name of the disclosure lead, for a row whose title is empty (a column bar names its toggle by
     /// the action it does). It defaults to the title.
     #[prop(into)]
@@ -490,6 +494,7 @@ impl<'a> TitleRow<'a> {
             icon: None,
             icon_ink: Ink::OnPanel,
             fill: true,
+            spoken: None,
             lead_name: None,
             lead_key: None,
             menu_key: None,
@@ -534,6 +539,11 @@ impl<'a> TitleRow<'a> {
         }
         let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
         at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
+    }
+
+    /// The accessible name the row was given in place of its title, in the scope's language.
+    fn spoken_name(&self, env: &EnvView<'_>) -> Option<Label> {
+        self.spoken.as_ref().map(|spoken| env.resolve(spoken))
     }
 
     /// What the lead slot holds.
@@ -861,6 +871,7 @@ impl Component for TitleRow<'_> {
             flow = rest;
         }
         self.menu_rect = None;
+        let spoken = self.spoken_name(&cx.env);
         for (at, rect) in rects.into_iter().rev().enumerate() {
             // A command part acts only while its command can fire. A disabled command only hovers, as a disabled root
             // does: Tab and the arrows skip it and a click on it does nothing.
@@ -877,8 +888,8 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            let name =
-                (at >= commands + gates).then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
+            let title = spoken.as_ref().map_or(cx.resolved.label, Label::as_str);
+            let name = (at >= commands + gates).then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), title).1);
             if enabled {
                 let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
                 // An action shows its glyph alone: its name is its hint. A corner row paints its action squares itself,
@@ -994,8 +1005,10 @@ impl Component for TitleRow<'_> {
             let button = IconButton::command(header.icon.clone(), header.command.clone());
             ui.face(COMMAND.at(at as u64), if let Some(size) = header.size { button.size(size) } else { button });
         }
+        let spoken = self.spoken_name(&cx.env);
+        let title = spoken.as_ref().map_or(cx.resolved.label, Label::as_str);
         for (at, action) in self.actions.iter().enumerate() {
-            let (icon, label) = action_face(*action, &words, cx.resolved.label);
+            let (icon, label) = action_face(*action, &words, title);
             if self.action_look == TitleActionLook::Corner {
                 self.paint_corner(ui, cx, at, *action, icon);
                 continue;
@@ -1045,13 +1058,20 @@ impl Component for TitleRow<'_> {
         }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.level(self.level);
+        let spoken = self.spoken_name(&cx.env);
+        if let Some(spoken) = &spoken {
+            access.name(Name::Text(spoken.as_str().to_owned()));
+        }
         if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
         }
         if let (Some(at), Some(key)) = (self.actions.iter().position(|action| *action == HeaderAction::Menu), &self.menu_key) {
-            access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
+            let title = spoken.as_ref().map_or(cx.resolved.label, Label::as_str);
+            let node = access.node(ACTION.at(at as u64), Role::BUTTON);
+            node.name = Name::Text(cx.words::<SectionWords>().menu_of(title));
+            node.full_key(key.clone());
         }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));

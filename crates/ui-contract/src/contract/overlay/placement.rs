@@ -130,11 +130,15 @@ pub fn layer_room(ctx: &Context) -> Rect {
     crate::runtime::windows::popup_room(ctx).map_or_else(|| areas::safe_rect(ctx), |popup| popup.room)
 }
 
-/// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part
-/// of it a contained layer's region leaves.
+/// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part of it
+/// a contained layer's region leaves. A popup in a popup window of its own takes the whole room: the host places it
+/// there without its [`PopupRegion`].
 pub(crate) fn screen_for(ctx: &Context, env: &EnvView<'_>, overlay: &Overlay) -> Rect {
-    let safe = layer_room(ctx);
-    region_for(env, overlay).map_or(safe, |region| region.intersect(safe))
+    let room = layer_room(ctx);
+    if matches!(overlay.rank, crate::runtime::overlay::Rank::Popup) && crate::runtime::windows::popup_room(ctx).is_some() {
+        return room;
+    }
+    region_for(env, overlay).map_or(room, |region| region.intersect(room))
 }
 
 /// Whether a layer of `overlay`, opened in `env`, has room on its side of the rect `panel` of its opener's panel or on

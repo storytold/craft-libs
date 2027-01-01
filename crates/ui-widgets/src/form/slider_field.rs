@@ -863,8 +863,8 @@ impl Look {
 
 /// The name of the slider and the number field: the composite's own label, or, without one, the label of the enclosing
 /// field that names it (the inline row's "Opacity: slider, field"). The group takes that label from its field; its parts
-/// are read on their own, so each carries it too.
-fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
+/// are read on their own, so each carries it too. A number field announces its wheel edits under this name.
+pub(crate) fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
     if !own.as_str().is_empty() {
         return own;
     }
@@ -1060,8 +1060,8 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => field_view.tooltip(tooltip.clone()),
                     None => field_view,
                 };
-                let slider = match controls_tip {
-                    Some(tooltip) => slider.tooltip(tooltip.clone()),
+                let slider = match controls_tip.or(cx.resolved.tooltip) {
+                    Some(tooltip) => slider.tooltip(tooltip.without_stop(cx.resolved.enabled)),
                     None => slider,
                 };
                 let typed = ui.labelled("field", place(field), cx.label(), side, field_view);
@@ -1072,11 +1072,11 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                // The number field the label focuses shows the tooltip too while enabled. Disabled, the slider alone
-                // carries the reason and stays the one Tab stop.
+                // The number field the label focuses shows the tooltip too. Disabled with a reason, the slider stays the
+                // one Tab stop.
                 let field_view = match controls_tip.or(cx.resolved.tooltip) {
-                    Some(tooltip) if cx.resolved.enabled => field_view.tooltip(tooltip.clone()),
-                    _ => field_view,
+                    Some(tooltip) => field_view.tooltip(tooltip.without_stop(cx.resolved.enabled)),
+                    None => field_view,
                 };
                 let dragged = ui.child("slider", place(track), slider);
                 // A click on the enclosing field's label focuses the number field, the part that takes typing.

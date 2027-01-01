@@ -331,6 +331,7 @@ fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
         Some(Cursor::Painted(pointer)) if i_beam(pointer) => CursorIcon::Text,
         Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
         Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
+        Some(Cursor::Painted(PaintedCursor::Grabbing)) => CursorIcon::Grabbing,
         _ => CursorIcon::Default,
     }
 }

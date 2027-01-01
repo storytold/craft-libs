@@ -1322,13 +1322,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let env = crate::runtime::env::Env::of(input.ui);
     let multiline = input.options.multiline();
     let scroll = if multiline { scroll_before(ctx, widget) } else { 0.0 };
-    // A multiline field keeps Tab for the widget but needs all four arrows: KeepKeys::Tab sets both
-    // arrow flags false. BlockArrows already has them true.
+    // `KeepKeys::Tab` sets both arrow flags false, but the caret of a part that keeps Tab still takes Left and Right,
+    // and a multi-line one's Up and Down too. BlockArrows already has them true.
     let mut filter = egui_focus::event_filter(input.keys.keep, false);
-    if multiline {
-        filter.horizontal_arrows = true;
-        filter.vertical_arrows = true;
-    }
+    filter.horizontal_arrows |= multiline || filter.tab;
+    filter.vertical_arrows |= multiline;
     // A part that reports Up and Down keeps them for the report, not for its caret: its widget never reads them, or
     // the widget's single line would take Up and Down to its start and end.
     filter.vertical_arrows &= !reports_up_down(input.options);

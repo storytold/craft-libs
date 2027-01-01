@@ -630,7 +630,8 @@ mod tests {
     /// The runner that has the installation hears of the cancel, and the connection to the other one stays.
     #[test]
     fn a_canceled_installation_ends_on_its_own_runner_when_the_app_has_another_one() {
-        let folder = std::env::temp_dir().join(format!("crn-two-{}", craft_ipc::random_uuid().unwrap()));
+        // The path of a socket has at most 103 bytes on macOS, where the temporary folder takes about 50.
+        let folder = std::env::temp_dir().join(format!("crn-two-{}", std::process::id()));
         let first = crate::testing::StandInRunner::start_in(&folder, "first").unwrap();
         let (mut worker, job) = install_on(&first);
         let second = crate::testing::StandInRunner::start_in(&folder, "second").unwrap();
