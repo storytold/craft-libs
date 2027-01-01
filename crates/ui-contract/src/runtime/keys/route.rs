@@ -32,6 +32,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.intents_read = false;
         stage.contexts.clear();
         stage.claimed.clear();
+        stage.tab_captures.clear();
         stage.activated.clear();
         let held_claims = std::mem::take(&mut stage.claims);
         stage.last_claims.clone_from(&held_claims);

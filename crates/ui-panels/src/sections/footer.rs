@@ -901,7 +901,9 @@ fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, 
 ///
 /// With `plain_dismissal_keys` it also holds and drops every modified Escape, and returns whether a fresh plain Enter
 /// (not a held, repeating one) arrived for the footer. The plain Enter is then held only when `leave_enter` is false:
-/// with `leave_enter` the focused control that takes Enter keeps it, and the result is `false`. Without
+/// with `leave_enter` the focused control that takes Enter keeps it, and the result is `false`. A plain Enter that
+/// follows a Tab in the same input batch is not held either: the Tab moves focus only after the batch is read, so that
+/// Enter is the control the Tab lands on's (`keys::capture_unless_tabbed`). Without
 /// `plain_dismissal_keys` the plain Enter is held and dropped as the modified ones are, and the result is not used.
 // A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
 // footer's letter captures already are.
@@ -913,7 +915,12 @@ fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool, leave_enter:
         if bits == 0 && plain_dismissal_keys && leave_enter {
             continue;
         }
-        keys::capture(ctx, owner, enter);
+        if bits == 0 && plain_dismissal_keys {
+            // Focus may move with a Tab earlier in the same input, so a plain Enter after it is the focused control's.
+            keys::capture_unless_tabbed(ctx, owner, enter);
+        } else {
+            keys::capture(ctx, owner, enter);
+        }
         if bits == 0 {
             plain = keys::take_claimed_press(ctx, owner, enter);
         } else {

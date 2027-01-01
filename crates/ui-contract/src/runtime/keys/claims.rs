@@ -85,6 +85,21 @@ pub fn claim_primary_drag_escape(ctx: &Context, owner: Id) {
     });
 }
 
+/// Like [`capture`], but a press of `chord` that follows a Tab press in the same input batch is not held: the Tab moves
+/// focus after the input hook has read the batch, so the press is the focused control's and reaches the control the Tab
+/// lands on, as it would with no capture. A press with no Tab before it in its batch is held as with `capture`, and so
+/// is every press of another batch.
+#[doc(hidden)]
+pub fn capture_unless_tabbed(ctx: &Context, owner: Id, chord: Chord) {
+    crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| capture_unless_tabbed(ctx, owner, chord));
+    capture(ctx, owner, chord);
+    current(ctx, |stage| {
+        if !stage.tab_captures.contains(&(owner, chord)) {
+            stage.tab_captures.push((owner, chord));
+        }
+    });
+}
+
 /// The tool host claims the next pass's lone Alt tap for `owner` at the end of a pass, as it claims chords.
 #[doc(hidden)]
 pub fn claim_alt_tap(ctx: &Context, owner: Id) {

@@ -564,6 +564,27 @@ fn an_alert_with_plain_dismissal_keys_leaves_enter_to_a_focused_control() {
     assert!(fixture.by_label("The field holds text.").is_some(), "Enter opens the details");
 }
 
+/// With plain dismissal keys, a Tab and the Enter after it in one input batch reach the control Tab focused.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_tab_in_one_batch_to_the_focused_control() {
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let press = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    // Shift+Tab takes focus from OK back to the details header.
+    let shifted = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
+    fixture.frame(vec![shifted(Key::Tab, true), shifted(Key::Tab, false), press(Key::Enter, true), press(Key::Enter, false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after Tab leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after Tab in the same batch opens the details");
+}
+
 /// An alert opened by a keyboard action can wait for a new, plain Enter press.
 #[trial]
 fn an_alert_can_require_plain_dismissal_keys() {

@@ -91,6 +91,9 @@ struct Strip<'a> {
     hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
+    /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input: focus is elsewhere when the
+    /// presses after it are routed, so the chords a capture releases then (`Claims::unless_tabbed`) are not claimed.
+    focus_moved: std::cell::Cell<bool>,
 }
 
 /// How the strip reads one raw event beside its key reading: when it arrived, and what its neighbours say of it.
@@ -504,7 +507,10 @@ impl Strip<'_> {
     fn use_of(&self, key: Key, input: &KeyInput) -> PressUse {
         let mods = input.mods;
         let matches = |claims: &[Chord]| claims.iter().find(|chord| self.layout.matches(chord, input, self.os)).copied();
-        let claimed = matches(&self.claims.framework).map(|chord| (chord, false)).or_else(|| matches(&self.claims.host).map(|chord| (chord, true)));
+        let claimed = matches(&self.claims.framework)
+            .map(|chord| (chord, false))
+            .or_else(|| matches(&self.claims.host).map(|chord| (chord, true)))
+            .or_else(|| matches(&self.claims.unless_tabbed).filter(|_| !self.focus_moved.get()).map(|chord| (chord, false)));
         let ctrl_tab = key == Key::Tab && (if self.os == Os::Mac { mods.ctrl && !mods.cmd } else { mods.cmd });
         let ctrl_tab = ctrl_tab && self.pages && !self.keeps_tab;
         let bare_tab = key == Key::Tab && !mods.cmd && !mods.ctrl && !mods.alt;
@@ -637,10 +643,12 @@ impl Strip<'_> {
             // command with it either.
             PressUse::Egui => true,
             PressUse::Tab => {
+                self.focus_moved.set(true);
                 batch.tabs.push(TabPress { input: *input, repeat, at, place: batch.place });
                 false
             }
             PressUse::CtrlTab => {
+                self.focus_moved.set(true);
                 batch.presses.push(Press {
                     keypad_enter: false,
                     key,
@@ -657,6 +665,7 @@ impl Strip<'_> {
                 false
             }
             PressUse::Pane(forward) => {
+                self.focus_moved.set(true);
                 batch.nav.panes.push(forward);
                 false
             }
@@ -1139,6 +1148,7 @@ pub(crate) fn input_hook(
             bound_any: &bound_any,
             hold_bound: &hold_bound,
             app_bound: &app_bound,
+            focus_moved: std::cell::Cell::new(false),
         };
         let mut batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };
         let mut keyed = None;
@@ -1336,6 +1346,9 @@ struct Claims {
     /// The ones the key target declares (`KeyUse::claims`) when it is an app's own egui widget (`Stop::host`): egui
     /// keeps their presses, where the app reads them.
     host: Vec<Chord>,
+    /// The chords of the captures that a Tab earlier in the same input releases (`claims::capture_unless_tabbed`); the
+    /// other captures' are in `framework`.
+    unless_tabbed: Vec<Chord>,
 }
 
 /// The window's document canvas as the key target of `viewport`'s input: nothing has the focus, neither a framework
@@ -1350,12 +1363,14 @@ fn target_canvas(ctx: &Context, viewport: ViewportId, record: &focus::FocusedRec
 fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, stage: &Stage) -> Claims {
     let (mut framework, mut host) =
         if record.host { (state_claims(record, stage), record.claims.clone()) } else { (focused_claims(record, stage), Vec::new()) };
-    framework.extend(stage.captures.iter().map(|(_, chord)| *chord));
+    let tabbed = |capture: &(Id, Chord)| stage.tab_captures.contains(capture);
+    framework.extend(stage.captures.iter().filter(|capture| !tabbed(capture)).map(|(_, chord)| *chord));
+    let unless_tabbed = stage.captures.iter().filter(|capture| tabbed(capture)).map(|(_, chord)| *chord).collect();
     if let Some(canvas) = canvas {
         let to = if canvas.host { &mut host } else { &mut framework };
         to.extend_from_slice(canvas.keys.claims);
     }
-    Claims { framework, host }
+    Claims { framework, host, unless_tabbed }
 }
 
 /// Whether an Alt-code candidate belongs to a claimed chord (`PressUse::Claimed`) or, for the top row, can start
@@ -1371,7 +1386,7 @@ pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&e
     // Only a press is read, and it carries its own modifiers.
     move |event: &egui::Event| match raw_input::key_event(event, os, &latin, Mods::NONE) {
         KeyEvent::Press { input: pressed, .. } => {
-            let claimed = claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os));
+            let claimed = claims.framework.iter().chain(&claims.host).chain(&claims.unless_tabbed).any(|chord| layout.matches(chord, &pressed, os));
             let top_row = matches!(event, Event::Key { physical_key: Some(key), .. } if Key::from_egui(*key).is_some_and(Key::is_digit));
             if claimed {
                 DigitOwner::Chord
