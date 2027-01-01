@@ -8,7 +8,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The menu button lists the app's entries and a pick reports their pages; a field given no entries has no button.
@@ -137,6 +137,40 @@ fn an_empty_page_field_puts_both_pages_back() {
                 }
                 fixture.key(end, Modifiers::NONE).settle();
                 assert_eq!(range(), start, "{end:?} in field {index}, page deleted: {is_deleted}");
+            }
+        }
+    }
+}
+
+/// Deleting the typed page or pressing Escape restores both stored pages exactly when the document gets more pages
+/// during the typing.
+#[trial]
+fn a_page_field_puts_both_pages_back_in_a_document_that_grew() {
+    for (from, to) in [(40, Some(41)), (3, None)] {
+        let start = PageRange { scope: PageScope::Range, from, to, subset: Subset::All };
+        for index in [0, 1] {
+            for is_deleted in [false, true] {
+                let case = format!("field {index} of the pages {from} to {to:?}, page deleted: {is_deleted}");
+                let (range, count) = (Rc::new(Cell::new(start)), Rc::new(Cell::new(12)));
+                let (shown, pages) = (range.clone(), count.clone());
+                let mut fixture = Fixture::new(move |ui| {
+                    if let Some(next) = PageRangeOptions::new("Pages", shown.get(), pages.get()).show(ui).changed {
+                        shown.set(next);
+                    }
+                });
+                fixture.settle();
+                let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+                assert_ne!(range.get(), start, "{case}: typing 9 changes the range");
+
+                count.set(50);
+                fixture.settle();
+                if is_deleted {
+                    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                    assert_eq!(range.get(), start, "{case}: the deletion restores the range");
+                }
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+                assert_eq!(range.get(), start, "{case}: Escape restores the range");
             }
         }
     }

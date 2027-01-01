@@ -1,6 +1,7 @@
 //! The fields under the bar: the selected marker's Color well, Opacity (or Transparency), Location (or Position),
 //! Midpoint and Delete, each an edit of the editor's stops.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -233,8 +234,8 @@ fn set_event(before: &GradientStops, after: GradientStops, name: &str) -> EditEv
 }
 
 impl Row<'_, '_> {
-    /// The selected marker's fields under the bar, as the rows of PhotoCraft's panel, and the colour popover. `now` are
-    /// the stops as the pass leaves them; each edit is drawn from them and reported in the order made.
+    /// Shows the selected marker's fields under the bar and the color popover. `now` are the stops that the bar leaves.
+    /// Each edit changes the stops that the edit before it leaves, and the edits are reported in the order made.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -253,15 +254,16 @@ impl Row<'_, '_> {
             return report;
         };
         cx.memory::<Target>().turn_to(marker, now);
+        let mut now = Cow::Borrowed(now);
         if self.fields {
-            FieldGroup::new(label(self.words.stop_fields.as_str())).show(ui, |ui, _| self.rows(ui, cx, now, marker, &mut report));
+            FieldGroup::new(label(self.words.stop_fields.as_str())).show(ui, |ui, _| self.rows(ui, cx, &mut now, marker, &mut report));
         } else if let StopRef::Color(i) = marker
             && self.color_popover
         {
             if self.requested.is_some() {
                 cx.memory::<PopoverOpen>().0 = true;
             }
-            self.popover(ui, cx, now, i, anchor, &mut report);
+            self.popover(ui, cx, &mut now, i, anchor, &mut report);
         }
         if !self.color_popover || !matches!(marker, StopRef::Color(_)) {
             cx.memory::<PopoverOpen>().0 = false;
@@ -269,7 +271,7 @@ impl Row<'_, '_> {
         report
     }
 
-    fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, marker: StopRef, report: &mut Report) {
+    fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &mut Cow<'_, GradientStops>, marker: StopRef, report: &mut Report) {
         let rows = self.rules.rows;
         match marker {
             StopRef::Color(i) => {
@@ -296,50 +298,48 @@ impl Row<'_, '_> {
                 let opacity = At { field: Number::Opacity, row: StopRow::Opacity, i };
                 self.stop(ui, cx, now, Some(opacity), At { field: Number::Location, row: StopRow::Opacity, i }, report);
             }
-            StopRef::Midpoint(row, i) => self.number(ui, cx, now, At { field: Number::Midpoint, row, i }, report),
+            StopRef::Midpoint(row, i) => {
+                self.number(ui, cx, now, At { field: Number::Midpoint, row, i }, report);
+            }
         }
     }
 
     /// A stop's fields after its colour well: its opacity (`opacity`, when the stop has one), its location
     /// (`location`) and its remove button, in the order and words of the editor's `StopFields`.
-    fn stop(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, opacity: Option<At>, location: At, report: &mut Report) {
-        let At { row, i, .. } = location;
-        match self.stop_fields {
+    fn stop(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &mut Cow<'_, GradientStops>, opacity: Option<At>, location: At, report: &mut Report) {
+        let i = match self.stop_fields {
             StopFields::Opacity => {
                 if let Some(opacity) = opacity {
                     self.number(ui, cx, now, opacity, report);
                 }
-                self.number(ui, cx, now, location, report);
-                self.delete(ui, now, row, i, report);
+                self.number(ui, cx, now, location, report).i
             }
             StopFields::Transparency => {
-                self.number(ui, cx, now, location, report);
+                let i = self.number(ui, cx, now, location, report).i;
                 if let Some(opacity) = opacity {
-                    self.transparency(ui, cx, now, At { field: Number::Transparency, ..opacity }, report);
+                    self.transparency(ui, cx, now, At { field: Number::Transparency, i, ..opacity }, report);
                 }
-                self.delete(ui, now, row, i, report);
+                i
             }
-        }
+        };
+        self.delete(ui, now, location.row, i, report);
     }
 
-    /// Maps the edits of the number field `at` onto the stops, each over the stops that the edit before it leaves. The
-    /// selection follows a moved stop past a neighbor, and back when a cancel restores its location.
-    fn edits(&self, cx: &mut BodyCx<'_>, now: &GradientStops, mut at: At, events: EditEvents<f64>, report: &mut Report) {
-        if events.is_empty() {
-            return;
-        }
-        let mut now = now.clone();
+    /// Maps the edits of the number field `at` onto the stops `now`, each over the stops that the edit before it leaves,
+    /// and returns the field with the stop's index in them. The selection follows a moved stop past a neighbor, and back
+    /// when a cancel restores its location.
+    fn edits(&self, cx: &mut BodyCx<'_>, now: &mut Cow<'_, GradientStops>, mut at: At, events: EditEvents<f64>, report: &mut Report) -> At {
         for event in events {
             let id = event.id();
             let slot = &mut cx.memory_at::<Running>(at.field).0;
-            let run = slot.clone().filter(|run| id.is_some() && run.id == id).unwrap_or_else(|| FieldRun { id, at, base: now.clone() });
+            let run = slot.clone().filter(|run| id.is_some() && run.id == id).unwrap_or_else(|| FieldRun { id, at, base: (**now).clone() });
             match event.phase() {
                 Some(GesturePhase::Begin | GesturePhase::Update) => *slot = Some(run.clone()),
                 Some(_) => *slot = None,
                 // A `Set` belongs to no gesture, so it ends none.
                 None => {}
             }
-            let edited = event.map(|v| run.edited(&now, at, v, self.rules));
+            let edited = event.map(|v| run.edited(now, at, v, self.rules));
             if let Some((stops, to)) = edited.landed().cloned() {
                 if to.field == Number::Location {
                     let stop = StopRef::stop(to.row, to.i);
@@ -347,14 +347,15 @@ impl Row<'_, '_> {
                     cx.memory::<Target>().at = Some((stop, stops.len(to.row)));
                     report.select = Some(Some(stop));
                 }
-                (now, at) = (stops, to);
+                (*now, at) = (Cow::Owned(stops), to);
             }
             report.events.push(edited.map(|(stops, _)| stops));
         }
+        at
     }
 
     /// The transparency slider of a stop, and its edit mapped onto the stops.
-    fn transparency(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
+    fn transparency(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &mut Cow<'_, GradientStops>, at: At, report: &mut Report) {
         let name = label(self.words.transparency.as_str());
         let shown = at.value(now);
         let first = (at.row == StopRow::Opacity).then(|| cx.key(FIRST_FIELD));
@@ -392,7 +393,8 @@ impl Row<'_, '_> {
 
     /// Shows the number field and maps its edits onto the stops. Dragging its label scrubs the value.
     /// A field left empty keeps the stops because its edit ends as a cancel.
-    fn number(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
+    /// Returns the field with the stop's index after its edits.
+    fn number(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &mut Cow<'_, GradientStops>, at: At, report: &mut Report) -> At {
         let At { field, row, .. } = at;
         let name = label(match field {
             Number::Opacity => self.words.opacity.as_str(),
@@ -424,9 +426,7 @@ impl Row<'_, '_> {
                 .edit
             })
             .inner;
-        if let Some(edit) = edit {
-            self.edits(cx, now, at, edit.events.filter_map_or_cancel(|number| number), report);
-        }
+        if let Some(edit) = edit { self.edits(cx, now, at, edit.events.filter_map_or_cancel(|number| number), report) } else { at }
     }
 
     /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the
@@ -444,7 +444,15 @@ impl Row<'_, '_> {
     }
 
     /// The colour popover of colour stop `i`, hung from `opener`, while it is open.
-    fn popover(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, i: usize, opener: &egui::Response, report: &mut Report) {
+    fn popover(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        now: &mut Cow<'_, GradientStops>,
+        i: usize,
+        opener: &egui::Response,
+        report: &mut Report,
+    ) {
         let rows = self.rules.rows;
         let host = self.picker.as_deref();
         let sampled = self.sampled;
@@ -468,7 +476,11 @@ impl Row<'_, '_> {
         report.space = shown.space;
         report.model = shown.model;
         for event in shown.events {
-            report.events.push(event.map(|picked| with_color(now, rows, i, picked.color)));
+            let edited = event.map(|picked| with_color(now, rows, i, picked.color));
+            if let Some(stops) = edited.landed() {
+                *now = Cow::Owned(stops.clone());
+            }
+            report.events.push(edited);
         }
     }
 }

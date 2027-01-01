@@ -241,10 +241,12 @@ struct Ends {
     to: Option<usize>,
 }
 
-/// A page field edit records its gesture, the pages at the start, and the pages after its latest value.
+/// A page field edit records its gesture, the page that the field showed and both pages at the start, and the pages after
+/// its latest value.
 #[derive(Clone, Copy, Debug)]
 struct PageRun {
     id: Option<GestureId>,
+    shown: usize,
     start: Ends,
     left: Ends,
 }
@@ -254,12 +256,12 @@ struct PageRun {
 struct PageEdit(Option<PageRun>);
 
 impl PageEdit {
-    /// Applies the field's `events` to the current pages `now`. The `set` function applies a page to the edit's
-    /// starting range.
-    fn edited(&mut self, events: EditEvents<Option<f64>>, mut now: Ends, set: impl Fn(Ends, f64) -> Ends) -> Ends {
+    /// Applies the `events` of a field that shows the page `shown` to the current pages `now`. The `set` function applies
+    /// a page to the edit's starting range. `last` is the last page of the document.
+    fn edited(&mut self, events: EditEvents<Option<f64>>, mut now: Ends, shown: usize, last: usize, set: impl Fn(Ends, usize) -> Ends) -> Ends {
         for event in events.filter_map_or_cancel(|page| page) {
             let id = event.id();
-            let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(PageRun { id, start: now, left: now });
+            let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(PageRun { id, shown, start: now, left: now });
             // A page that another edit changed in the meantime stays.
             if now.from != run.left.from {
                 run.start.from = now.from;
@@ -267,8 +269,13 @@ impl PageEdit {
             if now.to != run.left.to {
                 run.start.to = now.to;
             }
-            if let Some(page) = event.landed() {
-                now = set(run.start, *page);
+            if let Some(&page) = event.landed() {
+                // A page past the end of the document takes the last page, so the field has no range of its own.
+                let whole = (page.round() as usize).clamp(1, last);
+                // The page from the start restores both stored pages exactly, also where the field showed the last page for
+                // a stored page past the end of the document, and after the number of pages changed.
+                let is_start = page == run.shown as f64 || whole == run.shown;
+                now = if is_start { run.start } else { set(run.start, whole) };
             }
             run.left = now;
             match event.phase() {
@@ -406,18 +413,8 @@ impl PageRangeOptions {
         let shown_to = range.to.map_or(last, |to| to.clamp(1, last));
         let mut next = range;
         let after = SideLabel::new().layout(FieldLayout::After);
-        // `whole` limits typed numbers to the nearest page in the document, so the field has no range of its own.
-        // The page shown at the start restores both stored pages exactly, even when the field displays the last page
-        // for a stored page past the end of the document.
-        let whole = |page: f64| (page.round() as usize).clamp(1, last);
-        let set_from = |start: Ends, page: f64| {
-            let page = whole(page);
-            if page == start.from.clamp(1, last) { start } else { Ends { from: page, to: start.to.map(|to| to.max(page)) } }
-        };
-        let set_to = |start: Ends, page: f64| {
-            let page = whole(page);
-            if page == start.to.map_or(last, |to| to.clamp(1, last)) { start } else { Ends { to: Some(page), ..start } }
-        };
+        let set_from = |start: Ends, page: usize| Ends { from: page, to: start.to.map(|to| to.max(page)) };
+        let set_to = |start: Ends, page: usize| Ends { to: Some(page), ..start };
         let page = env.format().integer(current.saturating_add(1) as u64);
         let current_page = Label::from(words.current_page.fill(&[("page", page.as_str())]));
         // A document dialog (`LabelScheme::Inline`) shows the options as production does: one wrapping line, the subset
@@ -459,11 +456,11 @@ impl PageRangeOptions {
                             .enabled(range.scope == PageScope::Range)
                     };
                     let typed = field(&words.pages_from, shown_from).show(ui).edit.events;
-                    ends = cx.memory_at::<PageEdit>("from").edited(typed, ends, set_from);
+                    ends = cx.memory_at::<PageEdit>("from").edited(typed, ends, shown_from, last, set_from);
                     Row::new().show(ui, |ui, _| {
                         Text::new(words.to.clone()).show(ui);
                         let typed = field(&words.to, shown_to).show(ui).edit.events;
-                        ends = cx.memory_at::<PageEdit>("to").edited(typed, ends, set_to);
+                        ends = cx.memory_at::<PageEdit>("to").edited(typed, ends, shown_to, last, set_to);
                         if inline && !line {
                             let count = env.format().integer(last as u64);
                             Text::new(words.of_count.fill(&[("count", count.as_str())])).show(ui);

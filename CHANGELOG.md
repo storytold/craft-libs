@@ -50,6 +50,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A number that is being typed into a field of `GradientEditor` stays on its stop when the fields turn to another stop.
   Before, the text stayed open when both stops had the same number, and Escape gave the other stop the old number of
   the first one.
+- Two fields of `GradientEditor` that report in the same pass both change the stops. Before, the later edit undid the
+  earlier one.
 - `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
 
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region

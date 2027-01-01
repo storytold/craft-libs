@@ -1,7 +1,7 @@
 //! The gradient stop bar: the stop rules and the default sampler, then the editor by pointer, keys, fields and
 //! AccessKit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
@@ -10,7 +10,8 @@ use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, Grad
 use craft_color_ui::ui::gradient::{StopDrop, StopFields, StopRef, StopRow, StopRows};
 use craft_theme::{Contrast, Mode, Srgba};
 use craft_ui::contract::{Bind, Role};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, access, trial};
 use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
@@ -612,6 +613,65 @@ fn a_number_that_is_given_back_keeps_what_another_field_changed() {
             }
             rig.fixture.key(end, Modifiers::NONE).settle();
             assert_eq!(*rig.stops.borrow(), expected, "{end:?} ends the {name} edit");
+        }
+    }
+}
+
+/// Two number fields of a stop that report in the same pass both change the stop, also when a typed location takes it
+/// past its neighbor. Escape then restores only the location.
+#[trial]
+fn two_number_fields_that_report_in_the_same_pass_both_change_the_stop() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.25, Srgba { a: 0.8, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba::BLACK).with_tag(2),
+        ColorStop::new(1.0, BLUE).with_tag(3),
+    ]);
+    // A transparency of 40 % is an opacity of 60 %.
+    let layouts = [(StopFields::Opacity, "Location", "Opacity", 0.4), (StopFields::Transparency, "Position", "Transparency", 0.6)];
+    for (fields, location, opacity, alpha) in layouts {
+        let edits = [(key_press(Key::Backspace, Modifiers::NONE), 0.25), (Event::Text("60".to_owned()), 0.6)];
+        for (edit, moved) in edits {
+            let case = format!("{location} becomes {moved} while {opacity} is set");
+            let stops = Rc::new(RefCell::new(start.clone()));
+            let landed = Rc::new(Cell::new(0_usize));
+            let (shared, in_pass) = (stops.clone(), landed.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut stops = shared.borrow_mut();
+                let shown =
+                    GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(StopRows::Combined)).stop_fields(fields).show(ui);
+                let count = shown.edit.events.iter().filter(|event| event.landed().is_some()).count();
+                in_pass.set(in_pass.get().max(count));
+            });
+            fixture.settle();
+            // The slider and the number field share the Transparency label.
+            let field = |fixture: &Fixture, name: &str| {
+                let found = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
+                found.unwrap_or_else(|| panic!("the number field {name}"))
+            };
+
+            let (typed, other) = (field(&fixture, location), field(&fixture, opacity));
+            fixture.click(&typed).key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+            assert_eq!(*stops.borrow(), start, "{case}: the typed number is the one from before the typing");
+            fixture.key(Key::A, Modifiers::COMMAND);
+            let focused = fixture.focused();
+            assert!(focused.is_some(), "{case}: the location field has focus");
+            let set = access_request_on(AccessActionKind::SetValue(40.0), &other);
+            // Setting the other field can move focus. Restore focus to the location field in the same pass.
+            let focus = access_request_on(AccessActionKind::Focus, &field(&fixture, location));
+            landed.set(0);
+            fixture.frame(vec![set, focus, edit]);
+            assert!(landed.get() >= 2, "{case}: both fields report in one pass");
+            fixture.settle();
+            assert_eq!(fixture.focused(), focused, "{case}: the location field keeps focus for Escape");
+
+            let mut expected = start.clone();
+            expected.color[0].color.a = alpha;
+            let restored = expected.clone();
+            expected.color[0].location = moved;
+            expected.color.sort_by(|a, b| a.location.total_cmp(&b.location));
+            assert_eq!(*stops.borrow(), expected, "{case}: both edits apply");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*stops.borrow(), restored, "{case}: Escape restores the location");
         }
     }
 }
