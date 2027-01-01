@@ -123,6 +123,13 @@ pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &Env
     }
 }
 
+/// The viewport of the OS window that a container's move band moves: its own ([`os_window`]), or the window that a
+/// layer which moves it (`Overlay::moves_window`) is shown in. None for a band that moves the container itself.
+pub(super) fn moved_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
+    let moves_window = overlay_of(props).is_some_and(|overlay| overlay.moves_window);
+    os_window(props, ctx, id, env).or_else(|| moves_window.then(|| pass::current_viewport(ctx)))
+}
+
 /// The floor of a resizable layer's size: the larger of the style minimum and the overlay's least size.
 fn window_min(props: &ContainerProps, style_min: Vec2) -> Vec2 {
     overlay_of(props).map_or(style_min, |overlay| style_min.max(overlay.size_limits.min))
@@ -1081,7 +1088,7 @@ impl BodyHooks<'_> {
             // The band lies under the line's own parts and children, like the reorder band, so they keep their presses.
             // On a window the OS frames (macOS `Inset`) it keeps the arrow, as an OS title bar does: the OS's resize
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
-            let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
+            let moved = moved_window(props, &ctx, at.id, &at.env);
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
             let band_name = props.move_name.as_deref().map(|name| at.env.resolve(name).as_str().to_owned());
             let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;

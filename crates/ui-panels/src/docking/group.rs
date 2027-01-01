@@ -25,6 +25,7 @@ use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
+use crate::runtime::pointer;
 use crate::sections::FooterBar;
 use crate::style::{
     ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, RuleLook, RuleWidth, Stateful, States, StyleColor, StyleCx, SurfaceKind, TypeRole,
@@ -139,7 +140,8 @@ pub(crate) fn grip_strip(cx: &StyleCx<'_>) -> f32 {
 pub struct GroupGripOutput {
     /// The grip's response.
     pub response: Response,
-    /// The second press of a double click went down on the grip this pass.
+    /// The second press of a double click went down on the grip this pass. Its first press went down on the grip too: a
+    /// click on a control beside it is no first press.
     pub double_pressed: bool,
     /// A drag of the whole group started on the grip this pass.
     pub drag_started: bool,
@@ -210,7 +212,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.double = cx.press().double_pressed();
+        self.double = pointer::double_pressed_on(&cx.core.ctx, cx.core.id, cx.press());
         let phase = cx.press().phase;
         if self.movable
             && let PressPhase::DragStart { start, .. } = phase
@@ -437,9 +439,10 @@ pub struct DockGroupOutput {
     /// The panel commands that reached the group's scope this pass, from a menu row, a key or the palette.
     pub commands: Vec<DockCommands>,
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
-    /// group.
+    /// group. Both presses of the double click go down on the header's empty room: a click on a tab or a button is not the
+    /// first of them.
     pub toggle_minimized: bool,
-    /// The shown panel's title in a titled header received a double click.
+    /// The shown panel's title in a titled header received a double click, both presses on that title.
     pub title_double_pressed: bool,
     /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
     /// panel where the group is.
@@ -1376,6 +1379,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         if self.take_focus && self.tabs_hidden && cx.part_if_declared(REVEAL).is_some() {
             focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, REVEAL.into()));
         }
+        // The band, the items' room and the tab strip's empty room are one target, the strip: a double click may begin on
+        // one of them and end on another.
+        let header = strip_id(sub(cx.core.id, "body"));
         for handle in [GRIP, ITEMS_ROOM] {
             let Some(press) = cx.part_if_declared(handle).map(|part| part.press) else { continue };
             if handle == ITEMS_ROOM {
@@ -1404,7 +1410,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 }
                 continue;
             }
-            self.reported.toggle_minimized |= press.double_pressed();
+            self.reported.toggle_minimized |= pointer::double_pressed_on(&cx.core.ctx, header, &press);
             if self.movable && matches!(press.phase, PressPhase::DragStart { .. }) {
                 self.start_drag(cx);
             }
@@ -1579,10 +1585,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // A centered heading shows the shown panel alone: its title is the group's stop (L-251), as a titled header's is,
         // the one tab of its set, and it elides with the document's label.
         let (heading_keys, heading_words) = (self.tab_keys(), cx.words::<DockWords>());
-        let (shown_id, close_id) = (title_id(cx.id), title_close_id(cx.id));
+        let (group_id, shown_id, close_id) = (cx.id, title_id(cx.id), title_close_id(cx.id));
         let heading_tab = |panel: &PanelTitle| {
             let stop = TitleStop::Shown { id: shown_id, take_focus: self.take_focus };
-            title_tab(panel, stop, SetPosition::new(0).of(1), &heading_keys, &heading_words).elide()
+            title_tab(group_id, panel, stop, SetPosition::new(0).of(1), &heading_keys, &heading_words).elide()
         };
         let heading_document =
             || document.map(|document| Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).elide(Elide::End));
@@ -1619,7 +1625,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     let others = || members.iter().filter(|other| other.key != panel.key).enumerate();
                     let tab = |member: &PanelTitle, at: usize| {
                         let stop = if at == 0 { TitleStop::Shown { id: shown_id, take_focus: self.take_focus } } else { TitleStop::Behind };
-                        title_tab(member, stop, SetPosition::new(at).of(members.len()), &heading_keys, &heading_words)
+                        title_tab(group_id, member, stop, SetPosition::new(at).of(members.len()), &heading_keys, &heading_words)
                     };
                     // A capped region reserves its share of a crowded header for tools. Cut the title cells
                     // inside the remaining band, keeping their full tab names and hints, and leave short titles alone.
@@ -2115,11 +2121,13 @@ fn strip_tab<'t>(
     }
 }
 
-/// `panel`'s title in a titled header as its tab at `position` among the group's titles (the shown panel's first, the
-/// group's stop), keyed with the host's tab key (`keys`) and saying what a click does.
-fn title_tab(panel: &PanelTitle, stop: TitleStop, position: SetPosition, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> TitleTab {
+/// `panel`'s title in the titled header of the group with the body id `group`, as its tab at `position` among the
+/// group's titles (the shown panel's first, the group's stop), keyed with the host's tab key (`keys`) and saying what a
+/// click does.
+fn title_tab(group: Id, panel: &PanelTitle, stop: TitleStop, position: SetPosition, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> TitleTab {
     let shown = matches!(stop, TitleStop::Shown { .. });
-    let tab = TitleTab { common: Common::new(), position, stop: shown, elide: false }
+    let title = sub(group, ("panel title", panel.key));
+    let tab = TitleTab { common: Common::new(), title, position, stop: shown, elide: false }
         .label(panel.title.clone())
         .selected(shown)
         .tooltip(words.panel_tab.fill(&[("panel", panel.title.as_str())]));
@@ -2169,6 +2177,8 @@ pub struct TitleTabStyle {
 struct TitleTab {
     #[common]
     common: Common,
+    /// The title it shows, by its group and its panel: the same one in front and behind the shown panel's title.
+    title: Id,
     /// Its place among the group's titles, which it reports as a tab does.
     position: SetPosition,
     /// It is the group's stop: the shown panel's title.
@@ -2234,7 +2244,9 @@ impl Component for TitleTab {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TitleTabOutput {
-        TitleTabOutput { response: cx.response.clone(), double_pressed: cx.press().double_pressed() }
+        // The first click on the title of a panel behind brings it to the front, where it shows under another component
+        // id, so both presses are told by the title.
+        TitleTabOutput { response: cx.response.clone(), double_pressed: pointer::double_pressed_on(&cx.core.ctx, self.title, cx.press()) }
     }
 }
 

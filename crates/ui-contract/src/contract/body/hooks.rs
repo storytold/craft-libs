@@ -1521,7 +1521,7 @@ impl BodyHooks<'_> {
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {
             self.open = !self.open;
         }
-        self.band_double(core);
+        self.band_double(props, core);
         self.surface_press(surface, core);
         let band = props.header.is_some_and(|header| header.band == DragBand::Move);
         if (band || matches!(props.mount, Mount::Viewport { .. } | Mount::Window { .. }))
