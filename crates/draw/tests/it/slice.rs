@@ -476,6 +476,55 @@ fn a_held_handle_commits_after_its_slice_leaves_the_selection() {
     assert_eq!(resized(&seen), [4], "{seen:?}");
 }
 
+/// A move or resize that has begun ends in a `Cancel` when the app locks the slices or leaves Select mode while the
+/// pointer is held, so the app's preview or undo step for its `Begin` is closed.
+#[trial]
+fn a_held_gesture_is_cancelled_when_the_overlay_stops_taking_the_pointer() {
+    // A corner of slice 4 resizes it; the middle of slice 1 moves it. `stop` is the (`pick`, `locked`) the app passes
+    // once the gesture has begun.
+    for (name, (x, y), stop) in [
+        ("a resize, locked", (240.0, 200.0), (true, true)),
+        ("a resize, not picking", (240.0, 200.0), (false, false)),
+        ("a move, locked", (90.0, 80.0), (true, true)),
+        ("a move, not picking", (90.0, 80.0), (false, false)),
+    ] {
+        let mut slices = items();
+        slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let state = Rc::new(RefCell::new((true, false)));
+        let (seen, shown) = (Rc::clone(&events), Rc::clone(&state));
+        let mut tool = SliceTool::new();
+        tool.mode(SliceMode::Select).items(&slices).selected(Some(1));
+        let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+            let (pick, locked) = *shown.borrow();
+            let overlay = SliceOverlay::new("Slices", &slices).pick(pick).locked(locked).selected_slice(1).also_selected(&[4]);
+            seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+        });
+        fixture.fixture().settle();
+        let from = at(&mut fixture, x, y);
+        fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+        assert!(
+            events.borrow().iter().any(|event| matches!(
+                event,
+                SliceEvent::Move { event: EditEvent::Begin { .. }, .. } | SliceEvent::Resize { event: EditEvent::Begin { .. }, .. }
+            )),
+            "{name}: the gesture began"
+        );
+        *state.borrow_mut() = stop;
+        fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+        let seen = events.borrow().clone();
+        let ends: Vec<&EditEvent<Rect>> = seen
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Move { event, .. } | SliceEvent::Resize { event, .. } => Some(event),
+                _ => None,
+            })
+            .filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }))
+            .collect();
+        assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "{name}: one Cancel and no Commit: {seen:?}");
+    }
+}
+
 /// Slice Options for several slices: the Dimensions rows show the values they share and stay empty for the others,
 /// and OK answers an empty row as `None` and a typed one as its value. Options without dimensions show no rows.
 #[trial]

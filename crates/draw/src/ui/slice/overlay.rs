@@ -8,8 +8,8 @@ use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PartRef, PointerButton,
-    PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PartRef,
+    PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Srgba, TypeRole};
@@ -193,6 +193,8 @@ enum Held {
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
 /// - [`locked`](Self::locked) slices take no part: the press reaches the tool, which clears the selection and refuses.
+///   A move or resize already begun when the overlay stops taking the pointer (locked, or `pick` off) ends in a
+///   `Cancel`.
 /// - Document geometry never mirrors right to left.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control)]
@@ -408,6 +410,20 @@ impl<'a> SliceOverlay<'a> {
         *cx.press_slot::<Held>() = held;
     }
 
+    /// The overlay takes no pointer now (not picking, locked, or no canvas): a move or resize a press had begun ends in
+    /// a `Cancel`, so the app's preview or undo step for its `Begin` is closed. The press's own release finds nothing held.
+    fn end_held(&mut self, cx: &mut Cx<'_, Self>) {
+        match cx.press_slot::<Held>().take() {
+            Some(Held::Move { number, run, .. }) => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Move { number, event }));
+            }
+            Some(Held::Resize { number, run, .. }) => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Resize { number, event }));
+            }
+            Some(Held::Hold) | None => {}
+        }
+    }
+
     /// The keys of the focused slice: selection follows the focus, the arrows move a user slice, Delete removes a
     /// stored one (the key is taken on every slice) and Enter opens the options.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace) {
@@ -525,10 +541,11 @@ impl Component for SliceOverlay<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(space) = canvas_space(&cx.env) else { return };
-        if !self.pick || self.locked {
+        let space = canvas_space(&cx.env).filter(|_| self.pick && !self.locked);
+        let Some(space) = space else {
+            self.end_held(cx);
             return;
-        }
+        };
         let snap = canvas_snap(&cx.env);
         self.run_pointer(cx, &space, snap.as_ref());
         self.run_keys(cx, &space);
