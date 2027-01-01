@@ -1223,7 +1223,8 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
 /// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
 /// settings and the same settings with a dither amount of 0 %; JPEG, lossy WebP and AVIF at half and a quarter of the
 /// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
-/// 128 colours and GIF at 64 colours. A pane in a format not among `formats` shows the settings as they are.
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it. A pane in a
+/// format not among `formats` shows the settings as they are.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions, formats: &[WebFormat]) -> [SaveForWebOptions; 2] {
     if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
         let mut undithered = settings.clone();
@@ -1238,10 +1239,12 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions, formats: &[WebForma
             }
             WebFormat::Gif | WebFormat::Png8 => {
                 variant.colors = (f64::from(settings.colors) / f64::from(divisor)).round().max(2.0) as u16;
+                variant.auto_colors = false;
             }
             _ => {
                 variant.format = if divisor == 2 { WebFormat::Png8 } else { WebFormat::Gif };
                 variant.colors = 256 / divisor;
+                variant.auto_colors = false;
             }
         }
         if formats.contains(&variant.format) { variant } else { settings.clone() }

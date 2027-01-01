@@ -408,6 +408,8 @@ pub(super) struct Ruled<V> {
     /// A typed letter other than the product sign `x` or `X`, or the decimal separator the locale does not write, never
     /// reaches the text (`NumberField::refuse_typed_letters`).
     pub(super) refuse_typed_letters: bool,
+    /// A typed letter, `x` and `X` included, never reaches the text (`NumberField::refuse_every_typed_letter`).
+    pub(super) refuse_every_typed_letter: bool,
     /// A typed number with a fraction is not applied as typed; it waits for the commit (`NumberField::commit_fractions`).
     pub(super) fractions_wait: bool,
     pub(super) clamp_display: bool,
@@ -455,6 +457,7 @@ impl<V> Clone for Ruled<V> {
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
+            refuse_every_typed_letter: self.refuse_every_typed_letter,
             fractions_wait: self.fractions_wait,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
@@ -815,12 +818,16 @@ impl<V: NumberValue> Codec for Ruled<V> {
 
     /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
     /// locale writes; a pasted fraction keeps its separator. One that refuses typed letters takes neither them, except
-    /// the reader's product signs `x` and `X`, nor a separator the locale does not write.
+    /// the reader's product signs `x` and `X`, nor a separator the locale does not write. One that refuses every typed
+    /// letter takes no letter, those signs included, and every separator.
     fn key_rule(&self, c: char) -> bool {
         let separator = matches!(c, '.' | ',' | '\u{66b}');
         let foreign = separator && c != self.inner.reader().decimal_separator();
         let letter = c.is_alphabetic() && !matches!(c, 'x' | 'X');
-        !(self.refuse_typed_decimal && separator) && !(self.refuse_typed_letters && (letter || foreign)) && self.inner.key_rule(c)
+        !(self.refuse_typed_decimal && separator)
+            && !(self.refuse_typed_letters && (letter || foreign))
+            && !(self.refuse_every_typed_letter && c.is_alphabetic())
+            && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

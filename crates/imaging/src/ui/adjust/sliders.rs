@@ -70,6 +70,8 @@ pub struct AdjustField {
     plus_is_sign: bool,
     /// The field takes whole numbers only and reports a typed fraction ([`Self::whole_only`]).
     whole_only: bool,
+    /// Typed letters never reach the field's text ([`Self::refuses_typed_letters`]).
+    refuses_typed_letters: bool,
     /// The value an emptied field commits ([`Self::empty_as`]).
     empty: Option<f64>,
 }
@@ -93,6 +95,7 @@ impl AdjustField {
             steps_from_value: false,
             plus_is_sign: false,
             whole_only: false,
+            refuses_typed_letters: false,
             empty: None,
         }
     }
@@ -177,6 +180,15 @@ impl AdjustField {
         self
     }
 
+    /// Typing takes no letters: a typed letter, the product signs `x` and `X` included, never reaches the field's text.
+    /// Digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
+    /// separator the locale does not write is read as before, and so is pasted text.
+    #[must_use]
+    pub fn refuses_typed_letters(mut self) -> Self {
+        self.refuses_typed_letters = true;
+        self
+    }
+
     /// A field emptied and committed (Enter, Tab, focus loss) commits `x`, held in the range, instead of keeping its
     /// value; it is not reported as out of range. A value that is not finite is ignored.
     #[must_use]
@@ -223,6 +235,9 @@ impl AdjustField {
         }
         if self.whole_only {
             slider = slider.whole_only();
+        }
+        if self.refuses_typed_letters {
+            slider = slider.refuse_every_typed_letter();
         }
         if self.unreadable.is_some() || self.leading_number || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`,
