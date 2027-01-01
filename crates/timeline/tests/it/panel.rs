@@ -721,6 +721,12 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
     assert!(inside.is_some_and(|(_, height)| height < from - SLACK), "dragging up from inside the line makes it shorter: {inside:?} from {from}");
 }
 
+/// The distance a height edge is dragged in the resize trial.
+const RESIZE_TRAVEL: f32 = 10.0;
+
+/// The rounding slack of a measured point.
+pub(crate) const SLACK: f32 = 0.5;
+
 /// The panels the divider trials drag in: one, two and many video tracks over the audio, in the plain look and in the
 /// one a video editor sets.
 fn divided_panels() -> Vec<(String, Panel)> {
@@ -836,12 +842,6 @@ fn the_dividers_drag_from_the_header_is_one_gesture_that_escape_takes_back() {
     assert!(matches!(shares(&panel).last(), Some(EditEvent::Cancel { .. })), "{:?}", shares(&panel));
     assert!((panel.row("V1").bottom() - v1.bottom()).abs() < SLACK, "the divider is back where it was");
 }
-
-/// The distance a height edge is dragged in the resize trial.
-const RESIZE_TRAVEL: f32 = 10.0;
-
-/// The rounding slack of a measured point.
-pub(crate) const SLACK: f32 = 0.5;
 
 /// The ruler and the lanes share one time origin: the ruler starts where the lanes do and spans the time area, so a clip
 /// sits under its time on the ruler. The headers hold only the switches some track has: no track here has a sync lock.
