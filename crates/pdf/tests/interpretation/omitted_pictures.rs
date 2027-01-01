@@ -346,6 +346,22 @@ fn a_form_with_no_box_and_nothing_to_paint_is_silent() {
 }
 
 #[test]
+fn forms_with_no_box_that_are_too_long_to_judge_are_reported_not_dropped() {
+    // Each form is a comment that paints nothing, and the page reads only so many bytes to tell:
+    // the ones it did not read are reported, not passed over.
+    let form = stream(10, "/Type /XObject /Subtype /Form", &format!("%{}", "x".repeat(1 << 20)));
+    let one = file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form);
+    assert_silent(&one, 0);
+    // The page reads 8 MiB of content in all to judge forms: seven of these, and the remainder
+    // of the eighth is too short, so the other five of twelve are reported.
+    let many = file("/XObject << /Im0 10 0 R >>", &"/Im0 Do ".repeat(12), "", &form);
+    for (i, run) in draw(&many, 2).iter().enumerate() {
+        let cuts = run.warnings.iter().filter(|w| std::mem::discriminant(*w) == std::mem::discriminant(&TRUNCATED)).count();
+        assert_eq!(cuts, 5, "draw {i}: {:?}", run.warnings);
+    }
+}
+
+#[test]
 fn an_annotation_appearance_that_is_not_seen_is_silent() {
     // An empty box, a box off the page, and an appearance under hidden optional content.
     for (rect, extra) in [("0 0 0 0", ""), ("100 100 104 102", ""), ("0 0 4 2", "/OC 9 0 R")] {

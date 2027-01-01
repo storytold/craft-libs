@@ -73,6 +73,9 @@ fn report_if_seen(warning: InterpreterWarning, dict: &Dict<'_>, context: &mut Co
         context.ocg_state.end_marked_content();
     }
     if visible {
+        if matches!(warning, InterpreterWarning::ContentTruncated) {
+            crate::context::note_cut_reported();
+        }
         (context.settings.warning_sink)(warning);
     }
 }
@@ -82,6 +85,7 @@ fn report_if_seen(warning: InterpreterWarning, dict: &Dict<'_>, context: &mut Co
 /// that refers to a form being drawn is a cycle the interpreter skips, not a loss.
 pub(crate) fn report_unreadable_do(resources: &Resources<'_>, name: &[u8], context: &Context<'_>) {
     if context.ocg_state.is_visible() && !names_form_being_drawn(resources, name) {
+        crate::context::note_cut_reported();
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
 }
@@ -112,13 +116,21 @@ pub(crate) fn report_lost_appearance(lost: Lost, dict: &Dict<'_>, rect: Option<R
 }
 
 /// Craft patch (omission reports): whether a painting operator is in `content`. A stream of
-/// blanks, comments, state changes and empty marked content leaves nothing out. The scan stops at
-/// `MAX_SCANNED` operators and assumes the rest paints.
+/// blanks, comments, state changes and empty marked content leaves nothing out. Nothing is read
+/// once the page has reported a cut (one more says nothing new), and the page reads at most
+/// `MAX_PAINT_SCAN` bytes in all: what is not read is assumed to paint, so it is reported. One
+/// scan stops at `MAX_SCANNED` operators and assumes the rest paints.
 fn paints(content: &[u8]) -> bool {
     const MAX_SCANNED: usize = 4096;
     const PAINTING: [&[u8]; 16] = [
         b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"sh", b"Do", b"BI", b"Tj", b"TJ", b"'", b"\"",
     ];
+    if crate::context::cut_reported() {
+        return true;
+    }
+    if crate::context::take_paint_scan(content.len()) < content.len() {
+        return true;
+    }
     let mut iter = hayro_syntax::content::UntypedIter::new(content);
     for _ in 0..MAX_SCANNED {
         match iter.next() {
