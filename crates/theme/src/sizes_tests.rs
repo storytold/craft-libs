@@ -24,7 +24,7 @@ fn files_round_trip_and_keep_unknown_top_level_keys() {
 fn a_file_may_leave_out_the_message_icon() {
     let mut v: Value = serde_json::from_str(COMPACT).unwrap();
     v["base"]["size"]["dialog"].as_object_mut().unwrap().remove("message_icon");
-    assert!(parse_sizes(v.to_string().as_bytes()).is_ok());
+    parse_sizes(v.to_string().as_bytes()).unwrap();
     v["base"]["size"]["dialog"]["message_icon"] = json!(1000);
     assert!(parse_sizes(v.to_string().as_bytes()).is_err());
 }
