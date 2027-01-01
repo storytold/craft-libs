@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the

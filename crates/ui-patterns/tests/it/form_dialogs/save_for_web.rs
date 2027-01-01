@@ -746,7 +746,7 @@ fn restrictive_makes_the_color_count_automatic() {
     assert_eq!(colors_field(&fixture), (Some(64.0), false), "Selective shows its count");
     assert!(!current(&host).automatic_colors());
 
-    pick(&mut fixture, "Color Table", "Restrictive (Web)");
+    pick(&mut fixture, "Color Table", "Restrictive");
     assert!(current(&host).automatic_colors(), "Restrictive makes the count automatic");
     assert_eq!(colors_field(&fixture), (None, true), "Colors reads Auto");
 
