@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: the outlines of many strokes that lie over each other are united in less time
+
+- `stroke_region` unites the contours of an outline a few at a time also when the outline has slivers that are wound the
+  other way than the rest, as it has where a line turns tightly. Before, one such sliver made it sweep every contour at
+  once. Slivers no wider than 0.02 point can now count as covered where they lie over another part of the outline. Before,
+  each left a gap of its own width there.
+- Small contours that lie next to each other share a sweep. Before, each had a sweep of its own first.
+- A sweep finds the place of a height on a curve in fewer steps, and looks for each such place once. Coordinates of
+  results can change by rounding.
+- The outlines of 2,092 lines of a hatch (25,491 segments) are united in 0.32 s instead of 0.97 s, and those of four
+  denser hatches (54,210 segments) in 0.78 s instead of 3.0 s.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
