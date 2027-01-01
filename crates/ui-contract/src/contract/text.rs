@@ -1575,6 +1575,8 @@ fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: boo
     let takes = keys.submits || (part.options.submits_edit && end.ended_edit);
     if takes && !(read_only && part.options.multiline()) {
         core.intents.take(craft_behavior::Intent::Submit);
+        // With `submits` every Enter of the pass is the part's: a held key sends more than one in a slow pass.
+        while keys.submits && core.intents.take(craft_behavior::Intent::Submit) {}
     }
     core.escaped |= end.escaped;
     core.rejected |= end.rejected;
