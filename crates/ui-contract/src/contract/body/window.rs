@@ -173,6 +173,8 @@ enum WindowModeKind {
 pub(super) struct WindowMode {
     kind: Option<WindowModeKind>,
     restore: Placement,
+    /// `Placement::under_from` when the gesture began: a least size raised during the gesture is not recorded.
+    under: [f32; 2],
     began: Option<Rect>,
     /// The rect the layer had when a press went down on its move band or a grip, until the press ends: a drag that
     /// starts from the press runs from it.
@@ -569,7 +571,13 @@ impl BodyHooks<'_> {
                 mode = WindowMode::default();
             } else {
                 let began = mode_rect(kind, &current);
-                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
+                mode = WindowMode {
+                    kind: Some(kind),
+                    restore: current.clone(),
+                    under: current.under_from(overlay),
+                    began: Some(began),
+                    ..WindowMode::default()
+                };
                 self.reports.push(step(kind, began, GesturePhase::Begin));
             }
         }
@@ -619,7 +627,7 @@ impl BodyHooks<'_> {
                             placement = if kind == WindowModeKind::Move && fit_saved_size {
                                 Placement { pos: Some(next.min.into()), size: remembered.0, under: remembered.1 }
                             } else {
-                                mode.restore.resized(next, overlay)
+                                Placement::resized(next, mode.under)
                             };
                             if kind == WindowModeKind::Move && fit_saved_size {
                                 fitted_move = Some(next);
@@ -720,6 +728,7 @@ impl BodyHooks<'_> {
                 // the layer stood at the press.
                 self.mode.began = Some(self.mode.pressed.unwrap_or(shown));
                 self.mode.restore = current.clone();
+                self.mode.under = current.under_from(overlay);
                 self.mode.held = grip;
                 (start, Some(pos), GesturePhase::Begin)
             }
@@ -754,7 +763,7 @@ impl BodyHooks<'_> {
         slot.write(match (gesture, grip) {
             (GesturePhase::Cancel, _) => self.mode.restore.clone(),
             (_, Some(_)) if fit_saved_size && next == began && current == self.mode.restore => current,
-            (_, Some(_)) => self.mode.restore.resized(next, overlay),
+            (_, Some(_)) => Placement::resized(next, self.mode.under),
             (_, None) => Placement { pos: Some(next.min.into()), ..current },
         });
         if matches!(gesture, GesturePhase::Commit | GesturePhase::Cancel) {
