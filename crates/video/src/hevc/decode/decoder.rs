@@ -536,7 +536,7 @@ impl Decoder {
 
     /// Cap worker-window scratch and cached window buffers, separately from the decoded
     /// picture store. Defaults to 512 MiB on 64-bit and 128 MiB on 32-bit targets.
-    /// Pictures that cannot reserve their scratch use the full-picture serial path.
+    /// Pictures that cannot reserve their scratch are decoded on one thread, with the same result.
     /// Lowering the cap evicts idle buffers and applies to subsequent reservations.
     #[cfg(feature = "threads")]
     pub fn set_parallel_scratch_budget(&mut self, bytes: u64) {

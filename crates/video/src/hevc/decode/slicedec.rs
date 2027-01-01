@@ -799,16 +799,20 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                         self.c.ctx = **saved;
                         self.last_qp = *qp;
                     }
-                    None => return invalid("dependent slice segment without stored contexts"),
+                    None => {
+                        self.forget_ctb(rs as usize);
+                        return invalid("dependent slice segment without stored contexts");
+                    }
                 }
             }
             first = false;
-            if self.sh.sao_luma || self.sh.sao_chroma {
-                self.parse_sao(rx, ry, rs)?;
-            }
-            self.coding_quadtree(self.ctb_x, self.ctb_y, self.sps.log2_ctb, 0)?;
-            let end = self.c.decode_terminate() == 1;
-            ensure!(!self.c.overrun(), "slice data overrun");
+            let end = match self.decode_ctb(rx, ry, rs) {
+                Ok(end) => end,
+                Err(e) => {
+                    self.forget_ctb(rs as usize);
+                    return Err(e);
+                }
+            };
             // WPP storage after the second CTB of a row in a tile (9.3.1)
             let store = self.pps.entropy_coding_sync
                 && (rs % wctb == 1 || (rs > 1 && layout.tile_id[ts as usize] != layout.tile_id[layout.rs_to_ts[rs as usize - 2] as usize]));
@@ -827,6 +831,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                 }
                 break;
             }
+            ensure!(ts < npic, "slice data continues past the last CTB");
             if let Mode::Unit { end_ts, .. } = mode
                 && ts >= end_ts
             {
@@ -834,7 +839,6 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
                 ensure!(self.c.decode_terminate() == 1, "end_of_subset_one_bit is 0");
                 break;
             }
-            ensure!(ts < npic, "slice data continues past the last CTB");
             let nrs = layout.ts_to_rs[ts as usize];
             let new_tile = self.pps.tiles_enabled && layout.tile_id[ts as usize] != layout.tile_id[ts as usize - 1];
             let new_row = self.pps.entropy_coding_sync
@@ -847,6 +851,50 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
             }
         }
         Ok(None)
+    }
+
+    /// Decode the CTB at `ctb_x`, `ctb_y`; true if it is the last one of the slice segment.
+    fn decode_ctb(&mut self, rx: i32, ry: i32, rs: u32) -> Result<bool> {
+        if self.sh.sao_luma || self.sh.sao_chroma {
+            self.parse_sao(rx, ry, rs)?;
+        }
+        self.coding_quadtree(self.ctb_x, self.ctb_y, self.sps.log2_ctb, 0)?;
+        let end = self.c.decode_terminate() == 1;
+        ensure!(!self.c.overrun(), "slice data overrun");
+        Ok(end)
+    }
+
+    /// The data of CTB `rs` (at `ctb_x`, `ctb_y`) broke off inside it: it counts as not decoded and
+    /// is mid-gray, like a CTB that no slice reached. Without this a picture decoded as a whole would
+    /// show its first blocks, and a window, which is used again, what an earlier picture left there.
+    fn forget_ctb(&mut self, rs: usize) {
+        let ctb = 1usize << self.sps.log2_ctb;
+        let (x, y) = (self.ctb_x as usize, self.ctb_y as usize);
+        let pic = &mut *self.pic;
+        pic.ctb_slice[rs] = u32::MAX;
+        pic.ctb_addr[rs] = u32::MAX;
+        let (csx, csy) = pic.chroma.shifts();
+        for c in 0..3 {
+            let (w, h, depth) = if c == 0 { (pic.width, pic.height, pic.bd_y) } else { (pic.cwidth, pic.cheight, pic.bd_c) };
+            let (sx, sy) = if c == 0 { (0, 0) } else { (csx, csy) };
+            let (x0, x1, base) = (x >> sx, ((x + ctb) >> sx).min(w), pic.line0(c));
+            for line in (y >> sy)..((y + ctb) >> sy).min(h) {
+                let o = (line - base) * w;
+                if let Some(samples) = pic.planes[c].get_mut(o + x0..o + x1) {
+                    samples.fill(S::from_u16(1u16 << (depth - 1)));
+                }
+            }
+        }
+        let (x0, x1) = (x / 4, ((x + ctb) / 4).min(pic.w4));
+        for line in y / 4..((y + ctb) / 4).min(pic.h4) {
+            let o = (line - pic.y_base / 4) * pic.w4;
+            if let Some(blk) = pic.blk.get_mut(o + x0..o + x1) {
+                blk.fill(Blk::default());
+            }
+            if let Some(mvf) = pic.mvf.get_mut(o + x0..o + x1) {
+                mvf.fill(MvField::default());
+            }
+        }
     }
 
     fn parse_sao(&mut self, rx: i32, ry: i32, rs: u32) -> Result<()> {

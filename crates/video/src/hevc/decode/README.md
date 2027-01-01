@@ -130,7 +130,9 @@ per-picture size cap applies as well.
 
 The windows and queues of a picture split over threads are charged to a separate budget,
 `Decoder::set_parallel_scratch_budget` (512 MiB by default on 64-bit targets, 128 MiB on 32-bit). A picture whose
-reservation does not fit that budget is decoded on the whole-picture serial path instead.
+reservation does not fit that budget is decoded on one thread instead: row by row or tile by tile as
+when it is split, so that a damaged one comes out the same, or on the whole-picture serial path when it
+has neither wavefront rows nor tiles.
 
 `configure_hvcc` checks every array of the record before it handles any NAL unit: arrays may hold
 VPS, SPS, PPS and prefix / suffix SEI, and each NAL header must agree with its array's type. A

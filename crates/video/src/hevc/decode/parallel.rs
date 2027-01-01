@@ -116,7 +116,12 @@ impl Plan {
         Some(Plan { units, wpp, serial: false })
     }
 
-    pub(super) fn reserve_scratch<S: Sample>(&self, pic: &PicState<S>, budget: &Arc<ScratchBudget>) -> Option<(WindowSizes, Reservation)> {
+    /// The window sizes, and the memory to decode the units on several threads if `budget` has room
+    /// for it now. Whether it has depends on the pictures being decoded beside this one, so without
+    /// it the units are decoded one after the other ([`Job::run`]), which needs about one window: a
+    /// damaged picture then comes out the same either way. None if the picture has to be decoded
+    /// without units.
+    pub(super) fn reserve_scratch<S: Sample>(&self, pic: &PicState<S>, budget: &Arc<ScratchBudget>) -> Option<(WindowSizes, Option<Reservation>)> {
         let mut sizes = WindowSizes::default();
         for unit in &self.units {
             let window = pic.window_sizes(unit.rows.0, unit.rows.1)?;
@@ -149,7 +154,8 @@ impl Plan {
             let edge = samples.checked_add(blocks)?.checked_add(ctbs)?.checked_add(size_of::<Mutex<Edge<S>>>() + size_of::<Contexts>())?;
             bytes = bytes.checked_add(pic.hctb.checked_mul(edge)?)?;
         }
-        Some((sizes, budget.reserve(bytes)?))
+        let scratch = budget.reserve(bytes);
+        (scratch.is_some() || !self.serial).then_some((sizes, scratch))
     }
 }
 
@@ -288,15 +294,16 @@ pub struct Job<S> {
     shared: Arc<Shared>,
     /// Where the picture's error goes when it is finished.
     outcome: Outcome,
-    // Drop only after all the windows and edges owned by this job.
-    scratch: Mutex<Reservation>,
+    // Drop only after all the windows and edges owned by this job. None: the job has one thread.
+    scratch: Mutex<Option<Reservation>>,
 }
 
 impl<S: Sample> Job<S> {
     /// Decode the picture of `pic` (slices registered with [`crate::hevc::decode::slicedec::prepare_slices`])
     /// in the units of `plan`, on this thread and up to `helpers` threads of the current rayon
-    /// pool. Returns once this thread finds no unit left to decode (the picture may still be
-    /// finishing on another thread); the thread that finishes it reports to `outcome`.
+    /// pool (none without `scratch`). Returns once this thread finds no unit left to decode (the
+    /// picture may still be finishing on another thread); the thread that finishes it reports to
+    /// `outcome`.
     pub(super) fn run(
         mut pic: PicState<S>,
         slices: Vec<SliceJob>,
@@ -304,7 +311,7 @@ impl<S: Sample> Job<S> {
         plan: Plan,
         helpers: usize,
         (shared, outcome): (Arc<Shared>, Outcome),
-        (sizes, scratch): (WindowSizes, Reservation),
+        (sizes, scratch): (WindowSizes, Option<Reservation>),
     ) {
         let rows = pic.hctb;
         // WPP rows deblock all but their top edges; tiles everything when no edge crosses a
@@ -317,6 +324,7 @@ impl<S: Sample> Job<S> {
             StageDeblock::Full
         };
         let n = plan.units.len();
+        let helpers = if scratch.is_some() { helpers.min(n.saturating_sub(1)) } else { 0 };
         let edges = if plan.wpp { (0..rows).map(|_| Mutex::new(Edge::default())).collect() } else { Vec::new() };
         let job = Arc::new(Job {
             frame: pic.frame.clone(),
@@ -334,7 +342,7 @@ impl<S: Sample> Job<S> {
             sizes,
             next: AtomicUsize::new(0),
             left: AtomicUsize::new(n),
-            helpers: AtomicUsize::new(helpers.min(n.saturating_sub(1))),
+            helpers: AtomicUsize::new(helpers),
             edges,
             stage: Mutex::new(Stage { pic, ctbs: vec![0; rows] }),
             pending: Mutex::new(Vec::new()),
@@ -645,14 +653,16 @@ impl<S: Sample> Job<S> {
             // make sure readers never block on this frame
             stage.pic.frame.publish_gray();
         }
-        {
-            let mut scratch = lock(&self.scratch);
+        let mut scratch = lock(&self.scratch);
+        if let Some(scratch) = scratch.as_mut() {
             for mut w in lock(&self.free).drain(..) {
                 scratch.put_bufs(w.take_bufs());
             }
         }
+        let split = scratch.is_some();
+        drop(scratch);
         let err = lock(&self.error).take().map(|(_, e)| e);
-        self.shared.report(Some(&stage.pic), err, true, &self.outcome);
+        self.shared.report(Some(&stage.pic), err, split, &self.outcome);
     }
 }
 
