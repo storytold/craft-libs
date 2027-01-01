@@ -112,6 +112,7 @@ fn a_sibling_that_shares_a_name_prefix_with_a_root_is_outside_it() {
 }
 
 /// Read roots allow reading and preserve their contents when writes are refused.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_read_root_is_readable_and_refuses_every_write_and_create() {
     let layout = Layout::new();
@@ -133,6 +134,7 @@ fn a_read_root_is_readable_and_refuses_every_write_and_create() {
 }
 
 /// Relative creates use the first write root and the result can be read.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_write_root_is_readable_and_a_relative_create_lands_in_it() {
     let layout = Layout::new();
@@ -227,6 +229,7 @@ fn a_missing_root_or_a_root_that_is_a_file_is_an_error_at_startup() {
 }
 
 /// Writing an existing file keeps untouched bytes, and creating the same name is refused.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn existing_writes_do_not_truncate_and_create_never_replaces() {
     use std::io::{Seek, SeekFrom, Write};
@@ -248,6 +251,7 @@ fn existing_writes_do_not_truncate_and_create_never_replaces() {
 }
 
 /// The read root is the base for relative names when the write root list is empty.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_read_only_configuration_uses_its_read_root_for_relative_paths() {
     let layout = Layout::new();

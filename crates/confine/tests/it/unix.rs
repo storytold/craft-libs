@@ -13,6 +13,7 @@ fn is_outside(reason: &Reason) -> bool {
 }
 
 /// Checks the refusal for a file with more than one name.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 fn is_hard_link(reason: &Reason) -> bool {
     matches!(reason, Reason::HardLink { .. })
 }
@@ -87,6 +88,7 @@ fn a_dangling_link_cannot_create_a_file_outside_the_roots() {
 }
 
 /// An outside hard link cannot read or change its target.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_hard_link_to_outside_is_refused_for_read_and_write_and_the_target_is_unchanged() {
     let layout = Layout::new();
@@ -103,6 +105,7 @@ fn a_hard_link_to_outside_is_refused_for_read_and_write_and_the_target_is_unchan
 }
 
 /// Both local names of a hard-linked file are refused.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn two_names_inside_one_root_are_refused_because_the_file_has_two_links() {
     let layout = Layout::new();
@@ -114,6 +117,7 @@ fn two_names_inside_one_root_are_refused_because_the_file_has_two_links() {
 }
 
 /// Directories cannot be opened as file contents.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_directory_inside_a_root_is_not_opened_as_a_file() {
     let layout = Layout::new();
@@ -124,6 +128,7 @@ fn a_directory_inside_a_root_is_not_opened_as_a_file() {
 }
 
 /// A link to a local directory in the root is resolved for reading and creating.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_local_directory_link_stays_usable() {
     let layout = Layout::new();
@@ -147,6 +152,7 @@ fn a_link_with_network_text_is_refused_by_name() {
 }
 
 /// A FIFO is refused even when no peer has opened the other end.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn a_fifo_is_never_opened_as_a_regular_file() {
     let layout = Layout::new();
@@ -158,6 +164,7 @@ fn a_fifo_is_never_opened_as_a_regular_file() {
 }
 
 /// Exclusive creation leaves an existing link and its missing destination alone.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn create_requires_the_requested_leaf_to_be_new() {
     let layout = Layout::new();
@@ -192,4 +199,18 @@ fn a_search_only_folder_still_lets_its_file_be_read() {
     let opened = layout.confinement().open_read(locked.join("inside.txt"));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore mode");
     assert!(opened.is_ok(), "a search-only folder refused its file: {}", opened.err().map(|e| e.to_string()).unwrap_or_default());
+}
+
+/// Other Unix platforms have no beneath-root open that this crate verifies. Every confined open is refused as
+/// `Unsupported`, so configuration can succeed while no file is opened.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+#[test]
+fn other_unix_platforms_refuse_every_confined_open_as_unsupported() {
+    let layout = Layout::new();
+    fs::write(layout.read.join("note.txt"), "keep").expect("read file");
+    fs::write(layout.write.join("note.txt"), "keep").expect("write file");
+    let confinement = layout.confinement();
+    assert!(matches!(refusal(confinement.open_read(layout.read.join("note.txt"))).reason(), Reason::Unsupported));
+    assert!(matches!(refusal(confinement.open_write(layout.write.join("note.txt"))).reason(), Reason::Unsupported));
+    assert_eq!(fs::read_to_string(layout.read.join("note.txt")).expect("read file"), "keep");
 }
