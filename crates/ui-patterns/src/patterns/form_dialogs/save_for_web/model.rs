@@ -249,8 +249,10 @@ pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
     /// The selected colors, so the host skips those the shown table no longer has.
-    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
-    /// whole table.
+    /// Empty for the edits that apply to the whole table, not to a selection: [`ColorTableEdit::UnlockAll`],
+    /// [`ColorTableEdit::UnmapAll`], [`ColorTableEdit::UnshiftAll`], [`ColorTableEdit::Sort`],
+    /// [`ColorTableEdit::Restore`], [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`].
+    /// The host applies the All edits to every colour that carries the mark.
     pub colors: Vec<[u8; 3]>,
 }
 

@@ -652,7 +652,9 @@ struct TableMenu<'m> {
     lock: ColorTableEdit,
     /// Transparent or Unmap, by whether every selected colour is transparent.
     map: ColorTableEdit,
-    /// Web Shift or Unshift and the colours it applies to.
+    /// Web Shift or Unshift and the colours it applies to. With the host's web-shift state, a selection that mixes
+    /// shifted and other colours shifts; without it, the entry unshifts only a selection whose colours are all targets
+    /// of the `shifted` pairs.
     shift: (ColorTableEdit, Vec<[u8; 3]>),
     unlock_all: bool,
     unmap_all: bool,
