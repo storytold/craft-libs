@@ -56,7 +56,8 @@ impl Limits {
     /// Asks `room` whether so many more bytes of memory can be taken, each time the picture grows
     /// past another 256 MiB, an image about to be decoded included. When it answers false the parse
     /// stops with an error of the kind
-    /// [`io::ErrorKind::OutOfMemory`]. A picture within the first 256 MiB does not ask.
+    /// [`io::ErrorKind::OutOfMemory`]. A picture within the first 256 MiB does not ask. A WMF that
+    /// draws something itself gives that drawing when memory for the EMF it carries is refused.
     pub const fn with_room(self, room: fn(u64) -> bool) -> Self {
         Self { room: Some(room), ..self }
     }
@@ -179,7 +180,9 @@ pub(crate) fn may_hold(bytes: usize) -> bool {
     if shares > file.shares && !file.refused {
         let more = ((shares - file.shares) as u64).saturating_mul(SHARE);
         file.refused = file.limits.room.is_some_and(|room| !room(more));
-        file.shares = shares;
+        if !file.refused {
+            file.shares = shares;
+        }
     }
     FILE.set(file);
     !file.refused
@@ -199,5 +202,14 @@ pub(crate) fn nested<T>(read: impl FnOnce() -> T) -> T {
     FILE.set(File { held: 0, outside: outer.outside.saturating_add(outer.held), ..outer });
     let out = read();
     FILE.set(File { held: outer.held, outside: outer.outside, ..FILE.get() });
+    out
+}
+
+/// [`nested`] for a picture the file can do without: memory refused for it is not refused for the
+/// file, and memory given for it stays given.
+pub(crate) fn optional<T>(read: impl FnOnce() -> T) -> T {
+    let refused = refused();
+    let out = nested(read);
+    FILE.set(File { refused, ..FILE.get() });
     out
 }

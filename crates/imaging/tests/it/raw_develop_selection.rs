@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use craft_behavior::{PixelSize, Selection};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
+use craft_imaging::save_images::NameInput;
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
     RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawPreviewRequest, RawTarget,
@@ -251,6 +252,74 @@ fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
 
     harness.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).idle(4);
     assert_eq!(reported(&harness.events(), 1).map(|s| s.exposure), Some(shown), "redo applies it to them again");
+}
+
+#[trial]
+fn a_raw_that_joins_later_steps_through_undo_with_the_others() {
+    let mut harness = Harness::new(open());
+    harness.set("exposure", json!(1.0)).expect("exposure");
+    let late = RawFilmItem::new("IMG_0005.CR3").settings(settings(0.7, 5.0)).demosaic(Demosaic::Ahd);
+    harness.with(|hosted| hosted.workspace_mut().push_item(late, NameInput::new("IMG_0005.CR3")));
+    harness.fixture.idle(4);
+    let announced = craft_ui::runtime::frame::take_output(harness.fixture.ctx()).announcements;
+    assert!(announced.iter().any(|text| text.contains("1 of 5 selected")), "the new count is announced: {announced:?}");
+    assert!(harness.shows("IMG_0001.CR3 (1 of 5)"), "the title counts it, the raw shown stays");
+    assert_eq!(harness.selected(), vec![0], "it is not selected");
+
+    let held = |harness: &Harness| harness.with(|hosted| hosted.workspace().item_settings(4).cloned());
+    harness.focus_canvas();
+    for (modifiers, exposure) in [(Modifiers::COMMAND, 0.0), (Modifiers::COMMAND | Modifiers::SHIFT, 1.0)] {
+        harness.fixture.key(Key::Z, modifiers).idle(4);
+        assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), exposure, "the step from before it joined runs");
+        assert_eq!(held(&harness), Some(settings(0.7, 5.0)), "and leaves its settings alone");
+        assert!(reported(&harness.events(), 4).is_none());
+    }
+
+    harness.fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    harness.set("exposure", json!(2.0)).expect("exposure");
+    assert_eq!(held(&harness).map(|s| s.exposure), Some(2.0), "selected, it takes the edit");
+    harness.focus_canvas();
+    harness.fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!(held(&harness), Some(settings(0.7, 5.0)), "and undo gives it back what it came with");
+}
+
+#[trial]
+fn the_first_append_gives_the_shown_raw_its_own_tile() {
+    let opened = settings(0.5, 0.0);
+    let defaults = settings(-0.5, 0.0);
+    let late = settings(0.7, 5.0);
+    let open = RawDevelopOpen::new(NAMES[0], PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::OpenRaw, opened.clone())
+        .defaults(defaults.clone())
+        .demosaic(Demosaic::Ahd);
+    let mut harness = Harness::new(open);
+    harness.set("exposure", json!(1.0)).expect("edit before the filmstrip exists");
+    harness.with(|hosted| {
+        let workspace = hosted.workspace_mut();
+        workspace.push_item(RawFilmItem::new(NAMES[1]).settings(late.clone()), NameInput::new(NAMES[1]));
+        assert_eq!(workspace.selected(), vec![0]);
+        assert_eq!(workspace.item_settings(0).map(|s| s.exposure), Some(1.0));
+        assert_eq!(workspace.item_settings(1), Some(&late));
+        workspace.push_item(RawFilmItem::new(NAMES[2]), NameInput::new(NAMES[2]));
+    });
+    harness.fixture.idle(4);
+    assert!(harness.shows("IMG_0001.CR3 (1 of 3)"));
+
+    harness.focus_canvas();
+    harness.fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().clone()), opened);
+    assert_eq!(harness.with(|hosted| hosted.workspace().item_settings(1).cloned()), Some(late));
+    harness.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).idle(4);
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0);
+
+    harness.set("resetToDefault", json!(true)).expect("reset to the shown raw's defaults");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().clone()), defaults);
+    harness.set("resetToOpen", json!(true)).expect("reset to the shown raw's opening settings");
+    let button = harness.fixture.by_label("Open").expect("Open");
+    harness.fixture.click(&button).idle(4);
+    let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
+    assert_eq!(result.selected, vec![0]);
+    assert_eq!(result.settings, opened);
+    assert_eq!(result.demosaic, Some(Demosaic::Ahd));
 }
 
 #[trial]

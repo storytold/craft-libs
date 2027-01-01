@@ -428,6 +428,41 @@ pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result
     }
 }
 
+/// Reads the text of an X11 owner whose formats lack the one arboard requests first, and `None` where arboard reads it
+/// or the platform has no X11.
+pub(super) fn read_x11_text(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_text(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Reads the HTML of an X11 owner whose formats lack the one arboard requests, and `None` where arboard reads it or the
+/// platform has no X11.
+pub(super) fn read_x11_html(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_x11_html(&mut offer.state, limit, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit, offered);
+        None
+    }
+}
+
+/// Whether an X11 owner's formats lack the bitmap arboard requests.
+pub(super) fn x11_lacks_image(offer: &mut Offer, offered: &mut Option<Offered>) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::x11_lacks_image(&mut offer.state, offered);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, offered);
+        false
+    }
+}
+
 /// The clipboard's RTF text, at most `limit` bytes of it.
 pub(super) fn read_rtf(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Result<Option<String>, ClipboardError> {
     let Some(bytes) = platform::rtf(&mut offer.state, limit, offered)? else { return Ok(None) };

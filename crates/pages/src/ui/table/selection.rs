@@ -12,6 +12,8 @@
 //!   `CellSelection::extend`;
 //! - Tab and Shift-Tab: `CellSpace::next_in_reading_order` from the active cell, wrapping to the next row; `None` past
 //!   the last cell, where the app adds a row (InDesign, Word);
+//! - an edit that removes rows or columns: `CellSelection::fit`, which keeps the active cell in a table that has a row
+//!   left;
 //! - Esc toggles between the cells and the first cell's text (the app's text tool).
 
 use craft_behavior::{CellAt, CellRange, CellSelection, Metrics, Sense};
@@ -74,12 +76,14 @@ fn band(edges: &[f32], v: f32) -> Option<u32> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CellSelectionStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The tint of every selected range.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The outline of every selected range.
-    outline: StyleColor,
+    pub outline: StyleColor,
 }
 
 /// The overlay over selected cells, painted after the table.

@@ -1,5 +1,6 @@
 //! The Size presets of the Artboard bar and the Properties section over an app that resizes on every event, previews
-//! included: a cancelled pick gives the old size back, and every event tells the size the pick began with.
+//! included: a cancelled pick gives the old size back, but never over a size or a board the app changed meanwhile, and
+//! every event tells the size before it.
 
 use craft_behavior::kurbo::{Rect, Size};
 use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed};
@@ -153,7 +154,7 @@ fn a_wheel_run_over_the_closed_field_tells_the_size_it_began_with() {
     }
 }
 
-/// Custom has no size of its own: previewing it shows the old size, and ending on it changes nothing.
+/// Custom has no size of its own: a pick that ends on it gives the old size back.
 #[trial]
 fn a_pick_that_ends_on_custom_leaves_the_old_size() {
     for widget in WIDGETS {
@@ -162,7 +163,6 @@ fn a_pick_that_ends_on_custom_leaves_the_old_size() {
             preview(&mut fixture, there);
             assert_eq!(app.borrow().size, PHONE);
             fixture.key(back, Modifiers::NONE).settle();
-            assert_eq!(app.borrow().size, start, "{widget:?}: Custom previews the old size");
             fixture.key(Key::Enter, Modifiers::NONE).settle();
             let app = app.borrow();
             let (_, last) = gesture(&app.events);
@@ -264,29 +264,32 @@ fn a_pick_begun_on_one_board_does_not_resize_the_next() {
 #[trial]
 fn a_preview_the_app_rounds_keeps_the_pick() {
     for widget in WIDGETS {
-        let previewing = || {
-            let (mut fixture, app) = shown(widget, ODD);
+        // From Custom, and from Square.
+        let previewing = |start: Size| {
+            let (mut fixture, app) = shown(widget, start);
             preview(&mut fixture, Key::ArrowDown);
-            for _ in 0..3 {
+            for _ in 0..if start == ODD { 3 } else { 1 } {
                 fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
             }
-            assert_eq!(app.borrow().size, A4_STORED, "{widget:?}: A4 previews");
+            assert_eq!(app.borrow().size, A4_STORED, "{widget:?} from {start:?}: A4 previews");
             (fixture, app)
         };
 
-        let (mut fixture, app) = previewing();
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!((app.borrow().size, gesture(&app.borrow().events).0), (ODD, ODD), "{widget:?}");
+        for start in [ODD, SQUARE] {
+            let (mut fixture, app) = previewing(start);
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!((app.borrow().size, gesture(&app.borrow().events).0), (start, start), "{widget:?}");
 
-        let (mut fixture, app) = previewing();
-        fixture.key(Key::Enter, Modifiers::NONE).settle();
-        let (_, last) = gesture(&app.borrow().events);
-        assert_eq!(app.borrow().size, A4_STORED, "{widget:?}");
-        assert!(matches!(last, EditEvent::Commit { before: Mixed::Same(ODD), after: A4_STORED, .. }), "{widget:?}: {last:?}");
+            let (mut fixture, app) = previewing(start);
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            let (before, last) = gesture(&app.borrow().events);
+            assert_eq!((app.borrow().size, before), (A4_STORED, start), "{widget:?}");
+            assert!(matches!(last, EditEvent::Commit { after: A4_STORED, .. }), "{widget:?} from {start:?}: {last:?}");
+        }
 
         // Also a size the app could have rounded A4 to.
         for set in [Size::new(594.0, 842.0), Size::new(596.0, 842.0), Size::new(595.5, 842.0), A4] {
-            let (mut fixture, app) = previewing();
+            let (mut fixture, app) = previewing(ODD);
             app.borrow_mut().size = set;
             fixture.settle();
             fixture.key(Key::Escape, Modifiers::NONE).settle();

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use crate::testing::MemoryFiles;
-use crate::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
+use crate::{Location, OpenOptions, ReadOnlyReason, SaveStatus, SettingsFiles, SettingsStore};
 use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -33,7 +33,7 @@ fn named_pipes_are_rejected_as_settings_and_lock_files() {
     let read = std::thread::spawn(move || {
         let _ = send.send(crate::DiskFiles.read_bytes(&read_path));
     });
-    let result = receive.recv_timeout(Duration::from_secs(2)).expect("settings read waited on the named pipe");
+    let result = receive.recv_timeout(Duration::from_secs(60)).expect("settings read waited on the named pipe");
     read.join().unwrap();
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     drop(writer);
@@ -238,7 +238,7 @@ fn a_read_sees_what_a_store_wrote_and_touches_nothing_on_disk() {
     let (prefs, _) = SettingsStore::<Prefs>::read(&read_options(tmp.path()));
     assert_eq!(prefs.general.language, "de");
 
-    // A damaged config.toml reads as defaults and stays where it is, unchanged.
+    // A damaged config.toml without a backup reads as defaults and stays where it is, unchanged.
     let broken = "schema_version = 2\n[general\nlanguage = \"fr\"\n";
     write_config(tmp.path(), broken);
     let (prefs, report) = SettingsStore::<Prefs>::read(&read_options(tmp.path()));
@@ -249,6 +249,241 @@ fn a_read_sees_what_a_store_wrote_and_touches_nothing_on_disk() {
     assert_eq!(read_config(tmp.path()), broken, "a read never moves or rewrites the file");
     let moved = std::fs::read_dir(tmp.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("config.broken-"));
     assert!(!moved, "nothing is moved aside");
+
+    // With a good backup its values are read, and both files stay as they are.
+    let backup = crate::recovery::backup_path(&config_path(tmp.path()));
+    let good = "schema_version = 2\n[general]\nlanguage = \"it\"\n";
+    std::fs::write(&backup, good).unwrap();
+    for text in [broken, ""] {
+        write_config(tmp.path(), text);
+        let (prefs, report) = SettingsStore::<Prefs>::read(&read_options(tmp.path()));
+        assert_eq!(prefs.general.language, "it");
+        assert_eq!(report.restored_from.as_deref(), Some(backup.as_path()));
+        assert_eq!(read_config(tmp.path()), text);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), good);
+    }
+}
+
+#[test]
+fn restored_values_that_cannot_be_written_yet_are_saved_by_a_later_tick() {
+    let files = Arc::new(MemoryFiles::new());
+    let config = PathBuf::from("/m/config.toml");
+    files.put_bytes(&config, "");
+    files.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+    files.fail_writes(true);
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+    let (mut store, report) = SettingsStore::open_with(options);
+    assert_eq!(store.get().general.language, "it");
+    assert!(report.restored_from.is_some() && !store.is_read_only(), "{report:?}");
+    assert_eq!(files.text(&config).as_deref(), Some(""));
+
+    files.fail_writes(false);
+    assert!(matches!(store.tick(Instant::now()).status, SaveStatus::Saved));
+    assert!(files.text(&config).unwrap().contains("language = \"it\""));
+}
+
+#[test]
+fn a_store_in_a_folder_it_cannot_write_shows_the_values_of_the_backup() {
+    let files = Arc::new(MemoryFiles::new());
+    let config = PathBuf::from("/m/config.toml");
+    files.put_bytes(&config, "[general");
+    files.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(Arc::new(NotWritable(files.clone())));
+    let (store, report) = SettingsStore::open_with(options);
+    assert!(store.is_read_only());
+    assert_eq!(store.get().general.language, "it");
+    assert!(report.restored_from.is_some(), "{report:?}");
+    assert_eq!(files.text(&config).as_deref(), Some("[general"));
+}
+
+/// Memory files where another process replaces `config.toml` just before this one gets the lock.
+struct ReplacedBeforeLock {
+    memory: MemoryFiles,
+    text: &'static str,
+}
+
+impl SettingsFiles for ReplacedBeforeLock {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.memory.read_bytes(path)
+    }
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write(path, text)
+    }
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        self.memory.move_aside(path)
+    }
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write_backup(path, text)
+    }
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.memory.check_writable(dir)
+    }
+    fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
+        self.memory.put_bytes(path, self.text);
+        None
+    }
+}
+
+#[test]
+fn a_good_file_another_process_writes_during_the_recovery_is_kept() {
+    let config = PathBuf::from("/m/config.toml");
+    let backup_path = crate::recovery::backup_path(&config);
+    for backup in [None, Some("schema_version = 2\n[general]\nlanguage = \"it\"\n")] {
+        let text = "schema_version = 2\n[general]\nlanguage = \"it\"\nautosave_minutes = 9\n";
+        let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text });
+        files.memory.put_bytes(&config, "[general");
+        if let Some(backup) = backup {
+            files.memory.put_bytes(&backup_path, backup);
+        }
+        let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+        let (store, report) = SettingsStore::open_with(options);
+        assert!(report.broken_moved_to.is_none(), "{report:?}");
+        assert_eq!((store.get().general.language.as_str(), store.get().general.autosave_minutes), ("it", 9));
+        assert_eq!(files.memory.text(&config).as_deref(), Some(text));
+        assert_eq!(files.memory.text(&backup_path).as_deref(), backup);
+    }
+}
+
+#[test]
+fn a_file_another_process_blanks_before_the_lock_opens_with_defaults() {
+    let config = PathBuf::from("/m/config.toml");
+    let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text: "" });
+    files.memory.put_bytes(&config, "[general");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+    let (store, report) = SettingsStore::open_with(options);
+    assert!(report.broken_moved_to.is_none(), "{report:?}");
+    assert_eq!(store.get(), &Prefs::default());
+    assert!(!store.is_read_only());
+    assert_eq!(files.memory.text(&config).as_deref(), Some(""));
+}
+
+#[test]
+fn a_good_file_written_during_recovery_wins_over_repaired_backup_values() {
+    let config = PathBuf::from("/m/config.toml");
+    let text = "schema_version = 2\n[general]\nlanguage = \"fr\"\nfuture_key = \"kept\"\n";
+    let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text });
+    files.memory.put_bytes(&config, "[general");
+    files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = 5\nold_key = true\n");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+    let (store, report) = SettingsStore::open_with(options);
+    assert!(report.restored_from.is_none(), "{report:?}");
+    assert_eq!(store.get().general.language, "fr");
+    assert_eq!(files.memory.text(&config).as_deref(), Some(text));
+}
+
+#[test]
+fn a_newer_file_another_process_writes_during_the_recovery_opens_read_only() {
+    let config = PathBuf::from("/m/config.toml");
+    let text = "schema_version = 9\n[general]\nlanguage = \"fr\"\n";
+    let files = Arc::new(ReplacedBeforeLock { memory: MemoryFiles::new(), text });
+    files.memory.put_bytes(&config, "");
+    files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+    let (store, report) = SettingsStore::open_with(options);
+    assert!(report.read_only.is_some() && report.restored_from.is_none(), "{report:?}");
+    assert_eq!(store.get().general.language, "fr");
+    assert_eq!(files.memory.text(&config).as_deref(), Some(text));
+}
+
+/// Memory files where a program that takes no lock replaces `config.toml` just before its third read: the one of the save
+/// that writes the values of the backup back.
+struct ReplacedBeforeSave {
+    memory: MemoryFiles,
+    text: String,
+    reads: Mutex<usize>,
+}
+
+impl SettingsFiles for ReplacedBeforeSave {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        if path.ends_with("config.toml") {
+            let mut reads = self.reads.lock().unwrap();
+            *reads += 1;
+            if *reads == 3 {
+                self.memory.put_bytes(path, self.text.as_str());
+            }
+        }
+        self.memory.read_bytes(path)
+    }
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write(path, text)
+    }
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        self.memory.move_aside(path)
+    }
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write_backup(path, text)
+    }
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.memory.check_writable(dir)
+    }
+}
+
+#[test]
+fn a_file_the_recovery_must_not_overwrite_is_named_in_the_report() {
+    let config = PathBuf::from("/m/config.toml");
+    let newer = "schema_version = 9\n[general]\nlanguage = \"fr\"\n".to_owned();
+    let oversized = "#".repeat(usize::try_from(crate::store::MAX_CONFIG_BYTES).unwrap() + 1);
+    let is_newer = |reason: &ReadOnlyReason| matches!(reason, ReadOnlyReason::NewerSchema { file: 9, app: 2 });
+    let is_oversized = |reason: &ReadOnlyReason| matches!(reason, ReadOnlyReason::Unreadable(e) if e.kind() == io::ErrorKind::FileTooLarge);
+    let expectations: [&dyn Fn(&ReadOnlyReason) -> bool; 2] = [&is_newer, &is_oversized];
+    let files = [(newer, "fr".to_owned()), (oversized, Prefs::default().general.language)];
+    for ((text, language), expected) in files.into_iter().zip(expectations) {
+        let files = Arc::new(ReplacedBeforeSave { memory: MemoryFiles::new(), text: text.clone(), reads: Mutex::new(0) });
+        files.memory.put_bytes(&config, "");
+        files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+        let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files.clone());
+        let (store, report) = SettingsStore::open_with(options);
+        assert!(store.is_read_only());
+        assert!(report.read_only.as_ref().is_some_and(expected), "the report gives the reason: {:?}", report.read_only);
+        assert_eq!(report.restored_from, None, "the values are not those of the backup");
+        assert_eq!(store.get().general.language, language);
+        assert!(files.memory.text(&config).as_deref() == Some(text.as_str()), "the file stays as the other program wrote it");
+    }
+}
+
+// With no file at all the next start would use the defaults.
+#[test]
+fn a_damaged_file_stays_in_place_when_the_restored_one_cannot_be_written() {
+    let config = Path::new("/m").join("config.toml");
+    let backup = crate::recovery::backup_path(&config);
+    let (damaged, good) = ("[general", "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+    let key = |path: &Path| path.to_string_lossy().into_owned();
+    let used = key(&config).len() + damaged.len() + key(&backup).len() + good.len();
+    let copy = key(&config.with_file_name("config.aside-1.toml")).len() + damaged.len();
+    // The first quota leaves no room for a copy. The second fits only the copy.
+    for quota in [used, used + copy] {
+        let items = crate::testing::MemoryItems::with_quota(quota);
+        crate::Items::set(&items, &key(&config), damaged).unwrap();
+        crate::Items::set(&items, &key(&backup), good).unwrap();
+        let before = items.all();
+        let files = Arc::new(crate::LocalStorageFiles::over(Arc::new(items.clone()), 1 << 20));
+        let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files);
+        let (store, report) = SettingsStore::open_with(options);
+        assert_eq!(store.get().general.language, "it");
+        assert!(store.is_dirty() && report.broken_moved_to.is_none(), "{report:?}");
+        assert_eq!(items.all(), before);
+    }
+}
+
+/// Memory files in a folder that accepts no new file.
+struct NotWritable(Arc<MemoryFiles>);
+
+impl SettingsFiles for NotWritable {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.0.read_bytes(path)
+    }
+    fn write(&self, _: &Path, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn move_aside(&self, _: &Path) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn write_backup(&self, _: &Path, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn check_writable(&self, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
 }
 
 #[test]

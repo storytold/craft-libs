@@ -207,6 +207,109 @@ fn a_tangent_split_that_runs_out_of_memory_leaves_the_mesh_unchanged() {
     assert_named(&failed_reservations(&without_normals, Mesh::try_compute_tangents_split), &["normal sums", "colors"]);
 }
 
+/// [`mirrored`] with a third triangle of another material on the edge from vertex 0 to vertex 2,
+/// and equal UVs on both sides of the shared edge until a remap changes them.
+fn two_materials() -> Mesh {
+    let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0), -Vec3::X];
+    let listing = |material: usize, start: u32, count: u32| SubMesh { name: "s".into(), material, start, count };
+    Mesh {
+        normals: vec![Vec3::Z; 5],
+        tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 5],
+        uvs: positions.iter().map(|p| p.truncate()).collect(),
+        extra_uvs: vec![positions.iter().map(|p| p.truncate() * 0.5).collect()],
+        colors: vec![Vec4::ONE; 5],
+        indices: vec![0, 1, 2, 1, 3, 2, 0, 2, 4],
+        materials: vec!["a".into(), "b".into()],
+        submeshes: vec![listing(0, 0, 6), listing(1, 6, 3)],
+        positions,
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn a_uv_remap_that_runs_out_of_memory_leaves_the_mesh_unchanged() {
+    // The second triangle's centroid is the one past the diagonal from (1, 0) to (0, 1).
+    let second = |c: Vec2| c.x + c.y > 1.0;
+    let reserved =
+        ["vertex copies", "duplicated vertices", "remapped triangles", "positions", "normals", "tangents", "UVs", "colors", "additional UVs"];
+
+    // Both triangles keep the UVs of the edge they share, and the second is mirrored, so the
+    // vertices on that edge get tangent copies.
+    let mirror = |c: Vec2, uv: Vec2| if second(c) { Vec2::ONE - Vec2::new(uv.y, uv.x) } else { uv };
+    let mut m = two_materials();
+    let names = failed_reservations(&m, |m| m.map_material_uvs_with(0, mirror));
+    assert_named(&names, &reserved);
+    assert_named(&names, &["remapped vertices", "remapped vertex sources", "corner tangents", "copied frames"]);
+    m.map_material_uvs_with(0, mirror).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.vertex_count(), 9, "copies of vertices 0 and 2 for the other material, then of the shared edge for the tangents");
+    assert_eq!(m.positions[5..], [Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::Y]);
+    assert_eq!(m.indices[6..], [0, 2, 4]);
+
+    let mut without_normals = Mesh { normals: Vec::new(), ..two_materials() };
+    let names = failed_reservations(&without_normals, |m| m.map_material_uvs_with(0, mirror));
+    assert_named(&names, &["normal sums"]);
+    without_normals.map_material_uvs_with(0, mirror).unwrap();
+    assert!(without_normals.normals.is_empty());
+
+    // The second triangle moves away, so the vertices on the shared edge get copies for their UVs.
+    let moved = |c: Vec2, uv: Vec2| if second(c) { uv + Vec2::X } else { uv };
+    let keep = UvMapOptions { keep_tangents: true, ..UvMapOptions::default() };
+    let mut m = two_materials();
+    let names = failed_reservations(&m, |m| m.map_material_uvs_with_options(0, keep, moved));
+    assert_named(&names, &reserved);
+    assert_named(&names, &["split UVs", "split vertices"]);
+    assert!(!names.contains("corner tangents"), "the tangents are kept");
+    m.map_material_uvs_with_options(0, keep, moved).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.positions[5..], [Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::Y]);
+    assert_eq!(m.extra_uvs[0][5..], [Vec2::ZERO, Vec2::Y * 0.5, Vec2::X * 0.5, Vec2::Y * 0.5]);
+    assert_eq!(m.uvs[7..], [Vec2::X * 2.0, Vec2::ONE]);
+
+    // A split quad whose second triangle is listed first.
+    let mut quads = two_materials();
+    quads.diagonals = vec![0b010, 0b100, 0];
+    (quads.submeshes[0].start, quads.submeshes[0].count) = (3, 3);
+    quads.submeshes.push(SubMesh { start: 0, ..quads.submeshes[0].clone() });
+    let names = failed_reservations(&quads, |m| m.map_material_uvs(0, |uv| uv + Vec2::X));
+    assert_named(&names, &reserved);
+    assert_named(&names, &["seen vertices", "submesh ranges", "diagonals", "corner tangents"]);
+    let corners = |m: &Mesh| m.indices.iter().map(|&v| m.positions[v as usize]).collect::<Vec<_>>();
+    let before = corners(&quads);
+    quads.map_material_uvs(0, |uv| uv + Vec2::X).unwrap();
+    quads.validate().unwrap();
+    assert_eq!(corners(&quads), before);
+}
+
+#[test]
+fn smooth_normals_that_run_out_of_memory_leave_the_mesh_unchanged() {
+    let named = |mesh: &Mesh, expected: &[&str]| {
+        assert_named(&failed_reservations(mesh, |m| m.try_smooth_normals()), expected);
+        assert_named(&failed_reservations(mesh, Mesh::try_compute_smooth_normals), expected);
+    };
+    named(&mirrored(), &["weld cells", "welded vertex ids", "normal sums", "normals"]);
+
+    // A bent sheet and its reversed copy, whose sides come from how the faces connect. The faces
+    // around the first weld are listed often enough to look up copies.
+    let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+    let mut bent = Mesh { positions: positions.repeat(2), ..Mesh::default() };
+    bent.indices = [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6].repeat(5);
+    named(
+        &bent,
+        &[
+            "vertex sides",
+            "welded normals",
+            "normal sums",
+            "weld offsets",
+            "weld corners",
+            "faces around a weld",
+            "distinct faces",
+            "edges around a weld",
+            "normals",
+        ],
+    );
+}
+
 #[test]
 fn a_skipped_tangent_split_that_runs_out_of_memory_leaves_the_mesh_unchanged() {
     let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X], indices: vec![0, 0, 1], tangents: vec![Vec4::Y; 2], ..Mesh::default() };

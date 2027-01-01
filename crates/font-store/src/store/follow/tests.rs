@@ -47,10 +47,25 @@ fn trust() -> Trust {
     Trust::new(REPO, vec![Signer::new(vec![key])], vec![])
 }
 
+fn pin() -> crate::IndexPin {
+    crate::IndexPin { repo: REPO, commit: commit("a"), sha256: Box::leak(crate::sha256_hex(&sources("a")).into_boxed_str()) }
+}
+
+fn user_index(id: &str) -> Vec<u8> {
+    let source = serde_json::json!({
+        "schema": 1, "version": "1.3", "source": id, "commit": commit("a"),
+        "source_info": {"id": id, "name": id, "file_urls": ["https://cdn.jsdelivr.net/gh/studio/fonts@{ref}/{path}"]},
+        "languages": [], "scripts": [], "families": []
+    });
+    source.to_string().into_bytes()
+}
+
 #[derive(Clone)]
 enum Reply {
     Ok(Vec<u8>),
     Status(u16),
+    /// Runs the function, then sends the bytes.
+    After(Arc<dyn Fn() + Send + Sync>, Vec<u8>),
 }
 
 struct Server {
@@ -109,6 +124,7 @@ impl Server {
                 ("https://github.com/".into(), to("gh/")),
                 ("https://cdn.jsdelivr.net/".into(), to("cdn/")),
                 ("https://raw.githubusercontent.com/".into(), to("raw/")),
+                ("https://fonts.example.org/".into(), to("user/")),
             ],
         )
     }
@@ -135,8 +151,13 @@ fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &Mutex<
     let text = String::from_utf8_lossy(&head).into_owned();
     let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
     log.lock().unwrap().push(path.clone());
-    match routes.lock().unwrap().get(&path).cloned().unwrap_or(Reply::Status(404)) {
-        Reply::Ok(body) => {
+    let mut reply = routes.lock().unwrap().get(&path).cloned().unwrap_or(Reply::Status(404));
+    if let Reply::After(run, body) = reply {
+        run();
+        reply = Reply::Ok(body);
+    }
+    match reply {
+        Reply::Ok(body) | Reply::After(_, body) => {
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = s.write_all(&body);
         }
@@ -185,6 +206,82 @@ fn a_newer_signed_record_is_adopted_and_served_from_the_cache() {
     store.refresh_indexes(&trust, &Cancel::new()).unwrap();
     assert_eq!(files(&server), before);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Another app removes sources that were already asked for while a later one downloads: the result has neither their
+/// index nor their failure.
+#[test]
+fn a_source_removed_during_a_later_download_is_not_in_the_result() {
+    const URLS: [&str; 3] = ["https://fonts.example.org/a.json", "https://fonts.example.org/missing.json", "https://fonts.example.org/last.json"];
+    let pin = pin();
+    let updates: [&dyn Fn(&FontStore) -> Index; 2] =
+        [&|store| store.refresh_indexes(&trust(), &Cancel::new()).unwrap(), &|store| store.fetch_indexes(&pin, &Cancel::new()).unwrap()];
+    for update in updates {
+        let server = Server::start();
+        let (dir, store) = server.store("removed-source");
+        server.serve_release("a");
+        server.serve_files("a");
+        server.serve("user/a.json", Reply::Ok(user_index("studio/a")));
+        server.serve("user/last.json", Reply::Ok(user_index("studio/last")));
+        for url in URLS {
+            store.add_user_source(url).unwrap();
+        }
+        let users = |index: &Index| index.sources().iter().filter_map(|s| s.user_url.clone()).collect::<Vec<_>>();
+        let index = update(&store);
+        assert_eq!(users(&index), [URLS[0], URLS[2]]);
+        assert_eq!(index.problems().iter().map(|p| p.source.as_str()).collect::<Vec<_>>(), [URLS[1]]);
+
+        let other = FontStore::new(dir.clone(), Caller::User);
+        let remove = move || URLS[..2].iter().for_each(|url| other.remove_user_source(url).unwrap());
+        server.serve("user/last.json", Reply::After(Arc::new(remove), user_index("studio/last")));
+        let index = update(&store);
+        assert_eq!(users(&index), [URLS[2]]);
+        assert!(index.problems().is_empty(), "{:?}", index.problems());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn unreadable_settings_during_a_later_download_keep_the_earlier_index() {
+    const FIRST: &str = "https://fonts.example.org/a.json";
+    const LAST: &str = "https://fonts.example.org/last.json";
+    let server = Server::start();
+    let (dir, store) = server.store("unreadable-settings");
+    server.serve_release("a");
+    server.serve_files("a");
+    server.serve("user/a.json", Reply::Ok(user_index("studio/a")));
+    let settings = dir.join("settings.json");
+    let corrupt = move || std::fs::write(&settings, b"{not json").unwrap();
+    server.serve("user/last.json", Reply::After(Arc::new(corrupt), user_index("studio/last")));
+    store.add_user_source(FIRST).unwrap();
+    store.add_user_source(LAST).unwrap();
+
+    let index = store.refresh_indexes(&trust(), &Cancel::new()).unwrap();
+    let users: Vec<_> = index.sources().iter().filter_map(|s| s.user_url.as_deref()).collect();
+    assert_eq!(users, [FIRST]);
+    let [problem] = index.problems() else { panic!("expected one problem: {:?}", index.problems()) };
+    assert_eq!(problem.source, LAST);
+    assert!(problem.error.contains("reading settings.json"), "{}", problem.error);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn canceling_a_user_source_download_cancels_the_call() {
+    let pin = pin();
+    for refresh in [true, false] {
+        let server = Server::start();
+        let (dir, store) = server.store("cancel-user-source");
+        server.serve_release("a");
+        server.serve_files("a");
+        store.add_user_source("https://fonts.example.org/a.json").unwrap();
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        server.serve("user/a.json", Reply::After(Arc::new(move || stop.cancel()), user_index("studio/a")));
+
+        let result = if refresh { store.refresh_indexes(&trust(), &cancel) } else { store.fetch_indexes(&pin, &cancel) };
+        assert!(matches!(result, Err(Error::Cancelled)), "refresh: {refresh}, result: {result:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

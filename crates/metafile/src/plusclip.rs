@@ -274,7 +274,8 @@ fn capped(mut area: Area) -> Option<Area> {
     intersect(&area, &merged)
 }
 
-fn polygon_path(pts: &[P]) -> RawClipPath {
+/// The convex polygon `pts` as a clip path.
+pub(crate) fn polygon_path(pts: &[P]) -> RawClipPath {
     let mut ops: Vec<Op> = pts.iter().enumerate().map(|(i, p)| if i == 0 { Op::M(*p) } else { Op::L(*p) }).collect();
     ops.push(Op::Z);
     RawClipPath::new(ops, true)

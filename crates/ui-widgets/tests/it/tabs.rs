@@ -4,7 +4,9 @@
 use craft_behavior::{SelectionChange, keyed};
 use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
-use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
+use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip, TabStyle};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
@@ -764,6 +766,91 @@ fn a_double_click_on_the_empty_strip_asks_for_a_new_document() {
     let seen = seen.borrow();
     assert!(seen.contains(&DocumentTabsEvent::Activated(1)), "{seen:?}");
     assert!(!seen.contains(&DocumentTabsEvent::EmptyDoubleClick), "{seen:?}");
+}
+
+/// A component with one part that fills it and takes drags but no clicks.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct DragOnlyCover {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for DragOnlyCover {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: DragOnlyCoverStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(craft_behavior::PartKey::new("handle"), rect).sense(craft_behavior::Sense::DRAG).exact_hit().pointer_only("a test drag handle");
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A part that only drags and lies over the strip's empty room leaves the strip the click of a press on it. Such a press
+/// and one in the room beside the part are no double click of the room and ask for no new document.
+#[trial]
+fn a_drag_only_part_cannot_start_a_double_click_in_the_empty_strip() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::clone(&seen);
+    let edge = Rc::new(Cell::new(Pos2::ZERO));
+    let cover_edge = Rc::clone(&edge);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "One")];
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let at = out.response.rect.center();
+        cover_edge.set(at);
+        let cover = Rect::from_min_size(at - egui::vec2(0.0, 10.0), egui::vec2(60.0, 20.0));
+        DragOnlyCover { common: craft_ui::contract::Common::new() }.show_at(ui, cover);
+        events.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::vec2(640.0, 120.0)).settle();
+    let at = edge.get();
+    let (covered, beside) = (at + egui::Vec2::X, at - egui::Vec2::X);
+    let tab = fixture.by_label("One").expect("the tab is visible").rect;
+    assert!(beside.x > tab.right(), "the handle overlaps empty room");
+    fixture.click_at(covered).click_at(beside).settle();
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the press on the handle does not start a double click");
+    fixture.advance(1.0).idle(1).click_at(beside).click_at(beside).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the space beside the handle takes a double click");
+}
+
+/// The second press of a double click on the last document tab's close button goes down in the empty room that the
+/// closed tab leaves. It is no double click of that room and asks for no new document.
+#[trial]
+fn a_double_click_on_the_last_tabs_close_button_asks_for_no_new_document() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut names = vec!["One", "Two"];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = names.iter().map(|name| DocumentTab::new(*name, *name)).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected("One").show(ui);
+        names.retain(|name| !out.events.contains(&DocumentTabsEvent::CloseRequested(*name)));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let close = fixture.by_label("Close Two").expect("the last tab's close button").center();
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::CloseRequested("Two")), "the first click closes the tab: {:?}", seen.borrow());
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the second press is no double click: {:?}", seen.borrow());
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the closed tab leaves empty room there: {:?}", seen.borrow());
 }
 
 #[trial]
@@ -2872,6 +2959,32 @@ fn an_overflowed_text_tab_does_not_keep_the_taller_height() {
     fixture.root_value(TextTabHeight::Row).settle();
     fixture.frame(Vec::new()).settle();
     assert_eq!(height(&fixture), row);
+}
+
+static LARGE_LABEL: Adjust<TabStyle> = Adjust::new("test.large-tab-label", |style, _| style.label.scale = 3.0);
+
+/// A text tab taller than its line keeps the underline's room under a label an app made larger, as one of its line's
+/// height does.
+#[trial]
+fn a_tall_text_tab_keeps_the_underlines_room_under_a_larger_label() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&LARGE_LABEL),
+            |ui| {
+                let source = keyed(&[0_usize, 1], |key: &usize| *key);
+                let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+            },
+        );
+    });
+    let mut height = |tall: TextTabHeight| {
+        fixture.root_value(tall).room(egui::vec2(900.0, 200.0)).settle();
+        fixture.by_label(TITLES[0]).expect("the first tab").rect.height()
+    };
+    let line = height(TextTabHeight::Line);
+    let tall = [TextTabHeight::Row, TextTabHeight::Toolbar].map(&mut height);
+    assert!(tall.iter().all(|tall| *tall >= line - 0.01), "{tall:?} against {line}");
 }
 
 /// The icon trials' tabs: each tab's name and its icon.

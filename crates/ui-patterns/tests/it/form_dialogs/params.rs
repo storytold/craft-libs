@@ -2,10 +2,10 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase, IconId};
-use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, LabelScheme, Role};
+use craft_ui::contract::tooltip::{DELAY, hovered_hint};
+use craft_ui::contract::{Bind, LabelScheme, Role, TooltipSpec};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
-use craft_ui::form::AfterSlider;
+use craft_ui::form::{AfterSlider, SliderFieldLayout};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
@@ -596,6 +596,88 @@ fn a_popup_slider_rows_tooltip_shows_over_its_field_and_the_popups_thumb() {
     fixture.frame(vec![pointer::moved(thumb.center())]);
     fixture.advance(DELAY).settle();
     assert!(shows_tip(&fixture), "the resting pointer on the popup's thumb shows the row's tooltip");
+}
+
+/// A dimmed row says why it is dimmed wherever the pointer rests on it: on each control of its field and on its caption.
+#[trial]
+fn a_dimmed_rows_reason_shows_over_its_controls_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    const REASON: &str = "Turn on Scale to use this option";
+    let range = || ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear);
+    let options = || vec![("up".into(), "Up".into()), ("down".into(), "Down".into())];
+    let (inline, stacked) = (SliderFieldLayout::Inline, SliderFieldLayout::Stacked);
+    let kinds = [
+        ("a slider", range(), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a stacked slider", range(), stacked, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a popup slider", range(), inline, vec![Role::SPIN_BUTTON]),
+        ("a number", ParamKind::number(Some(0.0), Some(9.0), 1.0, 1.0, 0), inline, vec![Role::SPIN_BUTTON]),
+        ("a text", ParamKind::text("Words"), inline, vec![Role::TEXT_INPUT]),
+        ("a choice", ParamKind::choice(options(), Some("up".into())), inline, vec![Role::COMBO_BOX]),
+        ("an angle", ParamKind::angle(30.0), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a color", ParamKind::color(Some([0.0, 0.0, 0.0])), inline, vec![Role::COLOR_WELL]),
+        ("a check box", ParamKind::bool(false), inline, vec![Role::CHECK_BOX]),
+        ("a radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+        ("a document radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, values, layout, controls) in kinds {
+        let row = match kind {
+            "a popup slider" => Param::new("row", "Size", values).popup_slider(),
+            "a check box" => Param::new("row", "Scale it", values).check_caption("Size"),
+            "a radio" => Param::new("row", "Size", values).options_after_caption(),
+            _ => Param::new("row", "Size", values),
+        };
+        let params = [row.tooltip(TooltipSpec::new(TIP).disabled_text(REASON)).disabled()];
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut fields)).sliders(layout);
+            // A document form sets a radio row's caption and options on one line, with no field around them.
+            let rows = if kind == "a document radio" { rows.labels(LabelScheme::Inline) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+        let mut places = vec![("the caption".to_owned(), caption)];
+        for role in controls {
+            let found = fixture.by_role(role);
+            assert!(!found.is_empty(), "{kind} row reports its {role:?}");
+            places.extend(found.iter().map(|target| (format!("{role:?}"), target.center())));
+        }
+        for (place, at) in places {
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.advance(DELAY).settle();
+            let shown = tooltip_texts(&fixture);
+            let hint = hovered_hint(fixture.ctx());
+            if shown != [REASON] || hint.as_deref() != Some(REASON) {
+                wrong.push(format!("{kind} row, {place}: shown {shown:?}, hint {hint:?}"));
+            }
+            fixture.frame(vec![pointer::gone()]).settle();
+        }
+    }
+    assert!(wrong.is_empty(), "the reason does not show alone and once over {wrong:#?}");
+}
+
+/// The texts in the tooltips that show, in order.
+fn tooltip_texts(fixture: &Fixture) -> Vec<String> {
+    let texts = |tip: Rect| fixture.texts().iter().filter(move |run| tip.contains(run.rect.center())).map(|run| run.text.clone());
+    fixture.by_role(Role::TOOLTIP).iter().flat_map(|tip| texts(tip.rect)).collect()
+}
+
+/// The slider of a row that can be edited shows the row's tooltip, not the caption that stands beside it, and so does
+/// the caption.
+#[trial]
+fn a_slider_rows_tooltip_shows_over_its_slider_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    let row = Param::new("row", "Size", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").center();
+    let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+    for (place, at) in [("the slider", slider), ("the caption", caption)] {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.advance(DELAY).settle();
+        assert_eq!(tooltip_texts(&fixture), [TIP], "a rest on {place} shows the row's tooltip once");
+        fixture.frame(vec![pointer::gone()]).settle();
+    }
 }
 
 #[trial]

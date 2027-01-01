@@ -1,17 +1,17 @@
 //! [`ArtboardBar`]: the members the Artboard tool adds to the app's options `Bar`.
 
 use super::background::background_cells;
-use super::size_pick::{size_select, size_target, targeted};
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries, size_target, targeted};
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::bars::{AlignAction, BarItem, BarItems, ItemDisplay};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, NoValue, Outcome, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::contract::{Bind, NoValue, Outcome, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger, clicked};
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::NumberField;
@@ -37,14 +37,18 @@ pub enum ArtboardCommand {
 pub struct ArtboardBarOutput {
     /// The members' response.
     pub response: Response,
-    /// The target's new size: a preset click, Make Portrait or Make Landscape, or a typed W or H is a `Set`; a
-    /// scrub of a caption and a preset pick the keys or the wheel preview are gestures, whose `Cancel` gives back the
-    /// size they began with. The app resizes the board (contents stay) or the next board's size.
+    /// The target's new size: a preset pick, Make Portrait or Make Landscape, or a typed W or H is a `Set`; a
+    /// scrub of a caption is a gesture. The app resizes the board (contents stay) or the next board's size. A preset
+    /// pick by keys or the wheel is a gesture too: each row reached is an `Update`, and Escape or a blur is a `Cancel`
+    /// whose `before` is the size the pick began at, so an app that applied the preview gets that size back.
     pub size: EditEvents<Size>,
     /// The background picked.
     pub background: Option<ArtboardBackground>,
     /// The request for the app's colour picker.
     pub pick_color: Option<ColorRequest>,
+    /// The index of the size preset picked from the Size select this pass, so the app can store its name. Only a
+    /// committed pick is reported: a preset the keys or the wheel preview, which Escape may still cancel, is not.
+    pub preset: Option<usize>,
 }
 
 impl Outcome for ArtboardBarOutput {
@@ -56,15 +60,16 @@ impl Outcome for ArtboardBarOutput {
 }
 
 /// The members the Artboard tool adds to the options bar, in PhotoCraft's order: the Size preset (Custom, then the
-/// app's presets), W and H (1 to 300,000 px), Make Portrait (shown only while the size is wider than tall), Make
-/// Landscape (only while taller than wide; both are off for the next board), the Background cells, a rule, Add New
-/// Artboard ([`ArtboardCommand::AddNew`]), a rule and the Align menu button. Each member is a Tab stop in the bar's
-/// order.
+/// app's presets, a separator before each preset that starts a group), W and H (1 to 300,000 px), Make Portrait
+/// (shown only while the size is wider than tall), Make Landscape (only while taller than wide; both are off for the
+/// next board), the Background cells, a rule, Add New Artboard ([`ArtboardCommand::AddNew`]), a rule and the Align
+/// menu button. Each member is a Tab stop in the bar's order.
 #[must_use = "show the members with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct ArtboardBar<'a> {
     target: ArtboardBarTarget<'a>,
     presets: &'a [ArtboardPreset],
+    preset: Option<&'a str>,
     edit_target: Option<IdSalt>,
 }
 
@@ -94,7 +99,14 @@ impl ArtboardBarTarget<'_> {
 impl<'a> ArtboardBar<'a> {
     /// The members for `target` with the app's `presets`.
     pub fn new(target: ArtboardBarTarget<'a>, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardBar { target, presets, edit_target: None }
+        ArtboardBar { target, presets, preset: None, edit_target: None }
+    }
+
+    /// The name of the preset the target was last given (a board's stored preset). When that preset has the shown
+    /// size, Size shows it; otherwise Size shows the first preset of that size, so two presets of one size stay apart.
+    pub fn preset(mut self, name: Option<&'a str>) -> Self {
+        self.preset = name;
+        self
     }
 
     /// Identifies the board the fields edit, for boards that can share a name. Changing the key ends a Size pick that
@@ -112,6 +124,21 @@ impl<'a> ArtboardBar<'a> {
             ArtboardBarTarget::Board(board) => (Size::new(board.rect.width().abs(), board.rect.height().abs()), board.background, Some(board)),
             ArtboardBarTarget::Next { size, background } => (size, background, None),
         };
+        let target = size_target(self.edit_target, board);
+        let mut out = EditEvents::new();
+        let mut preset_picked = None;
+        let entries = preset_entries(words.custom.clone(), self.presets);
+        Field::new(words.size.clone()).show(ui, |ui, cx| {
+            // The preset a running pick previews, else the stored preset when it has the shown size, else the first
+            // preset of that size, else Custom.
+            let (current, interrupted) = cx.memory::<PreviewedPreset>().shown(self.presets, shown, self.preset);
+            let pick = Select::new(words.size.clone(), Bind::given(current), &entries).edit_target((target, interrupted)).show(ui);
+            // Only a committed pick names the target; a preview the user may still cancel does not. The pick's events
+            // reach `size` whole: a cancel too, with the size the pick began at.
+            let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, shown, self.preset);
+            preset_picked = picked.preset;
+            out = picked.size;
+        });
         let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
             Field::new(caption.clone())
                 .show(ui, |ui, _| {
@@ -124,9 +151,9 @@ impl<'a> ArtboardBar<'a> {
                 .inner
                 .unwrap_or_default()
         };
-        let mut size_events = size_select(ui, &words, size_target(self.edit_target, board), self.presets, shown).sizes;
         let width = side(ui, &words.width, &words.width_name, shown.width, true);
         let height = side(ui, &words.height, &words.height_name, shown.height, false);
+        let mut size_events = out;
         size_events.extend(width);
         size_events.extend(height);
         // Make Portrait is for a size wider than tall, Make Landscape for one taller than wide.
@@ -159,6 +186,6 @@ impl<'a> ArtboardBar<'a> {
             MenuItem::new(words.distribute_heights.clone()).enabled(false).show(ui);
         });
         let cells = cells.unwrap_or_default();
-        ArtboardBarOutput { response, size: size_events, background: cells.picked, pick_color: cells.pick_color }
+        ArtboardBarOutput { response, size: size_events, background: cells.picked, pick_color: cells.pick_color, preset: preset_picked }
     }
 }

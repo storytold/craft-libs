@@ -22,9 +22,12 @@ A source the user adds is an index file at an https URL (`.json` or `.json.gz`).
 - it is never curated, whatever its file says, so the interface can mark its families "not curated";
 - its ID is prefixed with `user:<host>/`, so it can't stand in for a built-in source;
 - the sha256 of the file first fetched is kept, and a different file later shows as `FontSource::changed`;
-- only an app's own interface can add one (`add_user_source`) or change its address (`replace_user_source`); an agent gets `Error::NotAllowed`;
-- adding a listed address or replacing an address with one another source has returns `Error::SourceListed`;
-- replacing a listed address with itself changes nothing and returns `Ok(())`;
+- only an app's own interface can add one (`add_user_source`), change its address (`replace_user_source`) or remove it (`remove_user_source`); an agent gets `Error::NotAllowed`;
+- `is_source_address(url)` checks whether an already trimmed address can be added. The add and replace calls trim the new address first;
+- adding a listed address or replacing an address with one another source has returns `Error::SourceListed`. Two addresses are the same when they send the same request (`same_source_address(a, b)`), so one that differs only in its `#fragment` is already listed;
+- after checking the caller and any new address, adding, changing and removing a source return `Error::Io` if `settings.json` can't be read and leave the file as it is;
+- replacing a listed address with itself after trimming the new address changes nothing and returns `Ok(())`. An exact match for an unlisted address returns `Error::SourceNotListed`. A different spelling of the same request, such as a different `#fragment`, is accepted for a listed address and treated as a newly added source. The old `last_sha256` is dropped;
+- replacing or removing a source removes its cached index file. If the file can't be removed, the call returns `Error::Io` and the list stays as it was;
 - adding one more than the list holds (64) returns `Error::TooManySources`.
 
 A source the build's host gives is for a build that has no font store folder of its own, a web build in a browser tab or a headless engine on a server, whose host page or service has the fonts its users' documents need ([RFC-0034](https://github.com/storytold/craft-libs/issues/2331)). `Index::from_host_bytes(bytes, id)` reads it (JSON or gzipped JSON) by the rules a user's source is read by, with one exception, and:

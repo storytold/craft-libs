@@ -371,6 +371,21 @@ pub(crate) fn main_path(b: &CommandDef) -> Vec<PathPart<'_>> {
     path_parts(b, 0).collect()
 }
 
+/// What stands between the parts of a menu path where one is shown.
+pub(crate) const PATH_SEPARATOR: &str = " \u{203a} ";
+
+/// The translated menus between a group header that stands for `depth` parts of the main path `path` and the command's
+/// own name ([`Row::prefix`]). Empty parts are left out; none for a `depth` past the last menu, such as [`group`]'s
+/// `usize::MAX`.
+pub(crate) fn submenus_below(path: &[PathPart<'_>], depth: usize, text: &Say) -> Vec<String> {
+    path.get(depth..path.len().saturating_sub(1))
+        .unwrap_or_default()
+        .iter()
+        .filter(|part| !part.text.is_empty())
+        .map(|part| text.part(*part).into_owned())
+        .collect()
+}
+
 fn top_menu(b: &CommandDef) -> Option<&str> {
     b.paths.first().and_then(|p| p.first()).map(String::as_str)
 }
@@ -671,12 +686,12 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View, places: &[
             header = None;
         }
         let path = main_path(b);
-        let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.part(*s).into_owned()).collect();
+        let prefix = submenus_below(&path, depth, text);
         let defaults = &b.defaults;
         let chip = |x: &Binding| {
             let mut t = text.trigger(&x.trigger, platform);
             if x.scope_or(&b.scope) != &b.scope {
-                let scope = text.panel_name(keymap.scopes(), x.scope_or(&b.scope).as_str());
+                let scope = text.scope_name(keymap.scopes(), x.scope_or(&b.scope));
                 let s = text.words().chord_scope.fill(&[("chord", &t), ("scope", &scope)]);
                 t = around_chord(text.rtl(), &s, &t);
             }
