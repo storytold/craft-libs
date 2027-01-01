@@ -699,7 +699,7 @@ impl<M: Value> Pass<'_, M> {
             self.live_out_of_range = live;
         }
         // A field left empty keeps its value.
-        self.emit(events.filter_map(|percent| percent), move |v, percent| set(v, (percent / 100.0).clamp(low, high)));
+        self.emit(events.filter_map_or_cancel(|percent| percent), move |v, percent| set(v, (percent / 100.0).clamp(low, high)));
     }
 
     /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.
@@ -742,7 +742,7 @@ impl<M: Value> Pass<'_, M> {
         // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
         let whole = |degrees: f64| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
         let events: EditEvents<f64> = events
-            .filter_map(|degrees| degrees)
+            .filter_map_or_cancel(|degrees| degrees)
             .into_iter()
             .map(|event| match event {
                 EditEvent::Update { id, value, .. } => EditEvent::update(id, whole(value)),

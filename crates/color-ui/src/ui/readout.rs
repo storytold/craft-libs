@@ -173,7 +173,7 @@ impl<'a> ColorReadout<'a> {
                         let byte = |number: Option<f64>| number.map(|number| number.round().clamp(0.0, 255.0) as u8);
                         let Some(out) = lettered(name, channels[i].label).show(ui, |ui, _| field().show(ui)).inner else { continue };
                         // A field left empty keeps its channel.
-                        for event in out.edit.events.filter_map(byte) {
+                        for event in out.edit.events.filter_map_or_cancel(byte) {
                             match held {
                                 Mixed::Same(base) => events.push(event.map(|byte| {
                                     let mut mine = base;

@@ -172,7 +172,7 @@ impl<'a> NavigateBar<'a> {
                     };
                     if let Some(field) = angle.inner {
                         // A field left empty keeps the angle.
-                        events = write(&mut view, cx, field.edit.events.filter_map(|angle| angle).map(at));
+                        events = write(&mut view, cx, field.edit.events.filter_map_or_cancel(|angle| angle).map(at));
                     }
                     // The needle points to the image's top: up at 0 degrees, clockwise for positive angles. A press
                     // sets the angle to the pointer's direction and a drag follows it in whole degrees, also outside

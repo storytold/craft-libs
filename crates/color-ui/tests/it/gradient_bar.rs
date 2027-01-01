@@ -526,7 +526,7 @@ fn transparency_stop_fields_edit_the_opacity_turned_round_and_remove_the_stop() 
 
 /// Escape in a number field, a deleted number and Enter in the empty field leave the stops exactly as they were. That
 /// holds for a number that the field shows rounded, for a midpoint outside the range of its field and for a gradient
-/// without opacity stops. What another field changed in the meantime stays.
+/// without opacity stops.
 #[trial]
 fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
     const THIRD: f32 = 1.0 / 3.0;
@@ -540,7 +540,7 @@ fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
     let cases = [
         ("Location", "Color stop 1 of 3", at_third, split.clone(), StopFields::Opacity),
         ("Opacity", "Color stop 1 of 2", third_opaque.clone(), combined.clone(), StopFields::Opacity),
-        ("Transparency", "Color stop 1 of 2", third_opaque, combined.clone(), StopFields::Transparency),
+        ("Transparency", "Color stop 1 of 2", third_opaque, combined, StopFields::Transparency),
         // The gradient has no opacity stops of its own, and the bar shows two.
         ("Opacity", "Opacity stop 1 of 2", red_to_blue(), split, StopFields::Opacity),
         ("Midpoint", "Midpoint 1", early, narrow, StopFields::Opacity),
@@ -569,16 +569,51 @@ fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
             assert_eq!(*stops.borrow(), start, "{name} of {marker}: {end:?} ends the edit");
         }
     }
+}
 
-    let mut rig = rig(three(), combined, true);
-    let (opacity, location) = (rig.marker("Opacity"), rig.marker("Location"));
-    rig.fixture.click(&opacity).key(Key::A, Modifiers::COMMAND).type_text("40").settle();
-    assert_eq!(rig.stops.borrow().color[0].color.a, 0.4, "the typed opacity applies");
-    rig.fixture.access(AccessActionKind::Increment, &location).settle();
-    rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
-    let mut moved = three();
-    moved.color[0].location = 0.01;
-    assert_eq!(*rig.stops.borrow(), moved, "Escape gives the opacity back, and the step of the location stays");
+/// Escape or deleting a number restores the field's exact value and preserves the other field's change. Restoring a
+/// location also restores the order of stops at that location.
+#[trial]
+fn a_number_that_is_given_back_keeps_what_another_field_changed() {
+    const THIRD: f32 = 1.0 / 3.0;
+    let mut start = three();
+    start.color[0].location = THIRD;
+    start.color[1].location = THIRD;
+    start.color[0].color.a = THIRD;
+
+    for (name, typed, other) in [("Opacity", "40", "Location"), ("Location", "60", "Opacity")] {
+        for end in [Key::Escape, Key::Enter] {
+            let mut rig = rig(start.clone(), StopRules::new(StopRows::Combined), true);
+            let (field, other) = (rig.marker(name), rig.marker(other));
+            rig.fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            if name == "Location" {
+                assert_eq!(rig.tags(), vec![2, 1, 3], "the typed location moves the stop past its neighbor");
+            } else {
+                assert_eq!(rig.stops.borrow().color[0].color.a, 0.4, "the typed opacity applies");
+            }
+            rig.fixture.access(AccessActionKind::Increment, &other).settle();
+
+            let changed = rig.stops.borrow().clone();
+            let index = changed.color.iter().position(|stop| stop.tag == 1).expect("the edited stop");
+            let expected = if name == "Opacity" {
+                assert_ne!(changed.color[index].location, THIRD, "the location increment applies");
+                let mut expected = changed;
+                expected.color[index].color.a = THIRD;
+                expected
+            } else {
+                assert_ne!(changed.color[index].color.a, THIRD, "the opacity increment applies");
+                let mut expected = start.clone();
+                expected.color[0].color.a = changed.color[index].color.a;
+                expected
+            };
+            if end == Key::Enter {
+                rig.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(*rig.stops.borrow(), expected, "deleting {name} restores its value");
+            }
+            rig.fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(*rig.stops.borrow(), expected, "{end:?} ends the {name} edit");
+        }
+    }
 }
 
 /// A disabled editor paints its ramp, data painted with its content painter, dimmer than an enabled one, and the

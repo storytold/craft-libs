@@ -190,7 +190,7 @@ fn pair_of(look: NumberLook, shown: fn([f64; 2]) -> Mixed<Option<f64>>, field: S
         NumberField::new("Angle", Bind::<Option<f64>>::given(Some(0.0))).id_salt("angle").show(ui);
         pair.is_empty = out.empty_draft;
         pair.id = out.edit.response.id;
-        for event in out.edit.events.filter_map(|number| number) {
+        for event in out.edit.events.filter_map_or_cancel(|number| number) {
             match event {
                 EditEvent::Begin { .. } => pair.starts = pair.numbers,
                 EditEvent::Update { .. } if pair.is_empty => pair.numbers = pair.starts,

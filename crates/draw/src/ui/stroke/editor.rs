@@ -536,7 +536,7 @@ impl Body<'_> {
                         let with = |v: Option<f64>| StrokeStyle { dashes: dashes_with(&style.dashes, index, v), ..style.clone() };
                         let lengths: EditEvents<Option<f64>> = out.edit.events.into_iter().filter_map(still_blank).collect();
                         // The first field left empty keeps its length.
-                        let events = lengths.filter_map(|v| (v.is_some() || index > 0).then(|| with(v)));
+                        let events = lengths.filter_map_or_cancel(|v| (v.is_some() || index > 0).then(|| with(v)));
                         found.push_number(StrokeField::Dash(index), out.empty_draft, events);
                         Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     });
@@ -663,7 +663,7 @@ fn number(
         let bind = if mixed { Bind::<Option<f64>>::given(Mixed::Mixed) } else { Bind::<Option<f64>>::given(Some(value)) };
         let field = NumberField::new(label.clone(), bind).id_salt("field").range(range.clone()).unit_kind(kind);
         let out = targeted(field, target).show(ui);
-        edit = (out.edit.events.filter_map(|number| number), out.empty_draft);
+        edit = (out.edit.events.filter_map_or_cancel(|number| number), out.empty_draft);
     });
     edit
 }

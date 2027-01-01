@@ -911,7 +911,7 @@ impl Component for LevelsEditor<'_> {
         cx.adopt(&input.edit, &base, |value, mine| *mine = mine.with_input(value));
         cx.adopt(&output.edit, &base, |value, mine| *mine = mine.with_output(value));
         // A field left empty keeps its value.
-        let numbers = |out: NumberOutput| EditResponse::lifted(out.edit.response, out.edit.events.filter_map(|number| number), None);
+        let numbers = |out: NumberOutput| EditResponse::lifted(out.edit.response, out.edit.events.filter_map_or_cancel(|number| number), None);
         for (i, out) in typed.into_iter().enumerate() {
             cx.adopt(&numbers(out), &base, |value, mine| *mine = set_input(&in_rules, mine, i, *value));
         }

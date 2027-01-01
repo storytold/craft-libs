@@ -295,7 +295,7 @@ fn number(ui: &mut Ui, label: &Label, key: &'static str, value: f64, kind: UnitK
             .unit_kind(kind)
             .range(range.clone())
             .commit_decimals(decimals);
-        event = field.show(ui).edit.events.filter_map(|number| number);
+        event = field.show(ui).edit.events.filter_map_or_cancel(|number| number);
     });
     event
 }

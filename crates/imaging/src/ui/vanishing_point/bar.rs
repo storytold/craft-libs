@@ -132,7 +132,7 @@ fn number(ui: &mut Ui, key: &'static str, caption: &Label, value: f64, range: Ra
     let mut edited = EditEvents::new();
     Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
         let out = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(kind).scrub_by_label().show(ui);
-        edited = out.edit.events.filter_map(|number| number);
+        edited = out.edit.events.filter_map_or_cancel(|number| number);
     });
     edited
 }

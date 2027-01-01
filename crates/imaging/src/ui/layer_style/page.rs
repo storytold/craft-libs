@@ -464,7 +464,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                         let out_of_range = number.out_of_range;
                         let response_id = number.edit.response.id;
                         // A field left empty keeps its value.
-                        let mut events = number.edit.events.filter_map(|number| number);
+                        let mut events = number.edit.events.filter_map_or_cancel(|number| number);
                         if wide {
                             events = cx.memory::<AngleHistory>().normalize(events);
                         }

@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
@@ -1972,6 +1973,57 @@ fn a_row_drag_lifts_to_one_gesture_and_a_typed_value_to_the_fields_one() {
     let count = |wanted: GesturePhase| typed.iter().filter(|phase| **phase == wanted).count();
     assert_eq!((count(GesturePhase::Begin), count(GesturePhase::Commit)), (1, 1), "a typed value is one gesture: {:?}", log.borrow());
     assert_eq!(values.borrow().number("width"), Some(7.0), "that lands the typed value");
+}
+
+/// A number row whose typed text is deleted has its number from before the typing. The key that leaves the field ends
+/// the edit as a cancel that gives this number, also when it arrives in the same frame as the deletion.
+#[trial]
+fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
+    const START: f64 = 72.0;
+    let row = |kind: ParamKind| Param::new("row", "Row", kind);
+    let number = || row(ParamKind::number(Some(0.0), Some(100.0), START, 1.0, 0));
+    let range = || row(ParamKind::range(0.0, 100.0, START, SliderScale::Linear));
+    let inches = || vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)];
+    let kinds = [
+        ("a number", number()),
+        ("a number shown in its range", number().clamp_display()),
+        ("a strict whole number", number().strict_whole()),
+        ("a whole number", row(ParamKind::int(Some(0), Some(100), 72))),
+        ("a slider", range()),
+        ("a popup slider", range().popup_slider()),
+        ("an angle", row(ParamKind::angle(START))),
+        ("a number with a unit menu", Param::number_with_units("row", "Row", START, 1.0, 0, inches())),
+        ("a number in a shared unit", Param::number_in_units("row", "Row", START, 1.0, 0, "units", inches())),
+    ];
+    for (kind, param) in kinds {
+        for (leave, one_frame) in [(Key::Enter, false), (Key::Enter, true), (Key::Tab, false), (Key::Tab, true)] {
+            let case = format!("{kind}, {leave:?}, the deletion in the same frame: {one_frame}");
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            // Tab goes on to the second row.
+            let params = vec![param.clone(), Param::number("other", "Other", 1.0, 1.0, 0)];
+            let (mut fixture, log) = logged_rows(params, &values, false);
+            let held = || values.borrow().number("row");
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+            assert_ne!(held(), Some(START), "{case}: the typed number applies");
+
+            let (deletion, leave) = (key_press(Key::Backspace, Modifiers::NONE), key_press(leave, Modifiers::NONE));
+            if one_frame {
+                fixture.frame(vec![deletion, leave]);
+            } else {
+                fixture.frame(vec![deletion]).frame(vec![leave]);
+            }
+            fixture.settle();
+            assert_eq!(held(), Some(START), "{case}: the row has its number from before the typing");
+            let events = log.borrow();
+            let mut phases: Vec<_> = events.iter().filter_map(EditEvent::phase).collect();
+            phases.dedup();
+            assert_eq!(phases, [GesturePhase::Begin, GesturePhase::Update, GesturePhase::Cancel], "{case}: the edit ends as a cancel");
+            let given = events.last().and_then(EditEvent::landed).and_then(|fields| fields.number("row"));
+            assert_eq!(given, Some(START), "{case}: the cancel gives that number");
+        }
+    }
 }
 
 /// The rects of two rows' fields in a form of `params` shown in a room of `room`.

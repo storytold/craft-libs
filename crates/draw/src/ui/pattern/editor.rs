@@ -229,7 +229,7 @@ impl<'a> PatternFillEditor<'a> {
                                     .id_salt("field")
                                     .show(ui);
                                 // A field left empty keeps its value.
-                                (dial, typed.edit.events.filter_map(|number| number), typed.out_of_range)
+                                (dial, typed.edit.events.filter_map_or_cancel(|number| number), typed.out_of_range)
                             })
                             .inner
                     })
@@ -261,7 +261,7 @@ impl<'a> PatternFillEditor<'a> {
                             .scrub_by_label()
                             .tooltip(words.scale_tip.clone())
                             .show(ui);
-                        (shown.edit.events.filter_map(|number| number), shown.out_of_range)
+                        (shown.edit.events.filter_map_or_cancel(|number| number), shown.out_of_range)
                     })
                     .inner
                     .unwrap_or_default();

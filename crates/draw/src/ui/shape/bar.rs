@@ -293,7 +293,7 @@ fn show_typed_unit(cell: &NumberCell, ui: &mut Ui) -> BarCellOutput {
     let out = cell.field().scrub_by_label().show(ui);
     let unit = out.typed_unit.filter(|unit| *unit != shown && LENGTH_MENU_UNITS.contains(unit));
     BarCellOutput {
-        events: out.edit.events.filter_map(|number| number),
+        events: out.edit.events.filter_map_or_cancel(|number| number),
         out_of_range: out.out_of_range,
         invalid_entry: out.invalid_entry,
         emptied: out.emptied,

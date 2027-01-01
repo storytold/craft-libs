@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Codec, EditEvent, EditEvents, GestureId, NotAValue, NumberCodec};
+use craft_behavior::{Codec, EditEvents, GestureId, GesturePhase, NotAValue, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{
@@ -234,10 +234,53 @@ pub struct PageRangeOptions {
     current: usize,
 }
 
-/// The latest edit of From and the To it began with. A page in From raises a To below it; each page of the edit raises
-/// that To, so a page that is deleted or cancelled puts both back.
+/// The two pages of a range are From and To. A To of `None` means the last page of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ends {
+    from: usize,
+    to: Option<usize>,
+}
+
+/// A page field edit records its gesture, the pages at the start, and the pages after its latest value.
+#[derive(Clone, Copy, Debug)]
+struct PageRun {
+    id: Option<GestureId>,
+    start: Ends,
+    left: Ends,
+}
+
+/// From and To each store their own running edit.
 #[derive(Clone, Copy, Debug, Default)]
-struct FromEdit(Option<(GestureId, Option<usize>)>);
+struct PageEdit(Option<PageRun>);
+
+impl PageEdit {
+    /// Applies the field's `events` to the current pages `now`. The `set` function applies a page to the edit's
+    /// starting range.
+    fn edited(&mut self, events: EditEvents<Option<f64>>, mut now: Ends, set: impl Fn(Ends, f64) -> Ends) -> Ends {
+        for event in events.filter_map_or_cancel(|page| page) {
+            let id = event.id();
+            let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(PageRun { id, start: now, left: now });
+            // A page that another edit changed in the meantime stays.
+            if now.from != run.left.from {
+                run.start.from = now.from;
+            }
+            if now.to != run.left.to {
+                run.start.to = now.to;
+            }
+            if let Some(page) = event.landed() {
+                now = set(run.start, *page);
+            }
+            run.left = now;
+            match event.phase() {
+                Some(GesturePhase::Begin | GesturePhase::Update) => self.0 = Some(run),
+                Some(_) => self.0 = None,
+                // A `Set` belongs to no gesture, so it ends none.
+                None => {}
+            }
+        }
+        now
+    }
+}
 
 /// A named arrangement of the page-range rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -363,16 +406,20 @@ impl PageRangeOptions {
         let shown_to = range.to.map_or(last, |to| to.clamp(1, last));
         let mut next = range;
         let after = SideLabel::new().layout(FieldLayout::After);
-        // A page number past the document takes the nearest page, as Photoshop and Acrobat do; `whole` is the one place
-        // that holds it, so the field has no range of its own. A field left empty and a cancelled edit put its page back.
-        let whole = |events: &EditEvents<Option<f64>>, shown: usize| {
-            events.clone().filter_map(|page| page).landed().map(|v| (v.round() as usize).clamp(1, last)).filter(|v| *v != shown)
+        // `whole` limits typed numbers to the nearest page in the document, so the field has no range of its own.
+        // The page shown at the start restores both stored pages exactly, even when the field displays the last page
+        // for a stored page past the end of the document.
+        let whole = |page: f64| (page.round() as usize).clamp(1, last);
+        let set_from = |start: Ends, page: f64| {
+            let page = whole(page);
+            if page == start.from.clamp(1, last) { start } else { Ends { from: page, to: start.to.map(|to| to.max(page)) } }
+        };
+        let set_to = |start: Ends, page: f64| {
+            let page = whole(page);
+            if page == start.to.map_or(last, |to| to.clamp(1, last)) { start } else { Ends { to: Some(page), ..start } }
         };
         let page = env.format().integer(current.saturating_add(1) as u64);
         let current_page = Label::from(words.current_page.fill(&[("page", page.as_str())]));
-        let mut from = None;
-        let mut to = None;
-        let mut to_start = range.to;
         // A document dialog (`LabelScheme::Inline`) shows the options as production does: one wrapping line, the subset
         // at its end. Elsewhere the radio buttons stack and the subset is a row of its own.
         let inline = env.view().get::<LabelScheme>() == LabelScheme::Inline;
@@ -392,6 +439,7 @@ impl PageRangeOptions {
                 subset = Some(chosen);
             }
         };
+        let mut ends = Ends { from: range.from, to: range.to };
         let group = RadioGroup::new(label, Bind::given(range.scope)).show(ui, |ui, cx| {
             let mut body = |ui: &mut Ui| {
                 cx.labelled(ui, "all", words.all_pages.clone(), after.clone(), Radio::new(PageScope::All));
@@ -411,18 +459,11 @@ impl PageRangeOptions {
                             .enabled(range.scope == PageScope::Range)
                     };
                     let typed = field(&words.pages_from, shown_from).show(ui).edit.events;
-                    from = whole(&typed, shown_from);
-                    let id = typed.last().and_then(EditEvent::id);
-                    let edit = cx.memory::<FromEdit>();
-                    if let Some(id) = id.filter(|_| typed.began()) {
-                        edit.0 = Some((id, range.to));
-                    }
-                    if let Some((_, start)) = edit.0.filter(|(running, _)| Some(*running) == id) {
-                        to_start = start;
-                    }
+                    ends = cx.memory_at::<PageEdit>("from").edited(typed, ends, set_from);
                     Row::new().show(ui, |ui, _| {
                         Text::new(words.to.clone()).show(ui);
-                        to = whole(&field(&words.to, shown_to).show(ui).edit.events, shown_to);
+                        let typed = field(&words.to, shown_to).show(ui).edit.events;
+                        ends = cx.memory_at::<PageEdit>("to").edited(typed, ends, set_to);
                         if inline && !line {
                             let count = env.format().integer(last as u64);
                             Text::new(words.of_count.fill(&[("count", count.as_str())])).show(ui);
@@ -446,13 +487,8 @@ impl PageRangeOptions {
         if let Some(scope) = group.output.value().copied() {
             next.scope = scope;
         }
-        if let Some(value) = from {
-            next.from = value;
-            next.to = to_start.map(|to| to.max(value));
-        }
-        if let Some(value) = to {
-            next.to = Some(value);
-        }
+        next.from = ends.from;
+        next.to = ends.to;
         if choices.subset() && !subset_inline {
             Field::new(words.subset.clone()).show(ui, |ui, _| pick_subset(ui));
         }

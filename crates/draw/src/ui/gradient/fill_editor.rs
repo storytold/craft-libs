@@ -190,12 +190,13 @@ impl<'a> GradientFillEditor<'a> {
                 absorb(&mut events, lift(dial.events, &now, |fill, angle| fill.angle = angle));
                 let field =
                     NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
-                absorb(&mut events, lift(field.edit.events.filter_map(|angle| angle), &now, |fill, angle| fill.angle = angle));
+                absorb(&mut events, lift(field.edit.events.filter_map_or_cancel(|angle| angle), &now, |fill, angle| fill.angle = angle));
             });
             Row::new().show(ui, |ui, _| {
                 Text::new(words.scale.clone()).show(ui);
                 let field = NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
-                absorb(&mut events, lift(field.edit.events.filter_map(|percent| percent), &now, |fill, percent| fill.scale = percent / 100.0));
+                let numbers = field.edit.events.filter_map_or_cancel(|percent| percent);
+                absorb(&mut events, lift(numbers, &now, |fill, percent| fill.scale = percent / 100.0));
             });
             Row::new().show(ui, |ui, _| {
                 let reverse = Checkbox::new(Bind::given(now.reverse)).label(words.reverse.clone()).show(ui);

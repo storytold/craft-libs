@@ -1035,7 +1035,7 @@ impl Cells<'_> {
             }
             let shown = number.show(ui);
             // A field left empty keeps its value.
-            events = shown.edit.events.clone().filter_map(|number| number);
+            events = shown.edit.events.clone().filter_map_or_cancel(|number| number);
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
             stepped = shown.stepped;

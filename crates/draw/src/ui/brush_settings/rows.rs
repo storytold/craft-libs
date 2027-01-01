@@ -154,7 +154,7 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                         .commit_decimals(0)
                         .show(ui);
                     // A field left empty keeps the step count.
-                    for event in field.edit.events.filter_map(|steps| steps.map(|steps| steps.clamp(FADE_STEPS.0, FADE_STEPS.1))) {
+                    for event in field.edit.events.filter_map_or_cancel(|steps| steps.map(|steps| steps.clamp(FADE_STEPS.0, FADE_STEPS.1))) {
                         fade_steps.reborrow().write(cx, &event);
                         steps_events.push(event);
                     }

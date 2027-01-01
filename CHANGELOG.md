@@ -4,14 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior, craft-color-ui, craft-draw, craft-pages, craft-ui-contract, craft-ui-widgets: a number field left empty keeps its value
+### craft-behavior, craft-color-ui, craft-draw, craft-pages, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
 
-- `EditEvent::filter_map` and `EditEvents::filter_map` keep a gesture complete. A `Commit` that the function gives no
-  value for ends the gesture as a `Cancel` with `CancelReason::Unchanged`, which restores the value from before the
-  gesture. A start that it gives no value for is mixed. Before, such events were dropped, so the gesture did not end.
-  `filter_map(|number| number)` makes the edit of a `NumberField`, whose text can be empty, the edit of a number.
+- `EditEvent::filter_map_or_cancel` and `EditEvents::filter_map_or_cancel` map an edit to a type that cannot hold every
+  value and keep its gesture complete. A `Commit` that the function gives no value for ends the gesture as a `Cancel`
+  with `CancelReason::Unchanged`, which restores the value from before the gesture. A start that it gives no value for
+  is mixed, and an `Update` or a `Set` without a value is dropped. `filter_map_or_cancel(|number| number)` makes the edit
+  of a `NumberField`, whose text can be empty, the edit of a number. `filter_map` drops every event without a value, as
+  before.
 - Enter in a number field of a panel, a bar or a dialog whose text is deleted ends the edit as a cancel. Before, many of
-  these fields committed the number that they showed, and an app wrote it to every item of the selection.
+  these fields committed the number that they showed, and an app wrote it to every item of the selection. In other
+  fields the edit did not end.
+- A number row of `ParamRows` that is left empty keeps its number, and `ParamRowsOutput::events` ends the edit as a
+  cancel. Before, these events had no end of the edit, and a row whose text was deleted in the same frame as Enter kept
+  the deleted number.
 - `empty_draft` of `NumberOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says that the user
   deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the number from
   before the typing. An app that writes each `Update` to several items reads the flag and gives each item its own number
@@ -29,11 +35,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In the popover of a `StrokeButton` over a mixed style, deleting a typed number makes the value mixed again, and Enter
   or Escape leaves the popover open. Before, the deleted number gave every item the style that the editor opened from,
   and Escape closed the popover.
-- Deleting the page typed into From of `PageRangeOptions`, or Escape in that field, puts From and To back. Before, To
-  kept the page that From had raised it to, and Escape put neither back.
+- Deleting the page typed into From or To of `PageRangeOptions`, or Escape in that field, gives the range back exactly,
+  also where To is before From, where the range has no last page and where a page is past the end of the document. A To
+  that another edit sets while a page is typed into From stays. Before, To kept the page that From had raised it to,
+  and Escape put neither page back.
 - Deleting the number typed into a field of `GradientEditor`, or Escape in that field, gives the stops back exactly as
-  they were. Before, the stop got the rounded number that the field had shown, a midpoint outside the range of the rules
-  moved into it, and a gradient without opacity stops got two.
+  they were. What another field changed in the meantime stays. Before, the stop got the rounded number that the field
+  had shown, a midpoint outside the range of the rules moved into it, and a gradient without opacity stops got two.
 - `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
 
 ### craft-draw: artboard Size preset groups and the stored preset

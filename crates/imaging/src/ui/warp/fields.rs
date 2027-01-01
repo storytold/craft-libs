@@ -377,7 +377,7 @@ impl<'a> WarpFields<'a> {
                             .commit_decimals(1)
                             .show(ui);
                         // A field left empty keeps its value.
-                        edits.extend(field.edit.events.filter_map(|typed| typed).into_iter().map(edit));
+                        edits.extend(field.edit.events.filter_map_or_cancel(|typed| typed).into_iter().map(edit));
                     });
                 }
             });

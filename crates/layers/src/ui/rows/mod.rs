@@ -369,5 +369,5 @@ fn percent_base(name: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -
 
 /// The percent field's edits as values: a field left empty keeps its value.
 pub(crate) fn percent_events(events: EditEvents<Option<f64>>) -> EditEvents<f64> {
-    events.filter_map(|typed| typed)
+    events.filter_map_or_cancel(|typed| typed)
 }

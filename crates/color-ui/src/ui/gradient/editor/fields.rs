@@ -139,21 +139,55 @@ impl At {
         };
         Some((out, Self { i, ..self }))
     }
+
+    /// `stops` with the field's number exactly as `began` has it at `from`, and the field with the stop's index in them.
+    fn put_back(self, stops: &GradientStops, began: &GradientStops, from: Self) -> (GradientStops, Self) {
+        let Self { field, row, mut i } = self;
+        let mut out = stops::explicit(stops, row);
+        match field {
+            Number::Opacity | Number::Transparency => {
+                let opacity = match from.row {
+                    StopRow::Color => began.color[from.i].color.a,
+                    StopRow::Opacity => began.opacity_stops()[from.i].opacity,
+                };
+                match row {
+                    StopRow::Color => out.color[i].color.a = opacity,
+                    StopRow::Opacity => out.opacity[i].opacity = opacity,
+                }
+            }
+            Number::Location => {
+                let location = stops::location(began, from.row, from.i);
+                i = match row {
+                    StopRow::Color => stops::put_back(&mut out.color, i, location, from.i),
+                    StopRow::Opacity => stops::put_back(&mut out.opacity, i, location, from.i),
+                };
+            }
+            Number::Midpoint => {
+                let midpoint = midpoint(began, from.row, from.i);
+                match row {
+                    StopRow::Color => out.color[i].midpoint = midpoint,
+                    StopRow::Opacity => out.opacity[i].midpoint = midpoint,
+                }
+            }
+        }
+        // A gradient that began without opacity stops of its own has none again once they are the two that it shows.
+        if row == StopRow::Opacity && began.opacity.is_empty() && *began.opacity_stops() == *out.opacity {
+            out.opacity.clear();
+        }
+        (out, Self { i, ..self })
+    }
 }
 
 impl FieldRun {
-    /// The stops with the run's field at `v` percent, and the field as it is in them. `now` are the stops before this
-    /// value and `at` is the field in them.
+    /// Applies `v` percent to the field `at` in `now` and returns the resulting stops and field.
     ///
-    /// A location moves its stop from where the run began, as a drag edits the stops at its press, so a run that passes
-    /// a neighbor and comes back leaves the stops as they were. The other fields edit `now`. The number that the run
-    /// began with gives the stops back exactly as they were, also where the field shows that number rounded, unless
-    /// another edit changed them since.
+    /// The edit first restores the field's starting value, so a location change moves the stop from its starting
+    /// position. Returning to the starting location restores the stop's place among its neighbors. The starting number
+    /// restores the exact value even if the field shows it rounded. Changes from other edits stay.
     fn edited(&self, now: &GradientStops, at: At, v: f64, rules: &StopRules) -> (GradientStops, At) {
-        let (over, of) = if at.field == Number::Location { (&self.base, self.at) } else { (now, at) };
-        let Some((stops, to)) = of.set(over, v, rules) else { return (now.clone(), at) };
-        let began = v == self.at.value(&self.base) && self.at.set(&self.base, v, rules).is_some_and(|(base, _)| base == stops);
-        if began { (self.base.clone(), self.at) } else { (stops, to) }
+        let (stops, at) = at.put_back(now, &self.base, self.at);
+        let edited = if v == self.at.value(&self.base) { None } else { at.set(&stops, v, rules) };
+        edited.unwrap_or((stops, at))
     }
 }
 
@@ -376,7 +410,7 @@ impl Row<'_, '_> {
         let (range, decimals) = self.range(field);
         let id = (field != Number::Location && !(row == StopRow::Color && field == Number::Opacity)).then(|| cx.key(FIRST_FIELD));
         let shown = number(ui, id, name, at.value(now), range, decimals, self.enabled);
-        self.edits(cx, now, at, shown.events.filter_map(|number| number), report);
+        self.edits(cx, now, at, shown.events.filter_map_or_cancel(|number| number), report);
     }
 
     /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the

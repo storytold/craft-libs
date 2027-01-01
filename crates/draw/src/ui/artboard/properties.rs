@@ -107,7 +107,7 @@ impl<'a> ArtboardProperties<'a> {
                                 .show(ui)
                                 .edit
                                 .events
-                                .filter_map(|number| number)
+                                .filter_map_or_cancel(|number| number)
                         })
                         .inner
                         .unwrap_or_default()

@@ -178,7 +178,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
                 let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees).show(ui);
                 // A field left empty keeps the pin's angle.
                 let turned = |angle: f64| with_pin(pins, i, Pin { angle: Some(angle), ..pin });
-                edits.extend(field.edit.events.filter_map(|angle| angle).map(turned).into_iter().map(PinEdit::Pins));
+                edits.extend(field.edit.events.filter_map_or_cancel(|angle| angle).map(turned).into_iter().map(PinEdit::Pins));
             });
         }
         Divider::vertical().show(ui);

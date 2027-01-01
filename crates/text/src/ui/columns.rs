@@ -400,7 +400,7 @@ impl TextColumnsDialog {
 
     /// The Number field's events. A field left empty keeps the columns.
     pub fn edit_count(&mut self, events: EditEvents<Option<f64>>) {
-        self.edit(events.filter_map(|count| count), |me, count| me.set_count(count.max(0.0) as u32));
+        self.edit(events.filter_map_or_cancel(|count| count), |me, count| me.set_count(count.max(0.0) as u32));
     }
 
     /// The columns as edited so far.
@@ -629,7 +629,7 @@ impl TextColumnsDialog {
 
 /// A length field's events in points. A field left empty keeps its length.
 fn in_points(out: NumberOutput) -> EditEvents<f32> {
-    out.edit.events.filter_map(|length| length.map(|points| points as f32))
+    out.edit.events.filter_map_or_cancel(|length| length.map(|points| points as f32))
 }
 
 /// A caption without its trailing colon: the name of a field whose row label carries the colon.

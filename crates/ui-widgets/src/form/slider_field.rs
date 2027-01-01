@@ -1172,7 +1172,7 @@ impl Component for SliderField<'_> {
         self.invalid_entry = typed.invalid_entry.clone();
         let start = *self.range.start();
         // A field left empty keeps the value.
-        let numbers = typed.edit.events.clone().filter_map(|number| number);
+        let numbers = typed.edit.events.clone().filter_map_or_cancel(|number| number);
         cx.adopt(&EditResponse::lifted(typed.edit.response.clone(), numbers, None), &start, |value, mine| *mine = *value);
         cx.adopt(&dragged, &start, |value, mine| *mine = *value);
         if cx.resolved.enabled
