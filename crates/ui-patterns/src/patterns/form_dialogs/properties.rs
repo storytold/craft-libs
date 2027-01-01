@@ -745,8 +745,8 @@ impl HostedPropertiesDialog {
         self.refusal = reason.map(|reason| (reason, self.fields.clone()));
     }
 
-    /// Ends each refusal whose values are no longer the ones the dialog has. A pass changes them, and so does a Reset or a
-    /// set between two passes.
+    /// Ends each refusal of values that differ from the ones the dialog has. A pass can change the dialog's values, and so
+    /// can a Reset or a set between two passes.
     fn end_stale_refusals(&mut self) {
         if self.held.refusal().is_some_and(|(_, refused)| *refused != self.fields) {
             self.held.clear_refusal();
@@ -957,7 +957,7 @@ impl StackDialog for HostedPropertiesDialog {
             crate::contract::retire_drafts(ctx, scope, None);
         }
         self.fields = self.opening.clone();
-        // No row holds text that OK refuses any more.
+        // The rows show their values again, so none has text that OK refuses.
         self.rows_can_confirm = true;
         true
     }
