@@ -1118,7 +1118,7 @@ fn a_sheet_that_is_given_no_width_builds_only_the_rows_in_view() {
             let mut fixture = Fixture::new(move |ui| {
                 let built = craft_ui::testing::row_builds(ui.ctx()).iter().map(|(_, builds)| builds).sum::<u32>();
                 seen.set(seen.get().max(built));
-                let model = Short { rows: LineIndex::uniform(ROW, count), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                let model = Short::new(count, 4);
                 let mut state = state.borrow_mut();
                 let mut sheet = |ui: &mut egui::Ui| {
                     CellGrid::new("Sheet", &model, &mut state).show_sheet(ui);
