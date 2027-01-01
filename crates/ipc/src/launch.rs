@@ -34,12 +34,25 @@ pub enum Phase {
 
 /// Find the binary for `app` from the process environment.
 pub fn resolve(app: &str) -> Result<PathBuf, LinkError> {
-    let env = std::env::vars().collect::<BTreeMap<_, _>>();
+    let env = env_of(std::env::vars_os());
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let exe_dir = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf));
     let search = default_search_dirs(home.as_deref());
     let bundles = default_bundle_dirs(home.as_deref());
     resolve_with(app, &env, home.as_deref(), exe_dir.as_deref(), &search, &bundles)
+}
+
+/// Environment variables by name. The values stay as they are, because a path need not be Unicode. A
+/// name that is not Unicode is left out. Windows ignores the case of a name (`Path`), so there the
+/// names are in capitals.
+type Env = BTreeMap<String, OsString>;
+
+fn env_of(vars: impl Iterator<Item = (OsString, OsString)>) -> Env {
+    vars.filter_map(|(key, value)| {
+        let key = key.into_string().ok()?;
+        Some((if cfg!(windows) { key.to_uppercase() } else { key }, value))
+    })
+    .collect()
 }
 
 /// [`resolve`] then [`launch_at`] with no args and the real runtime directory.
@@ -62,6 +75,21 @@ pub fn launch_at(
     args: &[OsString],
     extra_env: &[(&str, &str)],
     runtime: Option<&RuntimeDir>,
+    on_phase: &mut dyn FnMut(Phase),
+) -> Result<InstanceRecord, LinkError> {
+    launch_at_within(app, bin, args, extra_env, runtime, Duration::from_secs(crate::wire::REPLY_DEADLINE_SECS), on_phase)
+}
+
+/// Like [`launch_at`], and the program has `answer_timeout` for each of its two answers, to `auth` and
+/// to `link.hello`. It is at most [`wire::REPLY_DEADLINE_SECS`](crate::wire::REPLY_DEADLINE_SECS). The
+/// wait for the discovery record before that is up to 15 seconds and does not depend on it.
+pub fn launch_at_within(
+    app: &str,
+    bin: &Path,
+    args: &[OsString],
+    extra_env: &[(&str, &str)],
+    runtime: Option<&RuntimeDir>,
+    answer_timeout: Duration,
     on_phase: &mut dyn FnMut(Phase),
 ) -> Result<InstanceRecord, LinkError> {
     // `resolve` already checked `bin`. The caller may pass any path, and time has passed.
@@ -88,17 +116,23 @@ pub fn launch_at(
         .map_err(LinkError::io)?;
     on_phase(Phase::Spawned);
     if let Some(dir) = runtime {
-        finish_launch(app, pid, dir, on_phase)
+        finish_launch(app, pid, dir, answer_timeout, on_phase)
     } else {
         let owned = RuntimeDir::resolve()?;
-        finish_launch(app, pid, &owned, on_phase)
+        finish_launch(app, pid, &owned, answer_timeout, on_phase)
     }
 }
 
-fn finish_launch(app: &str, pid: u32, dir: &RuntimeDir, on_phase: &mut dyn FnMut(Phase)) -> Result<InstanceRecord, LinkError> {
+fn finish_launch(
+    app: &str,
+    pid: u32,
+    dir: &RuntimeDir,
+    answer_timeout: Duration,
+    on_phase: &mut dyn FnMut(Phase),
+) -> Result<InstanceRecord, LinkError> {
     let record = wait_for_record(dir, app, pid)?;
     on_phase(Phase::RecordSeen);
-    greet(&record, app)?;
+    greet(&record, app, answer_timeout)?;
     on_phase(Phase::HelloOk);
     Ok(record)
 }
@@ -118,8 +152,8 @@ fn wait_for_record(dir: &RuntimeDir, app: &str, pid: u32) -> Result<InstanceReco
     }
 }
 
-fn greet(record: &InstanceRecord, app: &str) -> Result<(), LinkError> {
-    let mut client = Client::connect(record).map_err(as_not_ready)?;
+fn greet(record: &InstanceRecord, app: &str, answer_timeout: Duration) -> Result<(), LinkError> {
+    let mut client = Client::connect_within(record, answer_timeout).map_err(as_not_ready)?;
     let identity = HelloClient {
         app: app.to_string(),
         app_version: "launch".into(),
@@ -142,7 +176,7 @@ fn as_not_ready(err: LinkError) -> LinkError {
 
 fn resolve_with(
     app: &str,
-    env: &BTreeMap<String, String>,
+    env: &Env,
     home: Option<&Path>,
     exe_dir: Option<&Path>,
     search_dirs: &[PathBuf],
@@ -156,7 +190,7 @@ fn resolve_with(
     {
         return Ok(bin);
     }
-    if let Some(bin) = from_path_env(app, env) {
+    if let Some(bin) = from_path_env(app, std::env::consts::EXE_SUFFIX, env) {
         return Ok(bin);
     }
     for dir in search_dirs {
@@ -173,7 +207,7 @@ fn resolve_with(
 }
 
 /// `CRAFT_<APP>_BIN`. Set means authoritative, including a missing file.
-fn env_override(app: &str, env: &BTreeMap<String, String>) -> Option<Result<PathBuf, LinkError>> {
+fn env_override(app: &str, env: &Env) -> Option<Result<PathBuf, LinkError>> {
     let value = env.get(&bin_env_key(app))?;
     let path = PathBuf::from(value);
     if !path.is_file() {
@@ -195,7 +229,7 @@ fn bin_env_key(app: &str) -> String {
     key
 }
 
-fn manifest_path(env: &BTreeMap<String, String>, home: Option<&Path>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+fn manifest_path(env: &Env, home: Option<&Path>, exe_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = exe_dir
         && dir.join("portable.txt").is_file()
     {
@@ -208,7 +242,7 @@ fn launcher_dir_name() -> &'static str {
     if cfg!(any(target_os = "macos", windows)) { "ArtCraft Launcher" } else { "artcraft-launcher" }
 }
 
-fn data_dir(env: &BTreeMap<String, String>, home: Option<&Path>) -> Option<PathBuf> {
+fn data_dir(env: &Env, home: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         linux_data_dir(env, home)
@@ -231,7 +265,7 @@ fn data_dir(env: &BTreeMap<String, String>, home: Option<&Path>) -> Option<PathB
 }
 
 #[cfg(target_os = "linux")]
-fn linux_data_dir(env: &BTreeMap<String, String>, home: Option<&Path>) -> Option<PathBuf> {
+fn linux_data_dir(env: &Env, home: Option<&Path>) -> Option<PathBuf> {
     if let Some(xdg) = env.get("XDG_DATA_HOME") {
         let path = PathBuf::from(xdg);
         if path.is_absolute() {
@@ -251,16 +285,19 @@ fn from_manifest(app: &str, path: &Path) -> Option<PathBuf> {
     trust::check_executable(&bin).is_ok().then_some(bin)
 }
 
-/// A `PATH` entry that is empty or relative names the current directory, so it is skipped.
-fn from_path_env(app: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+/// The program `{app}{suffix}` in a folder of `PATH`, or `{app}` in a folder without it. `suffix` is
+/// `.exe` on Windows and empty elsewhere. A `PATH` entry that is empty or relative names the current
+/// directory, so it is skipped.
+fn from_path_env(app: &str, suffix: &str, env: &Env) -> Option<PathBuf> {
+    let name = format!("{app}{suffix}");
     let path = env.get("PATH")?;
     for dir in std::env::split_paths(path) {
         if !dir.is_absolute() {
             continue;
         }
-        let candidate = dir.join(app);
-        if trust::check_executable(&candidate).is_ok() {
-            return Some(candidate);
+        let candidates = [dir.join(&name), dir.join(app)];
+        if let Some(found) = candidates.into_iter().find(|candidate| trust::check_executable(candidate).is_ok()) {
+            return Some(found);
         }
     }
     None
@@ -382,7 +419,6 @@ fn bundle_program(app: &str, dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -429,6 +465,35 @@ mod tests {
     fn chmod(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_found_when_the_environment_is_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = Tmp::new("bytes");
+        let bin = root.path().join("bin").join("effectcraft");
+        touch(&bin);
+        // The folder that a conversion to text would search in place of the first one.
+        let bytes = |name: &[u8]| [root.path().as_os_str().as_encoded_bytes(), b"/", name].concat();
+        touch(&root.path().join("caf\u{fffd}").join("effectcraft"));
+        let path = [bytes(b"caf\xe9"), bytes(b"bin")].join(&b':');
+        let vars = [("PATH".into(), OsString::from_vec(path)), ("NAME".into(), OsString::from_vec(b"\xff".to_vec()))];
+        let env = super::env_of(vars.into_iter());
+        assert_eq!(super::resolve_with("effectcraft", &env, None, None, &[], &[]).unwrap(), bin);
+    }
+
+    #[test]
+    fn a_program_with_the_file_extension_of_the_system_is_found_on_path() {
+        let root = Tmp::new("suffix");
+        let bin = root.path().join("effectcraft.exe");
+        touch(&bin);
+        let env = env_map(&[("PATH", root.path().to_str().unwrap())]);
+        assert_eq!(super::from_path_env("effectcraft", ".exe", &env), Some(bin));
+        assert_eq!(super::from_path_env("effectcraft", "", &env), None);
+        // Windows names the variable `Path`.
+        let env = super::env_of([("Path".into(), "folder".into())].into_iter());
+        assert_eq!(env.contains_key("PATH"), cfg!(windows));
     }
 
     #[cfg(unix)]
@@ -490,8 +555,8 @@ mod tests {
         assert!(matches!(err, LinkError::Refused { .. }), "{err:?}");
     }
 
-    fn env_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
+    fn env_map(pairs: &[(&str, &str)]) -> super::Env {
+        pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).into())).collect()
     }
 
     // Independent fixture paths for the launcher's documented native install record.
@@ -505,7 +570,7 @@ mod tests {
         }
     }
 
-    fn data_env(data: &Path) -> BTreeMap<String, String> {
+    fn data_env(data: &Path) -> super::Env {
         let key = if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" };
         env_map(&[(key, data.to_str().unwrap())])
     }
@@ -750,7 +815,14 @@ mod tests {
         if let Ok(dir) = std::env::var("CRAFT_LAUNCH_DIR") {
             child_launch(&dir);
         }
-        parent_launch();
+        parent_launch(None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_publishes_its_record_and_does_not_answer_in_time_is_a_timeout() {
+        // No time at all, so the result does not depend on how fast the child is.
+        parent_launch(Some(Duration::ZERO));
     }
 
     #[cfg(unix)]
@@ -800,8 +872,9 @@ mod tests {
         }
     }
 
+    /// Launch the child. `answer_timeout` is for a launch that is expected to run out of time.
     #[cfg(unix)]
-    fn parent_launch() {
+    fn parent_launch(answer_timeout: Option<Duration>) {
         let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut bytes = [0u8; 4];
         getrandom::getrandom(&mut bytes).unwrap();
@@ -818,7 +891,15 @@ mod tests {
         let script = path.join("launcher");
         std::fs::write(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", exe.display())).unwrap();
         chmod(&script, 0o755);
-        let result = launch_at("effectcraft", &script, &args, &[("CRAFT_LAUNCH_DIR", dir_text)], Some(&runtime), &mut |phase| phases.push(phase));
+        let env = [("CRAFT_LAUNCH_DIR", dir_text)];
+        let mut on_phase = |phase: Phase| phases.push(phase);
+        if let Some(limit) = answer_timeout {
+            let result = launch_at_within("effectcraft", &script, &args, &env, Some(&runtime), limit, &mut on_phase);
+            assert!(matches!(result, Err(LinkError::Timeout)), "{result:?}");
+            assert_eq!(phases, vec![Phase::Spawned, Phase::RecordSeen]);
+            return;
+        }
+        let result = launch_at("effectcraft", &script, &args, &env, Some(&runtime), &mut on_phase);
         let record = result.unwrap_or_else(|err| panic!("launch_at failed: {err}; phases={phases:?}"));
         assert_eq!(phases, vec![Phase::Spawned, Phase::RecordSeen, Phase::HelloOk]);
         let ready = std::fs::read_to_string(path.join("ready")).unwrap();

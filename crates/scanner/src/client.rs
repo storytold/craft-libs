@@ -1,5 +1,6 @@
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod bound;
+mod clock;
 
 use std::io::Read;
 use std::net::IpAddr;
@@ -13,6 +14,9 @@ use ureq::{Agent, config::Config, http::Uri};
 use url::Url;
 
 use crate::{Capabilities, Deskew, DeviceCheck, ErrorKind, ScanError, Settings, Source, guard};
+use clock::Clock;
+#[cfg(test)]
+pub(crate) use clock::{ManualClock, Wait};
 
 pub(crate) const XML_LIMIT: u64 = 2 * 1024 * 1024;
 const PDF_LIMIT: u64 = 128 * 1024 * 1024;
@@ -83,11 +87,13 @@ struct Edge {
     opened: std::sync::Arc<std::sync::atomic::AtomicBool>,
     // Capability reads also pin explicit addresses so the confirmed scanner receives the job.
     peer: std::sync::Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+    /// The clock the deadline is an instant of.
+    clock: Clock,
 }
 
 impl Edge {
     fn independent_deadline(&self) -> Self {
-        Self { peer: self.peer.clone(), destination: self.destination, ..Self::default() }
+        Self { peer: self.peer.clone(), destination: self.destination, clock: self.clock.clone(), ..Self::default() }
     }
 
     fn set(&self, edge: Option<Instant>) {
@@ -97,7 +103,7 @@ impl Edge {
     /// `timeout`, cut to what is left before the edge; an error once the edge has passed.
     fn cap(&self, timeout: NextTimeout) -> Result<NextTimeout, ureq::Error> {
         let edge = *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cap_at(timeout, edge, Instant::now())
+        cap_at(timeout, edge, self.clock.now())
     }
 }
 
@@ -192,7 +198,7 @@ impl Connector<()> for EdgeConnector {
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
         let edge = *self.edge.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Try addresses individually even on the initial POST so we know which peer accepted it.
-        let edge = edge.unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
+        let edge = edge.map_or_else(|| Instant::now() + Duration::from_secs(5), |edge| self.edge.clock.on_system(edge));
         connect_before(
             &details.addrs,
             details.timeout,
@@ -228,6 +234,8 @@ impl Connector<()> for EdgeConnector {
                     }
                     self.edge.opened.store(true, Ordering::Release);
                 }
+                #[cfg(test)]
+                let stream = stream.map(|stream| self.edge.clock.timed(stream, details.config));
                 Ok(stream)
             },
         )
@@ -673,7 +681,7 @@ impl Scanner {
         let query = if self.edge.peer.get().is_some() {
             self.for_job()
         } else {
-            self.with_edge(Edge { destination: self.edge.destination, ..Edge::default() })
+            self.with_edge(Edge { destination: self.edge.destination, clock: self.edge.clock.clone(), ..Edge::default() })
         };
         let caps = Capabilities::parse(&query.xml_with_timeout("ScannerCapabilities", timeout)?)?;
         let peer = query
@@ -757,6 +765,13 @@ impl Scanner {
     // connections and deadlines. Stopping one agent cannot shut down the next.
     fn for_job(&self) -> Self {
         self.with_edge(self.edge.independent_deadline())
+    }
+
+    /// This scanner with its retry window and its waits for replies on `clock`, which a test moves.
+    #[cfg(test)]
+    pub(crate) fn with_clock(self, clock: &std::sync::Arc<ManualClock>) -> Self {
+        let timed = self.with_edge(Edge { clock: Clock::manual(clock), ..self.edge.clone() });
+        Self { device: self.device, ..timed }
     }
 
     fn with_edge(&self, edge: Edge) -> Self {
@@ -1202,6 +1217,8 @@ impl Scanner {
         // The retry window is one deadline for every request and status read in it. Its last `reserve`
         // is kept for one final status read, so a job that finishes at the edge of the window is still
         // recognised without running past it.
+        // Whatever is compared with the window, or waits for it, reads this one clock.
+        let clock = &self.edge.clock;
         let reserve = STATUS_READ.min(limits.retry / 4);
         let edge = |end: Instant| end.checked_sub(reserve).unwrap_or(end);
         // A status read inside the window gets only the time left before its edge; None when that time is
@@ -1209,9 +1226,11 @@ impl Scanner {
         let expired = std::cell::Cell::new(false);
         let read_status = |retry_until: Option<Instant>| -> Option<State> {
             let Some(end) = retry_until else { return Some(self.job_status(job, feeder)) };
-            let state = retry_status(edge(end), Instant::now, |budget, timed_out| {
-                self.read_xml("ScannerStatus", budget, timed_out).ok().map(|xml| read_status(&xml, Some(job), feeder))
-            });
+            let state = retry_status(
+                edge(end),
+                || clock.now(),
+                |budget, timed_out| self.read_xml("ScannerStatus", budget, timed_out).ok().map(|xml| read_status(&xml, Some(job), feeder)),
+            );
             expired.set(state.is_none());
             state
         };
@@ -1231,14 +1250,14 @@ impl Scanner {
                 return Err(ScanError::cancelled());
             }
             if let Some(end) = retry_until
-                && (expired.get() || Instant::now() >= edge(end))
+                && (expired.get() || clock.now() >= edge(end))
             {
                 let verdict = self.final_check(job, feeder, end, (verified_pages, output.documents.len()), &scanned);
                 output.heard.scanned = scanned.get();
                 output.heard.finished = verdict?;
                 return Ok(());
             }
-            let timeout = retry_until.map_or(limits.headers, |end| edge(end).saturating_duration_since(Instant::now()));
+            let timeout = retry_until.map_or(limits.headers, |end| edge(end).saturating_duration_since(clock.now()));
             let request = self
                 .agent
                 .get(&next)
@@ -1264,8 +1283,7 @@ impl Scanner {
                     // the request is not sent without it: a watchdog that cannot start ends the transfer, and the caller
                     // releases the job.
                     let _watchdog = start_worker(scope, Worker::HeaderWatchdog, move || {
-                        if finished.recv_timeout(edge.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) && phase.expired()
-                        {
+                        if clock.reaches(edge, &finished) && phase.expired() {
                             self.agent.clone().shutdown();
                         }
                     })
@@ -1273,7 +1291,7 @@ impl Scanner {
                         ScanError::new(ErrorKind::Other, format!("The scan could not start a thread to watch the retry deadline: {error}."))
                     })?;
                     let response = request.call();
-                    let answered = phase.answered(Instant::now(), edge);
+                    let answered = phase.answered(clock.now(), edge);
                     drop(done);
                     Ok((response, answered))
                 })?;
@@ -1288,7 +1306,7 @@ impl Scanner {
             };
             // A request that failed at the window's edge leaves the decision to the final check. One whose
             // reply arrived is read on its own body budget.
-            if response.is_err() && retry_until.is_some_and(|end| Instant::now() >= edge(end)) {
+            if response.is_err() && retry_until.is_some_and(|end| clock.now() >= edge(end)) {
                 continue;
             }
             let mut res = match response {
@@ -1314,7 +1332,7 @@ impl Scanner {
                     if !state.processing {
                         return Err("The scanner timed out waiting for a document.".into());
                     }
-                    retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
+                    retry_until.get_or_insert_with(|| clock.now() + limits.retry);
                     continue;
                 }
                 Err(_) if cancelled() => return Err(ScanError::cancelled()),
@@ -1361,12 +1379,12 @@ impl Scanner {
                     verified_pages = verified_pages.saturating_add(pages);
                     output.heard.pages = verified_pages;
                     progress(ScanEvent::Received(output.documents.len()));
-                    let ready = Instant::now() + limits.inter_document;
-                    while Instant::now() < ready {
+                    let ready = clock.now() + limits.inter_document;
+                    while clock.now() < ready {
                         if cancelled() {
                             return Err(ScanError::cancelled());
                         }
-                        std::thread::sleep(ready.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
+                        clock.wait(ready.saturating_duration_since(clock.now()).min(Duration::from_millis(50)));
                     }
                     retry_until = None;
                     retries = 0;
@@ -1419,7 +1437,7 @@ impl Scanner {
                         return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
                     }
                     if !state.completed && (status == 503 || status == 410 || (feeder && status == 404 && (state.processing || have_pages))) {
-                        let now = Instant::now();
+                        let now = clock.now();
                         let end = *retry_until.get_or_insert_with(|| now + limits.retry);
                         let delay = res
                             .headers()
@@ -1432,11 +1450,11 @@ impl Scanner {
                         retries = retries.saturating_add(1);
                         // The wait ends at the window's edge at the latest, so the final status read keeps its time.
                         let ready = now + delay.min(edge(end).saturating_duration_since(now));
-                        while Instant::now() < ready {
+                        while clock.now() < ready {
                             if cancelled() {
                                 return Err(ScanError::cancelled());
                             }
-                            std::thread::sleep(ready.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
+                            clock.wait(ready.saturating_duration_since(clock.now()).min(Duration::from_millis(50)));
                         }
                         continue;
                     }
@@ -1493,7 +1511,7 @@ impl Scanner {
     ) -> Result<Option<u32>, ScanError> {
         // The transfer agent may have been shut down to end a request at the window's edge.
         let fresh = self.for_job();
-        self.final_verdict(end, received, scanned, |budget| fresh.status_within(job, feeder, budget), Instant::now)
+        self.final_verdict(end, received, scanned, |budget| fresh.status_within(job, feeder, budget), || self.edge.clock.now())
     }
 
     /// [`Self::final_check`]'s decision: `read` makes the status read within the budget left before `end`, and `now`
@@ -2228,6 +2246,29 @@ mod transfer_tests {
         }
     }
 
+    /// The next request, read to its end; it must be for `path`.
+    fn requested(listener: &TcpListener, path: &str) -> std::net::TcpStream {
+        let stream = accept_request(listener, path);
+        let mut lines = BufReader::new(&stream).lines();
+        let line = lines.next().unwrap().unwrap();
+        assert!(line.contains(&format!("/{path} HTTP/")), "expected {path}, got {line}");
+        for line in lines {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        stream
+    }
+
+    /// How long after it opens a retry window of the shipped length has its edge, where only the final status read's
+    /// time is left. The clock of these tests stands still between moves, so that read always has all of its time.
+    fn window_edge() -> Duration {
+        TransferLimits::default().retry - STATUS_READ
+    }
+
+    /// Less than one status read takes, so a read that starts with this left before the edge is cut short by it.
+    const NEAR_EDGE: Duration = Duration::from_millis(1500);
+
     #[test]
     fn automatic_takes_the_feeder_only_when_the_scanner_says_it_holds_paper() {
         for (source, adf, expected) in [
@@ -2299,55 +2340,31 @@ mod transfer_tests {
     fn feeder_retry_after_cannot_outlive_the_job_deadline_or_cancel() {
         for cancel in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+            let clock = ManualClock::new();
+            let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_clock(&clock);
             let job = scanner.job_location("one").unwrap();
             let worker_listener = listener.try_clone().unwrap();
-            let (stop, stopped) = mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let status = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<ScannerStatus/>";
-                let answer = |mut stream: std::net::TcpStream, path: &str, response: &str| {
-                    let mut lines = BufReader::new(&stream).lines();
-                    assert!(lines.next().unwrap().unwrap().contains(path));
-                    for line in lines {
-                        if line.unwrap().is_empty() {
-                            break;
-                        }
-                    }
-                    stream.write_all(response.as_bytes()).unwrap();
-                };
-                for (path, response) in [
+                let script = [
                     ("NextDocument", "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                     ("ScannerStatus", status),
-                ] {
-                    answer(accept_request(&worker_listener, path), path, response);
+                    // The window's final status read, which a cancelled transfer does not make.
+                    ("ScannerStatus", status),
+                ];
+                for (path, response) in script.into_iter().take(if cancel { 2 } else { 3 }) {
+                    requested(&worker_listener, path).write_all(response.as_bytes()).unwrap();
                 }
-                if cancel {
-                    stop.send(()).unwrap();
-                    return;
-                }
-                // Without a cancel, the 60-second wait must end inside the window, which then makes its final status
-                // read. If that read does not come, the client is still waiting out Retry-After: cancel it, so the
-                // test fails at once on its message instead of after the full minute.
-                worker_listener.set_nonblocking(true).unwrap();
-                for _ in 0..1000 {
-                    if let Ok((stream, _)) = worker_listener.accept() {
-                        stream.set_nonblocking(false).unwrap();
-                        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-                        return answer(stream, "ScannerStatus", status);
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                stop.send(()).unwrap();
             });
             let mut output = Acquisition::default();
-            let result = scanner.receive_with_limits(
-                &job,
-                true,
-                &mut output,
-                &|| stopped.try_recv().is_ok(),
-                &|_| {},
-                TransferLimits { retry: Duration::from_millis(650), ..Default::default() },
-            );
+            // The cancel comes once the wait for the retry has begun.
+            let cancelled = || cancel && clock.moved() > Duration::ZERO;
+            let result = scanner.receive_with_limits(&job, true, &mut output, &cancelled, &|_| {}, TransferLimits::default());
+            if cancel {
+                assert!(clock.moved() < window_edge(), "the wait went on after the cancel: {:?}", clock.moved());
+            } else {
+                assert_eq!(clock.moved(), window_edge(), "the 60-second wait must end at the window's edge");
+            }
             worker.join().unwrap();
             let error = result.unwrap_err();
             assert!(error.message().contains(if cancel { "cancelled" } else { "in time" }), "{error}");
@@ -2533,11 +2550,12 @@ mod transfer_tests {
     #[test]
     fn automatic_jobs_resolve_a_manual_hostname_once_across_feeder_release_and_glass() {
         let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(false);
+        // The fixture's clock ends the held feeder request, so the named scanner waits on it too.
         let named = Scanner::new(&format!("http://localhost:{}", scanner.base.port().unwrap())).unwrap();
+        let named = named.with_edge(Edge { clock: scanner.edge.clock.clone(), ..Edge::default() });
         // The server closes connections after each reply. Another lookup could choose a different scanner.
         LOOKUPS.set(0);
-        let limits = TransferLimits { headers: Duration::from_millis(400), ..Default::default() };
-        let scan = named.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).unwrap();
+        let scan = named.acquire_inner(&caps, settings, &|| false, &|_| {}, None, TransferLimits::default()).unwrap();
         finish();
         assert_eq!(scan.source, Source::Glass);
         assert_eq!(scan.documents, [b"%PDF-glass"]);
@@ -2547,8 +2565,7 @@ mod transfer_tests {
     #[test]
     fn a_first_header_timeout_can_confirm_an_empty_feeder() {
         let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(false);
-        let limits = TransferLimits { headers: Duration::from_millis(400), ..Default::default() };
-        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).unwrap();
+        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, TransferLimits::default()).unwrap();
         finish();
         assert_eq!(scan.source, Source::Glass);
         assert_eq!(scan.documents, [b"%PDF-glass"]);
@@ -2557,8 +2574,7 @@ mod transfer_tests {
     #[test]
     fn the_glass_job_can_start_after_the_feeder_watchdog_closed_its_agent() {
         let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(true);
-        let limits = TransferLimits { retry: Duration::from_millis(800), ..Default::default() };
-        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).expect("a fresh glass job");
+        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, TransferLimits::default()).expect("a fresh glass job");
         finish();
         assert_eq!(scan.source, Source::Glass);
         assert_eq!(scan.documents, [b"%PDF-glass"]);
@@ -2613,39 +2629,33 @@ mod transfer_tests {
 
     #[test]
     fn an_unexpected_answer_inside_the_retry_window_is_explained_within_its_time() {
-        let requests = std::sync::atomic::AtomicUsize::new(0);
-        let processing = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
-        let delayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let sent = delayed.clone();
-        // The feeder asks to be retried, which opens the window; the retry fails at once with a 500, and the status
-        // read that would explain it answers only after three seconds, well past the window.
-        let (scanner, server) = crate::tests::answering(
-            move |line| {
-                let n = requests.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                let status =
-                    || format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{processing}", processing.len()).into_bytes();
-                match (n, line.contains("NextDocument")) {
-                    (0, true) => b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-                    (2, true) => b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-                    (3, false) => {
-                        std::thread::sleep(Duration::from_secs(3));
-                        sent.store(true, std::sync::atomic::Ordering::Release);
-                        status()
-                    }
-                    _ => status(),
-                }
-            },
-            Duration::from_secs(4),
-        );
+        // The feeder asks to be retried, which opens the window; the retry fails near the window's edge with a 500, and
+        // the status read that would explain it gets no answer. The final status read says the job still runs.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let clock = ManualClock::new();
+        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_clock(&clock);
         let job = scanner.job_location("one").unwrap();
+        let moved = clock.clone();
+        let server = std::thread::spawn(move || {
+            let xml = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+            let processing = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len());
+            let busy = b"HTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            requested(&listener, "NextDocument").write_all(busy).unwrap();
+            requested(&listener, "ScannerStatus").write_all(processing.as_bytes()).unwrap();
+            let mut retry = requested(&listener, "NextDocument");
+            moved.advance(window_edge() - NEAR_EDGE);
+            retry.write_all(b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            let unanswered = requested(&listener, "ScannerStatus");
+            moved.expire(Wait::Reply(ureq::Timeout::Global));
+            requested(&listener, "ScannerStatus").write_all(processing.as_bytes()).unwrap();
+            drop(unanswered);
+        });
         let mut output = Acquisition::default();
-        let limits = TransferLimits { retry: Duration::from_millis(900), ..Default::default() };
-        let error = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits).unwrap_err();
-        assert!(!delayed.load(std::sync::atomic::Ordering::Acquire), "diagnostic waited for the late reply");
-        // The window's own deadline decides, not an explanation that came too late.
-        assert!(error.message().contains("in time"), "{error}");
+        let error = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default()).unwrap_err();
         server.join().unwrap();
-        assert!(delayed.load(std::sync::atomic::Ordering::Acquire), "the diagnostic request never reached the server");
+        assert_eq!(clock.moved(), window_edge(), "the diagnostic must end at the window's edge");
+        // The window's own deadline decides, not an explanation that did not come.
+        assert!(error.message().contains("in time"), "{error}");
     }
 
     #[test]
@@ -2654,7 +2664,8 @@ mod transfer_tests {
         // job ended with the feeder empty. Nothing was sent, and the job scanned nothing unless an earlier read said so.
         for earlier in [0, 1] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+            let clock = ManualClock::new();
+            let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_clock(&clock);
             let job = scanner.job_location("one").unwrap();
             let worker = std::thread::spawn(move || {
                 let processing = format!(
@@ -2678,8 +2689,8 @@ mod transfer_tests {
                 }
             });
             let mut output = Acquisition::default();
-            let limits = TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() };
-            let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
+            let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
+            assert_eq!(clock.moved(), window_edge(), "the wait for the retry must leave the final status read its time");
             worker.join().unwrap();
             let kind = result.err().map(|e| e.kind());
             // A job an earlier read said had scanned a page found paper, whatever the tray reads at the end.
@@ -2702,7 +2713,8 @@ mod transfer_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let options = ScannerOptions { image_count: unit, ..ScannerOptions::default() };
         let scanner = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
-        let scanner = if inspect { scanner.with_pdf_inspector(|doc| Ok((doc, 2))) } else { scanner };
+        let clock = ManualClock::new();
+        let scanner = if inspect { scanner.with_pdf_inspector(|doc| Ok((doc, 2))) } else { scanner }.with_clock(&clock);
         let job = scanner.job_location("one").unwrap();
         let worker_listener = listener.try_clone().unwrap();
         let worker = std::thread::spawn(move || {
@@ -2728,14 +2740,8 @@ mod transfer_tests {
             }
         });
         let mut output = Acquisition::default();
-        let result = scanner.receive_with_limits(
-            &job,
-            true,
-            &mut output,
-            &|| false,
-            &|_| {},
-            TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() },
-        );
+        let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
+        assert_eq!(clock.moved(), window_edge(), "the wait for the retry must leave the final status read its time");
         worker.join().unwrap();
         assert_eq!(output.documents, [b"%PDF-A"]);
         result.unwrap_or_else(|e| panic!("the final status read confirms what arrived ({unit:?}, inspected {inspect}): {e}"));
@@ -2757,18 +2763,22 @@ mod transfer_tests {
             }
         }
 
-        // One two-page PDF arrives, then the feeder answers 503 and the retry window opens. From then on the
-        // scanner says the job is complete, but only well after the window has ended. A status read held past
-        // the window would take that late answer as success; one that ends with the window reports a timeout.
+        // One two-page PDF arrives, then the feeder answers 503 and the retry window opens. It answers 503 again near
+        // the window's edge, and from then on the scanner says the job is complete only after the window has ended. A
+        // status read held past the window would take that late answer as success; one that ends with it reports a
+        // timeout.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let options = ScannerOptions { image_count: ImageCount::Pages, ..ScannerOptions::default() };
-        let mut scanner =
-            Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+        let clock = ManualClock::new();
+        let scanner = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
+        let mut scanner = scanner.with_pdf_inspector(|doc| Ok((doc, 2))).with_clock(&clock);
         let (observe, budgets) = mpsc::channel();
-        scanner.agent = Agent::with_parts(scanner.agent.config().clone(), DefaultConnector::default(), StatusBudgets(observe));
+        let connector = EdgeConnector { inner: DefaultConnector::default(), edge: scanner.edge.clone() };
+        scanner.agent = Agent::with_parts(scanner.agent.config().clone(), connector, StatusBudgets(observe));
         let job = scanner.job_location("one").unwrap();
         let (stop, stopped) = mpsc::channel::<()>();
+        let moved = clock.clone();
         let worker = std::thread::spawn(move || {
             let mut documents = 0;
             let mut statuses = 0;
@@ -2794,6 +2804,9 @@ mod transfer_tests {
                     documents += 1;
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A").unwrap();
                 } else if !is_status {
+                    if statuses == 1 {
+                        moved.advance(window_edge() - NEAR_EDGE);
+                    }
                     stream.write_all(b"HTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                 } else if statuses == 0 {
                     statuses += 1;
@@ -2802,23 +2815,23 @@ mod transfer_tests {
                 } else {
                     // Keep accepting the final check, but withhold completion until the caller returns.
                     late.push(stream);
+                    moved.expire(Wait::Reply(ureq::Timeout::Global));
                 }
             }
-            assert!(!late.is_empty(), "the client never requested the delayed status");
+            assert_eq!(late.len(), 2, "one status read inside the window and the final one were withheld");
             for mut stream in late {
                 let xml = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len());
             }
         });
         let mut output = Acquisition::default();
-        let retry = Duration::from_millis(600);
-        let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits { retry, ..Default::default() });
-        stop.send(()).unwrap();
+        let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
+        // A worker that ended has panicked, which its join says.
+        let _ = stop.send(());
         worker.join().unwrap();
-        let mut reads = budgets.try_iter();
-        let initial = reads.next().flatten().expect("initial diagnostic");
-        let within = reads.next().flatten().expect("diagnostic inside the retry window");
-        assert!(within < initial && within < retry, "the retry left no time for the final check");
+        let reads: Vec<_> = budgets.try_iter().collect();
+        assert_eq!(reads, [Some(STATUS_READ), Some(NEAR_EDGE)], "the read inside the window must end at the window's edge");
+        assert_eq!(clock.moved(), TransferLimits::default().retry, "the final status read must end with the retry window");
         assert_eq!(output.documents, [b"%PDF-A"]);
         let error = result.expect_err("a completion confirmed only after the retry window was taken as success");
         assert!(error.message().contains("in time"), "{error}");
@@ -2855,7 +2868,8 @@ mod transfer_tests {
     #[test]
     fn header_timeout_checks_job_and_retry_has_its_own_body_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+        let clock = ManualClock::new();
+        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_clock(&clock);
         let job = scanner.job_location("one").unwrap();
         let alias = scanner.job_location("https://alias.local/eSCL/ScanJobs/one").unwrap();
         assert_eq!(alias.endpoint, job.endpoint);
@@ -2884,10 +2898,15 @@ mod transfer_tests {
                     }
                 }
                 match response {
-                    "hold" => held = Some(stream),
+                    "hold" => {
+                        held = Some(stream);
+                        clock.expire(Wait::Reply(ureq::Timeout::RecvResponse));
+                    }
                     "slow" => {
                         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n").unwrap();
-                        std::thread::sleep(Duration::from_millis(600));
+                        // The whole retry window passes while the client waits for the body.
+                        clock.wait_started(Wait::Reply(ureq::Timeout::RecvBody));
+                        clock.advance(TransferLimits::default().retry);
                         stream.write_all(b"%PDF-B").unwrap();
                     }
                     "gone" => stream.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
@@ -2897,21 +2916,8 @@ mod transfer_tests {
             drop(held);
         });
         let mut output = Acquisition { documents: vec![b"%PDF-A".to_vec()], ..Acquisition::default() };
-        let result = scanner.receive_with_limits(
-            &job,
-            true,
-            &mut output,
-            &|| false,
-            &|_| {},
-            TransferLimits {
-                inter_document: Duration::ZERO,
-                headers: Duration::from_millis(180),
-                retry: Duration::from_millis(400),
-                body: Duration::from_secs(3),
-                pdf_bytes: 6,
-                job_bytes: JOB_LIMIT,
-            },
-        );
+        let limits = TransferLimits { pdf_bytes: 6, ..TransferLimits::default() };
+        let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
         server.join().unwrap();
         result.unwrap();
         assert_eq!(output.documents, [b"%PDF-A", b"%PDF-B"]);
@@ -2991,7 +2997,8 @@ mod transfer_tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let options = ScannerOptions { image_count: unit, ..ScannerOptions::default() };
             let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
-            let scan = if inspect { scan.with_pdf_inspector(|doc| Ok((doc, 2))) } else { scan };
+            let clock = ManualClock::new();
+            let scan = if inspect { scan.with_pdf_inspector(|doc| Ok((doc, 2))) } else { scan }.with_clock(&clock);
             let job = scan.job_location("one").unwrap();
             let worker = std::thread::spawn(move || {
                 let mut held = None;
@@ -3009,7 +3016,10 @@ mod transfer_tests {
                     }
                     match path {
                         "page" => s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A").unwrap(),
-                        "wait" => held = Some(s),
+                        "wait" => {
+                            held = Some(s);
+                            clock.expire(Wait::Reply(ureq::Timeout::RecvResponse));
+                        }
                         _ => {
                             let count = images.map(|v| format!("<ImagesCompleted>{v}</ImagesCompleted>")).unwrap_or_default();
                             let xml = format!(
@@ -3022,16 +3032,7 @@ mod transfer_tests {
                 drop(held);
             });
             let mut output = Acquisition::default();
-            // Every request has this long for its reply's headers: long enough for the scripted replies on a busy
-            // machine, so only the held request times out.
-            let result = scan.receive_with_limits(
-                &job,
-                true,
-                &mut output,
-                &|| false,
-                &|_| {},
-                TransferLimits { headers: Duration::from_secs(1), ..TransferLimits::default() },
-            );
+            let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
             worker.join().unwrap();
             assert_eq!(result.is_ok(), complete, "ImagesCompleted {images:?} in {unit:?}, inspected {inspect}: {result:?}");
             assert_eq!(output.documents, [b"%PDF-A"]);
@@ -3045,7 +3046,8 @@ mod transfer_tests {
         // so the PDF is kept with the timeout's warning.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let options = ScannerOptions { image_count: ImageCount::Documents, ..ScannerOptions::default() };
-        let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
+        let clock = ManualClock::new();
+        let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap().with_clock(&clock);
         let job = scan.job_location("one").unwrap();
         let worker = std::thread::spawn(move || {
             let mut held = None;
@@ -3070,21 +3072,17 @@ mod transfer_tests {
                     "busy" => s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
                     "processing" => s.write_all(job("<JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted>").as_bytes()).unwrap(),
                     "page" => s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A").unwrap(),
-                    "wait" => held = Some(s),
+                    "wait" => {
+                        held = Some(s);
+                        clock.expire(Wait::Reply(ureq::Timeout::RecvResponse));
+                    }
                     _ => s.write_all(job("<JobState>Completed</JobState>").as_bytes()).unwrap(),
                 }
             }
             drop(held);
         });
         let mut output = Acquisition::default();
-        let result = scan.receive_with_limits(
-            &job,
-            true,
-            &mut output,
-            &|| false,
-            &|_| {},
-            TransferLimits { headers: Duration::from_secs(1), ..TransferLimits::default() },
-        );
+        let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
         worker.join().unwrap();
         assert!(result.as_ref().is_err_and(|e| e.message().contains("Verify the received pages")), "{result:?}");
         assert_eq!(output.documents, [b"%PDF-A"]);
@@ -3112,6 +3110,8 @@ mod transfer_tests {
             Some(other) => panic!("no inspector for {other} pages"),
             None => scan,
         };
+        let clock = ManualClock::new();
+        let scan = scan.with_clock(&clock);
         let job = scan.job_location("one").unwrap();
         let script: Vec<&'static str> =
             ["busy", "processing"].into_iter().chain(std::iter::repeat_n("page", pdfs)).chain([end, "finished"]).collect();
@@ -3143,6 +3143,7 @@ mod transfer_tests {
                     "fail" => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
                     "wait" => {
                         held = Some(s);
+                        clock.expire(Wait::Reply(ureq::Timeout::RecvResponse));
                         continue;
                     }
                     _ if end == "glass" => job(&count),
@@ -3153,10 +3154,7 @@ mod transfer_tests {
             drop(held);
         });
         let mut output = Acquisition::default();
-        // Every request has this long for its reply's headers: long enough for the scripted replies on a busy machine,
-        // so only a held request times out.
-        let limits = TransferLimits { headers: Duration::from_secs(1), ..TransferLimits::default() };
-        let result = scan.receive_with_limits(&job, end != "glass", &mut output, &|| false, &|_| {}, limits);
+        let result = scan.receive_with_limits(&job, end != "glass", &mut output, &|| false, &|_| {}, TransferLimits::default());
         worker.join().unwrap();
         let result = scan.counted(result, 0, &mut output);
         assert_eq!(output.documents.len(), pdfs, "a received PDF was dropped");
@@ -3302,7 +3300,7 @@ mod transfer_tests {
             }
         });
         let mut output = Acquisition::default();
-        let limits = TransferLimits { headers: Duration::from_secs(1), job_bytes: 100, ..TransferLimits::default() };
+        let limits = TransferLimits { job_bytes: 100, ..TransferLimits::default() };
         let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
         worker.join().unwrap();
         assert_eq!(output.documents, [b"%PDF-A"]);

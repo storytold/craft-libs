@@ -61,7 +61,7 @@ pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget, merge_entry};
+use transaction::{Commit, LEDGER_BACKUP, Removal, StoreLock, TakenOut, WHOLE, forget_failed, merge_entry};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -360,9 +360,9 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
-    /// Signals that a call tried the lock while it was held.
+    /// Signals that a call tried the lock while it was held, and whether it looks for a cancel before it tries again.
     #[cfg(test)]
-    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<bool>>,
     /// Runs after sharing finishes copying the files.
     #[cfg(test)]
     pub(crate) after_share: Option<fn(&Cancel)>,
@@ -846,7 +846,7 @@ impl FontStore {
             } else {
                 let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
                 if !taken.needs_record {
-                    forget(&taken.stage, &dir);
+                    forget_failed(&taken.stage, &dir);
                 }
             }
             // Closes the stage, which is deleted below.

@@ -12,6 +12,7 @@ use syn::visit_mut::VisitMut;
 use syn::{Attribute, BinOp, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Signature, Stmt, Token, UnOp};
 
 use super::{PRIVATE_MODE, finding, is_test_fn, macro_args, peel};
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
 use crate::systems::{System, Systems};
@@ -60,6 +61,9 @@ const STANDARD_TYPES: [&str; 3] = ["Iterator", "Option", "Result"];
 
 /// The module of the standard library whose `Result` is often named by its path.
 const IO: &str = "io";
+
+/// The crates of the standard library whose paths lead to [`STANDARD_TYPES`].
+const ROOTS: [&str; 2] = ["std", "core"];
 
 /// The bits of a mode for the group and others.
 const OTHERS: u32 = 0o077;
@@ -671,8 +675,9 @@ fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
-    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them.
-    imports: Vec<(Vec<String>, String)>,
+    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them, and whether
+    /// the path starts with `::`.
+    imports: Vec<(Vec<String>, String, bool)>,
     /// The names that imports give [`MODULES`], and those of them that the file declares.
     modules: HashSet<String>,
     /// The names of [`MODULES`] that imports give other modules.
@@ -684,9 +689,12 @@ struct Names {
     /// What imports give another name, by its own name without its path. The calls of a function by the other name are not
     /// followed.
     renamed: HashSet<String>,
-    /// The names of [`STANDARD_TYPES`] and [`IO`] that the file gives other types and modules, by a declaration or an import.
+    /// The names of [`STANDARD_TYPES`], [`IO`] and [`ROOTS`] that the file gives other types and modules, by a declaration, an
+    /// import or a type parameter.
     not_standard: HashSet<String>,
-    /// The values of the constants that can be a mode.
+    /// Those of [`CALLS_AT_ONCE`] that a type or a trait of the file has as a method of its own, which can keep a function.
+    own_methods: HashSet<String>,
+    /// The values of the constants that can be a mode, with every bit.
     modes: HashMap<String, BTreeSet<u32>>,
     /// The constants with their values as written.
     constants: Vec<(String, Expr)>,
@@ -701,7 +709,7 @@ impl Names {
         for _ in 0..names.constants.len() {
             let mut modes: HashMap<String, BTreeSet<u32>> = HashMap::new();
             for (name, value) in &names.constants {
-                modes.entry(name.clone()).or_default().extend(names.values(value));
+                modes.entry(name.clone()).or_default().extend(names.bits(value));
             }
             if modes == names.modes {
                 break;
@@ -715,17 +723,19 @@ impl Names {
     /// that imports give are not looked up in them: a module can use the name of another one's import for something else.
     fn read_imports(&mut self) {
         let imports = std::mem::take(&mut self.imports);
-        self.renamed = imports.iter().filter_map(|(path, local)| path.last().filter(|name| *name != local)).cloned().collect();
-        self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
-        // Whether `io` is another module comes first, since a type can be imported from it.
-        for of_io in [true, false] {
-            for (path, local) in imports.iter().filter(|(_, local)| (local == IO) == of_io) {
-                if !path.split_last().is_some_and(|(_, module)| self.is_standard(module)) {
+        self.renamed = imports.iter().filter_map(|(path, local, _)| path.last().filter(|name| *name != local)).cloned().collect();
+        self.platforms.extend(imports.iter().filter(|(path, ..)| *path == ["craft_platform"]).map(|(_, local, _)| local.clone()));
+        // Whether `std` is another module comes first, and then `io`, since a type can be imported from them.
+        let rank = |local: &str| if ROOTS.contains(&local) { 0 } else { 1 + usize::from(local != IO) };
+        for at in 0..=2 {
+            for (path, local, absolute) in imports.iter().filter(|(_, local, _)| rank(local) == at) {
+                let is_root = matches!(path.as_slice(), [root] if ROOTS.contains(&root.as_str()));
+                if !is_root && !path.split_last().is_some_and(|(_, module)| self.is_standard(module, *absolute)) {
                     self.declares(local);
                 }
             }
         }
-        for (path, local) in imports {
+        for (path, local, _) in imports {
             let Some((name, module)) = path.split_last() else { continue };
             if MODULES.contains(&name.as_str()) && self.is_of_platform(module) {
                 self.modules.insert(local);
@@ -741,16 +751,31 @@ impl Names {
     }
 
     /// Keeps `name`, which stands for a type or module of another crate or of the file, when it is one of
-    /// [`STANDARD_TYPES`] or [`IO`].
+    /// [`STANDARD_TYPES`], [`IO`] or [`ROOTS`].
     fn declares(&mut self, name: &str) {
-        if name == IO || STANDARD_TYPES.contains(&name) {
+        if name == IO || STANDARD_TYPES.contains(&name) || ROOTS.contains(&name) {
             self.not_standard.insert(name.to_owned());
         }
     }
 
-    /// Whether the path of a module is one of the standard library.
-    fn is_standard(&self, module: &[String]) -> bool {
-        module.first().is_some_and(|name| name == "std" || name == "core") || module == [IO] && !self.not_standard.contains(IO)
+    /// Whether the path of a module is one of the standard library. `absolute`: it starts with `::`, so no name of the file
+    /// hides its crate.
+    fn is_standard(&self, module: &[String], absolute: bool) -> bool {
+        let of_root = |name: &String| ROOTS.contains(&name.as_str()) && (absolute || !self.not_standard.contains(name));
+        module.first().is_some_and(of_root) || module == [IO] && !self.not_standard.contains(IO)
+    }
+
+    /// Whether a method of the name `name` calls the function that it gets before it returns. A type of the file can have
+    /// another method of that name.
+    fn is_called_at_once(&self, name: &syn::Ident) -> bool {
+        CALLS_AT_ONCE.iter().any(|at_once| name == at_once) && !self.own_methods.contains(&name.to_string())
+    }
+
+    /// Keeps the methods of a type or a trait of the file that take a function as one of [`CALLS_AT_ONCE`] does.
+    fn has_method(&mut self, sig: &Signature) {
+        if CALLS_AT_ONCE.iter().any(|name| sig.ident == name) && sig.receiver().is_some() && sig.inputs.len() > 1 {
+            self.own_methods.insert(sig.ident.to_string());
+        }
     }
 
     /// The name of the function that `path` leads to, when it is one of [`CALLS_AT_ONCE`] of [`STANDARD_TYPES`].
@@ -758,7 +783,7 @@ impl Names {
         let name = &path.segments.last()?.ident;
         let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
         let [module @ .., of, function] = segments.as_slice() else { return None };
-        let is_standard = if module.is_empty() { !self.not_standard.contains(of) } else { self.is_standard(module) };
+        let is_standard = if module.is_empty() { !self.not_standard.contains(of) } else { self.is_standard(module, path.leading_colon.is_some()) };
         (is_standard && STANDARD_TYPES.contains(&of.as_str()) && CALLS_AT_ONCE.contains(&function.as_str())).then_some(name)
     }
 
@@ -793,14 +818,19 @@ impl Names {
 
     /// Possible permission bits from integer literals in any radix, constants in the file, and bit operators.
     fn values(&self, mode: &Expr) -> BTreeSet<u32> {
-        let last = |block: &syn::Block| if let Some(Stmt::Expr(value, None)) = block.stmts.last() { self.values(value) } else { BTreeSet::new() };
+        self.bits(mode).into_iter().map(|bits| bits & PERMISSIONS).collect()
+    }
+
+    /// The same values with every bit, also those for `setuid` and the type of the file.
+    fn bits(&self, mode: &Expr) -> BTreeSet<u32> {
+        let last = |block: &syn::Block| if let Some(Stmt::Expr(value, None)) = block.stmts.last() { self.bits(value) } else { BTreeSet::new() };
         match peel(mode) {
-            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<u32>().into_iter().map(|bits| bits & PERMISSIONS).collect(),
+            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<u32>().into_iter().collect(),
             Expr::Path(path) => path.path.segments.last().and_then(|name| self.modes.get(&name.ident.to_string())).cloned().unwrap_or_default(),
-            Expr::Cast(cast) => self.values(&cast.expr),
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => self.values(&unary.expr).into_iter().map(|bits| !bits & PERMISSIONS).collect(),
+            Expr::Cast(cast) => self.bits(&cast.expr),
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => self.bits(&unary.expr).into_iter().map(|bits| !bits).collect(),
             Expr::Binary(binary) => {
-                let (left, right) = (self.values(&binary.left), self.values(&binary.right));
+                let (left, right) = (self.bits(&binary.left), self.bits(&binary.right));
                 let with = |of: fn(u32, u32) -> u32| left.iter().flat_map(|a| right.iter().map(move |b| of(*a, *b))).collect();
                 match binary.op {
                     // `mode & 0o700` has no other bits than these, whatever `mode` is.
@@ -814,10 +844,10 @@ impl Names {
             }
             Expr::Block(block) => last(&block.block),
             Expr::If(choice) => {
-                let other = choice.else_branch.as_ref().map(|(_, other)| self.values(other)).unwrap_or_default();
+                let other = choice.else_branch.as_ref().map(|(_, other)| self.bits(other)).unwrap_or_default();
                 last(&choice.then_branch).into_iter().chain(other).collect()
             }
-            Expr::Match(choice) => choice.arms.iter().flat_map(|arm| self.values(&arm.body)).collect(),
+            Expr::Match(choice) => choice.arms.iter().flat_map(|arm| self.bits(&arm.body)).collect(),
             _ => BTreeSet::new(),
         }
     }
@@ -829,15 +859,35 @@ impl Names {
 
     /// Whether a comparison of `masked` with `expected` asks for the access of the group and others to a file: with their
     /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or whether more bits are those of a mode that gives them
-    /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000`, goes by
-    /// the higher bits, except that `meta.mode() & 0o777 <= 0` is `meta.mode() & 0o777 == 0`.
-    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr) -> bool {
+    /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000` and in
+    /// `meta.mode() & 0o4077 >= 0o4000`, goes by the higher bits, except that `meta.mode() & 0o777 <= 0` is
+    /// `meta.mode() & 0o777 == 0`, and that `meta.mode() & 0o4077 > 0o4000` needs one of the lower bits too. In
+    /// `meta.mode() & 0o10077 > 0o4000` they decide nothing, since no mode has the bit of the limit there. `first`:
+    /// `masked` is the left side of `op`.
+    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr, first: bool) -> bool {
         let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
-        let is_zero =
-            matches!(peel(expected), Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) if lit.base10_parse::<u32>().is_ok_and(|bits| bits == 0));
-        let is_exact = is_zero || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
-        let gives_none = || is_exact && self.values(expected).iter().any(|bits| bits & OTHERS == 0);
-        let has_their_bits = |mask: &Expr| self.values(mask).iter().any(|bits| *bits == OTHERS || bits & OTHERS == OTHERS && gives_none());
+        let limit = self.bits(expected);
+        // Every value that the source gives for it counts, since a constant can have another one in another module.
+        let every = |holds: fn(u32) -> bool| !limit.is_empty() && limit.iter().all(|bits| holds(*bits));
+        let is_exact = every(|bits| bits == 0) || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
+        // The order splits the modes after the limit, or before it: `> 0o4000` and `<= 0o4000` after 0o4000, and `>= 0o4000`
+        // and `< 0o4000` after 0o3777.
+        let past = if first { matches!(op, BinOp::Gt(_) | BinOp::Le(_)) } else { matches!(op, BinOp::Lt(_) | BinOp::Ge(_)) };
+        // Whether two modes that differ in the bits of others alone can be on two sides of that place. Both have its higher
+        // bits then, as far as the mask leaves them.
+        let splits_others = |mask: u32, bits: u32| {
+            let last = if past { Some(bits) } else { bits.checked_sub(1) };
+            last.is_some_and(|last| last & !PERMISSIONS & !mask == 0 && last & PERMISSIONS < OTHERS)
+        };
+        let goes_by_others = |mask: u32| is_exact || limit.is_empty() || limit.iter().any(|bits| splits_others(mask, *bits));
+        let gives_none = is_exact && limit.iter().any(|bits| bits & OTHERS == 0);
+        let has_their_bits = |mask: &Expr| {
+            let of_others = |bits: &u32| {
+                let alone = bits & PERMISSIONS == OTHERS && (*bits <= PERMISSIONS || goes_by_others(*bits));
+                alone || bits & OTHERS == OTHERS && gives_none
+            };
+            self.bits(mask).iter().any(of_others)
+        };
         [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && has_their_bits(mask))
     }
 }
@@ -853,11 +903,15 @@ impl<'ast> Visit<'ast> for Names {
             Item::Struct(item) => Some(&item.ident),
             Item::Trait(item) => Some(&item.ident),
             Item::Union(item) => Some(&item.ident),
-            // `type Result<T> = std::result::Result<T, Error>` is the same type with fewer arguments.
-            Item::Type(item) => {
-                let of_same_name = matches!(&*item.ty, syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident));
-                (!of_same_name).then_some(&item.ident)
-            }
+            // `type Result<T> = std::result::Result<T, Error>` is the same type with fewer arguments, as after an import of it.
+            Item::Type(item) => match &*item.ty {
+                syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident) => {
+                    let path = of.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+                    self.imports.push((path, item.ident.to_string(), of.path.leading_colon.is_some()));
+                    None
+                }
+                _ => Some(&item.ident),
+            },
             _ => None,
         };
         if let Some(name) = declared {
@@ -868,18 +922,27 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         if !for_tests(&f.attrs) {
+            self.has_method(&f.sig);
             visit::visit_impl_item_fn(self, f);
         }
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if !for_tests(&f.attrs) {
+            self.has_method(&f.sig);
             visit::visit_trait_item_fn(self, f);
         }
     }
 
+    /// `fn f<Option: Keep>(..)` gives the name another type.
+    fn visit_type_param(&mut self, parameter: &'ast syn::TypeParam) {
+        self.declares(&parameter.ident.to_string());
+        visit::visit_type_param(self, parameter);
+    }
+
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.imports.extend(imported(&item.tree, &[]));
+        let absolute = item.leading_colon.is_some();
+        self.imports.extend(imported(&item.tree, &[]).into_iter().map(|(path, local)| (path, local, absolute)));
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
@@ -953,7 +1016,7 @@ fn reads_mode(e: &Expr) -> bool {
 
 /// What a `use` tree after the path `before` imports: the whole path of each name, `*` last for a glob, and the name it
 /// gets in the file. `self` in braces stands for the module before it.
-fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
+pub(super) fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
     let path_to = |name: &str| [before, &[name.to_owned()]].concat();
     match tree {
         syn::UseTree::Path(p) => imported(&p.tree, &path_to(&p.ident.to_string())),
@@ -1313,7 +1376,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if matches!(&*e.receiver, Expr::Path(p) if p.path.is_ident("self")) {
             self.calls(Call::Own(e.method.to_string()));
         }
-        if CALLS_AT_ONCE.iter().any(|name| e.method == name) {
+        if self.names.is_called_at_once(&e.method) {
             self.visit_expr(&e.receiver);
             self.passes_to(&e.method, &e.args.iter().collect::<Vec<_>>());
         } else {
@@ -1354,7 +1417,9 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.system == System::MacOs
             && self.has_modes()
             && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
-            && [(&e.left, &e.right), (&e.right, &e.left)].into_iter().any(|(one, other)| self.names.asks_for_access_of_others(one, &e.op, other))
+            && [(&e.left, &e.right, true), (&e.right, &e.left, false)]
+                .into_iter()
+                .any(|(one, other, first)| self.names.asks_for_access_of_others(one, &e.op, other, first))
             && let Some(function) = self.current()
         {
             function.places.push(Place { what: What::Existing, span: e.span() });
@@ -1368,7 +1433,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
         // These make text or tokens of their arguments.
-        if mac.path.segments.last().is_some_and(|name| ["stringify", "quote", "quote_spanned"].iter().any(|quoting| name.ident == quoting)) {
+        if mac.path.segments.last().is_some_and(|name| is_quoting(&name.ident)) {
             return;
         }
         for arg in macro_args(mac) {

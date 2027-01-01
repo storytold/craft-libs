@@ -20,8 +20,8 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
 use craft_behavior::{
-    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
-    PressPhase, ScrollPos,
+    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavOutline as _, NavShape, Outline,
+    PointerButton, PressPhase, ScrollPos,
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
@@ -318,8 +318,9 @@ pub(super) struct Drags<K> {
     /// The row a row drag started on: it stays built while scrolled out of view.
     pub(super) grabbed: Option<K>,
     /// Where the last pass painted each row's name, in the rows' layer space, with the layer's mapping to the screen at
-    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name.
-    pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
+    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name. They are kept
+    /// in the collection's shown memory (`PaintedNames`), so they go when the collection does.
+    pub(super) names: Vec<PaintedName<K>>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
     /// Stable key of the row carrying an ordinary spatial move while its rectangle changes.
@@ -359,6 +360,59 @@ pub(super) struct Drags<K> {
     pub(super) menu: Option<ContextMenuRequest<K>>,
 }
 
+/// The key of a row, where its name was painted and the layer's mapping to the screen then (`Drags::names`).
+type PaintedName<K> = (K, Rect, Option<areas::LayerMap>);
+
+/// The slot of `Drags::names`.
+#[derive(Clone)]
+pub(super) struct PaintedNames<K>(pub(super) Vec<PaintedName<K>>);
+
+impl<K> Default for PaintedNames<K> {
+    fn default() -> Self {
+        PaintedNames(Vec::new())
+    }
+}
+
+impl<K> crate::runtime::memory::Resting for Drags<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, so a new one has to say when it is at rest.
+        let Drags {
+            grabbed,
+            names,
+            sweep,
+            moving,
+            moving_row,
+            file_hover,
+            pending,
+            collapse,
+            pick,
+            rename,
+            activate,
+            command,
+            secondary_origin,
+            secondary_target,
+            marquee,
+            slow,
+            label_rename,
+            part_press,
+            menu,
+        } = self;
+        names.is_empty()
+            && [grabbed, moving_row, collapse, pick, rename, activate, command].into_iter().all(Option::is_none)
+            && sweep.is_none()
+            && moving.is_none()
+            && file_hover.is_none()
+            && pending.is_none()
+            && secondary_origin.is_none()
+            && secondary_target.is_none()
+            && marquee.is_none()
+            && slow.is_none()
+            && label_rename.is_none()
+            && part_press.is_none()
+            && menu.is_none()
+    }
+}
+
 /// A press a part of an item won, on the row it landed on.
 #[derive(Clone)]
 pub(super) struct ItemPartPress<K> {
@@ -389,8 +443,8 @@ pub(super) struct SlowClick<K> {
     pub(super) at: Pos2,
     /// The pass's item showed its label under the press.
     pub(super) on_label: bool,
-    /// When the press ended as a click.
-    pub(super) released: Option<f64>,
+    /// When the press ended as a click, and the widget that held key focus then.
+    pub(super) released: Option<(f64, Option<egui::Id>)>,
 }
 
 impl<K> Default for Drags<K> {
@@ -701,10 +755,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Move(EditEvent::update(gesture, pos - origin)));
     }
 
-    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
+    fn begin_row_drag(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
-        let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
+        let places = match props.drag_scope {
+            DragScope::Grabbed => vec![at],
+            scope => self.moved_with(comp, at, scope),
+        };
         let keys = self.keys_at(&places);
         let count = keys.len() as u64;
         let text = || match props.drag_count {
@@ -750,14 +807,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         drop_spot(layout, &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
     }
 
+    /// The nearest gap between row `grabbed` and its siblings.
     /// Sibling restriction resolves before acceptance so every consumer uses the same legal mark and target.
-    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: &C::Key, step: f32, at: Pos2) -> Option<Spot> {
+    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: usize, step: f32, at: Pos2) -> Option<Spot> {
         let Placement { rect, offset, rtl } = place;
-        let grabbed = self.index_of(grabbed)?;
         let outline = Outline::new(&*self.source);
         let gap = reorder::sibling_gap_at(&outline, grabbed, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at)?;
         // Acceptance describes the resolved sibling rather than an unrelated row under the pointer.
-        let over = (gap.insert..self.source.len()).find(|&row| reorder::parent_of(&outline, row) == gap.parent).unwrap_or(grabbed);
+        let next = Some(gap.insert).filter(|&row| row < self.source.len() && reorder::parent_of(&outline, row) == gap.parent);
+        let over = next.unwrap_or(grabbed);
         Some(Spot { over, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
     }
 
@@ -778,7 +836,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return self.empty_spot(rect, at).filter(|spot| comp.accepts(payload, None, spot.insert));
         }
         let spot = if rule.siblings_only {
-            self.sibling_spot(layout, place, &payload.grabbed, step.unwrap_or(0.0), at)
+            self.index_of(&payload.grabbed).and_then(|grabbed| self.sibling_spot(layout, place, grabbed, step.unwrap_or(0.0), at))
+        } else if let Some(step) = step.filter(|_| comp.top_level_only(payload)) {
+            // The first row is always a root, so its siblings are the roots.
+            if comp.top_level_takes(payload) { self.sibling_spot(layout, place, 0, step, at) } else { None }
         } else {
             let tree =
                 step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload), below_rows_at_top_level: rule.below_rows_at_top_level });
@@ -1049,7 +1110,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         self.free_move(cx, origin, layer(pos));
                         if !props.drag_payloads.is_empty()
                             && !rect.contains(layer(pos))
-                            && self.begin_row_drag(cx, props, at)
+                            && self.begin_row_drag(comp, cx, props, at)
                             && let Some(gesture) = self.drags.moving.take()
                         {
                             self.drags.moving_row = None;
@@ -1062,7 +1123,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         if props.drag_selection == DragSelection::SelectUnselected && !self.holds(at) {
                             self.pick(comp, at, false, false);
                         }
-                        self.begin_row_drag(cx, props, at);
+                        self.begin_row_drag(comp, cx, props, at);
                     }
                 }
             }
@@ -1138,7 +1199,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
+    /// Items that lie only at the top level take no gap inside a root row.
     fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+        if groups && comp.top_level_only(drag) {
+            return (gap.parent.is_none() && comp.top_level_takes(drag)).then_some((gap, None));
+        }
         if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
             return Some((gap, None));
         }
@@ -1147,13 +1212,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some((gap, over))
     }
 
-    /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
-    /// (`reorder::key_move`).
+    /// A stacking key on the lead row `at`: the rows `moved_with` names move, as a row drag takes them
+    /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows, and those that may not lie
+    /// there stay in the group that holds them (`reorder::key_move_among_siblings`); a group's own parts move by
+    /// `key_move`.
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
         let tree = groups.then_some(&outline as &dyn craft_behavior::NavOutline);
-        let mut places = self.acted_on(at);
+        // A tree whose moves stay within one group refuses rows of several, so the key takes what a drag of its row would.
+        let mut places = self.moved_with(comp, at, props.drag_scope);
         places.sort_unstable();
         // A selected row inside another selected row moves with it.
         if groups {
@@ -1172,8 +1240,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let toward_end = mv.toward_end(self.overflow);
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
-        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
-        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        let on_top = groups && comp.top_level_only(&drag);
+        let stay = groups && !on_top && !comp.top_level_takes(&drag) && !places.iter().any(|&row| outline.is_part(row));
+        let gap = if on_top || stay {
+            reorder::key_move_among_siblings(&outline, &places, toward_end, mv.all_the_way)
+        } else {
+            reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way)
+        };
+        let gap = gap.and_then(|gap| if stay { gap.parent.map(|_| (gap, None)) } else { self.key_drop_gap(comp, &drag, gap, groups) });
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || self.dragged_around(&drag, gap.parent).is_none()) else { return };
         let Some(&from) = places.first() else { return };
@@ -1185,12 +1259,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
-            return;
-        }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
-        if !comp.accepts_move(&after) {
+        // A drop delivered in the same pass keeps the release's modifiers; the key is judged with its own.
+        let accepted = crate::runtime::drag::with_key_modifiers(&cx.core.ctx, mv.mods, || {
+            after.keys.iter().all(|moved| comp.can_drag(moved)) && comp.accepts(&drag, over.as_ref(), gap.insert) && comp.accepts_move(&after)
+        });
+        if !accepted {
             return;
         }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));

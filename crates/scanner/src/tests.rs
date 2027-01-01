@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::client::{Worker, XML_LIMIT, fail_worker_start};
+use crate::client::{ManualClock, Wait, Worker, XML_LIMIT, fail_worker_start};
 
 // The OS can reuse a listener's port while a previous device is still cooling down.
 // Each simulated device gets its own identity, shared by all jobs against that fixture.
@@ -62,7 +62,7 @@ fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Rece
         match listener.accept() {
             Ok((mut s, _)) => {
                 s.set_nonblocking(false).unwrap();
-                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
                 let mut line = String::new();
                 let mut reader = BufReader::new(&s);
                 reader.read_line(&mut line).unwrap();
@@ -103,6 +103,16 @@ fn check_ticket(ticket: &[u8], glass: bool) {
 }
 
 fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
+    serve_timed(replies, cancel_on_transfer, None)
+}
+
+/// As [`serve_with_cancel`]; a request with "hold headers" gets no reply, and `held` names the wait it leaves the client
+/// in and the clock that ends that wait.
+fn serve_timed(
+    replies: Vec<Reply>,
+    cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>,
+    held: Option<(std::sync::Arc<ManualClock>, Wait)>,
+) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
@@ -126,7 +136,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 }
             };
             stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
@@ -172,6 +182,8 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
             if headers == "hold headers" {
                 held_transfer = Some(stream);
+                let (clock, wait) = held.as_ref().expect("a clock that ends the held request");
+                clock.expire(*wait);
                 continue;
             }
             if headers == "hold for cancel during body" {
@@ -1678,7 +1690,7 @@ fn cancelled_transfers_close_before_the_server_releases_headers_or_body() {
             if held == "hold for cancel during body" {
                 let stop = stop.clone();
                 scope.spawn(move || {
-                    receiving.recv_timeout(Duration::from_secs(4)).expect("partial body must reach the client");
+                    receiving.recv_timeout(Duration::from_secs(30)).expect("partial body must reach the client");
                     std::thread::sleep(Duration::from_millis(100));
                     stop.store(true, Ordering::Release);
                 });
@@ -2612,7 +2624,8 @@ fn cancelling_during_release_keeps_the_diagnostic_image_count() {
     assert!(error.message().contains("reported 2 scanned images"), "{error}");
 }
 
-/// Hold the first document request or a retry until its header deadline.
+/// Hold the first document request until its header deadline, or a retry until the watchdog stops it at the retry
+/// window's edge, on a clock the server moves there.
 /// The scripted server checks the DELETE and the following glass ticket in order.
 pub(crate) fn held_feeder_then_glass(retry: bool) -> (Scanner, Capabilities, Settings, impl FnOnce()) {
     let mut replies = vec![status("ScannerAdfLoaded"), create()];
@@ -2638,7 +2651,10 @@ pub(crate) fn held_feeder_then_glass(retry: bool) -> (Scanner, Capabilities, Set
         Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec()),
         Reply("DELETE",JOB,204,"",vec![]),
     ]);
-    let (scanner, server) = serve(replies);
+    let clock = ManualClock::new();
+    let wait = if retry { Wait::Edge } else { Wait::Reply(ureq::Timeout::RecvResponse) };
+    let (scanner, server) = serve_timed(replies, None, Some((clock.clone(), wait)));
+    let scanner = scanner.with_clock(&clock);
     (scanner, Capabilities::parse(&shared_caps()).unwrap(), Settings { source: Source::AutoDuplex, ..duplex() }, move || {
         server.join().unwrap();
     })

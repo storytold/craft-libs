@@ -1,8 +1,8 @@
 //! Stories of `SaveForWebDialog`.
 
 use super::{
-    Animation, BrowserPreview, OptimizeAnswer, SaveForWebDialog, SaveForWebOptions, TableMarks, WebDocument, WebFormat, WebPictures, WebPreset,
-    WebSlice, WebSlices, WebVariant,
+    Animation, BrowserPreview, OptimizeAnswer, SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebDocument, WebFormat, WebPictures,
+    WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use crate::primitives::TextureCache;
 use crate::runtime::env::Label;
@@ -102,6 +102,7 @@ fn story_marks() -> &'static TableMarks {
         transparent: vec![[240, 240, 240]],
         shifted: vec![([138, 111, 77], [132, 112, 82])],
         web_shifted: None,
+        order: Some(TableOrder::Unsorted),
     })
 }
 

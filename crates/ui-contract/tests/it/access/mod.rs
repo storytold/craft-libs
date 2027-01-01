@@ -7,6 +7,7 @@ pub(crate) mod disabled_actions;
 pub(crate) mod face_record;
 pub(crate) mod face_state;
 pub(crate) mod focus;
+pub(crate) mod joined;
 pub(crate) mod levels;
 pub(crate) mod nodes;
 pub(crate) mod part_focus;

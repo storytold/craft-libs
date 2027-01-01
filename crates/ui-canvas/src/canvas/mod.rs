@@ -93,9 +93,9 @@ pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
     CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, OriginSnap, RulerCommands, RulerMargins, RulerNumbers,
-    RulerPart, RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    RulerPart, RulerStrip, RulerTick, Rulers, RulersOutput, RulersStyle, StepLadder, TickRule,
 };
-pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
+pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, DocumentLook, ScrollbarsStyle, ShownBars};
 
 // canvas-navigator-a
 pub(crate) mod navigator;
@@ -130,8 +130,8 @@ use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, S
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
-    Metrics, Mixed, MultiTap, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit,
-    ZoomScheme,
+    Metrics, Mixed, MultiTap, PaintedCursor, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource,
+    WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::{MiddleAutoscroll, PanRest, turn_about};
@@ -172,15 +172,27 @@ pub struct CanvasStyle {
     /// The canvas surface. It paints in the paint step, before the canvas reserves its picture slot, so the picture
     /// lies on the surface and under every canvas control of the body.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the view fills the canvas inside the rulers' strips")]
     metrics: Metrics,
     /// How far the rulers' strips push the view's rect in from the canvas's top-left corner, while they show.
+    #[style(closed = "the rulers lay their strips out from the same tokens; a `TokenAdjust` changes both")]
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
-    mark: Option<(StyleColor, StyleColor)>,
+    pub mark: Option<(StyleColor, StyleColor)>,
     /// The room editor fitting leaves around the document at each side (`space.inset.fit`).
-    fit_margin: f32,
+    pub fit_margin: f32,
+}
+
+impl CanvasStyle {
+    /// The colour of a canvas at rest round its document, with the adjustments made app-wide or in a scope round `cx`, not
+    /// those of one canvas (`Props::adjust`): what a tool paints to match it.
+    pub fn ground(cx: &StyleCx<'_>) -> StyleColor {
+        let canvas = cx.adjusts::<CanvasStyle>().then(|| cx.adjusted_style(Canvas::style(cx, CanvasStyleKey)));
+        canvas.and_then(|canvas| canvas.surface).map_or_else(|| cx.color(cx.tokens.color.surface.canvas), |surface| surface.fill.off.rest)
+    }
 }
 
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
@@ -1140,7 +1152,7 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
-    /// Pans a captured middle press or one that began over content. The second value reports a held captured pan.
+    /// Pans a captured middle press or one that began over content. The second value reports a held pan of either.
     fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let captured = middle && self.middle_pans(on_region);
@@ -1168,11 +1180,17 @@ impl<'a> Canvas<'a> {
             };
             (delta, false)
         };
-        if held_pan || held_content {
+        if self.navigation.grabbing_hand {
+            // Bridge the release pass until the tool host can show its cursor again.
+            let released_here = matches!(press.phase, PressPhase::Release { .. }) && cx.parts_hover_pos().is_some();
+            if held_content || (captured && (press.phase.button_down() || released_here)) {
+                cx.cursor(PaintedCursor::Grabbing, CursorPriority::Drag);
+            }
+        } else if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
+        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan || held_content)
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
@@ -1226,8 +1244,11 @@ impl<'a> Canvas<'a> {
                 hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
             });
         }
-        let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
+        let Some(content) = motion.middle_content.as_mut() else {
             return (released / scale, false);
+        };
+        let Some(at) = input.pos else {
+            return (released / scale, content.last_drag_pos.is_some());
         };
         // A part holding this button owns it even when it doesn't belong to the canvas background.
         if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
@@ -1243,7 +1264,8 @@ impl<'a> Canvas<'a> {
         } else {
             Vec2::ZERO
         };
-        ((released + delta) / scale, delta != Vec2::ZERO)
+        // A pan that began holds the view until the release, also in a pass in which the pointer rests.
+        ((released + delta) / scale, content.last_drag_pos.is_some())
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
@@ -1580,8 +1602,9 @@ impl Component for Canvas<'_> {
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
+            let strips = self.padding(cx.rect, cx.style);
             let pass = self.tool_pass(cx);
-            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
+            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap, strips)));
         }
     }
 

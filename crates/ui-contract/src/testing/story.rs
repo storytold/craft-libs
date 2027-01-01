@@ -822,11 +822,12 @@ where
 /// Shows `row` as the only item of a collection across `span`, as a collection shows its rows across its columns: a
 /// row with column cells spans the cells it is given, where in the flow it would take its own width. The row is as
 /// high as it measures at the span's width, as a collection measures it.
-pub fn show_as_only_item_across<C>(ui: &mut Ui, mut row: C, span: egui::Rangef) -> C::Output
+pub fn show_as_only_item_across<C>(ui: &mut Ui, row: C, span: egui::Rangef) -> C::Output
 where
     C: crate::contract::Component + crate::contract::Props + crate::contract::Show,
 {
     let at = crate::runtime::access::SetPosition::new(0).of(1);
+    let mut row = row.with_changes(ui);
     let height = crate::contract::measure_item(ui, &mut row, at, craft_behavior::Proposal::Width(span.span())).y;
     let top = ui.cursor().min.y;
     let rect = egui::Rect::from_x_y_ranges(span, top..=top + height);

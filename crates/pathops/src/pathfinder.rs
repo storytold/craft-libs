@@ -1418,6 +1418,7 @@ fn along_closely(a: &[PathSeg], b: &[PathSeg], tol: f64) -> bool {
 fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Shape> {
     // Sorted by x (then y), so a segment needs only the junctions inside its control box.
     let junctions = arr.junctions();
+    let slack = arr.slack();
     // Measured on the fills: handles past the ends of an open path are no part of the art.
     let bounds = |s: &Shape| if s.path.is_closed() { s.path.control_bounds() } else { Some(fill_bezpath(&s.path).control_box()) };
     let scale = shapes.iter().filter_map(bounds).map(|r| r.width().max(r.height())).fold(1.0, f64::max);
@@ -1447,46 +1448,55 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
                     kurbo::Shape::bounding_box(&c).union(kurbo::Rect::from_points(c.p1, c.p2))
                 };
                 let b = bounds.inflate(reach, reach);
-                let lo = junctions.partition_point(|j| j.x < b.x0);
-                let mut ts: Vec<f64> = junctions
+                let lo = junctions.partition_point(|(j, _)| j.x < b.x0);
+                let mut ts: Vec<(f64, Point)> = junctions
                     .get(lo..)
                     .unwrap_or_default()
                     .iter()
-                    .take_while(|j| j.x <= b.x1)
-                    .filter(|j| j.y >= b.y0 && j.y <= b.y1)
-                    .filter_map(|&j| {
+                    .take_while(|(j, _)| j.x <= b.x1)
+                    .filter(|(j, _)| j.y >= b.y0 && j.y <= b.y1)
+                    .filter_map(|&(swept, j)| {
                         // At a straight edge's own endpoint, its parameter is already known.
                         // Interior junctions keep the same cubic parameter and resulting coordinates.
                         if exact_line {
                             if j == c.p0 {
-                                return Some(0.0);
+                                return Some((0.0, j));
                             }
                             if j == c.p3 {
-                                return Some(1.0);
+                                return Some((1.0, j));
                             }
                         }
-                        let nr = c.nearest(j, 1e-9);
-                        (nr.distance_sq.sqrt() <= reach).then_some(nr.t)
+                        // The place on a straight edge can be further from a curve than the
+                        // sweep's own point is.
+                        let nr = c.nearest(swept, 1e-9);
+                        (nr.distance_sq.sqrt() <= reach).then_some((nr.t, j))
                     })
                     .collect();
-                ts.sort_by(f64::total_cmp);
+                ts.sort_by(|a, b| a.0.total_cmp(&b.0));
                 // Junctions are compared where they are, not by parameter: a shape's own anchor and
                 // a crossing computed a hair from it are one junction, and one within `reach` of an
                 // end of the segment is that end. Else a sliver piece is left between them (#3870).
                 let at = |t: f64| kurbo::ParamCurve::eval(&c, t);
-                let start_is_junction = ts.first().is_some_and(|&t| at(t).distance(c.p0) <= reach);
-                let mut cuts: Vec<f64> = vec![0.0];
-                for t in ts {
+                let start_is_junction = ts.first().is_some_and(|&(t, _)| at(t).distance(c.p0) <= reach);
+                let mut cuts: Vec<(f64, Point)> = vec![(0.0, c.p0)];
+                for (t, j) in ts {
                     let p = at(t);
-                    let last = at(cuts.last().copied().unwrap_or(0.0));
+                    let last = at(cuts.last().map_or(0.0, |c| c.0));
                     if p.distance(last) > reach && p.distance(c.p3) > reach {
-                        cuts.push(t);
+                        // The pieces of every path cut here end on the one junction. A junction
+                        // beside a straight segment, or further from a curve than the sweep moves
+                        // points, is not on this path.
+                        let meets = j.distance(p) <= slack && (!line || crate::straight::is_on_line(j, c.p0, c.p3));
+                        cuts.push((t, if meets { j } else { sp.segment_point(i, t) }));
                     }
                 }
-                cuts.push(1.0);
+                cuts.push((1.0, c.p3));
                 for (k, w) in cuts.windows(2).enumerate() {
-                    let sub = c.subsegment(w[0]..w[1]);
-                    let seg = if line { Seg::line(sub.p0, sub.p3) } else { Seg { c: sub, line: false } };
+                    let ((from, a), (to, b)) = (w[0], w[1]);
+                    let mut seg = [Seg { c: crate::addons::pathtools::part(&c, from, to), line: false }];
+                    crate::planar::pin_ends(&mut seg, a, b);
+                    let [seg] = seg;
+                    let seg = if line { Seg::line(a, b) } else { seg };
                     pieces.push((seg, if k == 0 { start_is_junction } else { true }));
                 }
             }
@@ -2638,6 +2648,28 @@ mod tests {
             let once = if path.closed { to(&square, true) } else { to(&there_and_back[..2], false) };
             let rest = crate::cut_out(&PathData::single(path), &once, false, 0.03).expect("one round");
             assert!((rest.length() - length * (1.0 - 1.0 / rounds)).abs() < 0.1, "{rest:?}");
+        }
+    }
+
+    /// A subpath whose anchor lies further from the piece than the tolerance is not the one to cut, also when the
+    /// insides of its curves run on the piece.
+    #[test]
+    fn cut_out_leaves_a_path_that_strays_from_the_piece_at_an_anchor() {
+        use craft_geom::Anchor;
+        let tol = 0.001;
+        let p = Point::new;
+        let line = |x0: f64, x1: f64| SubPath::polyline(&[p(x0, 0.0), p(x1, 0.0)], false);
+        for off in [0.0, 3.0 * tol] {
+            // A quarter, half and three quarters of the way along, its curves are within the tolerance.
+            let anchors = vec![
+                Anchor::with_handles(p(0.0, 0.0), p(0.0, 0.0), p(10.0 / 3.0, off / 9.0)),
+                Anchor::with_handles(p(10.0, off), p(20.0 / 3.0, -4.0 * off / 9.0), p(40.0 / 3.0, -4.0 * off / 9.0)),
+                Anchor::with_handles(p(20.0, 0.0), p(50.0 / 3.0, off / 9.0), p(20.0, 0.0)),
+                Anchor::corner(p(100.0, 0.0)),
+            ];
+            let path = PathData::new(vec![line(45.0, 55.0), SubPath::new(anchors, false)]);
+            let rest = crate::cut_out(&path, &line(0.0, 100.0), false, tol);
+            assert_eq!(rest, (off == 0.0).then(|| PathData::single(line(45.0, 55.0))), "{off} away");
         }
     }
 

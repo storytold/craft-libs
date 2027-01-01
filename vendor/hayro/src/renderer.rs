@@ -2632,6 +2632,9 @@ impl Renderer {
         stroke_props: &StrokeProps,
         is_text: bool,
     ) {
+        if is_none_color(paint) {
+            return;
+        }
         self.ctx.set_transform(transform);
         let reach = self.set_stroke_properties(stroke_props, is_text, path);
         // PdfCraft patch: see `may_paint_canvas`.
@@ -2654,6 +2657,9 @@ impl Renderer {
         // reading-colours mapping.
         is_text: bool,
     ) {
+        if is_none_color(paint) {
+            return;
+        }
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.ctx.set_transform(transform);
         // PdfCraft patch: see `may_paint_canvas`.
@@ -2784,6 +2790,9 @@ impl<'a> Device<'a> for Renderer {
                 self.ctx.set_alpha_is_shape(true);
                 s.with_stencil(
                     |stencil, paint| {
+                        if is_none_color(paint) {
+                            return;
+                        }
                         transform *= Affine::scale_non_uniform(
                             stencil.scale_factors.0 as f64,
                             stencil.scale_factors.1 as f64,
@@ -3182,6 +3191,9 @@ impl<'a> Device<'a> for Renderer {
         let path = rect.to_path(0.1);
         match draw_mode {
             PathDrawMode::Fill(fill_rule) => {
+                if is_none_color(paint) {
+                    return;
+                }
                 self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
                 self.ctx.set_transform(transform);
                 // PdfCraft patch: see `may_paint_canvas`.
@@ -3527,6 +3539,13 @@ fn paint_opacity(paint: &Paint<'_>) -> f32 {
         },
         Paint::Color(_) => 1.0,
     }
+}
+
+/// Craft patch (knockout groups): whether `paint` is a color of the `None` colorant, which leaves the
+/// page as it is (ISO 32000-2 §8.6.6.4). It has no shape either, so what it is drawn over stays in a
+/// knockout group and under a pattern whose cell it paints.
+fn is_none_color(paint: &Paint<'_>) -> bool {
+    matches!(paint, Paint::Color(c) if c.paints_nothing())
 }
 
 /// Craft patch (knockout groups): whether `paint` is one color without transparency.

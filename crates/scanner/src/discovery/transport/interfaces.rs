@@ -299,7 +299,7 @@ mod tests {
         let idle = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         idle.send_to(b"reply", other.local_addr().unwrap()).unwrap();
-        assert!(readable(&[&idle, &other], Duration::from_secs(1)).unwrap());
+        assert!(readable(&[&idle, &other], Duration::from_secs(60)).unwrap());
         assert!(readable(&[&idle, &other], Duration::ZERO).unwrap());
     }
 

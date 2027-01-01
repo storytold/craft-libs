@@ -12,14 +12,16 @@ use craft_pdf::interpret::font::{FontData, Glyph};
 use craft_pdf::interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
 };
+use hayro_cmap::BfString;
 use kurbo::{Affine, BezPath, Rect};
 use std::sync::Arc;
 
-const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+/// The font file the tests give as the substitute for every font that a PDF doesn't embed.
+pub(super) const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
-/// The glyph indexes drawn, in order.
+/// The glyph indexes drawn, in order, each with the text it stands for.
 #[derive(Default)]
-struct Glyphs(Vec<u32>);
+struct Glyphs(Vec<(u32, Option<BfString>)>);
 
 impl Device<'_> for Glyphs {
     fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
@@ -29,7 +31,7 @@ impl Device<'_> for Glyphs {
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
     fn draw_glyph(&mut self, glyph: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
         if let Glyph::Outline(glyph) = glyph {
-            self.0.push(glyph.glyph_id().to_u32());
+            self.0.push((glyph.glyph_id().to_u32(), glyph.as_unicode()));
         }
     }
     fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
@@ -38,7 +40,7 @@ impl Device<'_> for Glyphs {
 }
 
 /// The fixture's glyph for `c`.
-fn glyph(c: char) -> u16 {
+pub(super) fn glyph(c: char) -> u16 {
     let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
     face.glyph_index(c).unwrap_or_else(|| panic!("the fixture covers {c:?}")).0
 }
@@ -161,7 +163,7 @@ fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// A page showing `code` in a Ryumin-Light of Adobe-Japan1 that the PDF doesn't embed.
-fn pdf(encoding: &str, code: &str) -> Vec<u8> {
+pub(super) fn pdf(encoding: &str, code: &str) -> Vec<u8> {
     let content = format!("BT /F1 40 Tf 20 60 Td <{code}> Tj ET");
     format!(
         "%PDF-1.7
@@ -183,12 +185,17 @@ trailer << /Root 1 0 R >>
 }
 
 /// The glyphs drawn for `pdf`'s page with `face` as the substitute for every font.
-fn glyphs(pdf: &[u8], face: &[u8]) -> Vec<u32> {
+pub(super) fn glyphs(pdf: &[u8], face: &[u8]) -> Vec<u32> {
     glyphs_with(pdf, face, InterpreterSettings::default())
 }
 
 /// [`glyphs`] with `settings`, whose font resolver is replaced.
 fn glyphs_with(pdf: &[u8], face: &[u8], settings: InterpreterSettings) -> Vec<u32> {
+    glyphs_and_text(pdf, face, settings).into_iter().map(|(glyph, _)| glyph).collect()
+}
+
+/// [`glyphs_with`], each glyph with the text it stands for.
+pub(super) fn glyphs_and_text(pdf: &[u8], face: &[u8], settings: InterpreterSettings) -> Vec<(u32, Option<BfString>)> {
     let data: FontData = Arc::new(face.to_vec());
     let settings = InterpreterSettings { font_resolver: Arc::new(move |_| Some((data.clone(), 0))), ..settings };
     let pdf = craft_pdf::open_slice(pdf, None).unwrap();

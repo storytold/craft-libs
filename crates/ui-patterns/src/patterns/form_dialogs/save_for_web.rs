@@ -1220,10 +1220,16 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
     ((frame + delta) % frames, now - (elapsed - steps) / fps)
 }
 
-/// 4-Up's two extra panes: JPEG, lossy WebP and AVIF at half and a quarter of the quality; GIF and PNG-8 at half and a
-/// quarter of the colours; any other format as PNG-8 at 128 colours and GIF at 64 colours. A pane in a format not among
-/// `formats` shows the settings as they are.
+/// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
+/// settings and the same settings with a dither amount of 0 %; JPEG, lossy WebP and AVIF at half and a quarter of the
+/// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
+/// 128 colours and GIF at 64 colours. A pane in a format not among `formats` shows the settings as they are.
 pub(crate) fn four_up_variants(settings: &SaveForWebOptions, formats: &[WebFormat]) -> [SaveForWebOptions; 2] {
+    if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
+        let mut undithered = settings.clone();
+        undithered.dither_amount = 0;
+        return [settings.clone(), undithered];
+    }
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {

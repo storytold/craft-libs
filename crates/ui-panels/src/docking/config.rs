@@ -144,6 +144,17 @@ pub struct DockConfig {
     pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
+    /// A tab group's panel menu and tab menu offer Hide Tabs, which hides the group's tab strip and gives its room to
+    /// the shown panel. A mark in the group's corner shows the strip again, by a click or from the keyboard, and so does
+    /// the command (`DockCommands::HideTabs`) from a shortcut or the palette. Off by default.
+    pub hide_tabs_item: bool,
+    /// A locked workspace holds its sizes too. Lock Workspace
+    /// ([`WorkspaceCommands::Lock`](super::WorkspaceCommands::Lock)) refuses moves and closes; with this on, the dividers
+    /// between groups and accordion sections, the inner edges of dock columns, the edges of flyouts and the edges of
+    /// floating windows inside the main window also stay where they are, for the pointer, the keyboard and assistive
+    /// technology. A floating window that is an OS window of its own still resizes. The panels keep working. Off by
+    /// default: a locked workspace still resizes.
+    pub lock_holds_sizes: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
     /// filled rounded pill ([`PanelTabLook::Pill`]), on that pill with an upper-case caption label
     /// ([`PanelTabLook::PillCaption`]), a square filled block on a canvas strip ([`PanelTabLook::Block`]), or an
@@ -159,15 +170,16 @@ pub struct DockConfig {
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
     /// Right-clicking a docked or floating group's tab opens a tab menu of its own instead of the group's panel menu: the
-    /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
+    /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, the Hide Tabs row
+    /// `hide_tabs_item` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
     /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
     /// own too, and so does the menu of a docked column's bar where the column collapses, its first row then named as
     /// in the tab menu. The panel menu button keeps the full menu either way; accordion sections and the shown tab of
-    /// an iconic flyout keep the panel menu on a right click. The flyout's tabs behind the shown one get the tab menu
-    /// without Minimize and Collapse to Icons.
+    /// an iconic flyout keep the panel menu on a right click. A tab behind the shown one gets the tab menu without the
+    /// rows that change the whole group's strip, Minimize and Hide Tabs, and in a flyout without Collapse to Icons.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
@@ -251,6 +263,8 @@ impl Default for DockConfig {
             titled_headers: false,
             centered_titled_headers: false,
             wheel_selects_tabs: false,
+            hide_tabs_item: false,
+            lock_holds_sizes: false,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
             group_order_items: false,
@@ -515,6 +529,20 @@ impl DockConfig {
     #[must_use]
     pub fn flyout_collapse_button(mut self, on: bool) -> Self {
         self.flyout_collapse_button = on;
+        self
+    }
+
+    /// The Hide Tabs item of tab groups' menus on or off ([`hide_tabs_item`](Self::hide_tabs_item)).
+    #[must_use]
+    pub fn hide_tabs_item(mut self, on: bool) -> Self {
+        self.hide_tabs_item = on;
+        self
+    }
+
+    /// Whether a locked workspace holds its sizes too ([`lock_holds_sizes`](Self::lock_holds_sizes)).
+    #[must_use]
+    pub fn lock_holds_sizes(mut self, on: bool) -> Self {
+        self.lock_holds_sizes = on;
         self
     }
 

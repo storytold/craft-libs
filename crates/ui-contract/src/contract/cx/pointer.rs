@@ -1,7 +1,6 @@
 //! The `Pointer` trait: presses, hover, drags and cursors, on `CxCore` and `Cx`.
 
 use super::context::{Activation, Cx, CxCore};
-use super::scroll::{THUMB, THUMB_END, THUMB_START};
 use crate::contract::{Component, Hover};
 use crate::primitives::PartResult;
 pub use crate::runtime::drag::DragEnd;
@@ -41,7 +40,8 @@ pub trait Pointer {
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
     fn hit(&self) -> bool;
-    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over.
+    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over. A face
+    /// (`PaintUi::face`) reads in `over` whether the pointer is over its part, and nothing else.
     fn hover(&self) -> Hover;
     /// Set only when the component's own shapes won the press and it was released as a click, or
     /// `Intent::Activate` was routed to it.
@@ -104,13 +104,10 @@ pub trait Pointer {
 }
 
 impl Pointer for CxCore<'_> {
-    /// Step 12 leaves the report; a run that stopped before it (a sizing pass) reports no stay, so its output never
-    /// repeats an `entered` or `left` the real pass reported.
+    /// Step 12 leaves the report, and `paint_face` gives a face its part's. A run that stopped before step 12 (a sizing
+    /// pass) reports no stay, so its output never repeats an `entered` or `left` the real pass reported.
     fn hover(&self) -> Hover {
-        if !self.stated || self.face_mode {
-            return Hover::default();
-        }
-        self.hover_report
+        if self.stated || self.face_mode { self.hover_report } else { Hover::default() }
     }
 
     fn part(&self, part: impl Into<PartRef>) -> &PartResult {
@@ -420,20 +417,25 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Takes the AccessKit `SetValue` request on the node of `part`, a part that a drag moves too. It also takes the
+    /// request and returns `None` if this pass does not declare the part, the component is read-only or disabled, or a
+    /// press on the component or one of its parts is down or ended in this pass: a request never edits a part that is no
+    /// longer shown, and never adds to the drag of another part.
+    pub fn take_part_value(&mut self, part: impl Into<PartRef>) -> Option<f64> {
+        let part = part.into();
+        let value = self.core.intents.take_set_value_at(part)?;
+        // With no press on the component, a part has a result only when `parts` declared it in this pass.
+        let takes = !self.core.refuses_edits() && !self.core.press_busy() && self.core.part_if_declared(part).is_some();
+        takes.then_some(value)
+    }
+
     /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
     /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
-    /// without a request or for the place the bar already shows. It also takes the request and returns `None` if this
-    /// pass does not declare the bar, the component is read-only or disabled, or a press holds the bar.
+    /// without a request, for the place the bar already shows, and where
+    /// [`take_part_value`](Self::take_part_value) drops the request.
     /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
     pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
-        let value = self.core.intents.take_set_value_at(key)?;
-        if self.core.refuses_edits() || self.core.part_if_declared(key).is_none() {
-            return None;
-        }
-        let parts = [PartRef::from(key), key.at(THUMB), key.at(THUMB_START), key.at(THUMB_END)];
-        if parts.into_iter().any(|part| self.core.part_if_declared(part).is_some_and(|result| result.press.phase.is_press())) {
-            return None;
-        }
+        let value = self.take_part_value(key)?;
         let offset = span.visible.start - span.content.start;
         let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
         if value == offset.clamp(0.0, room) {
