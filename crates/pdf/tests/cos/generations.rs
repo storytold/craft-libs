@@ -295,13 +295,15 @@ fn a_freed_object_names_nothing_at_any_generation() {
 }
 
 #[test]
-fn an_object_in_an_object_stream_is_reached_at_generation_zero_only() {
+fn an_object_in_an_object_stream_is_reached_at_the_generations_it_accepts_only() {
     let doc = Document::open(reused_object()).unwrap();
     let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
     assert!(matches!(saved.xref_entry(3), Some(XrefEntry::InStream { .. })));
     assert_eq!(*saved.try_get_reference(ObjRef::new(3, 0)).unwrap(), Object::Int(42));
-    for generation in [1, 2] {
-        assert_eq!(*saved.try_get_reference(ObjRef::new(3, generation)).unwrap(), Object::Null, "{generation}");
+    let accepted = saved.accepted_generations(3);
+    for generation in [1, 2, 7] {
+        let expected = if accepted.contains(&generation) { Object::Int(42) } else { Object::Null };
+        assert_eq!(*saved.try_get_reference(ObjRef::new(3, generation)).unwrap(), expected, "{generation}");
     }
 }
 
