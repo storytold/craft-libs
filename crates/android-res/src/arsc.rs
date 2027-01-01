@@ -321,7 +321,8 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("mcc{mcc}"));
     }
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
-        q.push(format!("mnc{}", mnc));
+        // 0 means that no MNC is set, so an MNC of zero is stored as 0xffff (`ACONFIGURATION_MNC_ZERO` in the NDK).
+        q.push(format!("mnc{}", if mnc == u16::MAX { 0 } else { mnc }));
     }
     let dir_locale = locale_qualifier(r, off, size, get8);
     let bcp_locale = locale_bcp47(r, off, size, get8);
@@ -920,14 +921,14 @@ mod tests {
     }
 
     #[test]
-    fn zero_mnc_stored_as_max_is_not_rewritten() {
+    fn a_zero_mnc_is_told_from_none() {
         let mut cfg = vec![0u8; 64];
         cfg[0] = 64;
         cfg[4..6].copy_from_slice(&310u16.to_le_bytes());
         cfg[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
-        let (q, _) = config_qualifiers(&Reader::new(&cfg), 0);
-        assert!(q.split('-').any(|p| p == "mnc65535"), "got {q}");
-        assert!(!q.split('-').any(|p| p == "mnc0"), "got {q}");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "mcc310-mnc0");
+        cfg[6..8].fill(0);
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "mcc310");
     }
 
     #[test]

@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-android-res: a mobile network code of zero
+
+- A configuration for the mobile network code 0 has the qualifier `mnc0` again, not `mnc65535`. Android stores that code as
+  0xffff, as 0 means that none is set.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
