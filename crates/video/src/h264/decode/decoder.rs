@@ -101,7 +101,7 @@ pub struct Decoder {
     dpb: Dpb<Stored>,
     poc_state: PocState,
     prev_ref_frame_num: u32,
-    /// An MBAFF frame was refused since the last IDR picture: the pictures after it lack a reference.
+    /// An MBAFF frame was refused since the last IDR picture that was started: the pictures after it lack a reference.
     frame_refused: bool,
     /// Pictures started by the current `decode` call (see [`MAX_PICTURES_PER_CALL`]).
     call_pictures: usize,
@@ -502,8 +502,7 @@ impl Decoder {
             self.frame_refused = true;
             return unsupported("interlaced MBAFF frames (mb_adaptive_frame_field_flag)");
         }
-        self.frame_refused &= !sh.idr;
-        if self.frame_refused {
+        if self.frame_refused && !sh.idr {
             return unsupported("field pictures after an MBAFF frame, which may be predicted from it");
         }
         if matches!(sh.slice_type, SliceType::Sp | SliceType::Si) {
@@ -641,6 +640,8 @@ impl Decoder {
             self.dpb.idr(sh.no_output_of_prior_pics, &mut outs);
             self.emit(outs);
             self.prev_ref_frame_num = 0;
+            // here, past every check that can refuse the IDR picture: the old references are gone
+            self.frame_refused = false;
         } else {
             let max = sps.max_frame_num();
             if sh.frame_num != self.prev_ref_frame_num && sh.frame_num != (self.prev_ref_frame_num + 1) % max {
