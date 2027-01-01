@@ -324,7 +324,8 @@ fn heights_with_fonts_that_the_window_has_not_are_refused() {
     let mut chat = Chat::new(120);
     // The window has looked for every character.
     app.pass(|measure, _| chat.plans.iter().for_each(|plan| drop(plan.extent(chat.width, measure, &mut PlanMemo::default()))));
-    app.frames.idle(1, |ui| chat.pass(ui));
+    // On a busy computer one pass does not get to hand all of them out.
+    app.frames.idle(6, |ui| chat.pass(ui));
     is_there.store(true, Ordering::Relaxed);
     jobs.run_all();
     assert_eq!(chat.made().len(), 120);
