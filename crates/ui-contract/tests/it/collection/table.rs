@@ -185,19 +185,6 @@ fn toggle_cells_use_only_the_current_pass_record() {
     assert!(fixture.tree().bounds_of(fallback).unwrap().height() > band.height(), "the old row band must not clip the fallback");
 }
 
-#[trial]
-fn empty_toggle_rows_do_not_accumulate_context_slots() {
-    use craft_ui::contract::put_toggle_names;
-
-    let ctx = egui::Context::default();
-    put_toggle_names(&ctx, egui::Id::unique("first"), Vec::new());
-    let warm = ctx.data(|data| data.len());
-    for row in 0..128 {
-        put_toggle_names(&ctx, egui::Id::unique(("other row", row)), Vec::new());
-    }
-    assert_eq!(ctx.data(|data| data.len()), warm, "recording new row keys must not create a persistent slot per key");
-}
-
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);

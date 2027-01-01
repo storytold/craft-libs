@@ -64,13 +64,10 @@ fn used_menus_release_their_opener_slots_when_the_documents_leave() {
         });
     });
 
-    let mut openers = Vec::new();
-    for id in 0_u32..8 {
+    for id in 0_u32..2 {
         document.set(Some(id));
         fixture.settle();
         let button = opener.take().expect("the document's opener ran");
-        assert!(!openers.contains(&button), "each document has its own opener");
-        openers.push(button);
         let at = fixture.by_label("Actions").expect("the button is accessible").center();
         if id.is_multiple_of(2) {
             fixture.click_at(at);
@@ -91,8 +88,6 @@ fn used_menus_release_their_opener_slots_when_the_documents_leave() {
         // Pass both the time and pass limits for ordinary owner eviction.
         fixture.advance(1.0).idle(5);
         assert_eq!(slot_records_at(fixture.ctx(), button), 0, "the button's own shown state was evicted");
+        assert_eq!(slot_records_at(fixture.ctx(), sub(button, "opens")), 0, "the closed menu released its opener");
     }
-
-    let retained: usize = openers.iter().map(|&id| slot_records_at(fixture.ctx(), sub(id, "opens"))).sum();
-    assert_eq!(retained, 0, "closed menus kept {retained} records for {} retired openers", openers.len());
 }

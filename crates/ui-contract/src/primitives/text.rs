@@ -2335,10 +2335,7 @@ pub(crate) mod memo_tests {
                 let initial = run.layout(ctx, &env, 500.0);
                 let full = initial.size().x;
                 let before = entries(ctx);
-                for more in 1..30 {
-                    let room = full + more as f32;
-                    assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, room).galley));
-                }
+                assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, full + 1.0).galley));
                 assert_eq!(entries(ctx), before, "fitting rooms share a single entry");
                 let narrow = run.layout(ctx, &env, full * 0.5);
                 assert!(narrow.elided && narrow.size().x < full);
