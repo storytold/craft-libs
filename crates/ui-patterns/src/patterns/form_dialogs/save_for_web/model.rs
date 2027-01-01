@@ -467,7 +467,8 @@ pub struct SaveForWebOptions {
     #[serde(default)]
     pub artboard: Option<usize>,
     /// The matte colour, red, green and blue: the colour `matte_kind` stands for, which the dialog keeps up to date.
-    /// A host that writes another colour here on a White or Black entry gets that colour, as entry `Other`.
+    /// A host that writes another colour here on a White or Black entry gets that colour, as entry `Other`; so does a
+    /// Foreground or Background entry of a host that gives the dialog no such colour.
     pub matte: [u8; 3],
     /// The Matte list's entry. Settings saved before the list existed read as `Other`, so they keep their colour.
     #[serde(default = "matte_kind_default")]
@@ -697,23 +698,52 @@ impl SaveForWebOptions {
         }
     }
 
-    /// The matte of settings that come from outside the dialog (the host's, a preset's): a White or Black entry whose
-    /// `matte` is another colour is a host that wrote the colour alone, as it did before the list existed, so the
-    /// entry becomes `Other` and keeps that colour. Then `matte` follows the entry ([`Self::resolve_matte`]).
+    /// The matte of settings that come from outside the dialog (the host's, a preset's, an Optimize answer's). A White
+    /// or Black entry whose `matte` is another colour is a host that wrote the colour alone, as it did before the list
+    /// existed. A Foreground or Background entry without the host's colour has nothing to stand for, and the list does
+    /// not offer it. Each becomes `Other` and keeps `matte`. Then `matte` follows the entry ([`Self::resolve_matte`]).
     pub(super) fn settle_matte(&mut self, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) {
-        self.matte_kind = self.settled_matte_kind();
+        let host_entry = matches!(self.matte_kind, WebMatte::Foreground | WebMatte::Background);
+        self.matte_kind = if host_entry && !self.matte_kind.offered(foreground, background) { WebMatte::Other } else { self.written_matte_kind() };
         self.resolve_matte(foreground, background);
     }
 
-    /// The entry [`Self::settle_matte`] gives the matte: `Other` for a White or Black entry whose `matte` is another
-    /// colour, otherwise the entry as it is.
-    fn settled_matte_kind(&self) -> WebMatte {
+    /// `Other` for a White or Black entry whose `matte` is another colour, otherwise the entry as it is.
+    fn written_matte_kind(&self) -> WebMatte {
         let stands_for = match self.matte_kind {
             WebMatte::White => Some(WHITE),
             WebMatte::Black => Some(BLACK),
             _ => None,
         };
         if stands_for.is_some_and(|color| color != self.matte) { WebMatte::Other } else { self.matte_kind }
+    }
+
+    /// The entry presets are compared by: [`Self::written_matte_kind`], with an `Other` that holds white or black
+    /// counted as that entry, as settings saved before the list existed hold those.
+    fn compared_matte_kind(&self) -> WebMatte {
+        match (self.written_matte_kind(), self.matte) {
+            (WebMatte::Other, WHITE) => WebMatte::White,
+            (WebMatte::Other, BLACK) => WebMatte::Black,
+            (kind, _) => kind,
+        }
+    }
+
+    /// Whether `current` shows these settings apart from what belongs to the document.
+    fn is_shown_by(&self, current: &Self) -> bool {
+        let kind = self.compared_matte_kind();
+        kind == current.compared_matte_kind()
+            && *self
+                == SaveForWebOptions {
+                    matte: if kind.holds_color() { current.matte } else { self.matte },
+                    matte_kind: self.matte_kind,
+                    percent: self.percent,
+                    size: self.size,
+                    constrain_proportions: self.constrain_proportions,
+                    resample: self.resample,
+                    slices: self.slices.clone(),
+                    artboard: self.artboard,
+                    ..current.clone()
+                }
     }
 
     /// Whether the matte row shows: the matte fills the transparency of formats that cannot keep it.
@@ -751,22 +781,19 @@ impl WebPreset {
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
     /// resample method, the slices and the artboard. The matte is compared by its entry; its colour counts only for
-    /// an entry that holds one (a picked colour), not for one that stands for a colour or for no matte. The preset's
-    /// entry is the one applying it gives: a preset whose host wrote the colour alone holds a picked colour.
+    /// an entry that holds one (a picked colour), not for one that stands for a colour or for no matte. A picked white
+    /// or black counts as the White or Black entry, and a White or Black entry holding another colour as that picked
+    /// colour. A Foreground Color or Background Color preset is also what `current` shows when `current` holds its
+    /// saved colour as a picked one, which applying it gives a host without that colour.
     pub fn is_set_in(&self, current: &SaveForWebOptions) -> bool {
-        let own = &self.options;
-        let kind = own.settled_matte_kind();
-        own == &SaveForWebOptions {
-            matte: if kind.holds_color() { current.matte } else { own.matte },
-            matte_kind: if kind == current.matte_kind { own.matte_kind } else { current.matte_kind },
-            percent: own.percent,
-            size: own.size,
-            constrain_proportions: own.constrain_proportions,
-            resample: own.resample,
-            slices: own.slices.clone(),
-            artboard: own.artboard,
-            ..current.clone()
-        }
+        self.options.is_shown_by(current) || self.is_applied_in(current, None, None)
+    }
+
+    /// Whether `current` shows what applying the preset gives a host with these colours.
+    pub(super) fn is_applied_in(&self, current: &SaveForWebOptions, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) -> bool {
+        let mut applied = self.options.clone();
+        applied.settle_matte(foreground, background);
+        applied.is_shown_by(current)
     }
 }
 

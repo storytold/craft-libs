@@ -82,6 +82,8 @@ pub struct HostedSaveForWeb {
     /// The host's foreground and background colours, for the Matte list.
     foreground: Option<[u8; 3]>,
     background: Option<[u8; 3]>,
+    /// The matte entry and colour the settings came with, for [`Self::matte_colors`] called after [`Self::options`].
+    given_matte: (WebMatte, [u8; 3]),
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
@@ -185,11 +187,13 @@ impl HostedSaveForWeb {
     }
 
     /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
-    /// them. Without them those entries are disabled.
+    /// them. Without them those entries are disabled, and settings that name one hold their colour as a picked one.
     #[must_use]
     pub fn matte_colors(mut self, foreground: [u8; 3], background: [u8; 3]) -> Self {
         self.foreground = Some(foreground);
         self.background = Some(background);
+        // Settled before the colours were known, a host colour's entry became `Other`: settle what was given again.
+        (self.options.matte_kind, self.options.matte) = self.given_matte;
         self.options.settle_matte(self.foreground, self.background);
         self
     }
@@ -263,11 +267,13 @@ impl HostedSaveForWeb {
 
     /// A hosted dialog for the document `name` of `size` pixels showing `original` in the Original pane.
     pub fn new(name: impl Into<String>, size: PixelSize, original: SizedTexture) -> Self {
+        let options = SaveForWebOptions::default();
         HostedSaveForWeb {
+            given_matte: (options.matte_kind, options.matte),
             id: dialog_id("save-for-web"),
             name: name.into(),
             size,
-            options: SaveForWebOptions::default(),
+            options,
             presets: Vec::new(),
             animation: None,
             remember: None,
@@ -319,6 +325,7 @@ impl HostedSaveForWeb {
     /// The settings the dialog opens with.
     #[must_use]
     pub fn options(mut self, options: SaveForWebOptions) -> Self {
+        self.given_matte = (options.matte_kind, options.matte);
         self.options = options;
         self.options.clamp_exact_size(self.size);
         self.options.settle_matte(self.foreground, self.background);
@@ -659,13 +666,29 @@ impl StackDialog for HostedSaveForWeb {
     /// size, and the path takes no value for "no path". So this puts the typed state back instead. What the batch
     /// queued for the dialog's next pass and for the host (inputs, table edits, a press of Output Settings…) is
     /// dropped, so a refused batch starts nothing; what was queued before the batch stays.
+    ///
+    /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
+    /// refused when the entry stands for another colour, which would be lost.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let path = self.path.clone();
         let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
         let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
-        for (field, value) in fields {
-            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+        let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
+        if fields.iter().any(|(field, _)| field == "matte") {
+            ordered.sort_by_key(|(field, _)| field == "matteKind");
+        }
+        let mut colour = None;
+        for (field, value) in ordered {
+            let held = self.options.matte;
+            let set = self.set_json_field(ctx, field, value.clone()).and_then(|()| {
+                let lost = field == "matteKind" && colour == Some(held) && self.options.matte != held;
+                if lost { Err(FieldRefusal::Rejects(value).message(field)) } else { Ok(()) }
+            });
+            if field == "matte" {
+                colour = Some(self.options.matte);
+            }
+            if let Err(refusal) = set {
                 self.options = options;
                 self.path = path;
                 (self.view, self.frame, self.speed, self.zoom, self.done) = shown;

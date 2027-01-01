@@ -239,8 +239,9 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
-    let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
+    let is_held = |preset: &WebPreset| preset.is_applied_in(options, kit.foreground, kit.background);
+    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && is_held(preset));
+    let held = picked.or_else(|| presets.iter().find(|preset| is_held(preset))).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone());

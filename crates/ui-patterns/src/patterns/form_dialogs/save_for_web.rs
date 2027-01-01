@@ -288,15 +288,25 @@ impl OptimizeRows {
         OptimizeRequest { desired_k: self.desired_k(), start: self.start, scope: self.scope, options: options.clone() }
     }
 
-    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its reason.
-    fn answered(&mut self, answer: &Result<OptimizeAnswer, Label>, options: &mut SaveForWebOptions) {
+    /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its
+    /// reason. The matte of found options is settled for the host's `foreground` and `background`, so the result line
+    /// compares what the settings hold.
+    fn answered(
+        &mut self,
+        answer: &Result<OptimizeAnswer, Label>,
+        options: &mut SaveForWebOptions,
+        foreground: Option<[u8; 3]>,
+        background: Option<[u8; 3]>,
+    ) {
         match answer {
             Ok(found) => {
                 self.close();
-                if let Some(taken) = &found.options {
+                let mut found = found.clone();
+                if let Some(taken) = &mut found.options {
+                    taken.settle_matte(foreground, background);
                     *options = taken.clone();
                 }
-                self.answer = Some(found.clone());
+                self.answer = Some(found);
             }
             Err(reason) => self.refused = Some(reason.clone()),
         }
@@ -681,10 +691,12 @@ pub struct SaveForWebDialog<'a> {
     /// The label of the confirming button; Save… unless the host names another.
     #[prop]
     ok_label: Option<Label>,
-    /// The host's foreground colour, for the Matte list's Foreground Color; without it that entry is disabled.
+    /// The host's foreground colour, for the Matte list's Foreground Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
     #[prop]
     foreground: Option<[u8; 3]>,
-    /// The host's background colour, for the Matte list's Background Color; without it that entry is disabled.
+    /// The host's background colour, for the Matte list's Background Color; without it that entry is disabled, and
+    /// settings that name it hold their colour as a picked one.
     #[prop]
     background: Option<[u8; 3]>,
     /// What automation sets on the dialog's own state, applied once.
@@ -856,7 +868,7 @@ impl<'a> SaveForWebDialog<'a> {
             let view_before = live.view;
 
             if let Some(answer) = &optimize_answer {
-                live.optimize.answered(answer, options);
+                live.optimize.answered(answer, options, foreground, background);
             }
             if let Some(bytes) = optimize_start {
                 live.optimize.started(bytes);

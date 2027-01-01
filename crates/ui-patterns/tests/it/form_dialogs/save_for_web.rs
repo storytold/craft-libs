@@ -2079,6 +2079,72 @@ fn a_preset_with_a_colour_written_alone_is_recognised_once_applied() {
     assert!(!preset.is_set_in(&picked), "another picked colour is another setting");
 }
 
+/// Settings saved before the Matte list existed hold white as a picked colour: the White presets are still the ones in
+/// use, and such a preset is what default settings show. Another picked colour is another setting.
+#[trial]
+fn settings_saved_before_the_matte_list_still_match_white_presets() {
+    let mut json = serde_json::to_value(SaveForWebOptions::default()).expect("the settings serialise");
+    json.as_object_mut().expect("an object").remove("matteKind");
+    let mut old: SaveForWebOptions = serde_json::from_value(json).expect("older settings are read");
+
+    assert!(WebPreset::new("White", SaveForWebOptions::default()).is_set_in(&old), "the White preset is in use");
+    assert!(WebPreset::new("Saved before", old.clone()).is_set_in(&SaveForWebOptions::default()), "and the other way round");
+    old.matte = [12, 34, 56];
+    assert!(!WebPreset::new("White", SaveForWebOptions::default()).is_set_in(&old), "another colour is another setting");
+}
+
+/// Settings that name a host colour the host does not give hold their saved colour as a picked one, so the list does
+/// not show an entry it disables; a preset applied so is still the one in use. Colours given after the settings keep
+/// the entry.
+#[trial]
+fn a_host_colour_entry_without_the_colour_is_a_picked_colour() {
+    let mut saved = SaveForWebOptions::default();
+    saved.matte_kind = WebMatte::Background;
+    saved.matte = [200, 0, 0];
+    let preset = WebPreset::new("Over background", saved.clone());
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(vec![preset.clone()]));
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+        web.set_json_field(fixture.ctx(), "preset", serde_json::json!("Over background")).expect("the preset is in the list");
+        assert_eq!(web.current().matte_kind, WebMatte::Other, "the entry is not one the list offers");
+        assert_eq!(web.current().matte_color(), Some([200, 0, 0]), "the saved colour stays");
+        assert!(preset.is_set_in(web.current()), "the applied preset is the one in use");
+    }
+    fixture.settle();
+    assert_eq!(matte_value(&fixture).as_deref(), Some("Other…"));
+
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(saved).matte_colors([1, 2, 3], [4, 5, 6]);
+    assert_eq!(web.current().matte_kind, WebMatte::Background, "the colours given afterwards keep the entry");
+    assert_eq!(web.current().matte_color(), Some([4, 5, 6]));
+}
+
+/// A batch that sets the matte's colour and its entry gives the same result in either order, and one whose entry stands
+/// for another colour is refused rather than losing that colour.
+#[trial]
+fn a_batch_of_matte_colour_and_entry_does_not_depend_on_their_order() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    for (entry, kind) in [("black", WebMatte::Black), ("none", WebMatte::None), ("other", WebMatte::Other)] {
+        let mut batch = [("matte".to_owned(), serde_json::json!([0, 0, 0])), ("matteKind".to_owned(), serde_json::json!(entry))];
+        for _ in 0..2 {
+            web.set_json_field(fixture.ctx(), "matteKind", serde_json::json!("white")).expect("White is offered");
+            web.set_json_fields(fixture.ctx(), &batch).expect("the colour fits the entry");
+            assert_eq!(web.current().matte_kind, kind, "{entry}");
+            batch.reverse();
+        }
+    }
+
+    web.set_json_field(fixture.ctx(), "matteKind", serde_json::json!("white")).expect("White is offered");
+    let mut batch = [("matte".to_owned(), serde_json::json!([9, 8, 7])), ("matteKind".to_owned(), serde_json::json!("black"))];
+    for _ in 0..2 {
+        assert!(web.set_json_fields(fixture.ctx(), &batch).is_err(), "Black is not that colour");
+        assert_eq!(web.current().matte_kind, WebMatte::White, "a refused batch changes nothing");
+        batch.reverse();
+    }
+}
+
 /// Types `text` in the number field named `label` and moves on with Tab.
 fn type_number(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture
