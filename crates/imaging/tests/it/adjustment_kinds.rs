@@ -5,12 +5,12 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_imaging::ui::adjust::{AdjustmentKind, AdjustmentsPanel};
+use craft_imaging::ui::adjust::{AdjustWords, AdjustmentKind, AdjustmentsPanel};
 use craft_ui::contract::{Role, tooltip::hovered_hint};
 use craft_ui::primitives::has_icon;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Event, Key, Modifiers};
+use egui::{Event, Key, Modifiers, vec2};
 
 /// Every kind's glyph is in the catalog and is its own, so the Adjustments panel's buttons and the Layers panel's
 /// adjustment rows tell the kinds apart.
@@ -94,4 +94,50 @@ fn a_disabled_kind_is_not_picked_and_does_not_stop_the_arrow_keys() {
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(picked.take(), [AdjustmentKind::Invert], "the arrow keys go on past the disabled button");
+}
+
+/// Whatever the panel's width, a tile paints its kind's whole name, in the order of [`AdjustmentKind::ALL`], and each
+/// group begins below the one before it.
+#[trial]
+fn every_tile_shows_its_whole_name_and_each_group_starts_a_row() {
+    for width in [180.0, 260.0, 488.0] {
+        let mut fixture = Fixture::new(|ui| _ = AdjustmentsPanel::new("Adjustments").tiles().show(ui));
+        fixture.room(vec2(width, 1200.0)).settle();
+        let words = AdjustWords::default();
+        let tiles = fixture.by_role(Role::BUTTON);
+        let names: Vec<&str> = tiles.iter().filter_map(|tile| fixture.tree().name_of(tile.node)).collect();
+        assert_eq!(names, AdjustmentKind::ALL.map(|kind| kind.label(&words).as_str().to_owned()), "{width}: one named button a kind");
+        for (tile, name) in tiles.iter().zip(&names) {
+            let runs: Vec<_> = fixture.texts().iter().filter(|run| tile.rect.contains(run.rect.center())).collect();
+            let painted: String = runs.iter().map(|run| run.text.as_str()).collect();
+            let letters = |text: &str| text.split_whitespace().collect::<String>();
+            assert_eq!(letters(&painted), letters(name), "{width}: the tile paints its name");
+            assert!(runs.iter().all(|run| !run.elided && tile.rect.contains_rect(run.rect)), "{width}: {name} is cut off");
+        }
+        for first in [AdjustmentKind::Levels, AdjustmentKind::HueSaturation, AdjustmentKind::Invert] {
+            let at = AdjustmentKind::ALL.iter().position(|kind| *kind == first).expect("a kind of the panel");
+            let above = tiles[..at].iter().map(|tile| tile.rect.bottom()).fold(f32::MIN, f32::max);
+            assert!(tiles[at].rect.top() > above, "{width}: {first:?} starts a row below the group before it");
+        }
+    }
+}
+
+/// The tiles are one stop for Tab. Right goes through every group in order, Down goes to the tile below, and Enter picks.
+#[trial]
+fn the_arrow_keys_go_from_one_group_of_tiles_to_the_next() {
+    const KINDS: [AdjustmentKind; 4] = [AdjustmentKind::Light, AdjustmentKind::Grain, AdjustmentKind::Levels, AdjustmentKind::Curves];
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let picks = picked.clone();
+    let mut fixture = Fixture::new(move |ui| picks.borrow_mut().extend(AdjustmentsPanel::new("Adjustments").kinds(&KINDS).tiles().show(ui).picked));
+    fixture.room(vec2(260.0, 600.0)).settle();
+    let mut press = |key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        picked.take()
+    };
+    assert_eq!(press(Key::Tab), [AdjustmentKind::Light]);
+    assert_eq!(press(Key::ArrowRight), [AdjustmentKind::Grain]);
+    assert_eq!(press(Key::ArrowRight), [AdjustmentKind::Levels], "Right leaves the first group for the second");
+    assert_eq!(press(Key::ArrowUp), [AdjustmentKind::Light], "Up goes to the tile above, in the group before");
+    assert_eq!(press(Key::ArrowDown), [AdjustmentKind::Levels], "Down goes back to the tile below");
 }

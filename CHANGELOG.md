@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: the Adjustments panel shows names under its icons, in groups
+
+- `AdjustmentsPanel::tiles` shows each kind as a tile, its name under its icon on up to two lines. A divider sets the
+  four groups of `AdjustmentKind::ALL` apart, and the arrow keys go on from one group to the next. Without it the panel
+  stays a grid of icons.
+- `AdjustmentKind` has the kinds `Light`, `ClarityDehaze` and `Grain`, with their titles in `AdjustWords`, and the
+  catalog has the glyph `adjustment_grain`.
+- `AdjustmentKind::ALL` lists the 19 kinds group by group, and the title of `Vibrance` is "Color and vibrance". A panel
+  that gives no `kinds` offers the three new ones too.
+
 ### craft-ui: typing stays in the field that opened a list in its own window
 
 - A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes

@@ -3,14 +3,17 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Metrics, NavShape, Proposal, Roving, Sense};
-use craft_ui::buttons::{IconButton, IconButtonStyle};
+use craft_behavior::{ColumnWidth, Metrics, NavShape, Proposal, Roving, Sense};
+use craft_ui::buttons::{Arrangement, Button, IconButton, IconButtonStyle};
 use craft_ui::contract::{
     BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, Meta as _, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
     ShowContainer as _, Sizing, TooltipSpec, clicked,
 };
+use craft_ui::display::Divider;
+use craft_ui::layout::{CellAlign, GridFit};
+use craft_ui::layout_components::Grid;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
+use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx, Variant};
 use egui::{Response, Ui};
 
 use super::{AdjustWords, AdjustmentKind};
@@ -36,7 +39,8 @@ impl Outcome for AdjustmentsPanelOutput {
     }
 }
 
-/// A grid of icon buttons in one roving group; the app picks which kinds it offers (default all).
+/// A grid of icon buttons in one roving group; the app picks which kinds it offers (default all). As
+/// [`tiles`](Self::tiles), each kind shows its name under its icon, in groups.
 ///
 /// - Each button shows the kind's icon and is named, and has its tooltip, by the kind's title. The buttons keep the
 ///   order of [`AdjustmentKind::ALL`], or of the subset given to [`kinds`](Self::kinds), and wrap to the width the
@@ -50,12 +54,13 @@ pub struct AdjustmentsPanel<'a> {
     kinds: &'a [AdjustmentKind],
     disabled: &'a [(AdjustmentKind, Option<Label>)],
     glyphs: Option<GlyphRole>,
+    tiles: bool,
 }
 
 impl<'a> AdjustmentsPanel<'a> {
     /// A panel named `label` offering every kind.
     pub fn new(label: impl Into<Label>) -> Self {
-        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, disabled: &[], glyphs: None }
+        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, disabled: &[], glyphs: None, tiles: false }
     }
 
     /// Offers only `kinds`, in that order.
@@ -78,9 +83,78 @@ impl<'a> AdjustmentsPanel<'a> {
         self
     }
 
+    /// Shows each kind as a tile, its name under its icon on up to two lines, in place of the bare icon. The tiles are
+    /// as wide as the widest name needs, and a divider sets the groups of [`AdjustmentKind::ALL`] apart; the arrow keys
+    /// go on from one group to the next.
+    pub fn tiles(mut self) -> Self {
+        self.tiles = true;
+        self
+    }
+
     /// Draws the grid and reports the picked kind.
     pub fn show(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
-        let AdjustmentsPanel { label, kinds, disabled, glyphs } = self;
+        if self.tiles { self.show_tiles(ui) } else { self.show_icons(ui) }
+    }
+
+    /// `button` for `kind`, named and with its tooltip: disabled, with the reason, when the app disabled the kind.
+    fn offered<B: craft_ui::contract::Props>(&self, button: B, kind: AdjustmentKind, env: &Env, words: &AdjustWords) -> B {
+        let name = kind.label(words);
+        let mut button = button.id_salt(kind.key()).label(name.clone());
+        let mut tooltip = TooltipSpec::new(name.clone());
+        if let Some((_, reason)) = self.disabled.iter().find(|(refused, _)| *refused == kind) {
+            button = button.enabled(false);
+            if let Some(reason) = reason {
+                let (name, reason) = (env.view().resolve(&name), env.view().resolve(reason));
+                tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", reason.as_str())]));
+                button = button.description(reason.as_str());
+            }
+        }
+        button.tooltip(tooltip)
+    }
+
+    /// The tile of `kind`.
+    fn tile(&self, kind: AdjustmentKind, env: &Env, words: &AdjustWords) -> Button<'static> {
+        let name = kind.label(words);
+        let painted = two_lines(env.view().resolve(&name).as_str());
+        let tile = Button::new(name).icon(kind.icon()).painted(painted).arrangement(Arrangement::Stacked).variant(Variant::GHOST);
+        let tile = match self.glyphs {
+            Some(role) => tile.glyphs(role),
+            None => tile,
+        };
+        self.offered(tile.sizing(Sizing::FillWidth), kind, env, words)
+    }
+
+    fn show_tiles(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
+        let env = Env::of(ui);
+        let words = env.words::<AdjustWords>();
+        let (gap, room) = (BUTTON_GAP.points(ui), ui.available_width());
+        let ideal = |kind: &AdjustmentKind| self.tile(*kind, &env, &words).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
+        let side = self.kinds.iter().map(ideal).fold(0.0, f32::max).ceil().min(room);
+        let groups: Vec<&[AdjustmentKind]> = self.kinds.chunk_by(|a, b| a.group() == b.group()).collect();
+        let most = groups.iter().map(|group| group.len()).max().unwrap_or(1);
+        let columns = vec![ColumnWidth::Fixed(side); columns_within(room, side, gap, most)];
+        let mut picked = None;
+        let props = ContainerProps::new().layout(BodyLayout::Stack).roving(Roving::new(NavShape::PlacedRows));
+        let shown = ButtonGrid::of(self.label.clone(), props, self.glyphs).show(ui, |ui, _| {
+            for (at, group) in groups.iter().enumerate() {
+                if at > 0 {
+                    Divider::horizontal().id_salt(("divider", at)).show(ui);
+                }
+                let grid = Grid::of_columns(columns.clone()).fit(GridFit::Fixed).cells(CellAlign::Top).gap(BUTTON_GAP);
+                grid.id_salt(("group", at)).show(ui, |ui, _| {
+                    for &kind in *group {
+                        if clicked(&self.tile(kind, &env, &words).show(ui)) {
+                            picked = Some(kind);
+                        }
+                    }
+                });
+            }
+        });
+        AdjustmentsPanelOutput { response: shown.output, picked }
+    }
+
+    fn show_icons(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
+        let (kinds, glyphs) = (self.kinds, self.glyphs);
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
         let gap = BUTTON_GAP.points(ui);
@@ -94,25 +168,29 @@ impl<'a> AdjustmentsPanel<'a> {
         };
         let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len(), button);
         let mut picked = None;
-        let shown = ButtonGrid::new(label, columns, glyphs).show(ui, |ui, _| {
+        let shown = ButtonGrid::new(self.label.clone(), columns, glyphs).show(ui, |ui, _| {
             for &kind in kinds {
-                let name = kind.label(&words);
-                let mut button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone());
-                let mut tooltip = TooltipSpec::new(name.clone());
-                if let Some((_, reason)) = disabled.iter().find(|(refused, _)| *refused == kind) {
-                    button = button.enabled(false);
-                    if let Some(reason) = reason {
-                        let (name, reason) = (env.view().resolve(&name), env.view().resolve(reason));
-                        tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", reason.as_str())]));
-                        button = button.description(reason.as_str());
-                    }
-                }
-                if clicked(&button.tooltip(tooltip).show(ui)) {
+                if clicked(&self.offered(IconButton::new(kind.icon()), kind, &env, &words).show(ui)) {
                     picked = Some(kind);
                 }
             }
         });
         AdjustmentsPanelOutput { response: shown.output, picked }
+    }
+}
+
+/// How many of `count` buttons of the width `side` fit across `width` with `gap` between them, at least one.
+fn columns_within(width: f32, side: f32, gap: f32, count: usize) -> usize {
+    (((width + gap) / (side + gap)).floor() as usize).clamp(1, count.max(1))
+}
+
+/// The name as a tile paints it. A stacked button breaks a long label at the space nearest its middle; "&" stays on the
+/// first line ("Black &", "White"), and a name without a space breaks after its slash ("Hue/", "Saturation").
+fn two_lines(name: &str) -> String {
+    let slash = || name.split_once('/').filter(|_| !name.contains(' ')).map(|(first, rest)| (format!("{first}/"), rest));
+    match name.split_once(" & ").map(|(first, rest)| (format!("{first} &"), rest)).or_else(slash) {
+        Some((first, rest)) if !rest.is_empty() => format!("{first}\n{rest}"),
+        _ => name.to_owned(),
     }
 }
 
@@ -145,16 +223,17 @@ impl ButtonGrid {
             cx.adjusted_style(own.clone()) != own
         };
         let side = if changed { button() } else { cx.tokens.size.control.md };
-        (((width + gap) / (side + gap)).floor() as usize).clamp(1, count.max(1))
+        columns_within(width, side, gap, count)
     }
 
     fn new(label: Label, columns: usize, glyphs: Option<GlyphRole>) -> Self {
-        let mut props = ContainerProps::new()
-            .pad(Pad::None)
-            .sizing(Sizing::FillWidth)
-            .layout(BodyLayout::row().wrap(true))
-            .body_gap(BUTTON_GAP)
-            .roving(Roving::new(NavShape::wrapped_grid(columns)));
+        let props = ContainerProps::new().layout(BodyLayout::row().wrap(true)).roving(Roving::new(NavShape::wrapped_grid(columns)));
+        ButtonGrid::of(label, props, glyphs)
+    }
+
+    /// The group over `props`, which sets its layout and how the arrow keys move in it.
+    fn of(label: Label, props: ContainerProps, glyphs: Option<GlyphRole>) -> Self {
+        let mut props = props.pad(Pad::None).sizing(Sizing::FillWidth).body_gap(BUTTON_GAP);
         if let Some(role) = glyphs {
             props = props.child_glyphs(role);
         }

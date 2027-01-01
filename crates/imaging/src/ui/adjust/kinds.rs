@@ -41,28 +41,57 @@ pub enum AdjustmentKind {
     SelectiveColor,
     /// Color Lookup.
     ColorLookup,
+    /// Light: exposure, contrast, highlights, shadows, whites and blacks.
+    Light,
+    /// Clarity and dehaze.
+    ClarityDehaze,
+    /// Grain.
+    Grain,
 }
 
 impl AdjustmentKind {
-    /// Every kind, in the panel's order.
-    pub const ALL: [AdjustmentKind; 16] = [
+    /// Every kind, in the panel's order, group by group: tone and colour at a glance, tone by level, colour, and effects.
+    pub const ALL: [AdjustmentKind; 19] = [
+        AdjustmentKind::Light,
         AdjustmentKind::BrightnessContrast,
+        AdjustmentKind::Vibrance,
+        AdjustmentKind::ClarityDehaze,
+        AdjustmentKind::Grain,
         AdjustmentKind::Levels,
         AdjustmentKind::Curves,
         AdjustmentKind::Exposure,
-        AdjustmentKind::Vibrance,
         AdjustmentKind::HueSaturation,
         AdjustmentKind::ColorBalance,
         AdjustmentKind::BlackWhite,
         AdjustmentKind::PhotoFilter,
         AdjustmentKind::ChannelMixer,
+        AdjustmentKind::ColorLookup,
+        AdjustmentKind::SelectiveColor,
         AdjustmentKind::Invert,
         AdjustmentKind::Posterize,
         AdjustmentKind::Threshold,
         AdjustmentKind::GradientMap,
-        AdjustmentKind::SelectiveColor,
-        AdjustmentKind::ColorLookup,
     ];
+
+    /// The group the kind stands in, in the order of [`ALL`](Self::ALL).
+    pub(super) fn group(self) -> u8 {
+        match self {
+            AdjustmentKind::Light
+            | AdjustmentKind::BrightnessContrast
+            | AdjustmentKind::Vibrance
+            | AdjustmentKind::ClarityDehaze
+            | AdjustmentKind::Grain => 0,
+            AdjustmentKind::Levels | AdjustmentKind::Curves | AdjustmentKind::Exposure => 1,
+            AdjustmentKind::HueSaturation
+            | AdjustmentKind::ColorBalance
+            | AdjustmentKind::BlackWhite
+            | AdjustmentKind::PhotoFilter
+            | AdjustmentKind::ChannelMixer
+            | AdjustmentKind::ColorLookup
+            | AdjustmentKind::SelectiveColor => 2,
+            AdjustmentKind::Invert | AdjustmentKind::Posterize | AdjustmentKind::Threshold | AdjustmentKind::GradientMap => 3,
+        }
+    }
 
     /// The kind's key (`"brightnessContrast"`): the suffix of the app's `layer.newAdjustmentLayer.{key}` command.
     pub fn key(self) -> &'static str {
@@ -83,6 +112,9 @@ impl AdjustmentKind {
             AdjustmentKind::GradientMap => "gradientMap",
             AdjustmentKind::SelectiveColor => "selectiveColor",
             AdjustmentKind::ColorLookup => "colorLookup",
+            AdjustmentKind::Light => "light",
+            AdjustmentKind::ClarityDehaze => "clarityDehaze",
+            AdjustmentKind::Grain => "grain",
         }
     }
 
@@ -105,6 +137,9 @@ impl AdjustmentKind {
             AdjustmentKind::GradientMap => "adjustment_gradient_map",
             AdjustmentKind::SelectiveColor => "adjustment_selective_color",
             AdjustmentKind::ColorLookup => "adjustment_color_lookup",
+            AdjustmentKind::Light => "sun",
+            AdjustmentKind::ClarityDehaze => "contrast",
+            AdjustmentKind::Grain => "adjustment_grain",
         })
     }
 
@@ -115,7 +150,7 @@ impl AdjustmentKind {
             AdjustmentKind::Levels => words.levels.clone(),
             AdjustmentKind::Curves => words.curves.clone(),
             AdjustmentKind::Exposure => words.exposure.clone(),
-            AdjustmentKind::Vibrance => words.vibrance.clone(),
+            AdjustmentKind::Vibrance => words.color_vibrance.clone(),
             AdjustmentKind::HueSaturation => words.hue_saturation.clone(),
             AdjustmentKind::ColorBalance => words.color_balance.clone(),
             AdjustmentKind::BlackWhite => words.black_white.clone(),
@@ -127,6 +162,9 @@ impl AdjustmentKind {
             AdjustmentKind::GradientMap => words.gradient_map.clone(),
             AdjustmentKind::SelectiveColor => words.selective_color.clone(),
             AdjustmentKind::ColorLookup => words.color_lookup.clone(),
+            AdjustmentKind::Light => words.light.clone(),
+            AdjustmentKind::ClarityDehaze => words.clarity_dehaze.clone(),
+            AdjustmentKind::Grain => words.grain.clone(),
         }
     }
 }
