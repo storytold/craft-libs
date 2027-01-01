@@ -439,9 +439,9 @@ pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect,
 /// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the
 /// canvas's momentary command, and the primary press then pans), and, when the modal is in the canvas's own viewport,
 /// removes the presses on the canvas that the reach does not admit: egui's modal gate leaves such a canvas with no press
-/// target, which would let any press through that the scrim's clear rect uncovers. Returns whether it removed an event,
-/// and the hole as the hook sees it for any viewport, as Space over the canvas is the canvas's in the window that has the
-/// keys too: whoever asks the hole about a place first checks that the place is in `Hole::viewport`.
+/// target, which would let any press through that the scrim's clear rect uncovers. Returns the hole as the hook sees it,
+/// and whether it removed an event. It returns the hole for any viewport, as Space over the canvas is the canvas's in the
+/// window that has the keys too: whoever asks the hole about a place first checks that the place is in `Hole::viewport`.
 pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (Option<Hole>, bool) {
     let Some(mut hole) = open_hole(ctx) else {
         Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (false, false));
