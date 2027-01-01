@@ -28,6 +28,10 @@ const OVERSCAN: f64 = 600.0;
 const HEAVY: usize = 64 * 1024;
 /// The rows whose places are kept from pass to pass.
 const PLACED: usize = 1024;
+/// The seconds in which a new row has to come into view to fade in: longer than it may wait for its fonts.
+const NEW: f64 = 2.0;
+/// The most rows that fade in at a time: more than any view shows.
+const MOST_NEW: usize = 256;
 /// The room around the words in place of a row that cannot be shown, and under it.
 const BROKEN_INSET: f32 = 8.0;
 
@@ -71,6 +75,15 @@ struct Placed {
     used: u64,
 }
 
+/// A row that fades in.
+#[derive(Clone, Copy, Default)]
+struct Appearing {
+    /// When the list was first shown since the app said so.
+    since: Option<f64>,
+    /// The pass it was shown in last.
+    shown: Option<u64>,
+}
+
 /// A row as it was painted last, for when it is written again and its new text waits for a font.
 struct PaintedRow {
     content: ContentHash,
@@ -96,8 +109,8 @@ struct Rest<K> {
     reveal: Option<(K, RevealAlign)>,
     /// The row that gets the focus once it shows.
     focus: Option<K>,
-    /// The rows that fade in, each with the pass it was shown in last.
-    appear: HashMap<K, Option<u64>>,
+    /// The rows that fade in.
+    appear: HashMap<K, Appearing>,
     broken: Broken<K>,
     pass: u64,
 }
@@ -213,10 +226,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         self.window.list_mut().hold(key)
     }
 
-    /// Lets the row of `key` fade in when it is next shown:one that the app is adding. It has its place and its whole height
-    /// from the start, and so do the rows around it. Where motion is turned off it is there at once.
+    /// Lets the row of `key` fade in when it is next shown: one that the app is adding. It has its place and its whole height
+    /// from the start, and so do the rows around it. Where motion is turned off it is there at once, and so is one that does not
+    /// come into view within two seconds of the list being shown.
     pub fn fade_in(&mut self, key: K) {
-        self.rest.appear.insert(key, None);
+        if self.rest.appear.len() < MOST_NEW {
+            self.rest.appear.insert(key, Appearing::default());
+        }
     }
 
     /// Goes to the last row and stays there while rows are added.
@@ -581,12 +597,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
         let out = list.show_items(ui, &source, &mut |key, cx| {
             let (plan, placed) = source.to_paint(key, cx);
             let row = PlanRow::new(plan).placed(placed);
-            let appears = appear.borrow_mut().get_mut(key).map(|shown| *shown = Some(pass)).is_some();
+            let appears = appear.borrow_mut().get_mut(key).map(|row| row.shown = Some(pass)).is_some();
             let row = if appears { row.appears(true) } else { row };
             if source.is_broken(cx.at) { row.cards(|_| CardPaint::new(CardKind::Outline)) } else { dress(key, row) }
         });
-        // One that has left the view was there, and is when it comes back.
-        rest.appear.retain(|_, shown| shown.is_none_or(|shown| shown == pass));
+        // One that has left the view was there, and is when it comes back. One that comes late is new to nobody.
+        let now = frame::clock(ui.ctx());
+        rest.appear.retain(|_, row| row.shown.map_or(now - *row.since.get_or_insert(now) < NEW, |shown| shown == pass));
         if is_known {
             focus::request(ui.ctx(), focus::FocusTarget::Id(out.response.id));
         }

@@ -768,6 +768,37 @@ fn a_new_message_fades_in_at_its_whole_height() {
     }
 }
 
+/// Messages that come in while the person reads elsewhere are not new any more when the person goes to them later, however many
+/// they were, and the next one that comes at the end fades in again.
+#[trial]
+fn a_message_that_came_long_ago_does_not_fade_in() {
+    let jobs = jobs();
+    let mut rig = Rig::new(Messages::plain(300), RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+    rig.finish(&jobs);
+    rig.rows.insert(300, 300..900);
+    (300..900).for_each(|key| rig.state.fade_in(key));
+    for _ in 0..180 {
+        jobs.run_all();
+        rig.frame(Vec::new());
+    }
+    rig.state.follow_end();
+    rig.frame(Vec::new());
+    let at_first = ink(&mut rig, 899).expect("it is painted");
+    for _ in 0..60 {
+        rig.frame(Vec::new());
+    }
+    assert_eq!(Some(at_first), ink(&mut rig, 899), "it was there for seconds");
+
+    rig.rows.insert(900, 900..901);
+    rig.state.fade_in(900);
+    rig.frame(Vec::new());
+    let at_first = ink(&mut rig, 900).expect("it is painted");
+    for _ in 0..60 {
+        rig.frame(Vec::new());
+    }
+    assert!(ink(&mut rig, 900).is_some_and(|full| at_first < full / 2), "the next one fades in");
+}
+
 /// A text so long that no frame has the time for it shows as a bubble, whose light moves, or stands still where motion is
 /// reduced, until a job has laid it out.
 #[trial]

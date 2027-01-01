@@ -124,7 +124,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   closes, or rows after it do. `RichListState::hold` and `ListWindow::hold` do this for a change that comes from elsewhere.
   A list that follows its end stops that then, until the person scrolls to the end or the app calls `follow_end`.
 - A `SavedPosition` can be saved to disk with serde, by a key that `map_key` gives it where the list's own has none.
-- `RichListState::reveal_and_focus` gives the keyboard focus to the row it goes to, and `fade_in` fades a new row in.
+- `RichListState::reveal_and_focus` gives the keyboard focus to the row it goes to, and `fade_in` fades a new row in
+  that comes into view within two seconds.
 - The accessible name of a long row is its start, and each of its texts is a paragraph in it.
 - A plan that panics loses its own row only, in place of which a line says so (`RichListState::take_broken`).
 - `RichRows` has to give `content` and `position`: the ways they had by default go through all of a text or of the list.
