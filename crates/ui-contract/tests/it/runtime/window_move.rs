@@ -7,7 +7,7 @@ use craft_behavior::{Cursor, CursorIcon};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_ui::contract::overlay::Resize;
 use craft_ui::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, Overlay, Props as _, Role, Show as _,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, Overlay, Pad, Props as _, Role, Show as _,
     ShowContainer as _, Sizing,
 };
 use craft_ui::runtime::InstallSpec;
@@ -249,6 +249,37 @@ fn a_full_window_container_in_its_own_window_moves_and_resizes_it() {
     assert!(sent.contains(&ViewportCommand::StartDrag), "a drag of the title row moves the window: {sent:?}");
     let sent = drag(pos2(WINDOW.x - 1.0, WINDOW.y / 2.0), vec2(-20.0, 0.0), |events| rig.frame(&windows, vec![], events));
     assert_eq!(resizes(&sent), [ResizeDirection::East], "a drag of the right edge resizes the window: {sent:?}");
+}
+
+/// The bands that move one OS window share its double click: of two layers side by side that move the window they are
+/// shown in, one press may go down on each. The bands of two layers that move by themselves share none.
+#[trial]
+fn a_double_click_may_cross_the_bands_that_move_one_window() {
+    for (moves_window, doubles) in [(true, 1), (false, 0)] {
+        let windows = root(WindowChrome::Integrated);
+        let [left, right] = [100.0, 200.0].map(|x| {
+            let strip = Overlay::modal_chrome(Rect::from_min_size(pos2(x, 300.0), HEADER));
+            let mut rig = Rig::new(Mount::Layer(strip.moves_window(moves_window).movable(!moves_window)));
+            rig.props = rig.props.pad(Pad::None);
+            rig
+        });
+        let frame = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                ui.push_id("left", |ui| left.show(ui));
+                ui.push_id("right", |ui| right.show(ui));
+            });
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let seam = left.header.get().right_center();
+        assert!((right.header.get().left() - seam.x).abs() < 0.5, "the bands touch: {:?} and {:?}", left.header.get(), right.header.get());
+        let (first, second) = (seam - vec2(1.0, 0.0), seam + vec2(1.0, 0.0));
+        for event in [moved(first), press(first), release(first), moved(second), press(second), release(second)] {
+            frame(vec![event]);
+        }
+        assert_eq!((left.doubles.get(), right.doubles.get()), (0, doubles), "the bands move the window: {moves_window}");
+    }
 }
 
 /// Where an edge grip and a corner grip meet, the corner wins: a drag a pixel or two in from a corner of a window the

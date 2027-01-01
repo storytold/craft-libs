@@ -366,6 +366,10 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// The name Save Settings… is asking for, while its rows are open.
+    save_settings: Option<options::SettingsDraft>,
+    /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
+    repopulate: bool,
 }
 
 #[derive(Clone)]
@@ -407,6 +411,8 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            save_settings: None,
+            repopulate: false,
         }
     }
 }
@@ -1015,6 +1021,12 @@ impl<'a> SaveForWebDialog<'a> {
             let four_up_changed = live.view == WebView::FourUp && four_up != live.four_up;
             live.four_up = four_up;
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before || four_up_changed {
+                live.revision += 1;
+            }
+            // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
+            // drops a waiting Four-Up choice, and a held Save or Done with it, so the choice resolves first.
+            if live.repopulate && live.pending_variant.is_none() {
+                live.repopulate = false;
                 live.revision += 1;
             }
             if live.frame != frame_before
