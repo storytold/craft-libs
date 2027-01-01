@@ -1,8 +1,9 @@
 //! RAW Develop's Save Images: the Save Options window, the one-click presets, the progress of a running save, and the
 //! rules of the options (file names, Begin Numbering, Resize to Fit) the app's writer shares.
 
+use craft_behavior::PixelSize;
 use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, SaveFit, SaveFormat, SaveImagesOptions, SavePreset};
-use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, SaveProgress};
+use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, RawTarget, SaveProgress};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::trial;
 use serde_json::json;
@@ -59,6 +60,22 @@ fn save_writes_the_selected_raws_and_the_next_window_starts_after_the_last_numbe
     let next = &harness.fields()["saveImages"]["options"];
     assert!(next["begin"].as_u64() > Some(10), "Begin Numbering moves on past the last number used");
     assert_eq!(next["parts"], numbered(), "the rest is remembered");
+}
+
+#[trial]
+fn appending_keeps_save_names_at_their_filmstrip_positions() {
+    for (inputs, shown_example) in [(vec![NameInput::new("ORIGINAL.CR3")], json!("ORIGINAL_007.jpg")), (Vec::new(), json!(null))] {
+        let shown = settings(0.0, 0.0);
+        let open = RawDevelopOpen::new(NAMES[0], PixelSize::new(400, 200), RawTarget::OpenRaw, shown.clone()).save_images(FORMATS.to_vec(), inputs);
+        let mut harness = Harness::new(open);
+        harness.with(|hosted| hosted.workspace_mut().push_item(RawFilmItem::new(NAMES[1]), NameInput::new("LATE.CR3")));
+        harness.set("saveImages", json!(true)).expect("the Save Options window opens");
+        harness.set("saveOptions", json!({"parts": numbered(), "begin": 7})).expect("the window takes the naming");
+        assert_eq!(harness.fields()["saveImages"]["example"], shown_example, "the opening input stays with the first raw");
+
+        harness.with(|hosted| hosted.workspace_mut().show_item(1, shown.clone(), shown, None));
+        assert_eq!(harness.fields()["saveImages"]["example"], "LATE_007.jpg", "the appended input follows its raw");
+    }
 }
 
 #[trial]

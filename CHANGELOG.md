@@ -106,7 +106,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-imaging: RAW Develop's filmstrip takes a raw that finished loading later
 
 - `RawDevelopWorkspace::push_item` adds a tile while the workspace is open, so an app can show the first of several raws
-  without waiting for the others. The raw shown, the selection and the undo steps stay, and the new count is announced.
+  without waiting for the others. If there was no filmstrip, the shown raw becomes the first tile and is selected alone.
+  The raw shown and the undo steps stay, and the new count is announced.
 
 ### craft-artcraft-ui: a panel with the person's own pictures
 

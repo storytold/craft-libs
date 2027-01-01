@@ -446,8 +446,8 @@ pub struct RawDevelopWorkspace {
     copied: Option<Copied>,
     /// The formats Save Images writes; empty, no Save Images.
     save_formats: Vec<SaveFormat>,
-    /// What the file names read from each raw.
-    save_inputs: Vec<NameInput>,
+    /// What the file names read from each raw, with empty slots for raws without a naming input.
+    save_inputs: Vec<Option<NameInput>>,
     /// The open Save Options window.
     saving: Option<save_images::SaveWindow>,
     /// How far the running Save Images has got.
@@ -516,7 +516,7 @@ impl RawDevelopWorkspace {
             previous: None,
             copied: None,
             save_formats: open.save_formats,
-            save_inputs: open.save_inputs,
+            save_inputs: open.save_inputs.into_iter().map(Some).collect(),
             saving: None,
             save_progress: None,
             batch: None,
@@ -854,12 +854,23 @@ impl RawDevelopWorkspace {
         announce(ctx, text, Politeness::Polite);
     }
 
-    /// Adds `item` as the last tile of the filmstrip, for a raw that finished loading while the workspace is open;
-    /// `save_input` is what the file names of Save Images read from it. The raw shown, the selection and the history stay.
+    /// Adds `item` as the last tile of the filmstrip, for a raw that finished loading while the workspace is open.
+    /// `save_input` is what the file names of Save Images read from it. The raw shown and the history stay.
+    /// If there was no filmstrip, the shown raw becomes the first tile and is selected alone. Otherwise the selection stays.
     pub fn push_item(&mut self, item: RawFilmItem, save_input: NameInput) {
-        Arc::make_mut(&mut self.items).push(item.settings.clone());
+        let items = Arc::make_mut(&mut self.items);
+        if self.filmstrip.is_empty() {
+            let mut shown = RawFilmItem::new(self.subject.clone()).settings(self.opened.clone()).defaults(self.defaults.clone());
+            shown.demosaic = self.demosaic;
+            items.push(shown.settings.clone());
+            self.filmstrip.push(shown);
+            self.current = 0;
+            self.selected = Selection::single(0);
+        }
+        self.save_inputs.resize(self.filmstrip.len(), None);
+        self.save_inputs.push(Some(save_input));
+        items.push(item.settings.clone());
         self.filmstrip.push(item);
-        self.save_inputs.push(save_input);
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1606,7 +1617,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // The Save Options window, over the workspace.
-                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)).cloned();
+                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
                 let formats = w.save_formats.clone();
                 if let Some(window) = w.saving.as_mut() {
                     let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
@@ -2245,7 +2256,7 @@ impl RawDevelopWorkspace {
     /// Example line, the running save and whether a save can start.
     fn save_fields(&self) -> serde_json::Value {
         let options = self.saving.as_ref().map(|window| window.draft.clone());
-        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)).cloned();
+        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)?.as_ref()).cloned();
         let progress = self.save_progress.map_or(serde_json::Value::Null, |p| serde_json::json!({"done": p.done, "count": p.count}));
         serde_json::json!({
             "windowOpen": self.saving.is_some(),

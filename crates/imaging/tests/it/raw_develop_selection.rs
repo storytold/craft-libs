@@ -284,6 +284,45 @@ fn a_raw_that_joins_later_steps_through_undo_with_the_others() {
 }
 
 #[trial]
+fn the_first_append_gives_the_shown_raw_its_own_tile() {
+    let opened = settings(0.5, 0.0);
+    let defaults = settings(-0.5, 0.0);
+    let late = settings(0.7, 5.0);
+    let open = RawDevelopOpen::new(NAMES[0], PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::OpenRaw, opened.clone())
+        .defaults(defaults.clone())
+        .demosaic(Demosaic::Ahd);
+    let mut harness = Harness::new(open);
+    harness.set("exposure", json!(1.0)).expect("edit before the filmstrip exists");
+    harness.with(|hosted| {
+        let workspace = hosted.workspace_mut();
+        workspace.push_item(RawFilmItem::new(NAMES[1]).settings(late.clone()), NameInput::new(NAMES[1]));
+        assert_eq!(workspace.selected(), vec![0]);
+        assert_eq!(workspace.item_settings(0).map(|s| s.exposure), Some(1.0));
+        assert_eq!(workspace.item_settings(1), Some(&late));
+        workspace.push_item(RawFilmItem::new(NAMES[2]), NameInput::new(NAMES[2]));
+    });
+    harness.fixture.idle(4);
+    assert!(harness.shows("IMG_0001.CR3 (1 of 3)"));
+
+    harness.focus_canvas();
+    harness.fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().clone()), opened);
+    assert_eq!(harness.with(|hosted| hosted.workspace().item_settings(1).cloned()), Some(late));
+    harness.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).idle(4);
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0);
+
+    harness.set("resetToDefault", json!(true)).expect("reset to the shown raw's defaults");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().clone()), defaults);
+    harness.set("resetToOpen", json!(true)).expect("reset to the shown raw's opening settings");
+    let button = harness.fixture.by_label("Open").expect("Open");
+    harness.fixture.click(&button).idle(4);
+    let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
+    assert_eq!(result.selected, vec![0]);
+    assert_eq!(result.settings, opened);
+    assert_eq!(result.demosaic, Some(Demosaic::Ahd));
+}
+
+#[trial]
 fn open_names_the_selected_raws() {
     let mut harness = Harness::new(open());
     harness.click_tile(2, Modifiers::COMMAND);
