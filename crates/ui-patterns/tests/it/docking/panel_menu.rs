@@ -6,7 +6,7 @@ use craft_behavior::Mixed;
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelState, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
-use craft_ui::docking::{DockCommands, DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
+use craft_ui::docking::{DockCommands, DockConfig, DockPanels, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::{self, FireSource};
@@ -447,6 +447,20 @@ fn a_right_click_on_a_collapsed_icon_opens_its_menu_and_close_closes_that_panel(
     fixture.click(&close).idle(2);
     assert_eq!(panels_of(&workspace), vec![2, 4, 1], "Close closed panel 3 only");
     assert!(fixture.by_label("Close Tab Group").is_none(), "the menu closed after the pick");
+}
+
+/// In rail mode a click on an icon expands the column. A right click opens the icon's menu and leaves the column
+/// collapsed.
+#[trial]
+fn a_right_click_on_a_rail_icon_opens_its_menu_and_expands_no_column() {
+    let (mut fixture, workspace) = collapsed_dock(DockConfig::default().iconic_mode(IconicMode::Rail));
+    let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+    right_click(&mut fixture, &icon);
+    assert!(fixture.by_label("Expand Panels").is_some(), "the right click opens the icon's menu");
+    assert!(collapsed(&workspace), "the right click expands no column");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.click(&icon).settle();
+    assert!(!collapsed(&workspace), "a click on the icon expands the column");
 }
 
 /// Shift+F10 on a focused icon opens the same menu, and its Expand Panels expands the column.
