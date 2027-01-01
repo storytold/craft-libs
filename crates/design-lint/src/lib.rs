@@ -181,9 +181,9 @@ fn check_with(config: &Config, root: &Path, scope: Option<&dyn RuleScope>, parse
 /// `tests/` or `benches/`. `relative` is the path from the workspace root, so a configured entry inside
 /// `tests/` (such as `crates/x/tests/it`) is still found.
 fn is_test_path(relative: &Path) -> bool {
-    let in_test_dir = relative.parent().is_some_and(|p| {
-        p.components().any(|c| c.as_os_str().to_str().is_some_and(|s| matches!(s, "tests" | "benches") || s.starts_with("tests_")))
-    });
+    let in_test_dir = relative
+        .parent()
+        .is_some_and(|p| p.components().any(|c| c.as_os_str().to_str().is_some_and(|s| matches!(s, "tests" | "benches") || s.starts_with("tests_"))));
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     in_test_dir || name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_test.rs") || name.ends_with("_tests.rs")
 }
