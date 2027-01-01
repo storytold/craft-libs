@@ -435,7 +435,7 @@ impl fmt::Display for Reason {
             Self::NetworkPath => f.write_str("network and verbatim paths are refused"),
             Self::DeviceName => f.write_str("device names are refused"),
             Self::DriveRelative => f.write_str("drive-relative and current-drive paths are refused"),
-            Self::UnsupportedVolume => f.write_str("the drive is unavailable, remote, or cannot report hard links"),
+            Self::UnsupportedVolume => f.write_str("the drive is unavailable, remote, or not an NTFS volume with hard links"),
             Self::Link => f.write_str("a link on the path leads outside the root or can't be followed"),
             Self::HardLink { links } => write!(f, "the file has {links} links, and hard links are refused"),
             Self::NotRegularFile => f.write_str("only regular files can be opened"),

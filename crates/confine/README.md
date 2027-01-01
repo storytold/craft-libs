@@ -32,7 +32,8 @@ beneath-root open flags before accepting a root. Other Unix platforms refuse eve
 so a root can be configured there but no file can be opened through it.
 Windows opens each component relative to a held directory and compares the normalized names
 reported by the handles. It refuses mapped network drives, drive-relative paths and alternate
-data streams. Local Windows volumes must support hard links so the file's link count can be checked.
+data streams. Local Windows volumes must be NTFS with hard-link support, so the file's link count and
+the file index that identifies each folder are reliable. Other filesystems, including ReFS, are refused.
 
 Configured roots must be trusted. File checks apply to the returned handle at the time of the open.
 Configure the operating system to keep untrusted users from modifying the root directories and their

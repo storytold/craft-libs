@@ -28,7 +28,7 @@ use windows_sys::Win32::System::SystemServices::{FILE_SUPPORTS_HARD_LINKS, IO_RE
 use windows_sys::Win32::System::Threading::CreateEventW;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE};
 
-/// Opens a local DOS drive's root. Errors if the drive is remote, missing, or does not support hard links.
+/// Opens a local DOS drive's root. Errors if the drive is remote, missing, or not an NTFS volume with hard links.
 pub fn open_drive(drive: u8) -> io::Result<File> {
     if !drive.is_ascii_alphabetic() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -49,11 +49,22 @@ pub fn open_drive(drive: u8) -> io::Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let mut flags = 0;
-    // SAFETY: file stays open, flags is a writable u32, and the unused output pointers are optional.
-    if unsafe { GetVolumeInformationByHandleW(file.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) } == 0 {
+    let mut filesystem = [0u16; 32];
+    let units = filesystem.len() as u32;
+    // SAFETY: file stays open, flags is a writable u32, and filesystem is a writable buffer of `units` code units.
+    let status = unsafe {
+        GetVolumeInformationByHandleW(file.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, filesystem.as_mut_ptr(), units)
+    };
+    if status == 0 {
         return Err(io::Error::last_os_error());
     }
     if flags & FILE_SUPPORTS_HARD_LINKS == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // Only NTFS gives every file a 64-bit index that is unique on its volume, and the identity checks rely on it.
+    // ReFS also supports hard links but does not guarantee that uniqueness, so any other filesystem is refused.
+    let end = filesystem.iter().position(|&unit| unit == 0).unwrap_or(filesystem.len());
+    if String::from_utf16_lossy(&filesystem[..end]) != "NTFS" {
         return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(file)
