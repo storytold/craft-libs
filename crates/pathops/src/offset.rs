@@ -9,7 +9,7 @@ use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::PathOpsError;
 use crate::addons::cleanup::{merge_duplicate_anchors, remove_collinear_anchors};
-use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_stroke_outline};
 use crate::scanline::crossings;
 
 mod stroked;
@@ -117,11 +117,13 @@ fn one_outline_region<'a>(outline: &BezPath, drawn: impl IntoIterator<Item = &'a
     if outline.elements().is_empty() {
         return Ok(PathData::default());
     }
-    normalize_bez(outline, FillRule::NonZero).map(|c| all_contours_to_path(&c, &Tidy::free_along(DEFAULT_PRECISION, drawn)))
+    normalize_stroke_outline(outline).map(|c| all_contours_to_path(&c, &Tidy::free_along(DEFAULT_PRECISION, drawn)))
 }
 
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
 /// closed) as one clean path: overlaps removed and the stroker's pieces refitted.
+/// Where a stroke turns tightly, slivers of its outline are wound the other way than the rest. Those no
+/// wider than twice [`DEFAULT_PRECISION`] can count as covered where they cancel another part.
 /// Leaves out an outline that cannot be swept, and returns an empty path if the outlines together
 /// cannot be swept. [`try_stroke_region`] returns an error in both cases.
 pub fn stroke_region(outlines: &[BezPath]) -> PathData {
@@ -161,7 +163,7 @@ fn region_of_closed(parts: &[BezPath], refused: impl Fn(PathOpsError) -> Result<
     let mut all = BezPath::new();
     let mut drawn = Vec::new();
     for p in parts {
-        match normalize_bez(p, FillRule::NonZero) {
+        match normalize_stroke_outline(p) {
             Ok(c) => {
                 drawn.push(p);
                 for ct in c.contours() {

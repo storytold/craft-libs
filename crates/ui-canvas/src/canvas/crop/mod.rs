@@ -143,11 +143,11 @@ struct Live {
 /// - Look: until a drag changes the untouched default frame in image mode, the outline is dashed and no shield or
 ///   guide shows; a frame [from the selection](CropOverlay::from_selection) has a solid outline and a shield of half its
 ///   opacity then, and no guide. While an image-mode turn runs, a turn grid replaces the chosen guide.
-/// - Keys, on a focused part, on the focused canvas or with nothing focused (the overlay holds the canvas's session,
-///   `KeyUse::session`, before the canvas's tool): Enter applies; Escape cancels a drag, else discards; the arrows
-///   nudge the picked part, the whole frame when no part has focus (Shift by ten). On a focused part X swaps portrait
-///   and landscape. The frame, its corners and its edges are one Tab stop; Page Down and Page Up pick the next and
-///   previous part.
+/// - Keys, on a focused part, on the focused canvas or with nothing focused and no modal layer over the canvas (the
+///   overlay holds the canvas's session, `KeyUse::session`, before the canvas's tool): Enter applies; Escape cancels a
+///   drag, else discards; the arrows nudge the picked part, the whole frame when no part has focus (Shift by ten). On a
+///   focused part X swaps portrait and landscape. The frame, its corners and its edges are one Tab stop; Page Down and
+///   Page Up pick the next and previous part.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control)]
 pub struct CropOverlay<'a> {
