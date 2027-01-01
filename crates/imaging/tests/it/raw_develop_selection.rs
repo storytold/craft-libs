@@ -315,6 +315,29 @@ fn a_plain_click_selects_the_incoming_raw_alone_in_a_standalone_filmstrip() {
     assert_eq!(selected.items, vec![1], "and selects it alone");
 }
 
+/// A filmstrip without the workspace has no Select All but its tiles' own, which selects every raw it holds.
+#[trial]
+fn select_all_selects_every_raw_in_a_standalone_filmstrip() {
+    let items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    let state = Rc::new(RefCell::new((0_usize, Selection::single(0_usize))));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (current, selected) = &mut *held;
+        let _ = RawFilmstrip::new(&items, Bind::bound(current)).selected(selected).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 1000.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| fixture.by_role(role));
+    let first = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[0]))).expect("tile 0");
+    fixture.click(&first).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    let mut selected = state.borrow().1.items.clone();
+    selected.sort_unstable();
+    assert_eq!(selected, vec![0, 1, 2, 3]);
+}
+
 #[trial]
 fn the_shown_tile_follows_a_demosaic_change() {
     let mut harness = Harness::new(open());
@@ -324,4 +347,28 @@ fn the_shown_tile_follows_a_demosaic_change() {
     assert_eq!(tiles[0], Some(Demosaic::Mhc), "the shown raw's tile");
     assert_eq!(tiles[1], Some(Demosaic::Mhc), "the other selected raw's tile");
     assert_eq!(tiles[2], Some(Demosaic::Ahd), "a raw not selected keeps its own");
+}
+
+#[trial]
+fn the_workspace_counts_the_photos_the_filter_hides_and_shows_them_again() {
+    let mut opening = open();
+    for item in opening.filmstrip.iter_mut().take(2) {
+        item.rating = 3;
+    }
+    let mut harness = Harness::new(opening);
+    assert!(!harness.shows("Show hidden photos"), "no filter, no count");
+
+    assert_eq!(harness.set("browse", json!({"filter": {"stars": 3}})), Ok(()));
+    harness.fixture.idle(4);
+    assert!(harness.shows("2 hidden"));
+    assert!(!harness.shows("hidden, "), "no hidden raw is selected");
+
+    assert_eq!(harness.set("select", json!([2])), Ok(()));
+    harness.fixture.idle(4);
+    assert!(harness.shows("2 hidden, 1 selected"));
+
+    let button = harness.fixture.by_label("Show hidden photos").expect("the button beside the count");
+    harness.fixture.click(&button).idle(6);
+    assert!(!harness.shows("Show hidden photos"), "the filter is cleared");
+    assert_eq!(harness.selected(), vec![0, 2], "the selection stays");
 }

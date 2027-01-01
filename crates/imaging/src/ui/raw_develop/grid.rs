@@ -5,8 +5,9 @@
 use std::cmp::Ordering;
 
 use craft_behavior::IconId;
+use craft_docpath::names::natural_cmp;
 use craft_theme::{LabelColor, Srgba};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::choice::{Checkbox, Rating};
 use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
@@ -136,7 +137,7 @@ pub enum RawSortBy {
     Added,
     /// When each was taken.
     CaptureDate,
-    /// The file name.
+    /// The file name, runs of digits compared by value and case ignored.
     FileName,
     /// The file's extension, then its name.
     FileType,
@@ -144,7 +145,7 @@ pub enum RawSortBy {
     PixelDimensions,
     /// Width over height.
     AspectRatio,
-    /// The stars.
+    /// The stars; a rejected photo ranks below an unrated one.
     Rating,
     /// The colour label, in menu order; unlabelled last.
     Label,
@@ -189,6 +190,23 @@ impl RawSortBy {
         }
     }
 
+    /// Whether `item` has the value this sort compares.
+    fn has_value(self, item: &RawFilmItem) -> bool {
+        // A file can hold 0/0: it compares with nothing, and a sort over it has no order.
+        let number = |value: Option<f64>| value.is_some_and(|value| !value.is_nan());
+        match self {
+            RawSortBy::Added | RawSortBy::FileName | RawSortBy::FileType | RawSortBy::Rating => true,
+            RawSortBy::Label => item.label.is_some(),
+            RawSortBy::CaptureDate => item.meta.captured.is_some(),
+            RawSortBy::PixelDimensions => item.meta.pixels.is_some(),
+            RawSortBy::AspectRatio => item.meta.pixels.is_some_and(|[_, h]| h > 0),
+            RawSortBy::Aperture => number(item.meta.aperture),
+            RawSortBy::FocalLength => number(item.meta.focal_length),
+            RawSortBy::ShutterSpeed => number(item.meta.shutter),
+            RawSortBy::Iso => number(item.meta.iso),
+        }
+    }
+
     /// `a` against `b` by this sort; a raw without the data comes after one with it.
     fn compare(self, a: &RawFilmItem, b: &RawFilmItem) -> Ordering {
         fn known<T: PartialOrd>(a: Option<T>, b: Option<T>) -> Ordering {
@@ -199,16 +217,18 @@ impl RawSortBy {
                 (None, None) => Ordering::Equal,
             }
         }
+        // Names that differ only in case are a tie, which stays as opened: `natural_cmp` alone would order them.
+        let names = || natural_cmp(&a.name.to_lowercase(), &b.name.to_lowercase());
         let area = |item: &RawFilmItem| item.meta.pixels.map(|[w, h]| u64::from(w) * u64::from(h));
         let aspect = |item: &RawFilmItem| item.meta.pixels.filter(|[_, h]| *h > 0).map(|[w, h]| f64::from(w) / f64::from(h));
         match self {
             RawSortBy::Added => Ordering::Equal,
             RawSortBy::CaptureDate => known(a.meta.captured.as_deref(), b.meta.captured.as_deref()),
-            RawSortBy::FileName => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            RawSortBy::FileName => names(),
+            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(names),
             RawSortBy::PixelDimensions => known(area(a), area(b)),
             RawSortBy::AspectRatio => known(aspect(a), aspect(b)),
-            RawSortBy::Rating => a.rating.cmp(&b.rating),
+            RawSortBy::Rating => rating_rank(a).cmp(&rating_rank(b)),
             RawSortBy::Label => known(a.label, b.label),
             RawSortBy::Aperture => known(a.meta.aperture, b.meta.aperture),
             RawSortBy::FocalLength => known(a.meta.focal_length, b.meta.focal_length),
@@ -234,6 +254,11 @@ impl RawSortBy {
             RawSortBy::Iso => words.sort_iso.clone(),
         }
     }
+}
+
+/// A photo's place in the rating sort: rejected, then unrated, then one to five stars.
+fn rating_rank(item: &RawFilmItem) -> u8 {
+    if item.rejected { 0 } else { item.rating.saturating_add(1) }
 }
 
 /// The file type of `name`: its extension, lower case; empty without one.
@@ -270,6 +295,12 @@ pub struct RawFilter {
     pub rejected: bool,
     /// Only photos marked for deletion.
     pub delete: bool,
+    /// Hides the photos with stars that are not rejected.
+    pub hide_rated: bool,
+    /// Hides the photos with neither stars nor the reject.
+    pub hide_unrated: bool,
+    /// Hides the rejected photos, whatever their stars.
+    pub hide_rejected: bool,
     /// Only photos taken on this day (`2026-05-01`).
     pub date: Option<String>,
     /// Only files of this type (the extension, lower case).
@@ -290,7 +321,15 @@ impl RawFilter {
             (n, RatingCompare::AtMost) => item.rating <= n,
         };
         let same = |want: &Option<String>, have: Option<&str>| want.as_deref().is_none_or(|want| have == Some(want));
-        stars
+        let hidden = if item.rejected {
+            self.hide_rejected
+        } else if item.rating > 0 {
+            self.hide_rated
+        } else {
+            self.hide_unrated
+        };
+        !hidden
+            && stars
             && (self.labels.is_empty() || self.labels.contains(&item.label))
             && (!self.rejected || item.rejected)
             && (!self.delete || item.delete)
@@ -371,14 +410,27 @@ impl Default for RawBrowse {
 }
 
 impl RawBrowse {
-    /// The indexes of `items` the filter shows, in the sort's order (ties keep the order they were opened in).
+    /// The indexes of `items` the filter shows, in the sort's order. Reverse Order turns the sort around; photos that
+    /// compare equal keep the order they were opened in, and a photo without the sort's data still comes last. With no
+    /// sort, Reverse Order reverses the order opened in.
     pub fn order(&self, items: &[RawFilmItem]) -> Vec<usize> {
         let sort = if self.sort.has_data(items) { self.sort } else { RawSortBy::Added };
         let mut order: Vec<usize> = (0..items.len()).filter(|&i| self.filter.shows(&items[i])).collect();
-        order.sort_by(|&a, &b| sort.compare(&items[a], &items[b]));
-        if self.reverse {
-            order.reverse();
+        if sort == RawSortBy::Added {
+            if self.reverse {
+                order.reverse();
+            }
+            return order;
         }
+        // Stable, and only the comparison of two values is reversed.
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&items[a], &items[b]);
+            match (sort.has_value(a), sort.has_value(b)) {
+                (true, true) if self.reverse => sort.compare(a, b).reverse(),
+                (true, true) => sort.compare(a, b),
+                (a, b) => b.cmp(&a),
+            }
+        });
         order
     }
 }
@@ -475,7 +527,40 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
     });
 }
 
-/// The filter row over the preview or the grid, across their width: the rating comparison and its stars, a toggle per label and one for no label, Rejected and Marked
+/// How many photos the filter hides, and how many of the `selected` ones are among them; `None` when it hides none.
+pub(crate) fn hidden_text(env: &Env, words: &RawDevelopWords, items: &[RawFilmItem], selected: &[usize], browse: &RawBrowse) -> Option<String> {
+    let hides = |index: usize| items.get(index).is_some_and(|item| !browse.filter.shows(item));
+    let hidden = (0..items.len()).filter(|index| hides(*index)).count();
+    if hidden == 0 {
+        return None;
+    }
+    let unseen = selected.iter().filter(|index| hides(**index)).count();
+    let format = env.format();
+    let n = format.integer(hidden as u64);
+    Some(if unseen > 0 {
+        words.hidden_selected.fill(&[("n", n.as_str()), ("m", format.integer(unseen as u64).as_str())])
+    } else {
+        words.hidden_count.fill(&[("n", n.as_str())])
+    })
+}
+
+/// A row over the preview or the grid while the filter hides photos, with the filter row open or closed: how many it
+/// hides, how many of the `selected` ones are among them, and a button that clears the filter and keeps its rating
+/// comparison; nothing otherwise. Edits and marks made from the filmstrip reach a selected photo the filter hides, so
+/// the count says it is there.
+pub(crate) fn hidden_notice(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], selected: &[usize], browse: &mut RawBrowse) {
+    let Some(text) = hidden_text(&Env::of(ui), words, items, selected, browse) else { return };
+    let text = Label::from(text);
+    Row::new().wrap(true).show(ui, |ui, _| {
+        Text::new(text.clone()).show(ui);
+        if Button::new(words.show_hidden.clone()).show(ui).clicked() {
+            browse.filter = RawFilter { compare: browse.filter.compare, ..RawFilter::default() };
+        }
+    });
+}
+
+/// The filter row over the preview or the grid, across their width: the rating comparison and its stars, a toggle per
+/// label and one for no label, a check box each for the rated, the unrated and the rejected photos, Rejected and Marked
 /// for Deletion, then the Date, Type, Camera and Lens selects the raws have values for.
 pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], filter: &mut RawFilter) {
     Row::new().wrap(true).show(ui, |ui, _| {
@@ -504,6 +589,15 @@ pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
                 if *ticked {
                     filter.labels.push(label);
                 }
+            }
+        }
+        for (hide, name) in [
+            (&mut filter.hide_rated, words.show_rated.clone()),
+            (&mut filter.hide_unrated, words.show_unrated.clone()),
+            (&mut filter.hide_rejected, words.show_rejected.clone()),
+        ] {
+            if let Some(show) = Checkbox::new(Bind::given(!*hide)).label(name).show(ui).value() {
+                *hide = !*show;
             }
         }
         for (on, name) in [(&mut filter.rejected, words.rejected.clone()), (&mut filter.delete, words.marked_delete.clone())] {
@@ -572,6 +666,8 @@ pub(crate) fn grid_view(
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
+            // The workspace's Select All keeps the photos the filter hides selected.
+            .select_all(false)
             .picks_beside_current(true)
             .current(Some(current))
             .activate(craft_ui::contract::ActivateOn::Click)
