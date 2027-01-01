@@ -114,9 +114,11 @@ pub struct DocumentWindow<'a> {
     closed: Option<CloseReason>,
     placed: Option<Rect>,
     /// The app shows Large Tabs: the fallback layer's title row uses the tall document tab height.
+    #[prop]
     large_tabs: bool,
     /// Keep a frame of the window's surface around the body, clear for the layer's resize grips and away from the
     /// body's scroll bars, on the fallback layer.
+    #[prop]
     framed_body: bool,
 }
 
@@ -177,23 +179,6 @@ impl<'a> DocumentWindow<'a> {
             framed_body: false,
         }
         .label(title)
-    }
-
-    /// Keep a frame of the window's surface around the body, clear for the layer's resize grips and away from the
-    /// body's scroll bars. The frame applies to the fallback layer shown inside another window; an OS window of the
-    /// document's own keeps no inset.
-    #[must_use]
-    pub fn framed_body(mut self, on: bool) -> Self {
-        self.framed_body = on;
-        self
-    }
-
-    /// Whether the document tabs are Large Tabs (`size.bar.tab_large` high): the title row of the layer shown inside
-    /// another window takes the same height as the tab strip's tabs.
-    #[must_use]
-    pub fn large_tabs(mut self, on: bool) -> Self {
-        self.large_tabs = on;
-        self
     }
 
     /// Changes the layer the window falls back to, for the settings without a setter of their own: the smallest and
