@@ -478,34 +478,15 @@ fn forget_owners(ctx: &Context, ended: &IdMap<ViewportId>) {
     }
 }
 
-#[cfg(feature = "suite")]
-#[crate::testing::trial]
-fn pruning_closed_owners_keeps_another_windows_memo_invalidation() {
-    use crate::contract::MemoView;
-    use crate::testing::{Frames, MemoRun, last_frame_memo_runs};
-    use egui::{Ui, Vec2};
-
-    fn editor(_: &mut (), ui: &mut Ui) -> bool {
-        let owner = unique("editor");
-        register_owner(ui.ctx(), owner);
-        ui.allocate_space(Vec2::splat(20.0));
-        with_shown(ui.ctx(), owner, owner, |draft: &mut bool| *draft)
-    }
-
-    let mut frames = Frames::new();
-    let owner = unique("editor");
-    let show = |ui: &mut Ui| MemoView::new("view", (), editor).show(ui);
-    frames.frame(vec![], |ui| with_shown(ui.ctx(), owner, owner, |draft: &mut bool| *draft = true));
-    frames.idle(3, |ui| assert_eq!(show(ui), Some(true)));
-    assert!(last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
-
+/// End the owner and fill another window's history until the owner's individual record is gone.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) fn end_and_prune_owner(frames: &mut crate::testing::Frames, owner: Id) {
     let since = ended_generation(&frames.ctx);
     assert!(end_shown(&frames.ctx, owner));
     let child = ViewportId::from_hash_of("other window");
-    const PER_BATCH: usize = ENDED;
     for batch in 0..4 {
         frames.frame_in_viewport(child, vec![], |ui| {
-            for item in 0..PER_BATCH {
+            for item in 0..ENDED {
                 let id = unique((batch, item));
                 register_owner(ui.ctx(), id);
                 end_shown(ui.ctx(), id);
@@ -519,7 +500,6 @@ fn pruning_closed_owners_keeps_another_windows_memo_invalidation() {
         assert!(reg.ended_floor > since, "the discarded draft predates the kept history");
     });
     assert!(ended_since(&frames.ctx, &[owner], since), "the root window still holds the old draft");
-    frames.frame(vec![], |ui| assert_eq!(show(ui), Some(false), "reopening the editor must not replay the discarded draft"));
 }
 
 /// Eviction, run by the end hook. An owner that `owner_due` finds due loses its shown and press entries (a press

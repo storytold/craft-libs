@@ -2378,7 +2378,8 @@ pub(crate) mod memo_tests {
                 let full = initial.size().x;
                 let before = entries(ctx);
 
-                assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, full + 1.0).galley));
+                let pixel = ctx.pixels_per_point().recip();
+                assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, full + pixel).galley));
                 assert_eq!(entries(ctx), before, "fitting rooms share a single entry");
 
                 let narrow = run.layout(ctx, &env, full * 0.5);
