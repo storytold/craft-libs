@@ -504,6 +504,11 @@ pub struct CharProps {
     /// Tracked formatting change (`w:rPrChange`): the formatting before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<CharProps>>>,
+    /// A field hides this run, but its formatting or section hides it too. Keep that
+    /// formatting when writing the field. Display and editing still use `hidden`.
+    /// Append here so that older positional inputs keep their field order.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_without_field: bool,
 }
 
 /// East Asian typography settings of a run (ISO/IEC 29500-1 §17.3.2.10, `w:eastAsianLayout`):
@@ -669,10 +674,14 @@ impl CharProps {
 
     fn minus_text_style(&mut self, base: &CharProps) {
         drop_same_fields!(self, base; style, font, sym_font, size, bold, italic, underline, underline_color, strike, double_strike, color, highlight,
-            shading, border, vert_align, caps, small_caps, hidden, spacing, scale, position, kern, outline, shadow, emboss, engrave, lang, no_proof, rtl);
+            shading, border, vert_align, caps, small_caps, spacing, scale, position, kern, outline, shadow, emboss, engrave, lang, no_proof, rtl);
     }
 
     fn minus_run_visibility(&mut self, base: &CharProps) {
+        if (self.hidden, self.hidden_without_field) == (base.hidden, base.hidden_without_field) {
+            self.hidden = None;
+            self.hidden_without_field = false;
+        }
         drop_same_fields!(self, base; web_hidden, snap_to_grid, emphasis);
     }
 
@@ -741,6 +750,9 @@ impl CharProps {
     }
 
     fn overlay_run_visibility(&mut self, patch: &CharProps) {
+        if patch.hidden.is_some() {
+            self.hidden_without_field = patch.hidden == Some(true) && patch.hidden_without_field;
+        }
         overlay_fields!(self, patch; web_hidden, snap_to_grid, emphasis);
     }
 

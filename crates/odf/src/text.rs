@@ -54,6 +54,7 @@ mod objects;
 mod package;
 mod parts;
 mod path;
+mod ruby;
 mod shapes;
 mod strokes;
 mod styles;

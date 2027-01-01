@@ -220,7 +220,7 @@ impl Writer {
     }
 
     /// Paragraph content, with tracked insertions as change ranges and deletions as change points.
-    pub(in crate::text) fn items(&mut self, items: &[Item<'_>], out: &mut String) {
+    pub(in crate::text) fn items(&mut self, items: &[Item<'_>], objects: &mut dyn Iterator<Item = bool>, out: &mut String) {
         let mut k = 0;
         while k < items.len() {
             let key = items.get(k).map(Item::segment).unwrap_or_default();
@@ -234,12 +234,12 @@ impl Writer {
                 (Some(ins), None) => {
                     self.open_ins(ins, out);
                     let inl: Vec<Inline> = seg.iter().filter_map(|i| i.inline().cloned()).collect();
-                    self.plain_inlines(&inl, out);
+                    self.write_inlines(&inl, objects, out);
                 }
                 (None, None) => {
                     self.close_ins(out);
                     let inl: Vec<Inline> = seg.iter().filter_map(|i| i.inline().cloned()).collect();
-                    self.plain_inlines(&inl, out);
+                    self.write_inlines(&inl, objects, out);
                 }
             }
             k = j;

@@ -20,9 +20,14 @@ fn enclosure(f: &FieldState) -> Option<craft_wordmodel::eq::Enclosure> {
 }
 
 /// Fields kept as ranges: those whose result another program writes, with formatting and often
-/// several paragraphs (TOCs and citation managers' `ADDIN` fields).
+/// several paragraphs (TOCs and citation managers' `ADDIN` fields), and an OpenDocument file's
+/// hidden text, whose result is the document's own (`ODFHIDDENTEXT`, or `ODFRUBY` in a phonetic guide).
 fn is_range_instr(instr: &str) -> bool {
-    crate::read::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
+    let code = instr.trim_start();
+    crate::read::is_toc(instr)
+        || code.get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
+        || code.starts_with("ODFHIDDENTEXT ")
+        || code.starts_with("ODFRUBY ")
 }
 
 /// `ASK` and `SET` only assign text to a bookmark: their result is never shown (ECMA-376 §17.16.5.4, §17.16.5.60).
