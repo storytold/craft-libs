@@ -239,6 +239,11 @@ fn text_data_reads_only_the_modeler_geometry_groups_and_stops_past_the_limit() {
     let doc = Document::read(&tags);
     // Group 3 goes on with the line before it; group 1 outside the subclass is not data.
     assert_eq!(text_data(&doc.entities[0]).as_deref(), Some("700 0 1 0\nnext"));
+    // Application-defined groups are left out, before the subclass and in it.
+    let private = [(102, "{APP"), (100, "AcDbModelerGeometry"), (1, "private"), (102, "}")].map(|(c, v)| (c, v.to_string()));
+    let with_private = [&e[..2], &private, &e[2..6], &private, &e[6..]].concat();
+    let tags = crate::parse(&drawing("AC1015", &with_private, &[])).unwrap();
+    assert_eq!(text_data(&Document::read(&tags).entities[0]).as_deref(), Some("700 0 1 0\nnext"));
     // Without the subclass, the whole record's groups are read.
     let r12: Vec<(i32, String)> = e.iter().filter(|(c, _)| *c != 100).cloned().collect();
     let tags = crate::parse(&drawing("AC1009", &r12, &[])).unwrap();
@@ -951,4 +956,368 @@ fn a_shared_spline_is_charged_for_its_spans_at_each_use() {
     assert!(clean(&o), "{o:?}");
     // About 5,000 faces of a few records each are far from 1,000,000 records, but 200 spans each are not.
     assert!(text_outline(&shared(MAX_VISITS / spans + 100)).is_none());
+}
+
+/// `text` read as text data and as binary data: the outline of each.
+fn read_both(text: &str) -> [Outline; 2] {
+    let e = vec![(0, "REGION".to_string()), (5, "2A".into()), (8, "0".into()), (100, "AcDbModelerGeometry".into()), (290, "0".into())];
+    let binary = only(&drawing("AC1032", &e, &acds(&sab(text)))).unwrap();
+    [text_outline(text).unwrap(), binary]
+}
+
+/// The surfaces of the faces of both readings, which must agree.
+fn surfaces(text: &str) -> Vec<Surface> {
+    let [t, b] = read_both(text);
+    let (t, b): (Vec<_>, Vec<_>) = (t.faces.into_iter().map(|f| f.surface).collect(), b.faces.into_iter().map(|f| f.surface).collect());
+    assert_eq!(t, b, "text and binary data read alike");
+    t
+}
+
+const PLANE: &str = "plane-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0";
+
+/// The unit-length part of a normal: its direction.
+fn direction(n: [f64; 3]) -> [f64; 3] {
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|c| c / len)
+}
+
+#[test]
+fn a_face_on_a_plane_says_its_normal() {
+    // The plane's own normal is +z, so the normal comes back as +z.
+    let [Surface::Plane { normal }] = surfaces(&sat(&[square(0.0, 10.0)], None))[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
+    // A plane's normal is read from its own record, not assumed: a tilted one comes back tilted.
+    let tilted = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 0 3 4 1 0 0");
+    let [Surface::Plane { normal }] = surfaces(&tilted)[..] else { panic!("one plane") };
+    assert!(normal[2] > normal[1] && normal[1] > 0.0 && normal[0] == 0.0, "{normal:?}");
+    assert!((direction(normal)[1] - 0.6).abs() < 1e-12, "{normal:?}");
+}
+
+#[test]
+fn a_face_on_a_vertical_plane_has_a_normal_without_a_z_part() {
+    let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 1 0 0 0 0 1");
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [1.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_face_on_another_surface_or_a_plane_without_a_normal_is_other() {
+    let text = sat(&[square(0.0, 10.0)], None);
+    // The same numbers on a cone, a sphere, a surface that is not there, and a plane whose
+    // normal is not a number or has too few values.
+    for replaced in [
+        "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "sphere-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 1e999 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 0 0 0 1 0 0",
+    ] {
+        assert_eq!(surfaces(&text.replace(PLANE, replaced)), [Surface::Other], "{replaced}");
+    }
+    // A face whose surface pointer names nothing.
+    let none = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward", "face $-1 -1 $-1 $-1 $6 $2 $-1 $-1 forward");
+    assert_eq!(surfaces(&none), [Surface::Other]);
+    // The outline itself is read as before.
+    for o in read_both(&text.replace(PLANE, "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0")) {
+        assert!(clean(&o), "{o:?}");
+    }
+}
+
+#[test]
+fn every_face_of_the_region_is_listed_in_the_order_the_path_takes_them() {
+    // A second face on a vertical plane, after the first, which is on a horizontal one. It shares
+    // the first's loop, as a face of another body would have its own.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let records = text.lines().filter(|l| !l.is_empty()).count() - 4;
+    let (second, plane) = (records, records + 1);
+    let text = text
+        .replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${second} $6"))
+        .replace("End-of-ACIS-data", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1 ${plane} forward single #\nplane-surface $-1 -1 $-1 0 0 0 0 1 0 1 0 0 forward_v I I I I #\nEnd-of-ACIS-data"));
+    let found = surfaces(&text);
+    let [Surface::Plane { normal: first }, Surface::Plane { normal: second }] = found[..] else { panic!("two planes: {found:?}") };
+    assert_eq!(direction(first), [0.0, 0.0, 1.0]);
+    assert_eq!(direction(second), [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn a_body_transform_turns_and_scales_a_planes_normal_but_does_not_move_it() {
+    // Rows 1 0 0 / 0 0 1 / 0 -1 0 turn +z to -y; the scale doubles it; the translation (5, 6, 7)
+    // does not change a direction.
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 0 1 0 -1 0 5 6 7 2"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(normal, [0.0, -2.0, 0.0]);
+    // Placed so that its plane is vertical, the outline's loops lie on a line seen from above.
+    let b = read_both(&text)[0].path.bounding_box();
+    assert!(b.height() < 1e-9, "{b:?}");
+    // A transform with a zero scale leaves no direction.
+    let flat = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 0 0 1 0 0 0 0"));
+    assert_eq!(surfaces(&flat), [Surface::Other]);
+}
+
+#[test]
+fn a_shear_does_not_tilt_the_normal_of_a_plane_that_stays_flat() {
+    // Points go (x, y, z) to (x + z, y, z): the plane z = 0 stays where it is, so its normal stays +z
+    // (the matrix applied to the normal itself would tilt it to (1, 0, 1)).
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 1 0 1 0 0 0 1"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn many_faces_on_one_plane_record_with_a_long_tail_are_read_without_reading_the_tail_each_time() {
+    // Faces share one plane record that carries a million values after the ones a plane uses. Reading
+    // the whole record for every face is tens of billions of steps: measured in a debug build, 385 s
+    // with the whole record read and 0.7 s with the six numbers that matter. A regression shows as a
+    // test that runs for minutes.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " 0".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("{PLANE}{tail}"));
+    // The real face (record 3) goes on to the extra ones, each on the plane (record 4).
+    let first = records;
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${first} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", first + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| matches!(f.surface, Surface::Plane { .. })));
+}
+
+#[test]
+fn a_plane_whose_normal_holds_something_that_is_not_a_number_is_other() {
+    // The values are read where the format puts them: a word in the normal's place does not move
+    // the numbers after it into the normal (which would give 0 1 1), in text and in binary data.
+    for bad in ["0 0 0 0 x 1 1 0 0", "0 0 0 x 0 1 1 0 0", "0 0 0 0 0 x 1 0 0", "0 0 0 0 0 $3 1 0 0", "x 0 0 0 0 1 1 0 0"] {
+        let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, &format!("plane-surface $-1 -1 $-1 {bad}"));
+        assert_eq!(surfaces(&text), [Surface::Other], "{bad}");
+    }
+}
+
+#[test]
+fn faces_on_a_plane_record_with_few_numbers_and_a_long_tail_are_read_without_reading_the_tail() {
+    // The shared plane record has five numbers, then a million words. Looking for a sixth number
+    // would scan the whole tail for every face: measured in a debug build, minutes. By position,
+    // the sixth value is a word and every face is Other at once.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " w".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("plane-surface $-1 -1 $-1 0 0 0 0 0{tail}"));
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${records} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
+}
+
+#[test]
+fn a_faces_surface_pointer_is_looked_for_only_at_the_head_of_its_record() {
+    // The real face's surface pointer is its fifth. Padded with words ahead of it, it is still
+    // found while the padding is short, and not once the padding passes the head: the lookup reads
+    // no more than a short head of a face record, whatever its length, because a face is
+    // visited again by every chain that reaches it and the visit budget does not count the scan.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let padded = |pad: usize| text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1{} $4", " w".repeat(pad)));
+    assert!(matches!(surfaces(&padded(8))[..], [Surface::Plane { .. }]));
+    assert_eq!(surfaces(&padded(1_000)), [Surface::Other]);
+}
+
+#[test]
+fn a_face_with_no_surface_pointer_and_a_long_tail_costs_no_more_each_time_a_chain_reaches_it() {
+    // Many shells share one face chain, so the face is visited once per shell. Its record has no
+    // surface pointer and a long tail of words: looking for the pointer through the tail at each
+    // visit is billions of steps the visit budget does not count.
+    const SHELLS: usize = 3_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " w".repeat(1_000_000);
+    let mut text = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward single", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1 forward single{tail}"));
+    text = text.replace("shell $-1 -1 $-1 $-1 $-1 $3", &format!("shell $-1 -1 $-1 ${records} $-1 $3"));
+    let mut extra = String::new();
+    for k in 0..SHELLS - 1 {
+        let next = if k + 2 < SHELLS { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("shell $-1 -1 $-1 {next} $-1 $3 $-1 $1 #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the shared face");
+    assert_eq!(o.faces.len(), SHELLS);
+    assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
+}
+
+/// `text` with `shells` shells in all, every one naming the one face of the data: the face and what
+/// hangs on it are visited once for each.
+fn with_shells_sharing_the_face(text: &str, shells: usize) -> String {
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let text = text.replace("shell $-1 -1 $-1 $-1 $-1 $3", &format!("shell $-1 -1 $-1 ${records} $-1 $3"));
+    let mut extra = String::new();
+    for k in 0..shells - 1 {
+        let next = if k + 2 < shells { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("shell $-1 -1 $-1 {next} $-1 $3 $-1 $1 #\n"));
+    }
+    text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"))
+}
+
+/// A face bounded by one circle (radius 20 at 50, 50) whose curve record is `curve`.
+fn circle_with_curve(curve: String) -> String {
+    let edge = E { a: [70.0, 50.0], b: [70.0, 50.0], curve: Curve::Raw(curve), flip: false, against: false };
+    sat(&[vec![edge]], None)
+}
+
+#[test]
+fn an_ellipses_numbers_are_read_from_the_head_of_its_record() {
+    // The ellipse's ten numbers are found with a few words ahead of them, and not once a thousand
+    // words come first: the record is read at its head only (the coedge reads it at each visit).
+    let at =
+        |pad: usize| text_outline(&circle_with_curve(format!("ellipse-curve $-1 -1 $-1{} 50 50 0 0 0 1 20 0 0 1 I I", " w".repeat(pad)))).unwrap();
+    assert!(clean(&at(4)), "{:?}", at(4));
+    assert!(at(1_000).approximated, "the circle is left out of the outline, as one that cannot be read");
+}
+
+#[test]
+fn an_ellipse_with_a_long_tail_costs_no_more_each_time_a_coedge_reaches_it() {
+    // Many shells share the face, so its one coedge reads the ellipse record once per shell. The record
+    // has a million numbers after the ten it uses.
+    const SHELLS: usize = 3_000;
+    let tail = " 0".repeat(1_000_000);
+    let text = circle_with_curve(format!("ellipse-curve $-1 -1 $-1 50 50 0 0 0 1 20 0 0 1{tail} I I"));
+    let o = text_outline(&with_shells_sharing_the_face(&text, SHELLS)).expect("the outline of the shared face");
+    assert_eq!(o.faces.len(), SHELLS);
+    assert!(clean(&o), "{:?}", (o.approximated, o.broken, o.ambiguous));
+}
+
+#[test]
+fn a_transform_with_a_long_run_of_numbers_costs_no_more_for_each_body_that_names_it() {
+    // Many bodies name one transform record whose run of numbers is a million long: reading it whole
+    // for each body is billions of steps.
+    const BODIES: usize = 3_000;
+    let tail = " 0".repeat(1_000_000);
+    let text = sat(&[square(0.0, 10.0)], Some(&format!("1 0 0 0 1 0 0 0 1 0 0 0 1{tail}")));
+    let extra = "body $-1 -1 $-1 $1 $-1 $5 #\n".repeat(BODIES - 1);
+    let text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the bodies");
+    assert_eq!(o.faces.len(), BODIES);
+}
+
+#[test]
+fn a_body_transform_pointer_past_the_head_of_its_record_leaves_the_region_out() {
+    // The body's transform pointer, pushed past the head of its record by padding, is not looked
+    // for there: the body would come out placed by the identity.
+    let pad = " w".repeat(100);
+    let moved = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 0 0 1 1000 0 0 2"));
+    let late = moved.replacen("body $-1 -1 $-1 $1 $-1 $5", &format!("body $-1 -1 $-1 $1 $-1{pad} $5"), 1);
+    assert_ne!(late, moved);
+    assert!(text_outline(&moved).is_some());
+    assert!(text_outline(&late).is_none(), "a transform the lookup missed was drawn without");
+}
+
+#[test]
+fn a_chain_link_past_the_head_of_its_record_makes_the_outline_broken() {
+    // A second lump, reached from the first, has its shell pointer pushed past the head: the shell
+    // and its faces are dropped, and the first lump's square is still drawn.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let records = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let pad = " w".repeat(100);
+    let mut text = text.replacen("lump $-1 -1 $-1 $-1 $2 $0", &format!("lump $-1 -1 $-1 ${records} $2 $0"), 1);
+    text = text.replace("End-of-ACIS-data", &format!("lump $-1 -1 $-1 $-1{pad} $2 $0 #\nEnd-of-ACIS-data"));
+    let o = text_outline(&text).expect("the first lump's outline");
+    assert!(o.broken, "a shell link the lookup missed went unflagged");
+    // The same second lump with its pointers in the head is a clean extra lump.
+    let fine = text.replacen(&format!("$-1{pad} $2 $0 #"), "$-1 $2 $0 #", 1);
+    assert_ne!(fine, text);
+    assert!(clean(&text_outline(&fine).unwrap()));
+}
+
+#[test]
+fn a_pointer_past_the_head_that_the_reader_does_not_need_keeps_the_outline_clean() {
+    // Records read correctly from their head, each with one more pointer after a long run of words:
+    // nothing was missed, so nothing is flagged.
+    let pad = " w".repeat(100);
+    let text = sat(&[square(0.0, 10.0)], None);
+    let body = text.replacen("body $-1 -1 $-1 $1 $-1 $-1", &format!("body $-1 -1 $-1 $1 $-1 $-1{pad} $3"), 1);
+    assert_ne!(body, text);
+    assert!(clean(&text_outline(&body).unwrap()), "a body with an unused late pointer");
+    let edge = text.replacen("@7 unknown", &format!("@7 unknown{pad} $3"), 1);
+    assert_ne!(edge, text);
+    assert!(clean(&text_outline(&edge).unwrap()), "an edge with an unused late pointer");
+}
+
+#[test]
+fn a_link_past_the_head_of_its_record_is_reported_at_every_level() {
+    // A second body with its own lump, shell, face and loop on the same ring, so that the first
+    // body still draws whatever the second one misses.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let n = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let chain = [
+        format!("body $-1 -1 $-1 ${}", n + 1),
+        format!("lump $-1 -1 $-1 $-1 ${} ${n}", n + 2),
+        format!("shell $-1 -1 $-1 $-1 $-1 ${} $-1 ${}", n + 3, n + 1),
+        format!("face $-1 -1 $-1 $-1 ${} ${} $-1 $4 forward single", n + 4, n + 2),
+        format!("loop $-1 -1 $-1 $-1 $7 ${}", n + 3),
+    ];
+    let with = |chain: &[String]| {
+        let extra: String = chain.iter().map(|r| format!("{r} #\n")).collect();
+        text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"))
+    };
+    let o = text_outline(&with(&chain)).expect("two bodies");
+    assert!(clean(&o) && o.faces.len() == 2, "{o:?}");
+    // The record and the pointer to push past the head: body to lump, shell to face, face to loop
+    // and loop to coedge.
+    let pad = " w".repeat(100);
+    for (record, pointer) in [(0, format!(" ${}", n + 1)), (2, format!(" ${}", n + 3)), (3, format!(" ${}", n + 4)), (4, " $7".to_string())] {
+        let mut late = chain.clone();
+        late[record] = late[record].replacen(&pointer, &format!("{pad}{pointer}"), 1);
+        assert_ne!(late[record], chain[record]);
+        let o = text_outline(&with(&late)).expect("the first body's outline");
+        assert!(o.broken, "a missed link of record {record} went unflagged");
+    }
+    // A `next` pointer: a second lump whose only pointer is the late one, so no link below it is
+    // there to report the miss.
+    let ends = text.replacen("lump $-1 -1 $-1 $-1 $2 $0", &format!("lump $-1 -1 $-1 ${n} $2 $0"), 1);
+    assert_ne!(ends, text);
+    let ends = ends.replace("End-of-ACIS-data", &format!("lump $-1 -1 $-1{pad} $1 #\nEnd-of-ACIS-data"));
+    assert!(text_outline(&ends).expect("the first lump's outline").broken, "a missed next link went unflagged");
+}
+
+#[test]
+fn an_edge_whose_curve_pointer_is_past_the_head_is_not_drawn_as_a_straight_line() {
+    let text = sat(&[vec![circle([0.0, 0.0], 5.0, false)]], None);
+    assert!(text_outline(&text).is_some());
+    // The circle's edge is record 8; its curve pointer is $13.
+    let late = text.replacen(" $13 forward", &format!("{} $13 forward", " w".repeat(100)), 1);
+    assert_ne!(late, text);
+    assert!(text_outline(&late).is_none());
+}
+
+#[test]
+fn a_region_of_mixed_surfaces_is_one_path_and_lists_every_surface() {
+    // Two faces with a loop each, one on a plane and one on a cone: the path holds both, so a
+    // caller that draws planes only has to leave the whole outline out.
+    let text = sat(&[square(0.0, 10.0), square(20.0, 30.0)], None);
+    let n = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let text = text
+        .replace("loop $-1 -1 $-1 $35 $7 $3", "loop $-1 -1 $-1 $-1 $7 $3")
+        .replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${n} $6"))
+        .replace(
+            "End-of-ACIS-data",
+            &format!("face $-1 -1 $-1 $-1 $35 $2 $-1 ${} forward single #\ncone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0 #\nEnd-of-ACIS-data", n + 1),
+        );
+    assert!(matches!(surfaces(&text)[..], [Surface::Plane { .. }, Surface::Other]));
+    for o in read_both(&text) {
+        assert!(clean(&o), "{o:?}");
+        check(&o, &[[5.0, 5.0], [25.0, 25.0]], &[[15.0, 15.0]]);
+    }
 }

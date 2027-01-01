@@ -57,6 +57,9 @@ struct CacheFile {
     entries: BTreeMap<String, Entry>,
 }
 
+/// The largest cache of release answers that is read.
+const CACHE_LIMIT: u64 = 64 << 20;
+
 /// Release information from GitHub: the REST API, falling back to the release pages when the
 /// API is out of quota. See the module docs.
 pub struct GitHubSource {
@@ -67,10 +70,19 @@ pub struct GitHubSource {
 }
 
 impl GitHubSource {
-    /// A source that reads `cache_path` at start (a missing or unreadable file gives an empty
-    /// cache) and saves there in [`save`](ReleaseSource::save).
+    /// A source that reads `cache_path` at start and saves there in [`save`](ReleaseSource::save).
+    /// A missing or unreadable file, anything but a regular file and a file of more than 64 MiB
+    /// give an empty cache.
     pub fn new(http: Http, cache_path: std::path::PathBuf) -> Self {
-        let cache = std::fs::read(&cache_path).ok().and_then(|b| serde_json::from_slice::<CacheFile>(&b).ok()).unwrap_or_default();
+        let cache = match crate::paths::read_regular(&cache_path, CACHE_LIMIT) {
+            Ok(bytes) => serde_json::from_slice::<CacheFile>(&bytes).unwrap_or_default(),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("couldn't read {} ({e}); starting without saved release answers", cache_path.display());
+                }
+                CacheFile::default()
+            }
+        };
         Self { http, cache: Mutex::new(cache), cache_path, limited_until: Mutex::new(None) }
     }
 
@@ -203,7 +215,7 @@ impl ReleaseSource for GitHubSource {
         };
         match json {
             Ok(bytes) => {
-                if let Err(e) = crate::paths::write_atomic(&self.cache_path, &bytes) {
+                if let Err(e) = crate::paths::write_limited(&self.cache_path, &bytes, CACHE_LIMIT) {
                     log::warn!("release cache: {e}");
                 }
             }
@@ -295,6 +307,22 @@ pub(crate) mod tests {
         let source = GitHubSource::new(http, dir.join("releases.json"));
         *source.limited_until.lock().expect("lock") = Some(crate::now() + 600);
         assert_eq!(source.latest("storytold/none", true).latest, LatestRelease::RateLimited);
+    }
+
+    #[cfg(unix)]
+    #[trial]
+    fn a_named_pipe_in_place_of_the_cache_gives_an_empty_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("releases.json");
+        let text = r#"{"entries":{"storytold/none":{"etag":null,"release":null,"prereleases":true,"fetched_at":1}}}"#;
+        let saved = || {
+            let source = GitHubSource::new(Http::new(crate::TEST_AGENT).unwrap(), path.clone());
+            source.entry("storytold/none", true).map(|e| e.fetched_at)
+        };
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(saved(), Some(1));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(crate::paths::tests::with_pipe(&path, text, saved), None);
     }
 
     #[trial]

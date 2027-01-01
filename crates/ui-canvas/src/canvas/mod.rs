@@ -11,6 +11,7 @@
 pub(crate) mod crop;
 // The full-window dialog family; `dialog` re-exports it.
 mod display_part;
+mod drawn_surround;
 pub(crate) mod full_window;
 pub(crate) mod full_window_parts;
 mod march;
@@ -27,12 +28,12 @@ mod tool_groups;
 mod tool_host;
 
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
-pub use crate::contract::ghost::ReadoutCorner;
+pub use crate::contract::ghost::{ReadoutCorner, ReadoutLead};
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
 pub(crate) use march::{MARCH_SECONDS, MARCH_TICK, march_shift};
-pub use readout::{ShowReadouts, hud, readout};
+pub use readout::{ShowReadouts, hud, readout, readout_rows};
 pub use space::{CanvasSpace, RulerText, canvas_space, pixel_aligned, ruler_guide, with_canvas_space};
 pub use words::CanvasWords;
 
@@ -41,7 +42,7 @@ pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
 pub use tool_host::{
-    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoom, ViewZoomStep, tool_pass,
 };
 
 mod raster_source;
@@ -84,17 +85,17 @@ pub use navigate::{
     Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey,
     TurnAxis, WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
-pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
+pub use rotate::{RotateView, RotateViewOutput, RotateViewOverlay, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
-    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, OriginSnap, RulerCommands, RulerMargins, RulerNumbers,
+    RulerPart, RulerStrip, RulerTick, Rulers, RulersOutput, RulersStyle, StepLadder, TickRule,
 };
-pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
+pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, DocumentLook, ScrollbarsStyle, ShownBars};
 
 // canvas-navigator-a
 pub(crate) mod navigator;
@@ -126,15 +127,14 @@ use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
-use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
-    Metrics, Mixed, MultiTap, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit,
-    ZoomScheme,
+    Metrics, Mixed, MultiTap, PaintedCursor, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource,
+    WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
-use navigate::{MiddleAutoscroll, PanRest};
+use navigate::{MiddleAutoscroll, PanRest, turn_about};
 use std::sync::Arc;
 use zoom_motion::{MiddleContent, Steer, ViewMotion};
 
@@ -172,15 +172,27 @@ pub struct CanvasStyle {
     /// The canvas surface. It paints in the paint step, before the canvas reserves its picture slot, so the picture
     /// lies on the surface and under every canvas control of the body.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the view fills the canvas inside the rulers' strips")]
     metrics: Metrics,
     /// How far the rulers' strips push the view's rect in from the canvas's top-left corner, while they show.
+    #[style(closed = "the rulers lay their strips out from the same tokens; a `TokenAdjust` changes both")]
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
-    mark: Option<(StyleColor, StyleColor)>,
+    pub mark: Option<(StyleColor, StyleColor)>,
     /// The room editor fitting leaves around the document at each side (`space.inset.fit`).
-    fit_margin: f32,
+    pub fit_margin: f32,
+}
+
+impl CanvasStyle {
+    /// The colour of a canvas at rest round its document, with the adjustments made app-wide or in a scope round `cx`, not
+    /// those of one canvas (`Props::adjust`): what a tool paints to match it.
+    pub fn ground(cx: &StyleCx<'_>) -> StyleColor {
+        let canvas = cx.adjusts::<CanvasStyle>().then(|| cx.adjusted_style(Canvas::style(cx, CanvasStyleKey)));
+        canvas.and_then(|canvas| canvas.surface).map_or_else(|| cx.color(cx.tokens.color.surface.canvas), |surface| surface.fill.off.rest)
+    }
 }
 
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
@@ -621,6 +633,21 @@ impl<'a> Canvas<'a> {
         moved
     }
 
+    /// Gives `view` this pass's rect, and fits the document in it on its first show or while the canvas is
+    /// [`fitted`](Self::fitted).
+    fn place_view(&self, cx: &mut Cx<'_, Self>, view: &mut CanvasView, pixels_per_point: f32, scheme: &ZoomScheme) {
+        let area = cx.content_rect;
+        if area.width() > 0.0 && area.height() > 0.0 {
+            let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
+            view.rect = area;
+            if (never_shown || self.fitted)
+                && let Some(document) = self.target(cx)
+            {
+                ViewCommands::FitOnScreen.apply(view, &document, None, pixels_per_point, scheme);
+            }
+        }
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease. `wheel` is the pass's wheel share the view reads, unless the tool took it (`update`).
@@ -632,16 +659,7 @@ impl<'a> Canvas<'a> {
         let document = self.document_bounds().unwrap_or(DocRect::ZERO);
         let scheme = cx.env.get::<ZoomScheme>();
         let mut view = given;
-        let area = cx.content_rect;
-        if area.width() > 0.0 && area.height() > 0.0 {
-            let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
-            view.rect = area;
-            if (never_shown || self.fitted)
-                && let Some(document) = self.target(cx)
-            {
-                ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
-            }
-        }
+        self.place_view(cx, &mut view, pixels_per_point, &scheme);
         let at_start = view;
         // The pass clock. A later pass of the same frame reads the same time, so the glide and the autoscroll move the
         // view only in the pass that receives the frame's time.
@@ -672,6 +690,7 @@ impl<'a> Canvas<'a> {
         // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
         // reads it or pays any of it, as a pan of the canvas's own does.
         motion.wheel_zoom.stop_if(self.app_jumped());
+        follow_touch_turn(&ctx, &mut motion);
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
@@ -750,7 +769,7 @@ impl<'a> Canvas<'a> {
         }
         // As its body's scroll owner the canvas shows a control focus arrives at, and applies the page keys a focused
         // control leaves as its own.
-        if let Some(by) = cx.take_reveal(area) {
+        if let Some(by) = cx.take_reveal(cx.content_rect) {
             motion.pan_rest.pan(&mut view, -by, pixels_per_point);
             jumped = true;
         }
@@ -771,7 +790,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) =
-                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_steps(&view, pixels_per_point)))
+                (self.document_bounds(), PageKey::of(step, mods, cx.content_rect.size(), PageKey::small_steps(&view, pixels_per_point)))
             {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
@@ -966,9 +985,15 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
-        // A trackpad rotation or a twist of two fingers turns the view; a mirrored view turns the other way.
-        if let Some(degrees) = WheelNavigation::rotation(&WheelInput::of(wheel, line, os), &self.navigation) {
-            view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
+        // A trackpad rotation turns the view about the pointer, a twist of touch fingers about their middle, which the
+        // pan above has moved the document under. Off the document both turn about its nearest point, as a pinch zooms,
+        // so the document does not swing out of the window.
+        // Fingers that rest on a touch screen while the trackpad turns are not the ones turning.
+        let fingers = wheel.touch_center.filter(|_| wheel.rotation == 0.0);
+        if let Some(degrees) = motion.wheel.turn(&WheelInput::of(wheel, line, os), fingers.is_some(), &self.navigation, now) {
+            let at = fingers.or(wheel.at).unwrap_or_else(|| view.rect.center());
+            let anchor = motion.wheel.turn_anchor(view, at, fingers.is_some(), document, &self.navigation);
+            turn_about(view, anchor, degrees);
             read.jumped = true;
             read.zoomed = true;
         }
@@ -1127,7 +1152,7 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
-    /// Pans a captured middle press or one that began over content. The second value reports a held captured pan.
+    /// Pans a captured middle press or one that began over content. The second value reports a held pan of either.
     fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let captured = middle && self.middle_pans(on_region);
@@ -1155,11 +1180,17 @@ impl<'a> Canvas<'a> {
             };
             (delta, false)
         };
-        if held_pan || held_content {
+        if self.navigation.grabbing_hand {
+            // Bridge the release pass until the tool host can show its cursor again.
+            let released_here = matches!(press.phase, PressPhase::Release { .. }) && cx.parts_hover_pos().is_some();
+            if held_content || (captured && (press.phase.button_down() || released_here)) {
+                cx.cursor(PaintedCursor::Grabbing, CursorPriority::Drag);
+            }
+        } else if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
+        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan || held_content)
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
@@ -1213,8 +1244,11 @@ impl<'a> Canvas<'a> {
                 hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
             });
         }
-        let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
+        let Some(content) = motion.middle_content.as_mut() else {
             return (released / scale, false);
+        };
+        let Some(at) = input.pos else {
+            return (released / scale, content.last_drag_pos.is_some());
         };
         // A part holding this button owns it even when it doesn't belong to the canvas background.
         if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
@@ -1230,7 +1264,8 @@ impl<'a> Canvas<'a> {
         } else {
             Vec2::ZERO
         };
-        ((released + delta) / scale, delta != Vec2::ZERO)
+        // A pan that began holds the view until the release, also in a pass in which the pointer rests.
+        ((released + delta) / scale, content.last_drag_pos.is_some())
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
@@ -1567,13 +1602,18 @@ impl Component for Canvas<'_> {
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
+            let strips = self.padding(cx.rect, cx.style);
             let pass = self.tool_pass(cx);
-            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
+            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap, strips)));
         }
     }
 
     /// The mark of a running middle-button autoscroll, over the body's picture and controls, clipped to the canvas.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // Only a run that painted the canvas says what the body no longer shows.
+        if self.picture.is_some() {
+            drawn_surround::end_body(&cx.response.ctx, cx.response.id);
+        }
         self.paint_snapped(ui, cx);
         let (Some(at), Some((fill, ink))) = (self.settled.and_then(|settled| settled.mark), cx.style.mark) else { return };
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
@@ -1824,6 +1864,15 @@ fn pay_wheel_zoom(
         WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
     paid.unwrap_or_default()
+}
+
+/// Ends the rotation gesture of touch fingers that have lifted, as this pass or the frames the canvas missed show it.
+fn follow_touch_turn(ctx: &Context, motion: &mut ViewMotion) {
+    // Fingers that lift and land again in one pass never leave the touch: their landing starts a new gesture.
+    let down = crate::runtime::pointer::with_pass_pointer(ctx, |pointer| {
+        !pointer.gesture && pointer.frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some())
+    });
+    motion.wheel.follow_touch_turn(down, frame::running(ctx).map_or(0, |pass| pass.frame_nr));
 }
 
 /// Asks for the next pass while the eased wheel zoom still owes part of a notch.

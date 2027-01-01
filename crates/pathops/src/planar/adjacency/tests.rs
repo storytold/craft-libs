@@ -165,6 +165,20 @@ fn a_ring_is_a_face_with_a_hole_and_two_pieces() {
 }
 
 #[test]
+fn small_faces_far_from_the_origin_keep_their_areas() {
+    for at in [0.0, 1e9] {
+        let shapes = [rect(at, at, at + 10.0, at + 10.0), rect(at + 2.0, at + 2.0, at + 7.0, at + 7.0)];
+        let mut areas: Vec<f64> = adjacency(&shapes, DEFAULT_PRECISION).unwrap().faces.iter().map(|f| f.area).collect();
+        areas.sort_by(f64::total_cmp);
+        assert_eq!(areas.len(), 2, "at {at}: {areas:?}");
+        assert!((areas[0] - 25.0).abs() < 1e-2 && (areas[1] - 75.0).abs() < 1e-2, "at {at}: {areas:?}");
+        let regions = crate::regions(&shapes);
+        assert_eq!(regions.len(), 2, "at {at}: {regions:?}");
+        assert!(shapes[1].path.subpaths.iter().all(crate::encloses_area), "at {at}");
+    }
+}
+
+#[test]
 fn bad_input_gives_no_map() {
     assert!(adjacency(&[], DEFAULT_PRECISION).is_none());
     assert!(adjacency(&[line((0.0, 0.0), (f64::NAN, 1.0))], DEFAULT_PRECISION).is_none());

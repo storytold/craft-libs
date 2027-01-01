@@ -1,10 +1,10 @@
 //! [`ColorStrip`]: one component of a colour along a vertical strip, the others fixed.
 
-use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped};
+use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, unset_values};
 use super::picker::value::hue_wrapped;
 use crate::AreaMode;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_until_changed, step_value};
-use craft_behavior::{Axis, Insets, Metrics, NavMove, PartKey, Sense, ValueDrag};
+use craft_behavior::{Axis, Metrics, NavMove, PartKey, Sense, ValueDrag};
 use craft_theme::ModelValues;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
@@ -13,7 +13,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, UiTokens};
 use egui::{CornerRadius, Mesh, Pos2, Rect, Vec2, pos2};
 
 #[cfg(feature = "suite")]
@@ -29,16 +29,25 @@ const RAMP_STEPS: usize = 24;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorStripStyle {
+    /// The least size. The colours fill the rect between the pointers: padding only makes them wider, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The edge round the strip.
-    edge: StyleColor,
+    pub focus: FocusLook,
+    /// The edge round the strip and round its pointers.
+    pub edge: StyleColor,
     /// The pointers' fill.
-    pointer: StyleColor,
-    /// A pointer triangle's depth across the strip (the padding each side of the colours) and its height along it.
-    pointer_size: Vec2,
+    pub pointer: StyleColor,
+    /// A pointer triangle's depth across the strip, which is the room each side of the colours, and its height along it.
+    pub pointer_size: Vec2,
+}
+
+impl ColorStripStyle {
+    /// The strip's width: its colours', `size.icon.lg`, and the pointers' room on each side.
+    pub(super) fn width(&self, tokens: &UiTokens) -> f32 {
+        tokens.size.icon.lg + 2.0 * self.pointer_size.x
+    }
 }
 
 /// The component strip beside a colour picker's [`ColorArea`](super::ColorArea): the [`AreaMode`]'s strip component
@@ -72,7 +81,8 @@ pub struct ColorStrip<'a> {
 }
 
 impl<'a> ColorStrip<'a> {
-    /// A strip named `label` ("Hue") showing `values`, values of `mode`'s model.
+    /// A strip named `label` ("Hue") showing `values`, values of `mode`'s model. While they are mixed, it shows and sets
+    /// its component of pure red (of black in the RGB modes).
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
         ColorStrip { common: Common::new(), mode, values, quantize: None }.label(label).ltr_axis()
     }
@@ -130,13 +140,12 @@ impl Component for ColorStrip<'_> {
 
     fn style(cx: &StyleCx<'_>, _: ColorStripStyleKey) -> ColorStripStyle {
         let tokens = cx.tokens;
-        let pointer_size = Vec2::new(tokens.size.handle.sm, tokens.size.handle.md);
         ColorStripStyle {
-            metrics: Metrics::new().padding(Insets::horizontal(pointer_size.x)),
+            metrics: Metrics::new(),
             focus: cx.focus_look(),
             edge: cx.color(tokens.color.line.control_edge),
             pointer: cx.color(tokens.color.text.normal),
-            pointer_size,
+            pointer_size: Vec2::new(tokens.size.handle.sm, tokens.size.handle.md),
         }
     }
 
@@ -146,7 +155,7 @@ impl Component for ColorStrip<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.tokens.size.icon.lg, cx.tokens.size.hit.target)
+        Vec2::new(cx.style.width(cx.tokens), cx.tokens.size.hit.target)
     }
 
     fn sense(&self) -> Sense {
@@ -173,7 +182,7 @@ impl Component for ColorStrip<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (rect, mode) = (cx.rect, self.mode);
-        let start_values = ModelValues::new(mode.model().id(), &[]);
+        let start_values = unset_values(mode.model());
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or(start_values);
         let base = current(&*cx);
         cx.follow_press(STRIP, |pos| picked(rect, mode, pos).map(|value| self.with(&base, value)));
@@ -185,7 +194,7 @@ impl Component for ColorStrip<'_> {
                 cx.set(next);
             }
         }
-        if let Some(value) = cx.intents().take_set_value().filter(|value| value.is_finite() && !running) {
+        if let Some(value) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(self.with(&current(&*cx), value));
         }
     }
@@ -207,7 +216,7 @@ impl Component for ColorStrip<'_> {
         let range = channel_range(model, channel);
         let (min, max) = (*range.start() as f32, *range.end() as f32);
         let rect = cx.rect.shrink2(Vec2::new(cx.style.pointer_size.x, 0.0));
-        let shown = cx.value().copied().unwrap_or_else(|| ModelValues::new(model.id(), &[]));
+        let shown = cx.value().copied().unwrap_or_else(|| unset_values(model));
         let base = self.mode.strip_base(&shown);
         let painter = ui.content_painter(cx);
         match self.levels() {

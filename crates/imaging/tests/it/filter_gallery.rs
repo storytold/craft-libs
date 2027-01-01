@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use craft_behavior::PixelSize;
@@ -109,6 +110,7 @@ struct Flat {
     catalog: Catalog,
     thumbs: FakeThumbSource<GalleryThumb>,
     done: bool,
+    renders: AtomicUsize,
 }
 
 impl RasterSource for Flat {
@@ -143,6 +145,7 @@ impl FilterGallerySource for Flat {
     }
 
     fn render(&self, _: &[EffectLayer], _: PixelRect, _: f64) -> Job<PreviewDone, String> {
+        self.renders.fetch_add(1, Ordering::Relaxed);
         if self.done {
             Job::new(|_, _| Ok(PreviewDone::new(Duration::from_millis(12))))
         } else {
@@ -159,6 +162,7 @@ struct Rig {
     fixture: Fixture,
     workspace: Rc<RefCell<FilterGalleryWorkspace>>,
     events: Rc<RefCell<Vec<FilterGalleryEvent>>>,
+    source: Arc<Flat>,
 }
 
 /// Shows the workspace through its trait `show`, as a host does, with the open state kept across passes.
@@ -166,16 +170,17 @@ fn rig(session: FilterGallerySession, done: bool) -> Rig {
     let workspace = Rc::new(RefCell::new(FilterGalleryWorkspace::new(FilterGalleryOpen::new(LAYER, "Layer 1", session))));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (shown, sink) = (workspace.clone(), events.clone());
-    let source = Flat { catalog: Catalog, thumbs: FakeThumbSource::new(), done };
+    let source = Arc::new(Flat { catalog: Catalog, thumbs: FakeThumbSource::new(), done, renders: AtomicUsize::new(0) });
+    let shown_source = Arc::clone(&source);
     let mut open = true;
     let mut fixture = Fixture::new(move |ui| {
-        let source: &dyn FilterGallerySource = &source;
+        let source: &dyn FilterGallerySource = &*shown_source;
         let pass = shown.borrow_mut().show(ui, WorkspaceCx::new(source, Bind::bound(&mut open)));
         sink.borrow_mut().extend(pass.events);
     });
     fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
     fixture.room(WINDOW).settle();
-    Rig { fixture, workspace, events }
+    Rig { fixture, workspace, events, source }
 }
 
 impl Rig {
@@ -202,6 +207,55 @@ fn gallery_undo_by_key_clamps_the_selection_and_reports_select_once() {
     assert_eq!(selects(&rig), 1, "the pass reports `Select` from its comparison, once");
     rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
     assert_eq!(rig.workspace.borrow().session().effects.len(), 1, "nothing left to undo");
+}
+
+/// A refused list leaves the stack, the selected layer, the zoom, the step Redo goes to and the queued event.
+#[trial]
+fn a_refused_list_leaves_the_stack_and_the_history() {
+    let mut rig = rig(FilterGallerySession::new("cutout", &Catalog), true);
+    let ctx = rig.fixture.ctx().clone();
+    let set = |rig: &Rig, list: &[(&str, serde_json::Value)]| {
+        let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        rig.workspace.borrow_mut().set_json_fields(&ctx, &*rig.source, &list)
+    };
+    let yes = serde_json::json!(true);
+    assert_eq!(set(&rig, &[("add", yes.clone())]), Ok(()));
+    rig.fixture.settle();
+    rig.events.borrow_mut().clear();
+
+    // Equal layers can have different ids, so the ids are compared on their own.
+    let ids = |rig: &Rig| rig.workspace.borrow().session().effects.iter().map(|effect| effect.id).collect::<Vec<_>>();
+    let refuse = |rig: &Rig| {
+        let state = || (ids(rig), rig.workspace.borrow().session().clone(), rig.workspace.borrow().json_fields(&*rig.source));
+        let before = state();
+        let list = [
+            ("filter", serde_json::json!("chalk")),
+            ("add", yes.clone()),
+            ("select", serde_json::json!(0)),
+            ("zoom", serde_json::json!(3.0)),
+            ("noSuchField", yes.clone()),
+        ];
+        let refused = set(rig, &list);
+        assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+        assert_eq!(state(), before);
+    };
+    assert_eq!(set(&rig, &[("filter", serde_json::json!("sponge"))]), Ok(()));
+    let layers = ids(&rig);
+    refuse(&rig);
+    rig.fixture.settle();
+    assert_eq!(rig.events(), [FilterGalleryEvent::Stack(EffectChange::set_filter(1, "sponge"))]);
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["cutout", "cutout"]);
+    rig.events.borrow_mut().clear();
+
+    let renders = rig.source.renders.load(Ordering::Relaxed);
+    refuse(&rig);
+    rig.fixture.settle();
+    assert_eq!(rig.events(), Vec::new(), "the app hears of no change");
+    assert_eq!(rig.source.renders.load(Ordering::Relaxed), renders, "the refused list requests no preview render");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["cutout", "sponge"], "Redo still brings back the undone filter");
+    assert_eq!(ids(&rig), layers, "Redo brings back the same layers");
 }
 
 // The app answers a color request by key and `Srgba`: the requesting effect's field takes it as one undo step.
@@ -484,6 +538,9 @@ fn session_field_change_maps_each_automation_field_and_refuses_the_rest() {
     assert_eq!(run("delete", serde_json::json!(false)), Ok(None));
     assert_eq!(run("toggle", serde_json::json!(1)), change(EffectChange::set_visible(1, false)));
     assert_eq!(run("move", serde_json::json!({"from": 0, "to": 1})), change(EffectChange::move_to(0, 1)));
+    assert_eq!(run("select", serde_json::json!(0.0)), Ok(Some(SessionField::Select(0))), "an index written with a zero fraction");
+    assert_eq!(run("toggle", serde_json::json!(1.0)), change(EffectChange::set_visible(1, false)));
+    assert_eq!(run("move", serde_json::json!({"from": 0.0, "to": 1.0})), change(EffectChange::move_to(0, 1)));
     assert_eq!(run("filter", serde_json::json!("sponge")), change(EffectChange::set_filter(1, "sponge")));
     assert!(matches!(run("params", serde_json::json!({"glowSize": 3.0})), Ok(Some(SessionField::Change(EffectChange::Fields { index: 1, .. })))));
     let layers = serde_json::to_value(&session.effects).expect("layers serialise");
@@ -503,6 +560,40 @@ fn session_field_change_maps_each_automation_field_and_refuses_the_rest() {
         ("effects", unknown_filter),
     ] {
         assert!(run(field, value.clone()).is_err(), "{field} = {value} is refused");
+    }
+}
+
+/// A catalog of one filter with a grid of whole numbers.
+struct Kernel;
+
+impl FilterCatalog for Kernel {
+    fn categories(&self) -> Vec<FilterCategory> {
+        vec![FilterCategory::new("other", "Other", vec!["kernel".to_owned()])]
+    }
+
+    fn filter(&self, key: &str) -> Option<GalleryFilter> {
+        (key == "kernel").then(|| GalleryFilter::new("kernel", "Kernel", "other", vec![Param::new("cells", "Cells", ParamKind::grid(4, 0))]))
+    }
+}
+
+/// Replacing the stack reads a grid as setting its row does: its cells can be written with a zero fraction.
+#[trial]
+fn a_replaced_stack_reads_grid_cells_with_a_zero_fraction() {
+    let session = FilterGallerySession::new("kernel", &Kernel);
+    let run = |cells: serde_json::Value| {
+        let layers = serde_json::json!([{"filter": "kernel", "params": {"cells": cells}, "visible": true}]);
+        session.field_change(&Kernel, 0, "effects", &layers)
+    };
+    for cells in [serde_json::json!([1.0, 2, -3.0, 0.0]), serde_json::json!([1.0, 2.0, -3.0, 0.0]), serde_json::json!([1, 2, -3, 0])] {
+        match run(cells.clone()) {
+            Ok(Some(SessionField::Change(EffectChange::Replace { effects, .. }))) => {
+                assert_eq!(effects[0].fields.grid("cells"), Some(&[1, 2, -3, 0][..]), "{cells}");
+            }
+            other => panic!("{cells} is a grid: {other:?}"),
+        }
+    }
+    for refused in [serde_json::json!([1.0, 2.5, 3.0, 4.0]), serde_json::json!([1.000_000_01, 2.0, 3.0, 4.0]), serde_json::json!(1)] {
+        assert!(run(refused.clone()).is_err(), "{refused} is no grid of whole numbers");
     }
 }
 

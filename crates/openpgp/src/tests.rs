@@ -327,7 +327,7 @@ fn a_revoked_key_cant_be_checked() {
     use rand::SeedableRng;
     let alice = secret(ALICE, Make::default());
     let mut public_key = pgp::composed::SignedPublicKey::from(alice.clone());
-    let mut config = SignatureConfig::from_key(rand::rngs::StdRng::seed_from_u64(11), &alice.primary_key, SignatureType::KeyRevocation).unwrap();
+    let mut config = SignatureConfig::from_key(&mut rand::rngs::StdRng::seed_from_u64(11), &alice.primary_key, SignatureType::KeyRevocation).unwrap();
     config.hashed_subpackets = vec![
         Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now())).unwrap(),
         Subpacket::regular(SubpacketData::IssuerFingerprint(alice.primary_key.fingerprint())).unwrap(),
@@ -348,7 +348,7 @@ fn packets(secret: &pgp::composed::SignedSecretKey, data: &[u8], at: u32) -> Vec
     pgp::ser::Serialize::to_bytes(&pgp::composed::DetachedSignature::new(sig)).unwrap()
 }
 
-fn context(keys: &KeyRing) -> crate::check::Context<'_> {
+pub(crate) fn context(keys: &KeyRing) -> crate::check::Context<'_> {
     crate::check::Context {
         from: "alice@example.org".into(),
         keys,

@@ -33,7 +33,8 @@ skrifa = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }
 ```
 
 The entry applies to skrifa 0.44 only. A dependency on another skrifa version, such as 0.42 or 0.47,
-still resolves to crates.io.
+still resolves to crates.io. `craft-font-instructions` also has a 0.47 copy with a name of its own, in
+`vendor/craft-skrifa`.
 
 ## Tests
 

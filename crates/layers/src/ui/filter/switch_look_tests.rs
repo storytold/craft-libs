@@ -162,6 +162,34 @@ fn neutral_knob_is_darker_than_the_track_in_light_themes_only() {
     }
 }
 
+/// A disabled switch at high contrast has a broken outline around its pill and a ring for its knob, so its shape differs
+/// from an enabled one's.
+#[trial]
+fn a_disabled_switch_stands_apart_at_high_contrast() {
+    let look = |enabled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::given(true)).enabled(enabled).show(ui);
+        });
+        fixture.theme(Mode::Dark, Contrast::High).settle();
+        let colors = Env::of_root(fixture.ctx()).tokens.color;
+        let ((_, track), (at, knob)) = pill(&mut fixture);
+        let rect = fixture.by_label(SWITCH).expect("the switch").rect;
+        let shapes = fixture.frame_shapes();
+        let ring = shapes.iter().any(|shape| match shape {
+            Shape::Rect(line) => line.stroke.width > 0.0 && Rgba::from(line.stroke.color) == colors.text.disabled && at.contains_rect(line.rect),
+            _ => false,
+        });
+        let dash = |shape: &&Shape| matches!(shape, Shape::Path(path) if !path.closed && rect.contains_rect(Rect::from_points(&path.points)));
+        (colors, Rgba::from(track), Rgba::from(knob), ring, shapes.iter().filter(dash).count())
+    };
+    let (colors, track, knob, ring, dashes) = look(false);
+    assert_eq!((track, knob), (colors.state.disabled_fill, colors.state.disabled_fill), "a disabled knob is hollow");
+    assert!(ring && dashes > 4, "a ring in a broken outline: {ring} {dashes}");
+    assert!(contrast_ratio(colors.text.disabled, track) >= non_text_contrast_min(Contrast::High), "its place still shows");
+    let (colors, _, knob, ring, dashes) = look(true);
+    assert_eq!((knob, ring, dashes), (colors.text.normal, false, 0), "an enabled one has a solid knob and a whole edge");
+}
+
 #[trial]
 fn switched_off_draws_toggles_unpressed_and_disables_the_controls_until_on_again() {
     let Rig { mut fixture, filter, .. } = rig(Mode::Dark);

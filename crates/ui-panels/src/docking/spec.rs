@@ -65,6 +65,19 @@ pub enum FlyoutHeight {
     Content,
 }
 
+/// How tall a tool rail is that the docked tree shows alone in a group above or below its neighbor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum RailRow {
+    /// The dock has not shown the rail there yet: it takes one row of its buttons.
+    #[default]
+    Unmeasured,
+    /// The least and the most height the rail measured at the width it shows, its grip included.
+    Heights([f32; 2]),
+    /// The host leaves the panel to the dock, which shows it in a group with tabs, at the heights of any other panel.
+    Group,
+}
+
 /// How a panel that lays its content in a grid of equal columns (a toolbar) sizes its dock column. The column is a
 /// whole number of content columns wide, its steps ([`Column::steps`](craft_behavior::dock::Column::steps)), and as
 /// tall as the content measures at that width: docked from the top of the dock, floating under the title row. A drag
@@ -168,6 +181,18 @@ impl DockGrid {
     /// The most columns whose width fits `width`, at least one.
     pub fn steps_within(self, width: f32) -> u16 {
         (1..=self.most.max(1)).rev().find(|steps| self.width(*steps) <= width + WIDTH_SLACK).unwrap_or(1)
+    }
+
+    /// Whether the cells of a tool rail `width` wide fill fewer rows than the width has columns: the rail lies flat, as
+    /// a bar above or below its neighbor does, and its grip goes to the start of its row. False for a grid of content, for
+    /// a rail grid not yet [`resolved`](Self::resolved) and for a width that is not finite.
+    pub fn lies_flat(self, width: f32) -> bool {
+        let (first, step) = self.first_step();
+        if !self.rail || !self.valid() || !width.is_finite() {
+            return false;
+        }
+        let columns = ((width - first + WIDTH_SLACK) / step).floor().max(0.0) + 1.0;
+        (f32::from(self.most) / columns).ceil() < columns
     }
 
     /// The fewest columns at which `height`, the content's height at a width ([`width`](Self::width)), fits `room`;
@@ -276,6 +301,13 @@ pub struct PanelSpec {
     /// (a Color panel's ramp): a taller height the user gave the group, or one saved, shows at that limit while the
     /// panel is the one its group shows. `None` has no limit: a list uses any height.
     pub flyout_growth: Option<f32>,
+    /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
+    /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
+    /// group's flyout, and is held to the most width of the panel's [`limits`](Self::limits). The flyout of a panel that
+    /// asks is also at least the least width of those limits, both when it opens and after the user sizes it: when that
+    /// least width is wider, it wins over the ask. `None`, like a width that is not a positive finite number, asks for
+    /// none: the flyout opens with the column's expanded width, and the user can size it down to the dock's least width.
+    pub flyout_width: Option<f32>,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
@@ -307,6 +339,9 @@ pub struct PanelSpec {
     /// The grid the panel lays its content in, which makes a column with steps whole content columns wide and as
     /// tall as its content. `None` for a panel that fills the width it gets.
     pub grid: Option<DockGrid>,
+    /// What a dock area measured of a tool rail the docked tree shows above or below its neighbor
+    /// ([`rail_heights`](Self::rail_heights)).
+    pub rail_row: RailRow,
     /// The panel's toggle command: an iconic cell's face is `IconButton::command` of it, so the marker and the hint
     /// follow the command.
     pub command: Option<CommandRef>,
@@ -359,6 +394,7 @@ impl PanelSpec {
             heights: None,
             flyout_height: FlyoutHeight::Docked,
             flyout_growth: None,
+            flyout_width: None,
             float_size: None,
             float_fits_content: false,
             allow_native: true,
@@ -367,6 +403,7 @@ impl PanelSpec {
             compact_window: false,
             canvas: false,
             grid: None,
+            rail_row: RailRow::Unmeasured,
             command: None,
             footer: false,
             strip: false,
@@ -387,6 +424,26 @@ impl PanelSpec {
     pub fn menu_at_start(mut self) -> Self {
         self.menu_at_start = true;
         self
+    }
+
+    /// The least and the most height of the panel where it is a tool rail alone in a group of the docked tree that lies
+    /// above or below its neighbor ([`FrameRules::rail_heights`](super::tree::FrameRules::rail_heights)): the measured
+    /// ones, else a row of its buttons at `sizes`. `None` for a rail the host leaves to the dock's own group, for heights
+    /// [`FrameRules::rail_heights`](super::tree::FrameRules::rail_heights) does not take, and for any other panel.
+    pub fn rail_heights(&self, sizes: &DockSizes) -> Option<[f32; 2]> {
+        let grid = self.rail_grid(sizes)?;
+        let heights = match self.rail_row {
+            // A rail pads its buttons the same on every side, so one row is as tall as one column is wide.
+            RailRow::Unmeasured => Some([grid.width(1); 2]),
+            RailRow::Heights(heights) => Some(heights),
+            RailRow::Group => None,
+        };
+        heights.filter(super::tree::valid_heights)
+    }
+
+    /// The panel's grid at `sizes` where it is a tool rail; `None` for any other panel.
+    pub fn rail_grid(&self, sizes: &DockSizes) -> Option<DockGrid> {
+        self.grid.filter(|grid| grid.is_rail()).map(|grid| grid.resolved(sizes)).filter(|grid| grid.valid())
     }
 
     /// The icon the panel shows in a collapsed column: its own, or the first letter of its name in a box.
@@ -511,6 +568,15 @@ impl PanelSpec {
     #[must_use]
     pub fn flyout_growth(mut self, growth: f32) -> Self {
         self.flyout_growth = (growth.is_finite() && growth >= 0.0).then_some(growth);
+        self
+    }
+
+    /// The least width the panel's flyout opens with, in points, until the user sizes it, held to the most width of the
+    /// panel's [`limits`](Self::limits); their least width wins when it is wider. A width that is not a positive finite
+    /// number asks for none.
+    #[must_use]
+    pub fn flyout_width(mut self, width: f32) -> Self {
+        self.flyout_width = (width.is_finite() && width > 0.0).then_some(width);
         self
     }
 

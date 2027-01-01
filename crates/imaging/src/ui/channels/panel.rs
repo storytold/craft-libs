@@ -94,6 +94,9 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {
 /// - **Drag**: alpha and spot rows reorder, before or after another one or before Quick Mask
 ///   ([`Reorder`](ChannelsEvent::Reorder); Cmd/Ctrl+] and [ too). Any row drops on the footer's New and Load buttons,
 ///   and a deletable row on Delete. A drop acts on the row grabbed.
+/// - **Delete and Backspace**: on a targeted alpha or spot row, or a lone process colour the app lets go,
+///   [`Command`](ChannelsEvent::Command) with `Delete`; other rows take the keys and report nothing. With Quick Mask
+///   targeted the list leaves both keys to the app's own shortcuts.
 /// - **Menus**: a right-click or the Menu key opens the row's context menu; [`panel_rows`](super::panel_rows) is the
 ///   panel menu's fixed list, each command greyed by [`states`](super::states).
 /// - **Right to left**: the list and the footer mirror; the chord sits at the trailing end.
@@ -106,13 +109,22 @@ pub struct ChannelsPanel<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'stati
     thumbnail_size: ThumbSize,
     upright_spot_labels: bool,
     rename: Option<K>,
+    reveal: Option<K>,
     shortcut_labels: Option<Vec<Option<String>>>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a, K> {
     /// The panel showing `rows` in their order.
     pub fn new(rows: &'a [ChannelRow<K>]) -> Self {
-        Self { rows, thumbnails: None, thumbnail_size: ThumbSize::Medium, upright_spot_labels: false, rename: None, shortcut_labels: None }
+        Self {
+            rows,
+            thumbnails: None,
+            thumbnail_size: ThumbSize::Medium,
+            upright_spot_labels: false,
+            rename: None,
+            reveal: None,
+            shortcut_labels: None,
+        }
     }
 
     /// The thumbnail cache and the app's source of the channels' pictures, keyed by the rows' keys. Without it the
@@ -151,9 +163,16 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
         self
     }
 
+    /// Scrolls the row `key` wholly into view in this pass; a row already in view does not move the list. The app
+    /// calls it in the pass after its active channel changed, and leaves it out otherwise, so the user can scroll away.
+    pub fn reveal(mut self, key: K) -> Self {
+        self.reveal = Some(key);
+        self
+    }
+
     /// Draws the panel over the available rect.
     pub fn show(self, ui: &mut Ui) -> ChannelsOutput<K> {
-        let Self { rows, thumbnails, thumbnail_size, upright_spot_labels, rename, shortcut_labels } = self;
+        let Self { rows, thumbnails, thumbnail_size, upright_spot_labels, rename, reveal, shortcut_labels } = self;
         let env = Env::of(ui);
         let words = env.words::<ChannelsWords>();
         let list = ui.scope_id().with("channels-rows");
@@ -187,7 +206,10 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                 }
 
                 let order = Order { rows };
-                let lead = targeted_row(rows).map(|row| row.key.clone());
+                let lead_row = targeted_row(rows);
+                // The key never deletes Quick Mask: the list leaves it to the app, as if the canvas had the focus.
+                let takes_delete = !lead_row.is_some_and(|row| matches!(row.kind, ChannelKind::QuickMask(_)));
+                let lead = lead_row.map(|row| row.key.clone());
                 let mut selection = Selection::new(rows.iter().filter(|row| row.targeted).map(|row| row.key.clone()).collect(), lead.clone(), lead);
                 let kinds: Vec<(K, ChannelKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();
                 let payload_rows: Vec<K> = rows.iter().map(|row| row.key.clone()).collect();
@@ -196,14 +218,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                     ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("eye")),
                     ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
                 ];
-                let out = List::new(words.list.clone())
+                let mut list_view = List::new(words.list.clone())
                     .id(list)
                     .reorder(ReorderRule::new())
                     .command_click(true)
                     .allow_empty(false)
                     .rename(true)
                     .rename_column(NAME)
-                    .deletable(true)
+                    .deletable(takes_delete)
                     .columns(columns)
                     .selection(Bind::bound(&mut selection))
                     .can_rename(|key| kind_of(key).is_some_and(ChannelKind::renames))
@@ -217,11 +239,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                     })
                     .drag_payload(move |drag: &ListDrag<K>| {
                         payload_rows.contains(&drag.grabbed).then(|| ChannelDrag { list: drag.list, grabbed: drag.grabbed.clone() })
-                    })
-                    .show_items(ui, &order, &mut |_key, item| {
-                        let at = item.at;
-                        channel_row(&row_cx, at).cells(item.cells()).state(item.row.clone())
                     });
+                if let Some(key) = reveal.clone() {
+                    list_view = list_view.reveal(key);
+                }
+                let out = list_view.show_items(ui, &order, &mut |_key, item| {
+                    let at = item.at;
+                    channel_row(&row_cx, at).cells(item.cells()).state(item.row.clone())
+                });
 
                 let mut found = Vec::new();
                 map_events(rows, out.events, &mut found, stack.memory::<Session<K>>());

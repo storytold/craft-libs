@@ -1,9 +1,9 @@
 //! Animated values: state easing at step 12, the motion table, and the one repaint request.
 
 use craft_behavior::{MotionMode, Sense};
-use craft_ui::contract::{Animate as _, Common, Component, Cx, PaintUi, Role, Show as _, Styled as _, spec};
+use craft_ui::contract::{Animate as _, Common, Component, Cx, PaintUi, Props as _, Role, Show as _, Styled as _, spec};
 use craft_ui::runtime::env::RootEnv;
-use craft_ui::style::StyleCx;
+use craft_ui::style::{Flags, StyleCx};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
@@ -66,6 +66,92 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
 
 /// The animated value of a boolean that is on.
 const ON: f32 = 1.0;
+/// The animated value of a boolean that is off.
+const OFF: f32 = 0.0;
+
+/// A two-state control that reports the on value its paint saw.
+#[derive(Component)]
+struct Toggled<'a> {
+    #[common]
+    common: Common,
+    on: bool,
+    seen: &'a Cell<f32>,
+}
+
+impl Component for Toggled<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ToggledStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn flags(&self) -> Flags {
+        if self.on { Flags::CHECKED } else { Flags::empty() }
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.seen.set(cx.state().t.on);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Shows a control at `(enabled, on)` until it rests, then one frame at each of `then`, `STEP` apart. Returns the on
+/// value each of those frames painted, and whether the last one asked for another.
+fn on_values(from: (bool, bool), then: &[(bool, bool)]) -> (Vec<f32>, bool) {
+    /// Shorter than the check's fade.
+    const STEP: f64 = 0.02;
+    let (at, seen) = (Cell::new(from), Cell::new(OFF));
+    let mut frames = Frames::new();
+    frames.still_clock();
+    let mut show = |ui: &mut egui::Ui| {
+        let (enabled, on) = at.get();
+        Toggled { common: Common::new(), on, seen: &seen }.enabled(enabled).show(ui);
+    };
+    frames.idle(3, &mut show);
+    let mut values = Vec::new();
+    for next in then {
+        at.set(*next);
+        frames.advance(STEP);
+        frames.frame(Vec::new(), &mut show);
+        values.push(seen.get());
+    }
+    (values, frames.next_frame_asked())
+}
+
+/// A control whose value changes in the pass that enables or disables it paints the new value at once: easing it would
+/// paint the old value in the new look.
+#[trial]
+fn a_value_that_changes_with_the_enabled_state_does_not_ease() {
+    assert_eq!(on_values((false, true), &[(true, false)]), (vec![OFF], false), "on and disabled, then off and enabled");
+    assert_eq!(on_values((true, true), &[(false, false)]), (vec![OFF], false), "on and enabled, then off and disabled");
+    assert_eq!(on_values((false, false), &[(true, true)]), (vec![ON], false), "off and disabled, then on and enabled");
+}
+
+/// A value under way when the control is enabled is at its end in that pass.
+#[trial]
+fn enabling_a_control_ends_the_ease_of_its_value() {
+    let (values, asked) = on_values((false, true), &[(false, false), (false, false), (true, false)]);
+    assert!(values[1] > OFF && values[1] < ON, "the value eases while the control stays disabled: {values:?}");
+    assert_eq!((values[2], asked), (OFF, false), "and is at its end once the control is enabled: {values:?}");
+}
+
+/// A value that changes while the control stays enabled eases, also right after the pass that enabled it.
+#[trial]
+fn a_value_that_changes_on_its_own_eases() {
+    let (values, asked) = on_values((false, true), &[(true, true), (true, false), (true, false)]);
+    assert_eq!(values[0], ON, "enabling a control does not change its value");
+    assert!(values[2] > OFF && values[2] < values[1], "the value moves toward off in steps: {values:?}");
+    assert!(asked, "and asks for the next frame");
+}
 
 /// What a component's own animations returned in the last pass.
 #[derive(Default)]

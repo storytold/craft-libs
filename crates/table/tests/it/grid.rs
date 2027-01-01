@@ -6,13 +6,14 @@ use std::rc::Rc;
 
 use craft_behavior::{CellSelection, EditEvent, Mixed, PartKey, PartRef, ScrollPos};
 use craft_table::ui::{
-    CellAt, CellEdit, CellGrid, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex, SHEET_COLUMNS,
-    SHEET_ROWS, SheetGeometry,
+    CellAt, CellEdit, CellGrid, CellGridStyle, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex,
+    OutlineAxis, OutlineBandStyle, OutlineGroup, SHEET_COLUMNS, SHEET_ROWS, SheetGeometry,
 };
-use craft_ui::contract::PaintUi;
+use craft_ui::contract::{PaintUi, Props as _};
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::Label;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
@@ -185,6 +186,29 @@ fn end_arms_a_jump_and_ctrl_end_goes_to_the_last_used_cell() {
 
 fn selected_block() -> CellSelection<u32> {
     CellSelection::range(CellRange::cells(CellAt::new(1, 1), CellAt::new(2, 2)))
+}
+
+/// A disabled grid still shows which cells are selected.
+#[trial]
+fn a_disabled_grid_keeps_the_tint_of_its_selected_cells() {
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let mut rig = rig_with(None, selected_block(), 1.0, move |grid| grid.enabled(gate.get()));
+    let mut fills = |on: bool, at: CellAt<u32>| {
+        enabled.set(on);
+        rig.fixture.settle();
+        let geometry = rig.geometry.borrow().clone().expect("the grid showed");
+        let cell = geometry.mirror_rect(geometry.cell_rect(at));
+        let shapes = rig.fixture.frame_shapes();
+        let fill = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.center().distance(cell.center()) < 1.0 && rect.fill.a() > 0 => Some(rect.fill),
+            _ => None,
+        };
+        shapes.iter().filter_map(fill).collect::<Vec<_>>()
+    };
+    let (selected, plain) = (CellAt::new(2, 2), CellAt::new(4, 2));
+    assert_ne!(fills(true, selected), fills(true, plain), "premise: the selection tints its cells");
+    assert_eq!(fills(false, selected), fills(true, selected), "a selected cell of a disabled grid");
 }
 
 #[trial]
@@ -703,6 +727,86 @@ fn a_sheet_with_the_natural_height_shows_every_row() {
     assert_eq!(painted.borrow().len(), 5, "every row is shown: {:?}", painted.borrow());
 }
 
+/// A header row higher than the shared one.
+static TALL_HEADER: Adjust<CellGridStyle> = Adjust::new("test.tall-header", |style, _| style.sheet.column_header += 10.0);
+
+/// A sheet sized from its rows grows with the header row, so an adjusted one takes no room from the cells.
+#[trial]
+fn a_natural_height_holds_an_adjusted_header_row() {
+    let heights = Rc::new(Cell::new([0.0; 2]));
+    let out = heights.clone();
+    let states = RefCell::new([GridState::new(a1(), 1.0), GridState::new(a1(), 1.0)]);
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: Rc::default() };
+        let mut states = states.borrow_mut();
+        let [plain, tall] = &mut *states;
+        let sheet = |ui: &mut egui::Ui, name: &str, state: &mut GridState| {
+            CellGrid::new(name.to_owned(), &model, state).natural_height(true).show_sheet(ui).collection.response.rect.height()
+        };
+        out.set([sheet(ui, "Plain", plain), with_env(ui, |scope| _ = scope.adjust(&TALL_HEADER), |ui| sheet(ui, "Tall", tall))]);
+    });
+    fixture.settle();
+    let [plain, tall] = heights.get();
+    assert!((tall - plain - 10.0).abs() < 0.5, "{tall} against {plain}");
+}
+
+/// The headers of a sheet are the padding of its style and count once in its size: a sheet in a room shorter or narrower
+/// than its cells, above a list that shares its height, and in a row sized from its content.
+#[trial]
+fn a_sheets_headers_count_once_in_its_size() {
+    use craft_ui::contract::{Props as _, ShowCollection as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::{Row, Stack};
+    use craft_ui::list::{List, ListRow};
+    use egui::{UiBuilder, pos2, vec2};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        Stack,
+        AboveList,
+        ContentRow,
+    }
+    /// The room, the host, the sizing and the size of a sheet of five rows and four columns.
+    const CASES: [(Vec2, Host, Sizing, Vec2); 5] = [
+        (vec2(300.0, 110.0), Host::Stack, Sizing::Content, vec2(277.0, 110.0)),
+        (vec2(300.0, 115.0), Host::Stack, Sizing::FillWidth, vec2(300.0, 115.0)),
+        (vec2(300.0, 40.0), Host::AboveList, Sizing::Fill, vec2(300.0, 18.0)),
+        (vec2(150.0, 300.0), Host::ContentRow, Sizing::Fill, vec2(171.0, 120.0)),
+        (vec2(150.0, 300.0), Host::ContentRow, Sizing::FillWidth, vec2(171.0, 120.0)),
+    ];
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = CASES.into_iter().enumerate().map(|(at, (room, host, sizing, _))| {
+            let sheet = |ui: &mut egui::Ui| {
+                let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                let mut state = GridState::new(a1(), 1.0);
+                CellGrid::new("Sheet", &model, &mut state).sizing(sizing).show_sheet(ui).collection.response.rect.size()
+            };
+            let builder = UiBuilder::new().max_rect(Rect::from_min_size(pos2(0.0, at as f32 * 320.0), room)).id_salt(at);
+            let size = ui.scope_builder(builder, |ui| match host {
+                Host::Stack => Stack::new().fill().show(ui, |ui, _| sheet(ui)).inner,
+                Host::ContentRow => Row::new().sizing(Sizing::Content).show(ui, |ui, _| sheet(ui)).inner,
+                Host::AboveList => {
+                    let both = |ui: &mut egui::Ui| {
+                        let size = sheet(ui);
+                        let keys = [0_usize, 1];
+                        let rows = craft_behavior::keyed(&keys, |key: &usize| *key);
+                        let _ = List::new("List").sizing(Sizing::Fill).show_items(ui, &rows, &mut |_, _| ListRow::new("Row"));
+                        size
+                    };
+                    Stack::new().fill().show(ui, |ui, _| both(ui)).inner
+                }
+            });
+            size.inner.expect("the sheet shows")
+        });
+        *seen.borrow_mut() = shown.collect();
+    });
+    fixture.room(vec2(400.0, 1700.0)).settle();
+    for ((room, host, sizing, size), got) in CASES.into_iter().zip(out.borrow().iter()) {
+        assert!((size - *got).abs().max_elem() < 0.01, "{sizing:?} in {room:?}, {host:?}: {got:?}, not {size:?}");
+    }
+}
+
 /// A sheet with the natural height in a form's custom row is measured at its full size: every row shows and a button
 /// under it stands inside the row, as in a chart's data dialog.
 #[trial]
@@ -740,6 +844,82 @@ fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
     assert!(craft_ui::testing::relations::above(sheet, add), "the button stands under the sheet: {sheet:?} over {add:?}");
     let dialog = fixture.by_label("Chart").expect("the dialog").rect;
     assert!(craft_ui::testing::relations::inside(add, dialog), "the button is inside the dialog: {add:?} in {dialog:?}");
+}
+
+/// A dialog around a sheet that has the keys, with the first two rows selected.
+struct SheetDialog {
+    fixture: Fixture,
+    state: Rc<RefCell<GridState>>,
+    open: Rc<Cell<bool>>,
+    /// Whether the mark of a copied range is drawn. An edit of the grid clears it.
+    marked: Rc<Cell<bool>>,
+}
+
+impl SheetDialog {
+    fn new(marked: bool) -> Self {
+        use craft_ui::contract::{Bind, ShowContainer as _};
+        use craft_ui::dialog::Dialog;
+
+        let state = Rc::new(RefCell::new(GridState::new(a1(), 1.0)));
+        let (open, marked) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(marked)));
+        let (shown_state, shown_open, shown_marked) = (state.clone(), open.clone(), marked.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+            let copied = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 0))];
+            let mark: &[CellRange<u32>] = if shown_marked.get() { &copied } else { &[] };
+            let mut state = shown_state.borrow_mut();
+            let mut opened = shown_open.get();
+            let _ = Dialog::new("Data").collection_body().opened(Bind::bound(&mut opened)).show(ui, |ui, _| {
+                let out = CellGrid::new("Sheet", &model, &mut state).copy_mark(mark).default_stop().show_sheet(ui);
+                if out.edits.iter().any(|edit| matches!(edit, GridEdit::ClearCopyMark)) {
+                    shown_marked.set(false);
+                }
+            });
+            shown_open.set(opened);
+        });
+        fixture.room(Vec2::new(1000.0, 800.0)).settle();
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(2);
+        let rows = state.borrow().selection.ranges().first().map(|range| range.rows());
+        assert_eq!(rows, Some(0..=1), "the sheet has the keys");
+        Self { fixture, state, open, marked }
+    }
+}
+
+/// Escape first ends the edit of a cell, then removes the mark of a copied range. In a sheet at rest it closes the dialog
+/// around it, and the sheet keeps its selection.
+#[trial]
+fn escape_in_a_sheet_at_rest_closes_the_dialog_around_it() {
+    let SheetDialog { mut fixture, state, open, marked } = SheetDialog::new(true);
+    let selected = state.borrow().selection.clone();
+    fixture.key(Key::F2, Modifiers::NONE).idle(2);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(open.get() && marked.get(), "the first Escape ends the edit of the cell");
+    fixture.key(Key::Escape, Modifiers::SHIFT).idle(2);
+    assert!(open.get() && marked.get(), "Shift+Escape leaves the dialog open while a copied range is marked");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(open.get() && !marked.get(), "the next Escape removes the mark");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(!open.get(), "Escape in the sheet at rest closes the dialog");
+    assert_eq!(state.borrow().selection, selected, "the selection stays");
+}
+
+/// The Escape that ends End mode leaves the dialog around the sheet open, in a later frame than the End and in the same
+/// one. The next Escape closes the dialog.
+#[trial]
+fn escape_in_end_mode_leaves_the_dialog_open_once() {
+    for same_frame in [false, true] {
+        let SheetDialog { mut fixture, open, .. } = SheetDialog::new(false);
+        if same_frame {
+            fixture.frame(vec![key_press(Key::End, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]);
+            fixture.frame(vec![key_release(Key::End, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]).idle(2);
+        } else {
+            fixture.key(Key::End, Modifiers::NONE).idle(2);
+            fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        }
+        assert!(open.get(), "Escape ends End mode, same frame: {same_frame}");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(!open.get(), "the next Escape closes the dialog, same frame: {same_frame}");
+    }
 }
 
 /// Alt+Enter and Ctrl+Enter open the active cell's editor, as F2 does.
@@ -915,6 +1095,74 @@ fn row_headers_widen_for_the_rows_the_view_shows() {
     assert!(scrolled.width() > top.width(), "the header strip widens for three digits: {} > {}", scrolled.width(), top.width());
     let row = rig.cell_under(rig.geometry.borrow().as_ref().expect("the grid showed").cells().center());
     assert!(row.row >= 99, "the view shows row 100, not {row:?}");
+}
+
+/// Outline lanes wider than the shared ones.
+static WIDE_LANES: Adjust<OutlineBandStyle> = Adjust::new("test.wide-lanes", |style, _| style.lane += 10.0);
+
+/// The grid keeps the room its outline bands take from the bands' own style, so an adjustment of it moves the cells.
+#[trial]
+fn the_grid_makes_room_for_adjusted_outline_lanes() {
+    let bands = |adjusted: bool| {
+        let seen = Rc::new(Cell::new(Vec2::ZERO));
+        let out = seen.clone();
+        let state = RefCell::new(GridState::new(a1(), 1.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let model = Sheet::new(None, Rc::new(Cell::new(1.0)));
+            let (rows, columns) = (OutlineAxis::new(1, vec![OutlineGroup::new(1, 2, 1)]), OutlineAxis::default());
+            let mut shown = state.borrow().clone();
+            let grid = CellGrid::new("Sheet", &model, &mut shown).outline(&rows, &columns);
+            let sheet = if adjusted { with_env(ui, |scope| _ = scope.adjust(&WIDE_LANES), |ui| grid.show_sheet(ui)) } else { grid.show_sheet(ui) };
+            out.set(sheet.geometry.bands());
+            *state.borrow_mut() = shown;
+        });
+        fixture.settle();
+        seen.get()
+    };
+    let (plain, wide) = (bands(false), bands(true));
+    assert!(plain.x > 0.0 && (wide.x - plain.x - 20.0).abs() < 0.01, "two lanes ten points wider each: {wide:?} against {plain:?}");
+}
+
+/// A slow drag smaller than slop resizes a column or a row at its edge by the drag, also from beside the edge, where a
+/// click does nothing, a slow one included; a slow click on a column's heading selects the column.
+#[trial]
+fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
+    let mut rig = rig(None, a1(), 1.0);
+    // The size a drag added to column 1 or row 1.
+    let resized = |edits: Vec<GridEdit>| {
+        edits.iter().find_map(|edit| match edit {
+            GridEdit::ResizeColumn { column: 1, width: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. }
+            | GridEdit::ResizeRow { row: 1, height: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. } => Some(after - from),
+            _ => None,
+        })
+    };
+    let mut still = Vec::new();
+    for (edge, by) in [("column_edge", Vec2::X * 2.0), ("row_edge", Vec2::Y * 2.0)] {
+        let at = rig.part_rect(PartKey::new(edge).at(1)).center();
+        rig.fixture.drag_at(at, by).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        let centred = resized(rig.take_edits());
+        if !centred.is_some_and(|added| added > 0.0) {
+            still.push(edge);
+        }
+        // The rig keeps the sizes the grid asks for, so the edge has moved with the drag.
+        let beside = rig.part_rect(PartKey::new(edge).at(1)).center() + by;
+        rig.fixture.advance(1.0).drag_slowly_at(beside, Vec2::ZERO).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a slow click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(beside, by).settle();
+        let again = resized(rig.take_edits());
+        assert!(
+            again.zip(centred).is_some_and(|(again, centred)| (again - centred).abs() < 0.01),
+            "{edge}: it moves by the drag alone: {again:?} and {centred:?}"
+        );
+    }
+    assert!(still.is_empty(), "a slow small drag resizes at each edge, not only at some: {still:?}");
+    let heading = rig.part_rect(PartKey::new("column_header").at(2)).center();
+    rig.fixture.drag_slowly_at(heading, Vec2::X * 2.0).settle();
+    let state = rig.state.borrow();
+    let range = state.selection.current().expect("a selection");
+    assert_eq!(range.columns, 2..3, "a slow click selects the column alone");
 }
 
 const PLAIN: Modifiers = Modifiers::NONE;

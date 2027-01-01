@@ -94,7 +94,33 @@ pub fn write_hpgl2(pens: &[Pen], paths_per_pen: &[Vec<Vec<(i64, i64)>>]) -> Vec<
     out
 }
 
-/// HP-GL: `IN;`, each pen's paths as `PU` and `PD`, `PU;SP0;`.
+/// The most bytes of one `PD` instruction, its `;` included. Some plotter software reads an instruction into a buffer of
+/// fixed size and drops the rest, which cuts its last coordinate short.
+pub(super) const MAX_INSTRUCTION: usize = 255;
+
+/// Gives `emit` the `PD` instructions through `points` in turn, each at most [`MAX_INSTRUCTION`] bytes long. A path
+/// without points after its first gives one `PD;`, a dot.
+pub(super) fn pen_down(points: impl IntoIterator<Item = (i64, i64)>, mut emit: impl FnMut(String)) {
+    let mut instruction = String::from("PD");
+    for (x, y) in points {
+        let point = format!("{x},{y}");
+        if instruction.len() > 2 {
+            // The comma before the point and the `;` after it.
+            if instruction.len() + point.len() + 2 <= MAX_INSTRUCTION {
+                instruction.push(',');
+            } else {
+                instruction.push(';');
+                emit(std::mem::replace(&mut instruction, String::from("PD")));
+            }
+        }
+        instruction.push_str(&point);
+    }
+    instruction.push(';');
+    emit(instruction);
+}
+
+/// HP-GL: `IN;`, each pen's paths as `PU` and `PD`, `PU;SP0;`. A long path takes several `PD` instructions of at most
+/// 255 bytes.
 ///
 /// The index of each path group plus one is its pen number; empty groups do not
 /// renumber later pens. The caller owns coordinate and output-size limits.
@@ -105,14 +131,8 @@ pub fn write_hpgl(by_pen: &[Vec<Vec<(i64, i64)>>]) -> Vec<u8> {
         s.push_str(&format!("PU;SP{};", i + 1));
         for path in paths {
             let Some(((x, y), rest)) = path.split_first() else { continue };
-            s.push_str(&format!("PU{x},{y};PD"));
-            for (k, (x, y)) in rest.iter().enumerate() {
-                if k > 0 {
-                    s.push(',');
-                }
-                s.push_str(&format!("{x},{y}"));
-            }
-            s.push(';');
+            s.push_str(&format!("PU{x},{y};"));
+            pen_down(rest.iter().copied(), |instruction| s.push_str(&instruction));
         }
     }
     s.push_str("PU;SP0;");
@@ -122,6 +142,43 @@ pub fn write_hpgl(by_pen: &[Vec<Vec<(i64, i64)>>]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long path is split between points, and every point stays, in order.
+    #[test]
+    fn a_long_path_takes_several_short_instructions() {
+        let path: Vec<(i64, i64)> = (0..1000).map(|n| (18_000 - n, -n * 7)).collect();
+        let text = String::from_utf8(write_hpgl(&[vec![path.clone()]])).unwrap();
+        let downs: Vec<&str> = text.split(';').filter_map(|i| i.strip_prefix("PD")).collect();
+        assert!(downs.len() > 1);
+        assert!(text.split_inclusive(';').all(|i| i.len() <= MAX_INSTRUCTION));
+        let numbers: Vec<i64> = downs.iter().flat_map(|d| d.split(',')).map(|n| n.parse().unwrap()).collect();
+        let points: Vec<(i64, i64)> = numbers.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+        assert_eq!(points, path[1..]);
+    }
+
+    /// An instruction may be exactly as long as the limit, and one byte more starts another.
+    #[test]
+    fn an_instruction_fills_up_to_the_limit() {
+        let split = |points: &[(i64, i64)]| {
+            let mut out = Vec::new();
+            pen_down(points.iter().copied(), |i| out.push(i));
+            out
+        };
+        // `PD`, 62 points of 3 bytes and one of 4, 62 commas, then `;`: 255 bytes.
+        let mut points = vec![(1, 1); 62];
+        points.push((11, 1));
+        let one = split(&points);
+        assert_eq!(one.iter().map(String::len).collect::<Vec<_>>(), [MAX_INSTRUCTION]);
+        points[0] = (11, 1);
+        let two = split(&points);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1], "PD11,1;");
+    }
+
+    #[test]
+    fn a_path_of_one_point_is_a_dot() {
+        assert_eq!(write_hpgl(&[vec![vec![(3, 4)]]]), b"IN;PU;SP1;PU3,4;PD;PU;SP0;");
+    }
 
     #[test]
     fn classic_hpgl_keeps_pen_ordinals_and_path_bytes() {

@@ -2,7 +2,6 @@
 //! `PaintUi::labelled`'s, or the one `show` runs for a labelled instance); the control draws only the box.
 
 use crate::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, PaintUi, Pointer as _, Role, Styled as _};
-use crate::primitives::{StrokeWidth, glyph};
 use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{Metrics, Sense};
@@ -13,15 +12,18 @@ use egui::{Rect, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CheckboxStyle {
+    /// The least size, and the padding around the box.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The box.
-    well: SurfaceLook,
+    pub well: SurfaceLook,
     /// The check mark and the dash.
-    mark: Stateful<StyleColor>,
-    side: f32,
+    pub mark: Stateful<StyleColor>,
+    /// The side of the box, which the check mark and the dash follow.
+    pub side: f32,
 }
 
 /// The side of a quiet check box, against the icon side.
@@ -61,7 +63,8 @@ impl Component for Checkbox<'_> {
         let control = cx.control();
         if key.quiet {
             return CheckboxStyle {
-                metrics: Metrics::new().min_size(Vec2::new(0.0, control.icon * QUIET_SIDE)),
+                // The press takes the icon's square around the smaller box.
+                metrics: Metrics::new().min_size(Vec2::splat(control.icon)),
                 focus: cx.focus_look(),
                 well: super::quiet_indicator(cx, egui::CornerRadius::same(QUIET_RADIUS)),
                 mark: super::quiet_mark(cx),
@@ -79,7 +82,7 @@ impl Component for Checkbox<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.icon())
+        Vec2::splat(cx.style.side)
     }
 
     fn sense(&self) -> Sense {
@@ -102,13 +105,13 @@ impl Component for Checkbox<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let square = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.side));
+        let square = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.side));
         let draw = ui.draw();
         draw.surface_look(square, &cx.style.well, cx.state());
         if cx.mixed {
-            draw.stroke(&glyph::dash(square), StrokeWidth::Medium, cx.resolve(&cx.style.mark));
+            draw.mixed_mark(square, cx.resolve(&cx.style.mark));
         } else if cx.value().copied().unwrap_or(false) {
-            draw.stroke(&glyph::check(square), StrokeWidth::Medium, cx.resolve(&cx.style.mark));
+            draw.check_mark(square, cx.resolve(&cx.style.mark));
         }
     }
 

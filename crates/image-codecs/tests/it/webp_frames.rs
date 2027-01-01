@@ -2,7 +2,7 @@
 
 use craft_image_codecs::{
     AnimationFrame, ChannelLayout, CodecError, DecodeOptions, DecodeWarning, EncodeOptions, Format, Image, Limits, decode, decode_webp_frames,
-    encode, webp_is_animated,
+    encode, inspect_raster, webp_is_animated,
 };
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -89,6 +89,45 @@ fn a_still_webp_gives_one_frame_equal_to_decode() {
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].delay_ms, 0);
     assert_eq!(f[0].image, decode(&still).unwrap());
+}
+
+#[test]
+fn raster_inspection_reads_the_canvas_of_sparse_animation() {
+    let canvas = (8_192, 8_192);
+    let animation = animated(canvas.0, canvas.1, &[part(RED, 2, 2, 50), part(GREEN, 2, 2, 50)]);
+    let header = inspect_raster(&animation).unwrap().expect("animated WebP raster information");
+    assert_eq!((header.width, header.height), canvas);
+}
+
+#[test]
+fn raster_inspection_ignores_data_after_the_webp_container() {
+    let mut bytes = animated(6, 4, &[part(RED, 6, 4, 50)]);
+    let expected = inspect_raster(&bytes).unwrap().unwrap();
+    bytes.extend_from_slice(b"trailing annotation");
+    let actual = inspect_raster(&bytes).unwrap().unwrap();
+    assert_eq!((actual.width, actual.height, actual.color_type), (expected.width, expected.height, expected.color_type));
+}
+
+#[test]
+fn raster_inspection_requires_a_picture_in_each_animation_frame() {
+    let mut bytes = animated(6, 4, &[part(RED, 6, 4, 50), part(GREEN, 6, 4, 50)]);
+    let picture = bytes.windows(4).rposition(|chunk| chunk == b"VP8L").unwrap();
+    bytes[picture..picture + 4].copy_from_slice(b"JUNK");
+    assert!(inspect_raster(&bytes).unwrap().is_none());
+}
+
+#[test]
+fn a_truncated_animation_leaves_first_frame_decoding_available() {
+    let animation = animated(6, 4, &[part(RED, 6, 4, 50), part(GREEN, 6, 4, 50)]);
+    let last_frame = animation.windows(4).rposition(|chunk| chunk == b"ANMF").unwrap();
+    // Cut inside the final frame or between frames. The first frame is intact in both cases.
+    for end in [animation.len() - 6, last_frame] {
+        let truncated = &animation[..end];
+        assert!(inspect_raster(truncated).unwrap().is_none());
+        let first = decode(truncated).unwrap();
+        assert_eq!(first.dimensions(), (6, 4));
+        assert_eq!(first.to_rgba8().get(..4), Some(RED.as_slice()));
+    }
 }
 
 #[test]

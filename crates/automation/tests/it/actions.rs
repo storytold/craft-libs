@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_automation::actions::ActionList;
-use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of};
+use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of, step};
 use craft_automation::ui::actions::{
     ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, DIALOG_COLUMN, INCLUDE_COLUMN, StepCells,
 };
 use craft_behavior::Mixed;
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 
@@ -323,6 +324,85 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
                 .collect();
             assert_eq!(flips, [(key, DIALOG_COLUMN, on)], "{row} with steps {marked:?} marked");
         }
+    }
+}
+
+#[trial]
+fn clicking_a_reserved_empty_dialog_cell_emits_no_toggle() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a", "plain"])]));
+    shown.state.expanded.insert("First".into());
+    shown.host.without_dialog.insert((0, 1));
+    let (mut fixture, shared) = rig_cells(shown, StepCells::IncludeAndGroupDialog);
+    let dialog = node(&fixture, "Show dialog during playback: Run a").center();
+    let row = node(&fixture, "Run plain").rect;
+    let empty = Pos2::new(dialog.x, row.center().y);
+    assert!(row.contains(empty), "the empty cell is inside the step row");
+    assert!(fixture.by_label("Show dialog during playback: Run plain").is_none());
+
+    take(&shared);
+    click(&mut fixture, empty);
+    let events = take(&shared);
+    assert!(!events.iter().any(|event| matches!(event, ActionsEvent::Toggle(_))), "the empty cell emitted a toggle: {events:?}");
+}
+
+/// Names at each level align even when some rows lack cells, and actions start further in than their set.
+/// In both directions, sets start at the same place with Include and IncludeAndDialog.
+/// They start further in with IncludeAndGroupDialog.
+#[trial]
+fn the_names_of_one_level_start_at_the_same_place() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let [include, dialog, group_dialog] = [StepCells::Include, StepCells::IncludeAndDialog, StepCells::IncludeAndGroupDialog].map(|cells| {
+            let mut list = list_of(vec![
+                action("First", Some("Alpha"), &["a", "plain"]),
+                action("Second", Some("Alpha"), &["other"]),
+                action("Hollow", Some("Alpha"), &[]),
+            ]);
+            list.new_set("Beta").unwrap();
+            let mut shown = app(list);
+            shown.state.expanded.insert("First".to_owned());
+            shown.host.without_dialog.extend([(0, 1), (1, 0)]);
+            shown.host.recording = Some(0);
+            shown.host.pending = vec![step("next")];
+            let (mut fixture, _) = rig_cells(shown, cells);
+            fixture.direction(direction);
+            fixture.settle();
+            let texts = fixture.texts();
+            // The name's reading start, larger further in.
+            let start = |name: &str| {
+                let room = texts.iter().find(|text| text.text == name).unwrap_or_else(|| panic!("{name} shows")).rect;
+                if direction == Direction::Rtl { -room.right() } else { room.left() }
+            };
+            let level = |names: &[&str]| {
+                let starts: Vec<_> = names.iter().map(|name| start(name)).collect();
+                for (name, at) in names.iter().zip(&starts) {
+                    assert!((at - starts[0]).abs() < 0.5, "{name} starts where {} does with {cells:?}, {direction:?}: {starts:?}", names[0]);
+                }
+                starts[0]
+            };
+            let sets = level(&["Alpha", "Beta"]);
+            let actions = level(&["First", "Second", "Hollow"]);
+            level(&["Run a", "Run plain", "Run next"]);
+            assert!(sets < actions, "an action starts further in than its set with {cells:?}, {direction:?}: {sets} {actions}");
+            sets
+        });
+        assert!((include - dialog).abs() < 0.5, "set names start at the same place with Include and IncludeAndDialog in {direction:?}");
+        assert!(group_dialog > include.max(dialog), "set names start further in with IncludeAndGroupDialog in {direction:?}");
+    }
+}
+
+/// The recording mark of an action takes no room from its indent, so its name starts where the other actions' names do
+/// in a narrow panel too.
+#[trial]
+fn a_recording_actions_name_lines_up_with_the_others_in_a_narrow_panel() {
+    let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"]), action("Second", Some("Alpha"), &["other"])]));
+    shown.host.recording = Some(0);
+    let (mut fixture, _) = rig_cells(shown, StepCells::Include);
+    for width in (100..=300).step_by(8) {
+        fixture.room(Vec2::new(width as f32, 520.0)).settle();
+        let texts = fixture.texts();
+        let start = |name: &str| texts.iter().find(|text| text.text == name).unwrap_or_else(|| panic!("{name} shows")).rect.left();
+        let (recording, other) = (start("First"), start("Second"));
+        assert!((recording - other).abs() < 0.5, "in a panel {width} wide the recording action starts at {recording}, the other at {other}");
     }
 }
 
