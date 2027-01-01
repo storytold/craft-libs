@@ -258,8 +258,8 @@ impl Resting for LeftEnd {
 impl<K> Resting for Lead<K> {
     fn at_rest(&self) -> bool {
         // Every field is named, here and below, so a new one has to say when it is at rest.
-        let Lead { key, at, column, stamp, rested } = self;
-        key.is_none() && *at == 0 && *column == 0 && stamp.is_none() && rested.is_none()
+        let Lead { key, at, column, active, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && active.is_none() && stamp.is_none() && rested.is_none()
     }
 }
 

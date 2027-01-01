@@ -13,6 +13,9 @@ fn r(a: (u32, u32), b: (u32, u32)) -> CellRange<u32> {
 /// A rule that changes a selection with a `T`: a cell, a range or nothing.
 type Rule<T> = fn(&mut CellSelection<u32>, T, &CellSpace<'_, u32>) -> bool;
 
+/// A named rule, the stored selection it runs on, and the active cell and the only range after it.
+type Move<'a> = (&'a str, &'a CellSelection<u32>, Rule<()>, CellAt<u32>, CellRange<u32>);
+
 // Every rule that takes a cell takes one in the last column and refuses one past it, on the empty selection and on one
 // that holds a cell.
 #[test]
@@ -81,7 +84,7 @@ fn a_stored_selection_goes_to_the_last_column_of_a_narrower_table() {
     let read = |sel: &CellSelection<u32>| (sel.active_at(&space), sel.bounds(&space), sel.head(&space));
     assert_eq!(read(&cell), (Some(c(2, 2)), Some(r((2, 2), (2, 2))), Some(c(2, 2))));
     assert_eq!(read(&block), (Some(c(2, 2)), Some(r((2, 1), (4, 2))), Some(c(4, 1))));
-    let moves: [(&str, &CellSelection<u32>, Rule<()>, CellAt<u32>, CellRange<u32>); 8] = [
+    let moves: [Move; 8] = [
         ("Left", &cell, |sel, (), space| sel.step(CellDirection::Left, space), c(2, 1), r((2, 1), (2, 1))),
         ("Right", &cell, |sel, (), space| sel.step(CellDirection::Right, space), c(2, 2), r((2, 2), (2, 2))),
         ("Shift+Left", &cell, |sel, (), space| sel.extend(CellDirection::Left, space), c(2, 2), r((2, 1), (2, 2))),
