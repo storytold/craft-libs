@@ -121,8 +121,8 @@ pub fn canonical_language(tag: &str) -> Result<String, NameError> {
     Ok(locale.to_string())
 }
 
-/// The numeric Windows ID that is published for `tag` itself, or `None` for a tag without one, such
-/// as `ja`, and for an invalid tag. [`record_language_ids`] gives the IDs that a naming table has.
+/// The numeric Windows ID of `tag` itself, or `None` for an invalid tag and for one without an ID that
+/// names a region, such as `ja`. [`record_language_ids`] gives the IDs that a naming table has.
 pub fn windows_language_id(tag: &str) -> Option<u16> {
     windows_id(&canonical_language(tag).ok()?)
 }
