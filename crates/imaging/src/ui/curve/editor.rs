@@ -509,9 +509,10 @@ fn lift(
             let after = event.value().and_then(|value| make(&base, i, (*value)?)).unwrap_or_else(|| base.clone());
             Some(EditEvent::commit(*id, Mixed::Same(base), after))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let began = memory.field.take().map(|(base, _)| Mixed::Same(base));
-            Some(EditEvent::cancel(*id, *reason, began))
+        EditEvent::Cancel { id, reason, before, .. } => {
+            // The event has no value before it when the app changed the curve under the gesture. That curve stays.
+            let began = memory.field.take().filter(|_| before.is_some());
+            Some(EditEvent::cancel(*id, *reason, began.map(|(base, _)| Mixed::Same(base))))
         }
         EditEvent::Set { label, doc_key, .. } => {
             let value = (*event.value()?)?;

@@ -5,7 +5,7 @@ use craft_host::target::{Os, WindowChrome};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
-use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Common, Component, Cx, Entry, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
     Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, HoldsOk, HostedAlert,
@@ -14,6 +14,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::notices::{Notice, NoticeLayout};
+use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
@@ -3804,6 +3805,68 @@ fn the_host_resets_a_dialog_until_its_answer_is_accepted() {
         assert_eq!(host.reset_by_id(&ctx, id), resets, "{held:?}: whether the Reset ran");
         let value = host.get_by_id::<Resettable>(id).map(|dialog| dialog.value);
         assert_eq!(value, Some(if resets { 0 } else { 5 }), "{held:?}: the value the open dialog has now");
+    }
+}
+
+/// A dialog with one list, whose Reset sets the list's first entry.
+struct Blending {
+    mode: u32,
+}
+
+impl StackDialog for Blending {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id("blending")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        let entries = [Entry::new(0, "Normal"), Entry::new(1, "Multiply"), Entry::new(2, "Screen")];
+        let shown = Dialog::new("Blending").show(ui, |ui, _| {
+            Select::new("Mode", Bind::bound(&mut self.mode), &entries).show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+
+    fn can_reset(&self) -> bool {
+        self.mode != 0
+    }
+
+    fn reset(&mut self, _: &egui::Context) -> bool {
+        self.mode = 0;
+        true
+    }
+}
+
+/// A host Reset ends the preview of an open list: Escape then closes the list and leaves the restored value, also when the
+/// arrow keys had previewed that very value. The next arrow key previews again, and Escape puts the restored value back.
+#[trial]
+fn escape_in_an_open_list_leaves_the_value_a_host_reset_restored() {
+    for mode in [1, 2] {
+        for (reset, again) in [(false, false), (true, false), (true, true)] {
+            let case = format!("from entry {mode}, reset {reset}, another arrow key {again}");
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let mut fixture = running(&host);
+            let id = host.borrow_mut().open(Blending { mode });
+            fixture.settle();
+            let current = || host.borrow().get_by_id::<Blending>(id).map(|dialog| dialog.mode);
+            let list = fixture.by_label("Mode").expect("the list shows");
+            fixture.click(&list).settle();
+            fixture.key(egui::Key::ArrowUp, Modifiers::NONE).idle(4);
+            assert_eq!(current(), Some(mode - 1), "{case}: the arrow key previews the entry above");
+
+            if reset {
+                assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "{case}: the dialog has a Reset");
+                fixture.idle(4);
+                assert_eq!(current(), Some(0), "{case}: Reset restores the value under the open list");
+            }
+            if again {
+                fixture.key(egui::Key::ArrowDown, Modifiers::NONE).idle(4);
+                assert_ne!(current(), Some(0), "{case}: the arrow key previews another entry");
+            }
+            fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+            assert_eq!(current(), Some(if reset { 0 } else { mode }), "{case}: the value Escape leaves");
+        }
     }
 }
 

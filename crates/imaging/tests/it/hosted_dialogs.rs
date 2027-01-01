@@ -241,6 +241,36 @@ fn a_reset_of_the_host_sets_the_adjustments_own_target_or_its_seed() {
     }
 }
 
+/// A Reset of the host ends the drag of a slider. The opening value stays, also at the release, when an earlier edit had
+/// changed the value that the drag began with.
+#[trial]
+fn a_reset_of_the_host_during_a_slider_drag_leaves_the_opening_adjustment() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog = brightness_contrast();
+    let opening = *dialog.value();
+    let id = host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "contrast", serde_json::json!(35.0)), Ok(()));
+    fixture.idle(4);
+    let value = || host.borrow().get::<Adjust>().map(|dialog| *dialog.value()).expect("the dialog is open");
+    let tree = fixture.tree();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().find(|seen| tree.name_of(seen.node) == Some("Brightness")).expect("the Brightness slider");
+    let (from, by) = (slider.center(), Vec2::new(slider.rect.width() * 0.25, 0.0));
+    fixture.drag_hold_at(from, by);
+    let dragged = value();
+    assert_eq!(dragged.contrast, 35.0, "the drag keeps the earlier edit");
+    assert_ne!(dragged.brightness, opening.brightness, "the drag moves Brightness");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+    fixture.idle(4);
+    assert_eq!(value(), opening, "the opening value stays while the button is held");
+    fixture.release_at(from + by).idle(2);
+    assert_eq!(value(), opening, "the release changes nothing");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+}
+
 /// A fixture that shows `host` every pass, after a measuring run when it is `measured`, as a host inside a measured body
 /// shows. The list holds what the contour editor said of a change in each pass once the host had shown it.
 fn contour_fixture(host: &Rc<RefCell<DialogHost>>, measured: bool) -> (Fixture, Rc<RefCell<Vec<bool>>>) {
@@ -508,6 +538,31 @@ fn a_reset_drops_a_waiting_curves_smooth_press() {
     assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "Curves has a Reset");
     fixture.idle(4);
     assert_eq!(value().as_ref(), Some(&opening), "Reset keeps the opening pencil curve");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+}
+
+/// A Reset of the host while a value is typed into the Output field of a point leaves the opening curve, when an earlier
+/// edit had changed the curve that the typing began with.
+#[trial]
+fn a_reset_of_the_host_while_an_output_is_typed_leaves_the_opening_curve() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(curves_with_smooth(Curves::default()));
+    fixture.idle(10).settle();
+    let point = || host.borrow().get::<CurvesDialog>().and_then(|dialog| dialog.value().0.curves[0].points().map(|points| points[1]));
+    let opening = point();
+    let middle = fixture.by_label("Point 2 of 3").expect("the middle point");
+    fixture.drag(&middle, Vec2::new(0.0, middle.rect.height())).settle();
+    assert_ne!(point(), opening, "the drag moves the point, which stays selected");
+    let output = fixture.by_label("Output").expect("the Output field of the selected point");
+    fixture.click(&output).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("20");
+    assert_eq!(point().map(|[_, output]| output), Some(20.0), "the typed output applies to the point");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Curves has a Reset");
+    fixture.idle(4);
+    assert_eq!(point(), opening, "the opening curve stays");
     assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
 }
 

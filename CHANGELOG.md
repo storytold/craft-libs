@@ -151,7 +151,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `can_reset_by_id` tells whether the dialog has a Reset to run now. A hosted form answers false also while its values
   are the ones that Reset sets. `reset_by_id` answers true for a dialog with a Reset, also when it has nothing to
   change, and false for a dialog without one. A parameter dialog has none when it is read-only or turns its Reset off
-  (`alt_resets(false)` without `reset_button(true)`).
+  (`alt_resets(false)` without `reset_button(true)`). Before, the host could reset such a parameter dialog, and
+  `reset_by_id` answered false for a parameter dialog that had nothing to change.
 - Once the app has accepted the answer of a dialog that holds OK, the dialog closes with that answer, and both methods
   answer false for it. Before, a Reset then changed the values of a `HostedParamDialog` and `reset_by_id` answered true,
   while the answer stayed as it was.
@@ -182,12 +183,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the answers for the rows of its tab. Before, the next pass of a `HostedParamDialog` or a `HostedPropertiesDialog`
   applied them over the restored values. A dialog type of an app that holds `HostRequests` calls the new
   `HostRequests::drop_answers` in its `StackDialog::reset`.
+- A Reset of the host ends every edit that runs, such as a drag or the preview in an open list. Before, Escape in a list
+  that was still open put the value from before the preview over the restored one.
 - The rows of a print dialog that the app gives no value have their defaults from the first pass on, in every section,
   and Print answers with them. Before, a section of `PrintLayout::Sections` got its defaults when it was shown first,
   which enabled Reset with nothing edited.
 - `craft_ui::testing::check_host_reset` and `check_reset_drops_answer` are new. A test gives the first one a hosted
   dialog and values for its fields, and it checks that a Reset of the host restores every listed field and keeps the
   dialog open. The second one takes an answer of the app and checks that a Reset right after it drops it.
+
+### craft-color-ui, craft-imaging: a value that the app sets during an edit stays
+
+- When the app sets the value of a `ColorPicker`, of an adjustment editor with slider rows or of a `CurveEditor` while
+  the user drags or types in it, the edit ends and the app's value stays. Before, these editors then put back the value
+  from before the edit. The `Cancel` that they report for it has no `before`.
 
 ### craft-table, craft-ui-contract: a sheet builds only the rows it shows
 

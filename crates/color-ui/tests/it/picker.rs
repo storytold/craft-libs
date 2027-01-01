@@ -2575,6 +2575,30 @@ fn a_reset_of_the_host_returns_to_the_opening_color_with_its_typed_values() {
     }
 }
 
+/// A Reset of the host while a hex color is typed leaves the opening color, when an earlier edit had changed the color
+/// that the typing began with.
+#[trial]
+fn a_reset_of_the_host_while_a_hex_color_is_typed_leaves_the_opening_color() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let opened = Srgba::from_hex("#123456").expect("a color");
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", opened).web_colors_remembered(false));
+    fixture.idle(6);
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!("#ff0000")), Ok(()));
+    fixture.idle(4);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("336699");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#336699"), "the typed digits set the color");
+
+    assert!(dialogs.borrow_mut().reset_by_id(&ctx, id), "the picker has a Reset");
+    fixture.idle(4);
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#123456"), "the opening color stays");
+    assert!(!dialogs.borrow().can_reset_by_id(id), "nothing is left to reset");
+}
+
 #[trial]
 fn a_reset_drops_an_eyedropper_answer() {
     check_reset_drops_answer(

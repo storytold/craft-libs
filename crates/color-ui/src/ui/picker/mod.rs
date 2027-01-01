@@ -337,7 +337,8 @@ impl Collected {
                 EditEvent::Begin { id, label, doc_key, .. } => EditEvent::begin(*id, before, label.clone(), *doc_key),
                 EditEvent::Update { id, value, .. } => EditEvent::update(*id, made(typing, value)),
                 EditEvent::Commit { id, after, .. } => EditEvent::commit(*id, before, made(done, after)),
-                EditEvent::Cancel { id, reason, .. } => EditEvent::cancel(*id, *reason, Some(before)),
+                // The event has no value before it when the host changed the color under the gesture. That color stays.
+                EditEvent::Cancel { id, reason, before: restored, .. } => EditEvent::cancel(*id, *reason, restored.as_ref().map(|_| before)),
                 EditEvent::Set { after, label, doc_key, .. } => EditEvent::set(before, made(done, after), label.clone(), *doc_key),
                 _ => continue,
             };
@@ -953,8 +954,9 @@ impl<'a> Run<'_, 'a> {
                 }
             }
             EditEvent::Cancel { id, before, .. } => {
-                if let Some((_, start)) = body.memory::<Memo>().gesture.take().filter(|(running, _)| *running == *id) {
-                    *before = Some(Mixed::Same(start));
+                let start = body.memory::<Memo>().gesture.take().filter(|(running, _)| *running == *id);
+                if let (Some(before), Some((_, start))) = (before.as_mut(), start) {
+                    *before = Mixed::Same(start);
                 }
             }
             _ => {}

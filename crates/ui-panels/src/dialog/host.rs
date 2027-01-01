@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
+use craft_behavior::CancelReason;
 use egui::{Context, Ui, ViewportId};
 use serde_json::Value;
 
@@ -220,7 +221,8 @@ pub trait StackDialog: Any + Send {
     }
 
     /// Puts the values back as the dialog's Reset does; the dialog stays open. `true` when the dialog has a Reset, also
-    /// when no value changes, and `false` when it has none (the default).
+    /// when no value changes, and `false` when it has none (the default). After it, the host ends every running edit
+    /// ([`DialogHost::reset_by_id`]).
     fn reset(&mut self, _ctx: &Context) -> bool {
         false
     }
@@ -1298,8 +1300,12 @@ impl DialogHost {
         }
     }
 
-    /// Runs the reset of the open dialog `id`; `false` for an unknown id, a dialog without a Reset, or one that closes with
-    /// the answer the app accepted ([`HeldOk::Accepted`]).
+    /// Runs the reset of the open dialog `id`; `false` for an unknown id, a dialog that has no Reset now, or one that closes
+    /// with the answer the app accepted ([`HeldOk::Accepted`]). A dialog can have no Reset for a time, for example while it
+    /// asks for a file name.
+    ///
+    /// A Reset ends every running edit with [`CancelReason::HostChanged`]
+    /// ([`cancel_all`](crate::runtime::edit::cancel_all)). Escape in a list that was open then leaves the restored value.
     pub fn reset_by_id(&mut self, ctx: &Context, id: DialogId) -> bool {
         let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) else { return false };
         if dialog.held_state() == Some(HeldOk::Accepted) {
@@ -1307,6 +1313,7 @@ impl DialogHost {
         }
         let done = dialog.reset(ctx);
         if done {
+            crate::runtime::edit::cancel_all(ctx, CancelReason::HostChanged);
             ctx.request_repaint();
         }
         done

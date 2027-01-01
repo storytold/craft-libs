@@ -2417,6 +2417,32 @@ fn escape_keeps_only_a_previewed_jpeg_quality_the_app_set() {
     }
 }
 
+/// A host Reset under the open quality name list restores the opening quality, which the list may preview at that moment.
+/// A later Escape leaves it.
+#[trial]
+fn escape_leaves_the_jpeg_quality_a_host_reset_restored() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).blur());
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow().get::<HostedSaveForWeb>().expect("the dialog is open").id();
+    let opening = current(&host);
+    for (field, value) in [("quality", 45.into()), ("blur", 0.5.into())] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is set");
+    }
+    fixture.settle();
+    let name = fixture.by_label("Quality name").expect("the quality name list");
+    fixture.click(&name).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    let previewed = current(&host);
+    assert_eq!(previewed.quality, opening.quality, "the arrow key previews the opening quality");
+    assert_ne!(previewed, opening, "the blur is still the edited one");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+    fixture.idle(4);
+    assert_eq!(current(&host), opening, "Reset restores the opening settings");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host), opening, "Escape leaves the restored settings");
+}
+
 /// Presets the app sets while the quality name list previews a quality take JPEG's rows away and bring them back: the
 /// list's gesture ends once it shows again, and the quality the last preset set stays.
 #[trial]
