@@ -272,6 +272,28 @@ fn key_equivalents_become_one_key_tap() {
     );
 }
 
+/// Applications may give Ctrl/Cmd+V to a command that does not depend on the clipboard's
+/// contents, but focused text fields must still receive ordinary clipboard events.
+#[trial]
+fn clipboard_keys_only_become_clipboard_events_while_typing() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu =
+        NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() })).clipboard_keys(ClipboardKeys::RawUnlessTextEditing);
+    events.borrow_mut().push(Event::Key(chord("Cmd+V")));
+    let seen = through(&mut menu, &mut frames, vec![]);
+    assert_eq!(seen, [key(Key::V, true, mac_cmd(false)), key(Key::V, false, mac_cmd(false))]);
+    menu.set_gate(typing(true));
+    events.borrow_mut().push(Event::Key(chord("Cmd+V")));
+    assert!(through(&mut menu, &mut frames, vec![]).is_empty());
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        menu.take_clicks(ui.ctx());
+    });
+    let commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default();
+    assert!(commands.contains(&egui::ViewportCommand::RequestPaste));
+}
+
 /// Each key-up is one press's release: two ⌘Z in one poll, with ⌘S between them and no key-up
 /// delivered, are whole taps in the order they came; a key-up of Z the window delivered is the
 /// release of the first ⌘Z only, which goes ahead of it, and the second is a whole tap after it.

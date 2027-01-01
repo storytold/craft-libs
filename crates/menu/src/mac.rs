@@ -162,6 +162,17 @@ pub fn install_app_menu_with(ctx: &egui::Context, options: &LayoutOptions) -> Re
     native::install_app_menu_with(&app_menu(options), craft_quit::QUIT_MENU_ID, handler)
 }
 
+/// Prepare the menu bar before opening a native system dialog that may run its own modal loop.
+/// Unlike automatic key-window detection in `NativeMenu::poll`, this does not depend on an egui
+/// frame running while the panel is open. Hold the guard until the dialog has closed.
+pub fn system_panel(ctx: &egui::Context, options: &LayoutOptions) -> Option<native::SystemPanelGuard> {
+    let layout = crate::mac_layout(&MenuBar::new(Vec::new()), options);
+    let edit = Menu::new(options.text("Edit"), layout.text_items).role(MenuRole::Edit);
+    let edit = lower_menu(&edit, &mut HashMap::new(), &mut 0);
+    let ctx = ctx.clone();
+    native::begin_system_panel(&app_menu(options), &edit, Arc::new(move || ctx.request_repaint()))
+}
+
 /// The titles of the minimal app menu ([`install_app_menu_with`]). [`LayoutOptions::label`] names
 /// the items through the keys [`crate::mac_layout`] uses for its app menu: `About {app}`,
 /// `Services`, `Hide {app}`, `Hide Others`, `Show All` and `Quit {app}`, with `{app}` replaced by
@@ -357,6 +368,10 @@ fn native_label(it: &Item) -> String {
 
 impl Backend for Native {
     fn sync(&mut self, bar: &MenuBar) {
+        if native::system_panel_active() {
+            self.pending = Some(bar.clone());
+            return;
+        }
         if self.bar.tracking() {
             // With `update_while_open`, labels, enabled and checked show in the open menu at once; these menus are then
             // the newest, so nothing waits. Anything else waits: the driver counts this sync as done and may not send
@@ -374,6 +389,11 @@ impl Backend for Native {
     }
 
     fn drain(&mut self) -> Vec<Event> {
+        if native::system_panel_active() {
+            // No stale app selections may run while the native dialog owns the responder.
+            while self.rx.try_recv().is_ok() {}
+            return Vec::new();
+        }
         let mut out = Vec::new();
         while let Ok(event) = self.rx.try_recv() {
             // With asynchronous menu presentation the menu can stay on screen after its item ran.
@@ -409,7 +429,7 @@ impl Backend for Native {
     }
 
     fn system_panel_has_keys(&self) -> bool {
-        self.bar.system_panel_has_keys()
+        native::system_panel_active() || self.bar.system_panel_has_keys()
     }
 
     fn attach(&mut self, dispatch: Dispatch) {

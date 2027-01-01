@@ -26,6 +26,7 @@
 //! - The platform supplies text-editing items, and [`NativeBar::system_panel_has_keys`] detects a key system panel.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(all(target_os = "macos", feature = "appkit"))]
 mod mac;
@@ -48,6 +49,37 @@ pub type Handler = Arc<dyn Fn(&str, Chosen) + Send + Sync>;
 /// and with [`Options::wake_on_open`] also when tracking begins, so a frame runs while the menu is open and can bring
 /// the items' state up to date ([`NativeBar::update_in_place`]).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Keeps a temporary AppKit responder menu installed while a native modal panel is running.
+/// Drop it after the panel closes, including on a worker waiting for the panel. The last guard
+/// requests a frame, where the original menu is restored on the main thread.
+#[must_use]
+pub struct SystemPanelGuard {
+    open: Arc<AtomicUsize>,
+    wake: Wake,
+}
+
+impl Drop for SystemPanelGuard {
+    fn drop(&mut self) {
+        if self.open.fetch_sub(1, Ordering::AcqRel) == 1 {
+            (self.wake)();
+        }
+    }
+}
+
+/// Install a temporary application and standard Edit menu before a native dialog starts its
+/// modal loop. The menu contains only platform responder commands and no app command IDs.
+/// Call on the main thread. Returns `None` without a full native bar or if AppKit refused it.
+pub fn begin_system_panel(app: &AppMenu, edit: &Menu, wake: Wake) -> Option<SystemPanelGuard> {
+    imp::begin_system_panel(app, edit, wake)
+}
+
+/// Whether an explicit system-panel guard is still holding the responder menu. On the main
+/// thread this restores the original native menu after the last guard leaves. Menu backends
+/// defer application menu sync until this reports false.
+pub fn system_panel_active() -> bool {
+    imp::system_panel_active()
+}
 
 /// How a menu item was chosen: by a key equivalent or a click, and the modifiers held then.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

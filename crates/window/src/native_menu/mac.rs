@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
@@ -35,7 +35,7 @@ use objc2::{ClassType, MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSControlStateValueMixed, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
-use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
+use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, SystemPanelGuard, Wake};
 
 /// Set by [`Installed::install`]: there is one full menu bar per process.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -81,6 +81,95 @@ thread_local! {
     /// The minimal app menu ([`install_app_menu`]). muda's items must outlive the native menu
     /// that shows them.
     static APP_MENU: RefCell<Option<muda::Menu>> = const { RefCell::new(None) };
+}
+
+/// The original AppKit menu stays alive while the responder-only menu is installed. The panel
+/// bar and its muda items are main-thread objects; guards only carry an atomic count and a wake.
+struct PanelBar {
+    original: Retained<NSMenu>,
+    windows: Option<Retained<NSMenu>>,
+    help: Option<Retained<NSMenu>>,
+    _menu: muda::Menu,
+    open: Arc<AtomicUsize>,
+}
+
+thread_local! {
+    static PANEL_BAR: RefCell<Option<PanelBar>> = const { RefCell::new(None) };
+}
+
+pub(super) fn begin_system_panel(app: &AppMenu, edit: &Menu, wake: Wake) -> Option<SystemPanelGuard> {
+    let mtm = MainThreadMarker::new()?;
+    if !INSTALLED.load(Ordering::SeqCst) {
+        return None;
+    }
+    PANEL_BAR.with_borrow_mut(|held| {
+        if let Some(panel) = held {
+            panel.open.fetch_add(1, Ordering::AcqRel);
+            return Some(SystemPanelGuard { open: panel.open.clone(), wake });
+        }
+        // A caller cannot smuggle application commands into the system responder menu.
+        if edit.children.iter().any(|node| {
+            !matches!(
+                node,
+                Node::Separator
+                    | Node::Platform {
+                        kind: Platform::Undo
+                            | Platform::Redo
+                            | Platform::Cut
+                            | Platform::Copy
+                            | Platform::Paste
+                            | Platform::Delete
+                            | Platform::SelectAll,
+                        ..
+                    }
+            )
+        }) {
+            return None;
+        }
+        let nsapp = NSApplication::sharedApplication(mtm);
+        let original = nsapp.mainMenu()?;
+        let windows = nsapp.windowsMenu();
+        let help = nsapp.helpMenu();
+        let result = catch_unwind(AssertUnwindSafe(|| -> muda::Result<muda::Menu> {
+            let menu = muda::Menu::new();
+            let app_menu = Submenu::new(escape(&app.title), true);
+            app_menu.append_items(&[
+                &PredefinedMenuItem::hide(Some(&escape(&app.hide))),
+                &PredefinedMenuItem::hide_others(Some(&escape(&app.hide_others))),
+                &PredefinedMenuItem::show_all(Some(&escape(&app.show_all))),
+            ])?;
+            let (edit_menu, _) = submenu(&mut Entries::new(), edit)?;
+            menu.append_items(&[&app_menu, &edit_menu])?;
+            menu.init_for_nsapp();
+            Ok(menu)
+        }));
+        let Ok(Ok(menu)) = result else {
+            // A failure after init_for_nsapp must not leave a partial menu installed.
+            nsapp.setMainMenu(Some(&original));
+            nsapp.setWindowsMenu(windows.as_deref());
+            nsapp.setHelpMenu(help.as_deref());
+            return None;
+        };
+        let open = Arc::new(AtomicUsize::new(1));
+        *held = Some(PanelBar { original, windows, help, _menu: menu, open: open.clone() });
+        Some(SystemPanelGuard { open, wake })
+    })
+}
+
+pub(super) fn system_panel_active() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    PANEL_BAR.with_borrow_mut(|held| {
+        let Some(panel) = held else { return false };
+        if panel.open.load(Ordering::Acquire) != 0 || menu_tracking() {
+            return true;
+        }
+        let nsapp = NSApplication::sharedApplication(mtm);
+        nsapp.setMainMenu(Some(&panel.original));
+        nsapp.setWindowsMenu(panel.windows.as_deref());
+        nsapp.setHelpMenu(panel.help.as_deref());
+        *held = None;
+        false
+    })
 }
 
 /// Point the process's menu event handler at `handler`, setting the handler the first time.
