@@ -2761,6 +2761,7 @@ pub(crate) mod guard {
             "faces read on demand: read; a character without a face that a measuring run asks for has no other size until a face comes, which is between passes",
         ),
         ("fonts::reliance::Known", "the font set: cache, read anew when the fonts change"),
+        ("fonts::earlier::InUse", "the font sets that are not forgotten: no size is read from it, and a measuring run uses those of its real run"),
         ("runtime::egui::fonts::Providers", "font providers and the served faces: cache; a face is served the same whichever run asks"),
         ("runtime::egui::fonts::Steps", "fonts plugin begin-pass steps: cache; a step added twice runs once"),
         ("runtime::env::InstalledJobs", "the jobs install was given: set once at install, only read after"),

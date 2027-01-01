@@ -896,25 +896,20 @@ fn tab_goes_round_an_open_popup_of_the_app_and_escape_returns_to_its_opener() {
     let cases = all.flat_map(|around| [(around, true, true), (around, true, false), (around, false, true), (around, false, false)]);
     for (around, is_menu, by_mouse) in cases {
         let case = format!("{around:?}, menu {is_menu}, by the mouse {by_mouse}");
-        let (is_open, opener, place) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(button)), Rc::new(Cell::new(Rect::NOTHING)));
-        let (shown, shown_opener, shown_at) = (Rc::clone(&is_open), Rc::clone(&opener), Rc::clone(&place));
+        let (is_open, place) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(Rect::NOTHING)));
+        let (shown, shown_at) = (Rc::clone(&is_open), Rc::clone(&place));
         let mut show = move |ui: &mut Ui| {
             show_around(ui, around, |ui| {
                 let at = ui.max_rect().min;
                 let rect = Rect::from_min_max(at, Pos2::new(at.x + 80.0, at.y + 20.0));
                 shown_at.set(rect);
-                if is_menu {
-                    shown.set(areas::host_menu(ui, button, rect, &[first, second]));
-                } else {
-                    let (id, is_open) = areas::host_drop_down(ui, rect, &[first, second]);
-                    shown_opener.set(id);
-                    shown.set(is_open);
-                }
+                let popup = if is_menu { areas::host_menu } else { areas::host_drop_down };
+                shown.set(popup(ui, button, rect, &[first, second]));
             });
         };
         let mut frames = Frames::new();
         frames.idle(3, &mut show);
-        open_popup(&mut frames, &mut show, by_mouse, opener.get(), place.get());
+        open_popup(&mut frames, &mut show, by_mouse, button, place.get());
         assert!(is_open.get(), "{case}: it opens");
         let forward: Vec<Option<Id>> = (0..3).map(|_| tab_with(&mut frames, &mut show, Modifiers::NONE)).collect();
         assert_eq!(forward, [Some(first), Some(second), Some(first)], "{case}: Tab");
@@ -923,10 +918,10 @@ fn tab_goes_round_an_open_popup_of_the_app_and_escape_returns_to_its_opener() {
         assert!(is_open.get(), "{case}: it stays open");
         press_key(&mut frames, &mut show, Key::Escape);
         frames.idle(2, &mut show);
-        assert_eq!((is_open.get(), egui_focused(&frames.ctx)), (false, Some(opener.get())), "{case}: Escape");
+        assert_eq!((is_open.get(), egui_focused(&frames.ctx)), (false, Some(button)), "{case}: Escape");
 
         // From outside it, Shift+Tab goes to the last entry.
-        open_popup(&mut frames, &mut show, by_mouse, opener.get(), place.get());
+        open_popup(&mut frames, &mut show, by_mouse, button, place.get());
         assert_eq!((is_open.get(), tab_with(&mut frames, &mut show, Modifiers::SHIFT)), (true, Some(second)), "{case}: Shift+Tab first");
     }
 }

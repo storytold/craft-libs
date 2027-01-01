@@ -1064,18 +1064,17 @@ pub(crate) fn host_menu(ui: &Ui, id: Id, rect: Rect, entries: &[Id]) -> bool {
     menu.is_some()
 }
 
-/// A host's own egui drop-down at `rect` with `entries`, whose list a click opens. Returns the id of its button, and whether
-/// the list shows.
+/// As [`host_menu`], with a popup that is no menu, as the list of egui's own drop-down.
 #[cfg(feature = "suite")]
-pub(crate) fn host_drop_down(ui: &mut Ui, rect: Rect, entries: &[Id]) -> (Id, bool) {
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    let shown = egui::ComboBox::from_id_salt("host drop-down").width(rect.width()).show_ui(&mut ui, |ui| {
+pub(crate) fn host_drop_down(ui: &Ui, id: Id, rect: Rect, entries: &[Id]) -> bool {
+    let button = ui.interact(rect, id, Sense::click());
+    let list = egui::Popup::from_toggle_button_response(&button).show(|ui| {
         for &entry in entries {
             let (_, rect) = ui.allocate_space(HOST_LIST_ENTRY);
             let _ = ui.interact(rect, entry, Sense::click());
         }
     });
-    (shown.response.id, shown.inner.is_some())
+    list.is_some()
 }
 
 /// As [`host_menu`], with a last entry `sub` that opens a menu of `entries_of_sub`.
