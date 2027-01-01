@@ -35,7 +35,7 @@ use objc2::{ClassType, MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSControlStateValueMixed, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
-use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
+use super::{AppMenu, AuxiliaryHandler, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
 
 /// Set by [`Installed::install`]: there is one full menu bar per process.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -74,6 +74,9 @@ fn observe_tracking(wake: Wake, on_open: bool) {
 /// Where the menu event handler sends events: the handler set last.
 static ROUTE: Mutex<Option<Handler>> = Mutex::new(None);
 
+/// One optional auxiliary menu (such as a menu-bar status item), kept separate from the bar.
+static AUXILIARY: OnceLock<AuxiliaryHandler> = OnceLock::new();
+
 /// muda keeps the first menu event handler set and ignores later ones, so it is set once.
 static HANDLER: OnceLock<()> = OnceLock::new();
 
@@ -86,7 +89,24 @@ thread_local! {
 /// Point the process's menu event handler at `handler`, setting the handler the first time.
 fn route_events(handler: Handler) {
     *lock(&ROUTE) = Some(handler);
+    ensure_event_handler();
+}
+
+fn ensure_event_handler() {
     HANDLER.get_or_init(|| MenuEvent::set_event_handler(Some(handle_event)));
+}
+
+/// Register an auxiliary menu's event handler once, on the main thread, for the process's
+/// lifetime. It may be registered before or after the application menu bar. The caller must
+/// use distinct item IDs and return false for IDs it does not own. Neither menu should call
+/// muda's global `set_event_handler` separately, because it keeps only the first handler.
+/// Returns false when called off the main thread or when an auxiliary handler already exists.
+pub fn register_auxiliary_handler(handler: AuxiliaryHandler) -> bool {
+    if MainThreadMarker::new().is_none() || AUXILIARY.set(handler).is_err() {
+        return false;
+    }
+    ensure_event_handler();
+    true
 }
 
 /// The menu event handler. AppKit calls it on the main thread, from the event that chose the
@@ -111,10 +131,17 @@ fn handle_event(e: MenuEvent) {
             }
         })
         .unwrap_or_default();
-    // A copy, so nothing is locked while the app's handler runs.
+    // A copy, so nothing is locked while either handler runs.
     let handler = lock(&ROUTE).clone();
-    if let Some(handler) = handler {
-        handler(e.id.as_ref(), chosen);
+    dispatch(e.id.as_ref(), chosen, AUXILIARY.get(), handler.as_ref());
+}
+
+fn dispatch(id: &str, chosen: Chosen, auxiliary: Option<&AuxiliaryHandler>, primary: Option<&Handler>) {
+    if auxiliary.is_some_and(|handler| handler(id, chosen)) {
+        return;
+    }
+    if let Some(handler) = primary {
+        handler(id, chosen);
     }
 }
 
@@ -553,4 +580,35 @@ fn accelerator(s: &Shortcut) -> Option<Accelerator> {
         }
     }
     Some(Accelerator::new(mods, Code::from_str(s.code).ok()?))
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn auxiliary_menu_and_application_bar_receive_only_their_own_events() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let aux_calls = calls.clone();
+        let auxiliary: AuxiliaryHandler = Arc::new(move |id, chosen| {
+            if id != "tray.show" {
+                return false;
+            }
+            lock(&aux_calls).push((id.to_owned(), chosen.key_down));
+            true
+        });
+        let main_calls = calls.clone();
+        let primary: Handler = Arc::new(move |id, chosen| {
+            lock(&main_calls).push((id.to_owned(), chosen.key_down));
+        });
+        dispatch("tray.show", Chosen::default(), Some(&auxiliary), Some(&primary));
+        dispatch("file.open", Chosen { key_down: true, ..Chosen::default() }, Some(&auxiliary), Some(&primary));
+        // The tray can also be started before the main menu is installed.
+        dispatch("tray.show", Chosen::default(), Some(&auxiliary), None);
+        dispatch("file.open", Chosen::default(), None, Some(&primary));
+        assert_eq!(
+            *lock(&calls),
+            [("tray.show".to_owned(), false), ("file.open".to_owned(), true), ("tray.show".to_owned(), false), ("file.open".to_owned(), false)]
+        );
+    }
 }

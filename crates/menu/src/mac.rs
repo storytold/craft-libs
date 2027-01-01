@@ -50,6 +50,12 @@ use crate::LayoutOptions;
 use crate::driver::{Attempt, Backend, Dispatch, Event, NativeMenu, RebuildRetry, native_ok};
 use crate::model::{Builtin, Item, ItemKind, Menu, MenuBar, MenuRole, Node, Standard, label_or_system, native_id, structure_key, window_key};
 
+/// Register the process's optional auxiliary menu handler (e.g. the tray/status icon) through
+/// craft-window, which owns the single muda callback used by the application menu bar.
+/// The callback reports whether it handled the item ID. On macOS only.
+#[cfg(target_os = "macos")]
+pub use native::{AuxiliaryHandler, register_auxiliary_handler};
+
 /// Install the native menu bar for `bar` (a [`crate::mac_layout`] result) and return the driver
 /// for it. Call it once, on the main thread, in eframe's creator closure, so winit's default menu
 /// doesn't stay up. `None` when AppKit refused the menus (the app keeps its in-window menus), off
