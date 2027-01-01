@@ -48,6 +48,16 @@ pub(super) fn odf_num_format(f: craft_wordmodel::section::NumFormat) -> &'static
 }
 
 pub(super) fn x(s: &str) -> String {
+    escape(s, false)
+}
+
+/// `s` escaped for a double-quoted attribute value: as [`x`], but tab, line feed and carriage
+/// return go as character references, since a literal one is read back as a space.
+pub(super) fn xa(s: &str) -> String {
+    escape(s, true)
+}
+
+fn escape(s: &str, attr: bool) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -56,6 +66,9 @@ pub(super) fn x(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' => o.push_str("&apos;"),
+            '\t' if attr => o.push_str("&#9;"),
+            '\n' if attr => o.push_str("&#10;"),
+            '\r' if attr => o.push_str("&#13;"),
             '\u{FFFE}' | '\u{FFFF}' => {}
             c if c.is_control() && !matches!(c, '\t' | '\n') => {}
             _ => o.push(c),
