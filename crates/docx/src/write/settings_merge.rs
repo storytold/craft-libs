@@ -160,6 +160,69 @@ struct Child {
     has_relationship: bool,
 }
 
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+const REL_TRANSITIONAL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL_STRICT_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const WML_STRICT_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+
+fn apply_xmlns_decls(
+    e: &quick_xml::events::BytesStart<'_>,
+    rel_prefixes: &mut std::collections::HashSet<Vec<u8>>,
+    changes: &mut Vec<(Vec<u8>, bool)>,
+) -> Option<()> {
+    for attr in e.attributes().with_checks(false) {
+        let attr = attr.ok()?;
+        let key = attr.key.as_ref();
+        if key == b"xmlns" {
+            let namespace = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
+            if matches!(namespace.as_ref(), XML_NS | XMLNS_NS) {
+                return None;
+            }
+        } else if let Some(prefix) = key.strip_prefix(b"xmlns:") {
+            if prefix.is_empty() || prefix == b"xmlns" {
+                return None;
+            }
+            let namespace = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
+            if (prefix == b"xml") != (namespace.as_ref() == XML_NS) || namespace.as_ref() == XMLNS_NS {
+                return None;
+            }
+            let relationship = matches!(namespace.as_ref(), REL_TRANSITIONAL_NS | REL_STRICT_NS);
+            let was_rel = rel_prefixes.contains(prefix);
+            if relationship && !was_rel {
+                let prefix = prefix.to_vec();
+                rel_prefixes.insert(prefix.clone());
+                changes.push((prefix, false));
+            } else if !relationship && was_rel {
+                rel_prefixes.remove(prefix);
+                changes.push((prefix.to_vec(), true));
+            }
+        }
+    }
+    Some(())
+}
+
+fn root_is_strict(root_tag: &str) -> Option<bool> {
+    let mut reader = quick_xml::Reader::from_str(root_tag);
+    loop {
+        match reader.read_event().ok()? {
+            quick_xml::events::Event::Start(e) => {
+                let mut strict = false;
+                for attr in e.attributes().with_checks(false) {
+                    let attr = attr.ok()?;
+                    if attr.key.as_ref() == b"xmlns:w" {
+                        let namespace = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
+                        strict = namespace.as_ref() == WML_STRICT_NS;
+                    }
+                }
+                return Some(strict);
+            }
+            quick_xml::events::Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 /// The root start tag's span end and the root's direct children, or `None` for anything the
 /// scanner doesn't expect (CDATA, DOCTYPE, a different root). Retain byte spans while resolving
 /// relationship attributes in each child's namespace scope, including descendant rebindings.
@@ -169,16 +232,16 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
     // The reader skips a leading byte-order mark without counting it in its positions: scan
     // without it and add its length back, so the spans index `xml` itself.
     let bom = if xml.starts_with('\u{FEFF}') { '\u{FEFF}'.len_utf8() } else { 0 };
-    let mut reader = quick_xml::NsReader::from_str(xml.get(bom..)?);
+    let mut reader = quick_xml::Reader::from_str(xml.get(bom..)?);
     let mut open_end = None;
     let mut close = None;
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut cur: Option<Child> = None;
-    // Normalize a namespace once per declaration, not once per attribute that inherits it.
-    // Each element restores the previous bindings when its scope ends.
-    let mut namespaces: std::collections::HashMap<Vec<u8>, bool> = std::collections::HashMap::new();
-    let mut changes: Vec<(Vec<u8>, Option<bool>)> = Vec::new();
+    // Track only prefixes currently bound to a relationship namespace so many unrelated xmlns
+    // declarations need no map or undo-stack entries, while keeping scope restoration O(input).
+    let mut rel_prefixes: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+    let mut changes: Vec<(Vec<u8>, bool)> = Vec::new();
     let mut scopes = Vec::new();
     loop {
         let start = usize::try_from(reader.buffer_position()).ok()?.checked_add(bom)?;
@@ -189,20 +252,7 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(event, Event::Empty(_));
                 let scope = changes.len();
-                for attr in e.attributes().with_checks(false) {
-                    let attr = attr.ok()?;
-                    if let Some(prefix) = attr.key.as_ref().strip_prefix(b"xmlns:") {
-                        let namespace = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
-                        let relationship = matches!(
-                            namespace.as_ref(),
-                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-                                | "http://purl.oclc.org/ooxml/officeDocument/relationships"
-                        );
-                        let prefix = prefix.to_vec();
-                        let previous = namespaces.insert(prefix.clone(), relationship);
-                        changes.push((prefix, previous));
-                    }
-                }
+                apply_xmlns_decls(e, &mut rel_prefixes, &mut changes)?;
                 if !empty {
                     scopes.push(scope);
                 }
@@ -220,7 +270,7 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
                 for attr in e.attributes().with_checks(false) {
                     let attr = attr.ok()?;
                     if let Some(prefix) = attr.key.prefix()
-                        && namespaces.get(prefix.as_ref()).copied().unwrap_or(false)
+                        && rel_prefixes.contains(prefix.as_ref())
                     {
                         cur.as_mut()?.has_relationship = true;
                     }
@@ -253,11 +303,11 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
         }
         if let Some(scope) = restore_to {
             while changes.len() > scope {
-                let (prefix, previous) = changes.pop()?;
-                if let Some(relationship) = previous {
-                    namespaces.insert(prefix, relationship);
+                let (prefix, was_rel) = changes.pop()?;
+                if was_rel {
+                    rel_prefixes.insert(prefix);
                 } else {
-                    namespaces.remove(&prefix);
+                    rel_prefixes.remove(&prefix);
                 }
             }
         }
@@ -436,17 +486,7 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let mut reader = quick_xml::NsReader::from_str(root_tag);
-    let strict = loop {
-        let (namespace, event) = reader.read_resolved_event().ok()?;
-        match event {
-            quick_xml::events::Event::Start(_) => {
-                break matches!(namespace, quick_xml::name::ResolveResult::Bound(ns) if ns.as_ref() == b"http://purl.oclc.org/ooxml/wordprocessingml/main");
-            }
-            quick_xml::events::Event::Eof => return None,
-            _ => {}
-        }
-    };
+    let strict = root_is_strict(root_tag)?;
     let g_text = |k: &Child| {
         let text = gen_s.get(k.start..k.end)?;
         // Only this generated child declares its own canonical aliases. Match the retained
@@ -703,5 +743,31 @@ mod tests {
         let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
         let expected = "\u{FEFF}<?xml version=\"1.0\"?><w:settings xmlns:w=\"w\" xmlns:m=\"m\" xmlns:r=\"r\"><w:zoom w:percent=\"100\"/><w:defaultTabStop w:val=\"720\"/><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"u\" w:val=\"15\"/></w:compat><w:rsids><w:rsidRoot w:val=\"00112233\"/></w:rsids></w:settings>";
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn xml_namespace_char_ref_and_many_xmlns_declarations_keep_unowned_settings() {
+        let char_ref_xml = r#"<w:settings xmlns:w="w" xmlns:m="m" xmlns:r="r" xmlns:xml="http://www.w3.org/XML/1998/namespac&#x65;"><w:rsids><w:rsidRoot w:val="00112233"/></w:rsids></w:settings>"#;
+        assert!(has_unowned(char_ref_xml.as_bytes()));
+        let merged = String::from_utf8(merge(char_ref_xml.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(merged.contains(r#"<w:rsidRoot w:val="00112233"/>"#), "{merged}");
+
+        let extra_ns: String = (0..260).map(|i| format!(r#" xmlns:p{i}="urn:ns:{i}""#)).collect();
+        let many_xmlns =
+            format!(r#"<w:settings xmlns:w="w" xmlns:m="m" xmlns:r="r"{extra_ns}><w:rsids><w:rsidRoot w:val="00112233"/></w:rsids></w:settings>"#);
+        assert!(has_unowned(many_xmlns.as_bytes()));
+        let merged_many = String::from_utf8(merge(many_xmlns.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(merged_many.contains(r#"<w:rsidRoot w:val="00112233"/>"#), "{merged_many}");
+
+        // Real malformed XML and illegal reserved namespace bindings stay rejected.
+        for bad in [
+            r#"<w:settings xmlns:w="w" xmlns:xml="urn:wrong"><w:rsids/></w:settings>"#,
+            r#"<w:settings xmlns:w="w" xmlns:xmlns="urn:wrong"><w:rsids/></w:settings>"#,
+            r#"<w:settings xmlns:w="w" xmlns:x="http://www.w3.org/XML/1998/namespace"><w:rsids/></w:settings>"#,
+            r#"<w:settings xmlns:w="w"><w:rsids></w:wrong></w:settings>"#,
+        ] {
+            assert!(!has_unowned(bad.as_bytes()), "{bad}");
+            assert!(merge(bad.as_bytes(), GEN.as_bytes()).is_none(), "{bad}");
+        }
     }
 }
