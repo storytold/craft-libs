@@ -460,6 +460,24 @@ fn a_named_font_deep_in_the_store_is_the_stores() {
     }
 }
 
+/// An unchanged file that a rescan finds as another source's has the new source in the catalog.
+#[test]
+fn a_rescan_shows_the_new_source_of_an_unchanged_font() {
+    let root = temp("source-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let deep = (0..14).fold(root.join("home/.local/share/craft-fonts"), |dir, _| dir.join("d"));
+    let file = deep.join("Moved.ttf");
+    write(&file, font(&spec("Moved Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![deep]);
+    cat.rescan();
+    assert_eq!(cat.styles("Moved Sans")[0].source, Source::App);
+    cat.set_app_dirs(Vec::new());
+    let cat = cat.with_lister(Arc::new(move || vec![file.clone()]));
+    cat.rescan();
+    assert_eq!(cat.styles("Moved Sans")[0].source, Source::Store);
+}
+
 #[test]
 fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
     let root = temp("store-builds");

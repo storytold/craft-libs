@@ -2195,7 +2195,8 @@ impl Catalog {
 
         let mut files = HashMap::new();
         let mut read = false;
-        // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
+        // A cached file whose faces became hidden or listed, by the platform or the store's manifest, or that is now found
+        // as another source's.
         let mut relisted = false;
         // A file that an earlier scan couldn't read whole and this one did, which the saved font list can take now.
         let mut mended = false;
@@ -2249,7 +2250,7 @@ impl Catalog {
             mended |= !unread && earlier.is_some();
             let mut faces = match (found, cached) {
                 (Faces::Unchanged, Some(c)) => {
-                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
+                    relisted |= c.faces.iter().any(|f| (f.info.source, f.info.hidden, f.unlisted) != (source, hidden, unlisted));
                     c.faces
                 }
                 (Faces::Read { faces, from, .. }, _) => {
@@ -2284,7 +2285,7 @@ impl Catalog {
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
-        // A rescan that read nothing new, lost no file and hid or listed none keeps the index and its generation, so the
+        // A rescan that read nothing new, lost no file and relisted none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
