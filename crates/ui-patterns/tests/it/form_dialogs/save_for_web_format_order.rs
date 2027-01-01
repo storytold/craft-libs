@@ -4,11 +4,13 @@
 use craft_ui::patterns::form_dialogs::WebFormat;
 use craft_ui::testing::trial;
 
-/// The list reads as the reference application's, with WebP, which it does not offer, last.
+/// The list reads as the reference application's, with WebP (and AVIF when offered), which it does not offer, last.
 #[trial]
 fn the_format_list_reads_gif_jpeg_png8_png24_wbmp_then_webp() {
-    let names: Vec<&str> = WebFormat::ALL.iter().map(|format| format.name()).collect();
-    assert_eq!(names, ["GIF", "JPEG", "PNG-8", "PNG-24", "WBMP", "WebP"]);
+    let standard: Vec<&str> = WebFormat::STANDARD.iter().map(|format| format.name()).collect();
+    assert_eq!(standard, ["GIF", "JPEG", "PNG-8", "PNG-24", "WBMP", "WebP"]);
+    let all: Vec<&str> = WebFormat::ALL.iter().map(|format| format.name()).collect();
+    assert_eq!(all, ["GIF", "JPEG", "PNG-8", "PNG-24", "WBMP", "WebP", "AVIF"]);
 }
 
 /// Saved settings and presets name each format as before the order changed, and read back the same format.
@@ -20,6 +22,7 @@ fn a_saved_format_keeps_its_name_and_reads_back_the_same() {
         (WebFormat::Png24, "png24"),
         (WebFormat::Jpeg, "jpeg"),
         (WebFormat::WebP, "webP"),
+        (WebFormat::Avif, "avif"),
         (WebFormat::Wbmp, "wbmp"),
     ];
     for (format, name) in saved {

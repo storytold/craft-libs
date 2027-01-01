@@ -281,7 +281,9 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
                 options.convert_srgb = on;
             }
-            metadata_row(ui, words, options);
+            if options.has_metadata() {
+                metadata_row(ui, words, options);
+            }
             if vector {
                 output_row(ui, words, options);
             }
@@ -344,10 +346,13 @@ fn held_preset<'a>(kit: &Kit<'a>, options: &SaveForWebOptions, picked: Option<&s
 /// The Preset row: pick, save under a new name, rename and delete. The host stores the presets, so the row reports
 /// events in `asked` and the host gives the list back.
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
-    let Kit { words, presets, .. } = *kit;
+    let Kit { words, presets, formats, .. } = *kit;
+    // A preset in a format the host does not encode is not listed, but its name is still taken.
+    let offered = || presets.iter().filter(|preset| formats.contains(&preset.options.format));
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
-    live.follow_pick(&names);
-    let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
+    let listed: Vec<String> = offered().map(|preset| preset.name.clone()).collect();
+    live.follow_pick(&listed);
+    let rows = PresetSource::new(listed.as_slice(), PresetFns::new(preset_rows));
     let held = held_preset(kit, options, live.picked_preset.as_deref()).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
@@ -363,7 +368,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     for event in named.events {
         match event {
             NamedPresetEvent::Apply(key) => {
-                if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
+                if let Some(preset) = offered().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
                     // A preset's Foreground Color or Background Color is this host's colour now, not the saved one.
                     options.settle_matte(kit.foreground, kit.background);
@@ -610,6 +615,13 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(amount) = slider_when(ui, &words.amount, "amount", options.dither_amount, PERCENT, true, dithered) {
                 options.dither_amount = amount;
             }
+        }
+        WebFormat::Avif => {
+            quality_row(ui, words, options);
+            if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
+                options.transparency = on;
+            }
+            Text::new(words.avif_note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
         WebFormat::Png24 => {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {

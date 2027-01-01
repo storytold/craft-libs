@@ -152,6 +152,8 @@ craft_ui::words! {
         optimized_box: "saveForWeb.optimizedBox" = "Optimized";
         lossless: "saveForWeb.lossless" = "Lossless";
         embed_profile: "saveForWeb.embedProfile" = "Embed Color Profile";
+        /// Under AVIF's settings: the panes show the image unencoded, and the file has no profile or metadata.
+        avif_note: "saveForWeb.avifNote" = "The preview shows the image before compression. AVIF files carry no color profile or metadata.";
         matte: "saveForWeb.matte" = "Matte";
         matte_hex: "saveForWeb.matteHex" = "Matte color";
         convert_srgb: "saveForWeb.convertSrgb" = "Convert to sRGB";
@@ -352,6 +354,8 @@ struct Live {
     clock: f64,
     revision: u64,
     reported: u64,
+    /// The Four-Up panes' settings at the last pass: a change of the offered formats can change them alone.
+    four_up: [SaveForWebOptions; 2],
     preview_options: Option<SaveForWebOptions>,
     pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
@@ -405,6 +409,7 @@ impl Default for Live {
             clock: 0.0,
             revision: 1,
             reported: 0,
+            four_up: Default::default(),
             preview_options: None,
             pending_variant: None,
             table: Selection::default(),
@@ -423,6 +428,33 @@ impl Default for Live {
 }
 
 impl Live {
+    /// Restoring the generated table forgets the picked preset; a preset picked this pass is kept and its table asked for.
+    fn settle_preset(&mut self, asked: &mut options::Asked) {
+        if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+            self.picked_preset = None;
+        }
+        if let Some(name) = asked.picked_preset.take() {
+            self.pick_preset(Some(name.clone()));
+            asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+        }
+    }
+
+    /// The clicked alternative whose wait is over. One still waiting is kept, with a pass asked for at its deadline
+    /// through `wake`; one whose pane is no longer the picture that was clicked is dropped.
+    fn due_variant(&mut self, pictures: &WebPictures, now: f64, wake: impl FnOnce(f64)) -> Option<PendingVariant> {
+        let pending = self.pending_variant.take()?;
+        let ready = pictures.variants[pending.index].as_ref().is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+        if pending.revision != self.revision || !ready {
+            return None;
+        }
+        if now >= pending.deadline {
+            return Some(pending);
+        }
+        wake(pending.deadline);
+        self.pending_variant = Some(pending);
+        None
+    }
+
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
         Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
@@ -659,7 +691,10 @@ pub struct SaveForWebDialog<'a> {
     /// Picks the variant: a raster or a vector document.
     #[prop]
     document: WebDocument,
-    /// The formats the host encodes, in list order.
+    /// The formats the host encodes, in list order; [`WebFormat::STANDARD`] unless set or when empty. The host is only
+    /// asked for these: settings in another format (one remembered from a build that could write it, or an Optimize
+    /// answer's) become JPEG, or the first format offered where JPEG is not, and presets in another format are not
+    /// listed.
     #[prop]
     formats: &'a [WebFormat],
     /// The Color Table list the host offers.
@@ -728,7 +763,7 @@ impl<'a> SaveForWebDialog<'a> {
             view: None,
             frame: None,
             document: WebDocument::default(),
-            formats: &WebFormat::ALL,
+            formats: &WebFormat::STANDARD,
             color_tables: &COLOR_TABLES,
             marks: None,
             optimize: false,
@@ -784,6 +819,7 @@ impl<'a> SaveForWebDialog<'a> {
             background,
             inputs,
         } = self;
+        let formats = WebFormat::offered(formats);
         let mut view_held = view.map(Held::new);
         let mut frame_held = frame.map(Held::new);
         let env = Env::of(ui);
@@ -818,9 +854,12 @@ impl<'a> SaveForWebDialog<'a> {
         let mut reported = options::Asked::default();
         let mut browser_pressed = false;
         let shown = form.show(ui, |ui, cx, options| {
+            let measuring = crate::runtime::measure::active(ui.ctx());
+            let entered = measuring.then(|| options.clone());
             let mut live = cx.memory::<Live>().clone();
             let mut restored = false;
             let mut asked = options::Asked::default();
+            let started = live.started;
             if !live.started {
                 let saved = remember.as_ref().and_then(|key| cx.saved::<Option<Last>>(key).clone());
                 live = Live::open(size, saved.as_ref());
@@ -829,10 +868,17 @@ impl<'a> SaveForWebDialog<'a> {
                     restored = true;
                 }
             }
-            let before = (options.clone(), live.link.pixels(), live.view, live.frame);
+            let listed = options.format;
+            options.keep_to(formats);
+            let mut before = (options.clone(), live.link.pixels(), live.view, live.frame);
+            // A format the host stopped offering falls back to another while the dialog is open: that is a change the
+            // panes show, and a change of the palette's reduction. At the open the first pass asks for the panes anyway.
+            if started {
+                before.0.format = listed;
+            }
             let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
-            // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
-            let measuring = crate::runtime::measure::active(ui.ctx());
+            // A measuring run reads the view but never writes it, and restores `options` at the end so `FormDialog`
+            // does not write back to the caller's bind before the real run sees a fallback.
             if let Some(held) = view_held.as_mut()
                 && let Some(bound) = held.read(&mut **cx)
             {
@@ -856,6 +902,12 @@ impl<'a> SaveForWebDialog<'a> {
                             let Rgba([r, g, b, _]) = color.to_rgba();
                             asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![from] });
                         }
+                    }
+                    // The settings fell back to another format since Save… named the file (the host stopped offering
+                    // its format): a path named for the old format would not match what is written, so it is asked
+                    // for again in the format the settings now have.
+                    HostAnswer::Path { key, path } if key == SAVE_PATH_KEY && named_for_another(&path, options.format) => {
+                        cx.requests().request_path(save_request(&name, options.format));
                     }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
                         chosen = Some(path);
@@ -883,6 +935,8 @@ impl<'a> SaveForWebDialog<'a> {
                 live.optimize.answer = None;
             }
             let palette = palette_of(&pictures, live.selected);
+            // An Optimize answer can bring a format of its own.
+            options.keep_to(formats);
             live.apply(&inputs, palette, options, &mut asked);
 
             let mut slice_click = None;
@@ -908,6 +962,7 @@ impl<'a> SaveForWebDialog<'a> {
                         options: &*options,
                         slices,
                         chosen: options.slices.selected(),
+                        formats,
                         browser: &browser_preview,
                         speed: live.speed,
                         sizing: preview_sizing,
@@ -917,12 +972,14 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                // The ready panes were encoded before this pass. A host answer can change the settings
-                // before a click is handled, and a later pass can invalidate a queued click.
+                // The ready panes were encoded before this pass. A host answer or a change of offered formats can
+                // change the settings or alternatives before a click is handled, and a later pass can invalidate a
+                // queued click.
                 if bound_changed
                     || saving
                     || (&*options, live.link.pixels(), live.view, live.frame) != (&before.0, before.1, before.2, before.3)
                     || live.view != WebView::FourUp
+                    || (live.reported != 0 && four_up_variants(options, formats) != live.four_up)
                 {
                     live.pending_variant = None;
                 } else if !measuring && let Some(choice) = variant_click {
@@ -930,26 +987,10 @@ impl<'a> SaveForWebDialog<'a> {
                     live.pending_variant =
                         Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
-                let variant = if !measuring {
-                    live.pending_variant.take().and_then(|pending| {
-                        let ready = pictures.variants[pending.index]
-                            .as_ref()
-                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
-                        if pending.revision != live.revision || !ready {
-                            return None;
-                        }
-                        if cx.now() >= pending.deadline {
-                            return Some(pending);
-                        }
-                        cx.wake_at(pending.deadline);
-                        live.pending_variant = Some(pending);
-                        None
-                    })
-                } else {
-                    None
-                };
+                let now = cx.now();
+                let variant = if measuring { None } else { live.due_variant(&pictures, now, |deadline| cx.wake_at(deadline)) };
                 if let Some(variant) = variant {
-                    let [half, quarter] = four_up_variants(options);
+                    let [half, quarter] = four_up_variants(options, formats);
                     let selected = if variant.index == 1 { half } else { quarter };
                     if variant.select_optimized {
                         live.selected = WebPane::Encoded(0);
@@ -1000,14 +1041,11 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
-            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
-                live.picked_preset = None;
-            }
-            if let Some(name) = asked.picked_preset.take() {
-                live.pick_preset(Some(name.clone()));
-                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
-            }
-            if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+            live.settle_preset(&mut asked);
+            let four_up = four_up_variants(options, formats);
+            let four_up_changed = live.view == WebView::FourUp && four_up != live.four_up;
+            live.four_up = four_up;
+            if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before || four_up_changed {
                 live.revision += 1;
             }
             // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
@@ -1032,19 +1070,23 @@ impl<'a> SaveForWebDialog<'a> {
                     *saved = Some(Last { view: live.view, options: kept });
                 }
             }
-            if let Some(request) = asked.color.take() {
-                cx.requests().request_color(request);
-            }
-            wanted = Self::wanted(&live, options);
-            if live.reported != live.revision {
-                live.preview_options = Some(options.clone());
-                live.reported = live.revision;
-            }
-            *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
-            after = live;
+            after = live.clone();
             finished = options.clone();
-            reported = asked;
+            if let Some(entered) = entered {
+                *options = entered;
+            } else {
+                if let Some(request) = asked.color.take() {
+                    cx.requests().request_color(request);
+                }
+                wanted = Self::wanted(&live, options, formats);
+                if live.reported != live.revision {
+                    live.preview_options = Some(options.clone());
+                    live.reported = live.revision;
+                }
+                *cx.memory::<Live>() = live;
+                reported = asked;
+            }
             accepts
         });
 
@@ -1170,6 +1212,14 @@ fn save_request(name: &str, format: WebFormat) -> PathRequest {
     PathRequest::save(SAVE_PATH_KEY, format!("{stem}.{extension}"), [PathFilter::new(format.name(), &[extension])])
 }
 
+/// Whether `path`'s extension is another Save for Web format's than `format`'s (a name the user typed with an
+/// extension of no web format is theirs to keep).
+fn named_for_another(path: &Path, format: WebFormat) -> bool {
+    let Some(extension) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) else { return false };
+    let of = |f: WebFormat| f.extension() == extension || (f == WebFormat::Jpeg && matches!(extension.as_str(), "jpeg" | "jpe"));
+    !of(format) && WebFormat::ALL.into_iter().any(of)
+}
+
 /// The pan and zoom hint, naming the key the wheel zooms with on this platform.
 fn zoom_hint(env: &Env, words: &SaveForWebWords) -> Label {
     let view = env.view();
@@ -1208,10 +1258,11 @@ pub(crate) fn advance_frame(frame: u32, frames: u32, fps: f32, last: f64, now: f
 }
 
 /// 4-Up's two extra panes: a GIF that dithers (a dither other than None, at an amount above 0 %) as the current
-/// settings and the same settings with a dither amount of 0 %; JPEG and lossy WebP at half and a quarter of the
+/// settings and the same settings with a dither amount of 0 %; JPEG, lossy WebP and AVIF at half and a quarter of the
 /// quality; a GIF that does not dither and PNG-8 at half and a quarter of the colours; any other format as PNG-8 at
-/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it.
-pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptions; 2] {
+/// 128 colours and GIF at 64 colours. A variant's count is never automatic, so the host reduces to it. A pane in a
+/// format not among `formats` shows the settings as they are.
+pub(crate) fn four_up_variants(settings: &SaveForWebOptions, formats: &[WebFormat]) -> [SaveForWebOptions; 2] {
     if settings.format == WebFormat::Gif && settings.dither != Dither::None && settings.dither_amount > 0 {
         let mut undithered = settings.clone();
         undithered.dither_amount = 0;
@@ -1220,7 +1271,7 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
     [2u16, 4].map(|divisor| {
         let mut variant = settings.clone();
         match settings.format {
-            WebFormat::Jpeg | WebFormat::WebP if !(settings.format == WebFormat::WebP && settings.lossless) => {
+            WebFormat::Jpeg | WebFormat::Avif | WebFormat::WebP if !(settings.format == WebFormat::WebP && settings.lossless) => {
                 variant.quality = (f64::from(settings.quality) / f64::from(divisor)).round().max(1.0) as u8;
             }
             WebFormat::Gif | WebFormat::Png8 => {
@@ -1233,7 +1284,7 @@ pub(crate) fn four_up_variants(settings: &SaveForWebOptions) -> [SaveForWebOptio
                 variant.auto_colors = false;
             }
         }
-        variant
+        if formats.contains(&variant.format) { variant } else { settings.clone() }
     })
 }
 
@@ -1244,7 +1295,7 @@ pub(crate) fn download_seconds(bytes: u64, kbps: f64) -> u64 {
 
 impl SaveForWebDialog<'_> {
     /// The panes to encode when the revision changed since the last report.
-    fn wanted(live: &Live, options: &SaveForWebOptions) -> Vec<WantedVariant> {
+    fn wanted(live: &Live, options: &SaveForWebOptions, formats: &[WebFormat]) -> Vec<WantedVariant> {
         if live.revision == live.reported {
             return Vec::new();
         }
@@ -1254,7 +1305,7 @@ impl SaveForWebDialog<'_> {
             wanted.push(WantedVariant { index: 0, request: PreviewRequest::new(revision, options.clone()) });
         }
         if live.view == WebView::FourUp {
-            let [half, quarter] = four_up_variants(options);
+            let [half, quarter] = four_up_variants(options, formats);
             wanted.push(WantedVariant { index: 1, request: PreviewRequest::new(revision, half) });
             wanted.push(WantedVariant { index: 2, request: PreviewRequest::new(revision, quarter) });
         }
