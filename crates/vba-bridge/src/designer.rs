@@ -74,7 +74,12 @@ impl Document {
     }
     /// Coordinates are points, converted to the text designer's twips. None selects the form.
     pub fn set(&mut self, control: Option<usize>, key: &str, value: Value) -> Result<(), String> {
+        let text_value = control.and_then(|i| self.form.controls.get(i)).is_some_and(|c| matches!(c.kind.as_str(), "TextBox" | "ComboBox"));
         let raw = match key {
+            "Value" if text_value => {
+                let text = value.as_str().filter(|s| s.len() <= 65536 && !s.contains(['\r', '\n', '\0'])).ok_or("Invalid property text")?;
+                format!("\"{}\"", text.replace('"', "\"\""))
+            }
             "Caption" | "Text" | "Tag" | "ControlTipText" | "RowSource" | "ControlSource" => {
                 let text = value.as_str().filter(|s| s.len() <= 65536 && !s.contains(['\r', '\n', '\0'])).ok_or("Invalid property text")?;
                 format!("\"{}\"", text.replace('"', "\"\""))
@@ -110,7 +115,11 @@ impl Document {
                 && let Some((property, _)) = text.split_once('=')
             {
                 let property = property.trim();
-                if property == key || (key == "ClientWidth" && property == "Width") || (key == "ClientHeight" && property == "Height") {
+                if property == key
+                    || (text_value && matches!(key, "Text" | "Value") && matches!(property, "Text" | "Value"))
+                    || (key == "ClientWidth" && property == "Width")
+                    || (key == "ClientHeight" && property == "Height")
+                {
                     found = Some(start..offset);
                 }
             }
@@ -189,6 +198,22 @@ impl Document {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn edits_replace_the_effective_text_or_value_alias() {
+        for kind in ["TextBox", "ComboBox"] {
+            for properties in [" Text = \"old\"\n Value = \"old\"", " Value = \"old\"\n Text = \"old\""] {
+                let source = format!("Begin VB.UserForm Entry\n Begin MSForms.{kind} Input\n{properties}\n End\nEnd\n");
+                let mut d = Document::parse(source).unwrap();
+                for (property, value) in [("Text", "new"), ("Value", "newer")] {
+                    d.set(Some(0), property, json!(value)).unwrap();
+                    assert_eq!(d.form().controls[0].value, json!(value));
+                    if kind == "ComboBox" {
+                        assert_eq!(d.form().controls[0].list.value(), json!(value));
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn nested_edits_target_only_direct_properties_and_remove_subtrees_losslessly() {
         let raw = include_str!("../fixtures/ContainerDemo.frm").replace('\n', "\r\n");

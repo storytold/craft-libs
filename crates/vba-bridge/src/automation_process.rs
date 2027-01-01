@@ -21,6 +21,7 @@ pub struct Client {
     ack: Receiver<std::result::Result<(), String>>,
     reader: Receiver<std::result::Result<Json, String>>,
     next: u64,
+    failed: bool,
 }
 fn receive<T>(r: &Receiver<T>, until: Instant) -> Result<T> {
     r.recv_timeout(until.checked_duration_since(Instant::now()).ok_or_else(|| Error::new(462, "COM broker timed out"))?)
@@ -28,8 +29,16 @@ fn receive<T>(r: &Receiver<T>, until: Instant) -> Result<T> {
 }
 impl Client {
     pub fn start(executable: &Path, allowed: &Json) -> Result<(Self, String)> {
+        let mut initialize = match allowed {
+            Json::Array(_) => json!({"progIds":allowed}),
+            Json::Object(_) | Json::Null => allowed.clone(),
+            _ => return Err(Error::new(5, "COM allowed list must be an array, object or null")),
+        };
+        initialize["op"] = json!("initialize");
+        let mut command = Command::new(executable);
+        super::process::hide_console(&mut command);
         let mut child = ChildGuard(
-            Command::new(executable)
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -71,9 +80,7 @@ impl Client {
                 }
             })
             .map_err(|e| Error::new(429, format!("Cannot start COM reader: {e}")))?;
-        let mut client = Self { child, writer: tx, ack, reader, next: 0 };
-        let mut initialize = if allowed.is_array() { json!({"progIds":allowed}) } else { allowed.clone() };
-        initialize["op"] = json!("initialize");
+        let mut client = Self { child, writer: tx, ack, reader, next: 0, failed: false };
         let hello = client.request(initialize)?;
         let platform = hello
             .get("platform")
@@ -87,6 +94,9 @@ impl Client {
         Ok((client, platform))
     }
     pub fn request(&mut self, mut p: Json) -> Result<Json> {
+        if self.failed {
+            return Err(Error::new(462, "COM broker transport is closed"));
+        }
         if !p.is_object() {
             return Err(Error::new(5, "COM request must be an object"));
         }
@@ -96,13 +106,15 @@ impl Client {
         let mut frame = Frame(Vec::new());
         serde_json::to_writer(&mut frame, &p).map_err(|e| Error::new(7, e.to_string()))?;
         frame.0.push(b'\n');
-        let until = Instant::now() + Duration::from_secs(2);
-        self.writer.try_send(frame.0).map_err(|_| Error::new(462, "COM broker writer is unavailable"))?;
-        receive(&self.ack, until)?.map_err(|e| Error::new(462, e))?;
-        let r = receive(&self.reader, until)?.map_err(|e| Error::new(462, e))?;
-        if r.get("v").and_then(Json::as_u64) != Some(VERSION) || r.get("id").and_then(Json::as_u64) != Some(self.next) {
-            return Err(Error::new(462, "COM broker response does not match request"));
-        }
+        let r = match self.exchange(frame.0) {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.failed = true;
+                let _ = self.child.0.kill();
+                let _ = self.child.0.wait();
+                return Err(error);
+            }
+        };
         if let Some(e) = r.get("error") {
             return Err(Error::new(
                 e.get("number").and_then(Json::as_i64).and_then(|v| i32::try_from(v).ok()).unwrap_or(440),
@@ -110,6 +122,19 @@ impl Client {
             ));
         }
         r.get("value").cloned().ok_or_else(|| Error::new(462, "Missing COM broker result"))
+    }
+    fn exchange(&mut self, bytes: Vec<u8>) -> Result<Json> {
+        let until = Instant::now() + Duration::from_secs(2);
+        self.writer.try_send(bytes).map_err(|_| Error::new(462, "COM broker writer is unavailable"))?;
+        receive(&self.ack, until)?.map_err(|e| Error::new(462, e))?;
+        let reply = receive(&self.reader, until)?.map_err(|e| Error::new(462, e))?;
+        if reply.get("v").and_then(Json::as_u64) != Some(VERSION) || reply.get("id").and_then(Json::as_u64) != Some(self.next) {
+            return Err(Error::new(462, "COM broker response does not match request"));
+        }
+        if reply.get("error").is_none() && reply.get("value").is_none() {
+            return Err(Error::new(462, "Missing COM broker result"));
+        }
+        Ok(reply)
     }
     pub fn process_id(&self) -> u32 {
         self.child.0.id()
@@ -145,6 +170,29 @@ mod tests {
         assert!(Client::start(&script.0, &json!([])).is_err());
     }
     #[test]
+    fn application_errors_keep_the_transport_alive_but_sequence_errors_close_it() {
+        let script = Script::new(
+            r#"#!/bin/sh
+read line
+printf '%s\n' '{"v":1,"id":1,"value":{"version":1,"platform":"test-fixture"}}'
+read line
+printf '%s\n' '{"v":1,"id":2,"error":{"number":5,"message":"bad argument"}}'
+read line
+printf '%s\n' '{"v":1,"id":3,"value":true}'
+read line
+printf '%s\n' '{"v":1,"id":999,"value":true}'
+read line
+"#,
+        )
+        .unwrap();
+        let (mut client, _) = Client::start(&script.0, &json!([])).unwrap();
+        assert_eq!(client.request(json!({"op":"invoke"})).unwrap_err().number, 5);
+        assert_eq!(client.request(json!({"op":"invoke"})).unwrap(), true);
+        assert_eq!(client.request(json!({"op":"invoke"})).unwrap_err().number, 462);
+        assert_eq!(client.request(json!({"op":"invoke"})).unwrap_err().number, 462);
+        assert!(!std::path::Path::new(&format!("/proc/{}", client.process_id())).exists());
+    }
+    #[test]
     fn blocked_reads_and_writes_are_timed_out_and_child_is_reaped() {
         let script = Script::new(
             "#!/bin/sh\nread line\nprintf '%s\\n' '{\"v\":1,\"id\":1,\"value\":{\"version\":1,\"platform\":\"test-fixture\"}}'\nexec /bin/sleep 20\n",
@@ -155,8 +203,21 @@ mod tests {
             let pid = client.process_id();
             assert_eq!(client.request(json!("invalid packet")).unwrap_err().number, 5);
             assert_eq!(client.request(json!({"op":"invoke","padding":"x".repeat(bytes)})).unwrap_err().number, 462);
-            drop(client);
             assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert_eq!(client.request(json!({"op":"invoke"})).unwrap_err().number, 462);
+            drop(client);
+        }
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    #[test]
+    fn invalid_initialization_is_rejected_before_launching_the_broker() {
+        for allowed in [json!(true), json!(42), json!("not a grant")] {
+            let error = Client::start(Path::new(""), &allowed).err().unwrap();
+            assert_eq!(error.number, 5);
         }
     }
 }

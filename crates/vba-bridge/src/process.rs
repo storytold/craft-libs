@@ -13,6 +13,16 @@ use std::time::{Duration, Instant};
 const MAX_FRAME: u64 = 16 << 20;
 const MAX_REQUESTS: usize = 100_000;
 
+pub(crate) fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = command;
+}
+
 struct Worker(Child);
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -85,6 +95,18 @@ fn request_command(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
+    request_with_deadline(command, method, params, |method, params, _| host(method, params), timeout, cancelled)
+}
+
+fn request_with_deadline(
+    command: &mut Command,
+    method: &str,
+    params: Value,
+    mut host: impl FnMut(&str, Value, Option<Instant>) -> Result<Value, String>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Value, String> {
+    hide_console(command);
     let mut worker = Worker(
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start craft-vba: {e}"))?,
     );
@@ -147,7 +169,7 @@ fn request_command(
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let waiting = method == "host/debug" || method == "host/userform" && params.get("op").and_then(Value::as_str) == Some("await");
                 let before = Instant::now();
-                let reply = match host(method, params) {
+                let reply = match host(method, params, (!waiting).then_some(until)) {
                     Ok(result) => json!({"jsonrpc":"2.0","id":request_id,"result":result}),
                     Err(message) => json!({"jsonrpc":"2.0","id":request_id,"error":{"code":-32000,"message":message}}),
                 };
@@ -218,14 +240,17 @@ impl Task {
         std::thread::Builder::new()
             .name("vba-runtime".into())
             .spawn(move || {
-                let result = request_command(
+                let result = request_with_deadline(
                     &mut command,
                     &method,
                     params,
-                    |method, params| {
+                    |method, params, deadline| {
                         let (reply, response) = sync_channel(1);
                         tx.try_send(Update::Host(HostCall { method: method.to_string(), params, reply }))
                             .map_err(|_| "VBA host unavailable".to_string())?;
+                        if let Some(until) = deadline {
+                            return timed(&response, until, &stop)?;
+                        }
                         loop {
                             if stop.load(Ordering::Relaxed) {
                                 return Err("VBA execution cancelled".into());
@@ -345,6 +370,23 @@ while :; do :; done"#,
 #[cfg(all(test, unix))]
 mod cooperative_tests {
     use super::*;
+    #[test]
+    fn an_unanswered_host_call_expires_while_the_host_still_owns_it() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":"h1","method":"host/get","params":{}}'
+read -r line"#,
+        ]);
+        let task = Task::start_command(command, "macros/run".into(), json!({}), Duration::from_millis(250)).unwrap();
+        let Update::Host(call) = await_call(&task).unwrap() else { panic!("host call expected") };
+        let Some(Update::Finished(result)) = await_call(&task) else { panic!("pending host call must time out") };
+        assert!(result.unwrap_err().contains("timed out"));
+        drop(call);
+    }
     fn await_call(task: &Task) -> Option<Update> {
         for _ in 0..2000 {
             if let Some(update) = task.poll() {

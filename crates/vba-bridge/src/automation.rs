@@ -211,12 +211,15 @@ impl std::io::Write for Frame {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn serve(backend: impl Backend) -> std::io::Result<()> {
-    use std::io::{BufRead, Read, Write};
-    let mut server = Server::new(backend);
     let input = std::io::stdin();
     let output = std::io::stdout();
-    let mut input = input.lock();
-    let mut output = output.lock();
+    serve_io(backend, input.lock(), output.lock())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn serve_io(backend: impl Backend, mut input: impl std::io::BufRead, mut output: impl std::io::Write) -> std::io::Result<()> {
+    use std::io::{BufRead, Read};
+    let mut server = Server::new(backend);
     for _ in 0..100_000 {
         let mut bytes = Vec::new();
         let n = input.by_ref().take(FRAME as u64 + 1).read_until(b'\n', &mut bytes)?;
@@ -229,7 +232,12 @@ pub fn serve(backend: impl Backend) -> std::io::Result<()> {
         let p: Json = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
         let value = server.handle(&p);
         let mut frame = Frame(Vec::new());
-        serde_json::to_writer(&mut frame, &value).map_err(std::io::Error::other)?;
+        if serde_json::to_writer(&mut frame, &value).is_err() {
+            let id = p.get("id").and_then(Json::as_u64).unwrap_or(0);
+            let error = json!({"v":VERSION,"id":id,"error":{"number":7,"message":"COM result exceeds 1 MiB"}});
+            frame = Frame(Vec::new());
+            serde_json::to_writer(&mut frame, &error).map_err(std::io::Error::other)?;
+        }
         frame.0.push(b'\n');
         output.write_all(&frame.0)?;
         output.flush()?;
@@ -253,9 +261,9 @@ mod tests {
             self.calls += 1;
             Ok(json!({"remote":1}))
         }
-        fn invoke(&mut self, _: u64, _: &str, _: &[Json], _: Option<&Json>) -> Result<Json> {
+        fn invoke(&mut self, _: u64, member: &str, _: &[Json], _: Option<&Json>) -> Result<Json> {
             self.calls += 1;
-            Ok(json!(true))
+            Ok(if member == "Oversized" { json!("x".repeat(FRAME)) } else { json!(true) })
         }
         fn bind(&mut self, _: &str, _: Option<&str>, _: &BTreeSet<String>) -> Result<Json> {
             self.calls += 1;
@@ -326,5 +334,35 @@ mod tests {
         assert_eq!(s.backend.invocations[2]["value"], json!({"nothing":true}));
         assert_eq!(s.handle(&packet(5, "method", json!(9)))["error"]["number"], 5);
         assert_eq!(s.backend.calls, 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn oversized_results_reply_with_the_request_id_and_keep_serving() {
+        let packets = [
+            json!({"v":1,"id":1,"op":"initialize","progIds":["Example.App"]}),
+            json!({"v":1,"id":2,"op":"invoke","object":1,"member":"Oversized","args":[]}),
+            json!({"v":1,"id":3,"op":"invoke","object":1,"member":"Test","args":[]}),
+        ];
+        let mut input = Vec::new();
+        for packet in packets {
+            serde_json::to_writer(&mut input, &packet).unwrap();
+            input.push(b'\n');
+        }
+        let mut output = Vec::new();
+        serve_io(Fake::default(), std::io::Cursor::new(input), &mut output).unwrap();
+        let replies: Vec<Json> = output
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                assert!(line.len() < FRAME);
+                serde_json::from_slice(line).unwrap()
+            })
+            .collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["error"]["number"], 7);
+        assert_eq!(replies[2]["id"], 3);
+        assert_eq!(replies[2]["value"], true);
     }
 }

@@ -68,6 +68,17 @@ fn dimension(s: &str) -> Result<f32, String> {
     Ok(v / 20.0)
 }
 
+fn boolean(raw: &str) -> Result<bool, String> {
+    let token = raw.split('\'').next().unwrap_or(raw).trim();
+    if token.eq_ignore_ascii_case("true") {
+        Ok(true)
+    } else if token.eq_ignore_ascii_case("false") {
+        Ok(false)
+    } else {
+        token.parse::<i32>().map(|n| n != 0).map_err(|_| "invalid Boolean property".into())
+    }
+}
+
 fn host_text(v: &Value, key: &str) -> Result<String, String> {
     v.get(key)
         .and_then(Value::as_str)
@@ -402,7 +413,7 @@ impl Form {
                         {
                             c.control_source = text(raw)?
                         }
-                        "ColumnHeads" if matches!(c.kind.as_str(), "ListBox" | "ComboBox") => c.list.column_heads = raw == "-1" || raw == "True",
+                        "ColumnHeads" if matches!(c.kind.as_str(), "ListBox" | "ComboBox") => c.list.column_heads = boolean(raw)?,
                         "Style" if c.kind == "ComboBox" => {
                             let value = json!(raw.parse::<i32>().map_err(|_| "invalid Style")?);
                             c.list.access(true, "set", "style", &[], &value, crate::lists::MAX_BYTES)?;
@@ -410,7 +421,7 @@ impl Form {
                         "Tag" => c.tag = text(raw)?,
                         "ControlTipText" => c.tip = text(raw)?,
                         "GroupName" if c.kind == "OptionButton" => c.group_name = text(raw)?,
-                        "MultiLine" if c.kind == "TextBox" => c.multi_line = raw == "-1" || raw == "True",
+                        "MultiLine" if c.kind == "TextBox" => c.multi_line = boolean(raw)?,
                         "PasswordChar" if c.kind == "TextBox" => {
                             let value = text(raw)?;
                             if value.chars().count() > 1 {
@@ -432,17 +443,20 @@ impl Form {
                         }
                         "Value" => {
                             c.value = if matches!(c.kind.as_str(), "CheckBox" | "OptionButton" | "ToggleButton") {
-                                json!(raw == "-1" || raw == "1")
+                                json!(boolean(raw)?)
                             } else {
                                 json!(text(raw)?)
+                            };
+                            if c.kind == "ComboBox" {
+                                c.list.edit = c.value.clone();
                             }
                         }
                         "Left" => c.left = dimension(raw)?,
                         "Top" => c.top = dimension(raw)?,
                         "Width" => c.width = dimension(raw)?,
                         "Height" => c.height = dimension(raw)?,
-                        "Enabled" => c.enabled = raw != "0",
-                        "Visible" => c.visible = raw != "0",
+                        "Enabled" => c.enabled = boolean(raw)?,
+                        "Visible" => c.visible = boolean(raw)?,
                         "ColumnCount" | "BoundColumn" | "TextColumn" | "MultiSelect" | "ListIndex" | "ColumnWidths"
                             if matches!(c.kind.as_str(), "ListBox" | "ComboBox") =>
                         {
@@ -480,6 +494,30 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combobox_value_initializes_both_control_and_list_state() {
+        let form = Form::parse("Begin VB.UserForm Entry\n Begin MSForms.ComboBox Choice\n Value = \"Retail\"\n End\nEnd\n").unwrap();
+        let c = &form.controls[0];
+        assert_eq!(c.value, json!("Retail"));
+        assert_eq!(c.list.value(), c.value);
+        assert_eq!(c.list.text(), "Retail");
+    }
+    #[test]
+    fn boolean_tokens_and_comments_keep_false_controls_inactive() {
+        for (raw, expected) in [("False", false), ("false", false), ("0 'False", false), ("True", true), ("-1 'True", true), ("1", true)] {
+            let source = format!(
+                "Begin VB.UserForm Entry\n Begin MSForms.CheckBox Flag\n Value = {raw}\n Enabled = {raw}\n Visible = {raw}\n End\n Begin MSForms.TextBox Text\n MultiLine = {raw}\n End\n Begin MSForms.ComboBox Choice\n ColumnHeads = {raw}\n End\nEnd\n"
+            );
+            let form = Form::parse(&source).unwrap();
+            assert_eq!(form.controls[0].value, json!(expected));
+            assert_eq!(form.controls[0].enabled, expected);
+            assert_eq!(form.controls[0].visible, expected);
+            assert_eq!(form.interactive("Flag"), expected);
+            assert_eq!(form.controls[1].multi_line, expected);
+            assert_eq!(form.controls[2].list.column_heads, expected);
+        }
+        assert!(Form::parse("Begin VB.UserForm Entry\n Begin MSForms.Label Label\n Enabled = maybe\n End\nEnd\n").is_err());
+    }
     #[test]
     fn containers_keep_preorder_parents_page_visibility_and_local_coordinates() {
         let source = include_str!("../fixtures/ContainerDemo.frm");
