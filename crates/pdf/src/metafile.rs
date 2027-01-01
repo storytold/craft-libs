@@ -11,7 +11,8 @@
 //! Carried: filled and stroked paths (width, caps, joins, miter limit, dashes, fill rules,
 //! alpha), clip regions and clip paths, bitmaps (alpha as a soft mask), hatch and pattern brushes
 //! as tiling patterns, sampled brushes (gradients, textures) as one smoothed image clipped to
-//! the shape, and text in the nearest standard-14 face with the file's per-character advances.
+//! the shape, and text in the nearest standard-14 face with the file's per-character advances and font
+//! width.
 //!
 //! Not carried exactly: the text face is not the file's font and a character WinAnsi cannot hold
 //! is drawn as `?`; symbol-font text is not drawn; unknown records, undecodable bitmaps and
@@ -73,6 +74,10 @@ impl MetafilePdf {
     }
 
     /// Write the drawing into `doc` and return its Form XObject.
+    ///
+    /// The form sets its own dash, miter limit, overprint and text state. Opacity, blend mode and
+    /// soft mask come from where it is painted; it is not a transparency group, so opacity set there
+    /// applies to each item, and overlapping items show through each other.
     pub fn add_to(&self, doc: &mut Document) -> ObjRef {
         // Local object `n` (1-based) is reserved first, so references may point forward.
         let map: Vec<ObjRef> = self.objects.iter().map(|_| doc.add(Object::Null)).collect();

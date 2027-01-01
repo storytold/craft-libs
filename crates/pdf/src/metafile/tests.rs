@@ -661,8 +661,11 @@ fn the_form_settles_the_inherited_graphics_state_before_its_first_item() {
     let mut shown = Vec::new();
     crate::cos::serialize(&Object::Dict(gs.clone()), &mut shown);
     let shown = String::from_utf8_lossy(&shown).into_owned();
-    for want in ["/D [[] 0]", "/ML 10", "/CA 1", "/ca 1", "/BM /Normal", "/SMask /None", "/OP false", "/op false"] {
+    for want in ["/D [[] 0]", "/ML 10", "/OP false", "/op false"] {
         assert!(shown.contains(want), "{want} missing from {shown}");
+    }
+    for caller in [&b"CA"[..], b"ca", b"BM", b"SMask"] {
+        assert!(gs.get(caller).is_none(), "the caller's opacity and blending reach the drawing: {shown}");
     }
 }
 
@@ -695,6 +698,28 @@ fn a_font_width_scales_the_glyphs_and_their_natural_advances() {
     assert!(wide(vec![], 0.0).contains("1 0 0 -1 14 30 Tm"), "width 0 keeps the face");
     // An explicit advance of 9 stays 9: 4.5 before the scale, 1.5 short of the natural 6.
     assert!(wide(vec![9.0, 9.0], 12.0).contains("[<41>150 <42>150 ] TJ"));
+}
+
+#[test]
+fn a_font_recording_its_own_average_width_is_not_stretched() {
+    for (family, weight, italic, average) in [
+        ("Arial", 400, false, 4.414),
+        ("Arial", 700, false, 4.785),
+        ("Times New Roman", 400, false, 4.009),
+        ("Times New Roman", 700, false, 4.268),
+        ("Times New Roman", 700, true, 4.121),
+        ("Courier New", 700, false, 6.001),
+    ] {
+        let mut item = text("A", face(family, weight, italic), vec![]);
+        if let Item::Text(t) = &mut item {
+            t.font.width = average;
+        }
+        let (doc, root, _) = convert_items(vec![item]);
+        let c = content(&doc, root);
+        let tm = c.lines().find(|l| l.ends_with(" Tm")).expect("text matrix");
+        let scale: f64 = tm.split(' ').next().and_then(|n| n.parse().ok()).expect("a number");
+        assert!((scale - 1.0).abs() < 0.005, "{family} {weight} {italic}: {scale}");
+    }
 }
 
 #[test]

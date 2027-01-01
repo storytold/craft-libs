@@ -81,16 +81,19 @@ fn ascent_descent(face: Std14) -> (f64, f64) {
 /// what a font's requested width is measured against.
 fn average_width(face: Std14) -> f64 {
     if face.is_fixed_pitch() {
-        0.6
-    } else if matches!(face, Std14::TimesRoman | Std14::TimesBold | Std14::TimesItalic | Std14::TimesBoldItalic) {
-        0.401
-    } else {
-        0.441
+        return 0.6;
+    }
+    match face {
+        Std14::TimesRoman | Std14::TimesItalic => 0.401,
+        Std14::TimesBold => 0.427,
+        Std14::TimesBoldItalic => 0.412,
+        Std14::HelveticaBold | Std14::HelveticaBoldOblique => 0.479,
+        _ => 0.441,
     }
 }
 
 /// The horizontal scale a LOGFONT width asks for at size `em`: its magnitude over the face's
-/// average character width, 1 when it is 0 or not usable.
+/// average character width, kept within 0.01 to 100; 1 when it is 0 or not usable.
 fn width_scale(width: f32, face: Std14, em: f64) -> f64 {
     let scale = f64::from(width).abs() / (average_width(face) * em);
     if scale.is_finite() && scale > 0.0 { scale.clamp(0.01, 100.0) } else { 1.0 }

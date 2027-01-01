@@ -94,17 +94,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// Settle every graphics-state parameter the items rely on but do not always write, so the
-    /// drawing looks the same wherever the form is placed: constant alpha, blend mode, soft mask,
-    /// overprint, miter limit and dash in one `ExtGState`, and the text state when text follows.
+    /// Settle the overprint, miter limit, dash and text state the items rely on but do not always
+    /// write. Opacity, blend mode and soft mask stay the caller's, to fade or blend the drawing.
     fn prologue(&mut self, text: bool) -> Result<(), MetafileError> {
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), name(b"ExtGState"));
-        for key in [&b"CA"[..], b"ca"] {
-            d.set(key.to_vec(), Object::Int(1));
-        }
-        d.set(b"BM".to_vec(), name(b"Normal"));
-        d.set(b"SMask".to_vec(), name(b"None"));
         for key in [&b"OP"[..], b"op"] {
             d.set(key.to_vec(), Object::Bool(false));
         }
