@@ -2,9 +2,21 @@ use craft_wordmodel::math::MathJc;
 use craft_wordmodel::props::BreakClear;
 
 use super::{
-    CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
-    TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
+    Arc, CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx,
+    StoryCtx, TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
 };
+
+/// Build a child [`RunCtx`] carrying the enclosing run's formatting (and tracked formatting
+/// change) without link or revision marks. Boxed and out-of-line so nested `w:r` / `w:fldSimple`
+/// frames stay small on debug stacks.
+#[inline(never)]
+fn run_ctx_with_base(ctx: &RunCtx, props: &CharProps) -> Box<RunCtx> {
+    let mut base = props.formatting();
+    base.fmt_change = props.fmt_change.clone();
+    let mut c = ctx.clone();
+    c.base = (!base.is_empty()).then(|| Arc::new(base));
+    Box::new(c)
+}
 
 impl Reader<'_> {
     pub(super) fn read_inline_children(&mut self, sc: &mut StoryCtx, pb: &mut PB, e: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
@@ -20,6 +32,15 @@ impl Reader<'_> {
     fn read_inline(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         match k.name.as_str() {
             "w:r" => self.read_run(sc, pb, k, rels, ctx, depth),
+            "w:fldSimple" => self.read_simple_field(sc, pb, k, rels, ctx, depth),
+            "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => self.read_inline_children(sc, pb, k, rels, ctx, depth + 1),
+            _ => self.read_inline_other(sc, pb, k, rels, ctx, depth),
+        }
+    }
+
+    #[inline(never)]
+    fn read_inline_other(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
+        match k.name.as_str() {
             "w:hyperlink" => {
                 let mut c = ctx.clone();
                 let url = k.attr("r:id").and_then(|id| rels.by_id(id)).map(|r| r.target.trim().to_string()).filter(|u| !u.is_empty());
@@ -54,14 +75,6 @@ impl Reader<'_> {
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
             }
             "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(k),
-            "w:fldSimple" => {
-                let instr = k.attr("w:instr").unwrap_or("").to_string();
-                let props = k.child("w:r").and_then(|r| r.child("w:rPr")).map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
-                self.begin_field(sc, props, instr, on_off_attr(k, "w:fldLock"), on_off_attr(k, "w:dirty"), String::new());
-                self.separate_field(sc, pb);
-                self.read_inline_children(sc, pb, k, rels, ctx, depth + 1);
-                self.end_field(sc, pb);
-            }
             "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" => {
                 if let Some(o) = self.marker(k) {
                     let props = self.run_props_none(ctx);
@@ -89,7 +102,6 @@ impl Reader<'_> {
                 let end_props = pb.runs.last().map(|r| r.props.clone()).unwrap_or(props);
                 pb.push_obj(InlineObject::ControlEnd, &end_props);
             }
-            "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => self.read_inline_children(sc, pb, k, rels, ctx, depth + 1),
             "m:oMath" => {
                 let props = self.run_props_none(ctx);
                 self.emit_omath(sc, pb, k, Default::default(), false, &props);
@@ -136,9 +148,46 @@ impl Reader<'_> {
             // Some generators write a break directly under the paragraph instead of inside a run.
             "w:br" | "w:cr" => {
                 let props = self.run_props_none(ctx);
-                self.read_run_child(sc, pb, k, (&props, rels), &mut None, depth + 1);
+                self.read_run_child(sc, pb, k, (&props, rels, ctx), &mut None, depth + 1);
             }
             _ => {}
+        }
+    }
+
+    #[inline(never)]
+    fn begin_simple_field(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, ctx: &RunCtx) {
+        let instr = k.attr("w:instr").unwrap_or("").to_string();
+        let props = if ctx.base.is_some() {
+            self.run_props_none(ctx)
+        } else {
+            k.child("w:r").and_then(|r| r.child("w:rPr")).map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx))
+        };
+        self.begin_field(sc, props, instr, on_off_attr(k, "w:fldLock"), on_off_attr(k, "w:dirty"), String::new());
+        self.separate_field(sc, pb);
+    }
+
+    #[inline(never)]
+    fn read_simple_field(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
+        if depth > crate::xml::MAX_DEPTH {
+            return;
+        }
+        self.begin_simple_field(sc, pb, k, ctx);
+        self.read_inline_children(sc, pb, k, rels, ctx, depth + 1);
+        self.end_field(sc, pb);
+    }
+
+    #[inline(never)]
+    fn resolve_run_props(&mut self, r: &El, ctx: &RunCtx) -> Box<CharProps> {
+        Box::new(match r.child("w:rPr") {
+            Some(p) => self.run_props(p, ctx),
+            None => self.run_props_none(ctx),
+        })
+    }
+
+    #[inline(never)]
+    fn flush_note(&mut self, sc: &mut StoryCtx, pb: &mut PB, note: &mut Option<(NoteKind, u32, Option<String>)>, props: &CharProps) {
+        if let Some((kind, id, custom)) = note.take() {
+            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, props);
         }
     }
 
@@ -155,29 +204,23 @@ impl Reader<'_> {
     }
 
     fn run_props_none(&self, ctx: &RunCtx) -> CharProps {
-        CharProps {
-            link: ctx.link.clone(),
-            link_location: ctx.link_location.clone(),
-            link_tooltip: ctx.link_tooltip.clone(),
-            link_history: ctx.link_history,
-            ins: ctx.ins,
-            del: ctx.del,
-            ..Default::default()
-        }
+        let mut p = ctx.base.as_deref().cloned().unwrap_or_default();
+        p.link = ctx.link.clone();
+        p.link_location = ctx.link_location.clone();
+        p.link_tooltip = ctx.link_tooltip.clone();
+        p.link_history = ctx.link_history;
+        p.ins = ctx.ins;
+        p.del = ctx.del;
+        p
     }
 
     fn read_run(&mut self, sc: &mut StoryCtx, pb: &mut PB, r: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
-        let props = match r.child("w:rPr") {
-            Some(p) => self.run_props(p, ctx),
-            None => self.run_props_none(ctx),
-        };
+        let props = self.resolve_run_props(r, ctx);
         let mut note: Option<(NoteKind, u32, Option<String>)> = None;
         for k in r.els() {
-            self.read_run_child(sc, pb, k, (&props, rels), &mut note, depth + 1);
+            self.read_run_child(sc, pb, k, (&props, rels, ctx), &mut note, depth + 1);
         }
-        if let Some((kind, id, custom)) = note.take() {
-            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, &props);
-        }
+        self.flush_note(sc, pb, &mut note, &props);
     }
 
     fn read_run_child(
@@ -185,7 +228,7 @@ impl Reader<'_> {
         sc: &mut StoryCtx,
         pb: &mut PB,
         k: &El,
-        (props, rels): (&CharProps, &Rels),
+        (props, rels, ctx): (&CharProps, &Rels, &RunCtx),
         note: &mut Option<(NoteKind, u32, Option<String>)>,
         depth: usize,
     ) {
@@ -199,11 +242,28 @@ impl Reader<'_> {
             custom.push_str(&clean_text(&k.text()));
             return;
         }
-        if k.name != "w:rPr"
-            && let Some((kind, id, custom)) = note.take()
-        {
-            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, props);
+        if k.name != "w:rPr" {
+            self.flush_note(sc, pb, note, props);
         }
+        // Some producers nest `w:fldSimple` inside `w:r` rather than directly under `w:p`.
+        if k.name == "w:fldSimple" {
+            let c = run_ctx_with_base(ctx, props);
+            self.read_simple_field(sc, pb, k, rels, &c, depth);
+            return;
+        }
+        self.read_run_child_item(sc, pb, k, (props, rels, ctx), note, depth);
+    }
+
+    #[inline(never)]
+    fn read_run_child_item(
+        &mut self,
+        sc: &mut StoryCtx,
+        pb: &mut PB,
+        k: &El,
+        (props, rels, ctx): (&CharProps, &Rels, &RunCtx),
+        note: &mut Option<(NoteKind, u32, Option<String>)>,
+        depth: usize,
+    ) {
         match k.name.as_str() {
             "w:t" | "w:delText" => {
                 let t = clean_text(&k.text());
@@ -351,7 +411,7 @@ impl Reader<'_> {
                     self.emit_linked_obj(sc, pb, o, props, link);
                 } else if let Some(c) = children_of_choice(k) {
                     for x in c.els() {
-                        self.read_run_child(sc, pb, x, (props, rels), note, depth + 1);
+                        self.read_run_child(sc, pb, x, (props, rels, ctx), note, depth + 1);
                     }
                 }
             }
