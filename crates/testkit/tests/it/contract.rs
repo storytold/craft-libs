@@ -1,0 +1,381 @@
+//! The suites of `contract` on a small app: a sound one breaks no rule, and each fault breaks the rule about it.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use craft_testkit::contract::commands::{self, FAILED, NO_CHANGE, ONE_STEP, OUT_OF_RANGE, REDO, UNDO, WRONG_TYPE};
+use craft_testkit::contract::painting::{self, INSIDE, PARTS, SCENE, TIGHT};
+use craft_testkit::contract::writers::{self, COMPLETE, FOREIGN, LEFTOVER, OTHERS, REFUSED, Stop, Stopped, WRITES};
+use craft_testkit::contract::{App, Area, Command, Kind, Known, Paints, Param, Part, Picture, Report, Steps, Writer, WritesFiles, unknown_rows};
+use serde_json::{Value, json};
+
+/// What is wrong with the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    None,
+    StepWithoutChange,
+    StepForEachObject,
+    NoStep,
+    InexactUndo,
+    InexactRedo,
+    ChangeBeforeTheCheck,
+    WrongTypeIsADefault,
+    RangeIsNotChecked,
+    Panic,
+    InPlace,
+    HalfFile,
+    TemporaryFileStays,
+    HiddenFileStays,
+    NotCompared,
+    OldFileRemoved,
+    WritesNothing,
+    PaintOutside,
+    LargeBounds,
+    /// The same bounds as with [`Fault::LargeBounds`], around a shape that clips the square. No fault.
+    LargeClip,
+    PartsDiffer,
+    PaintsNothing,
+}
+
+/// A document of sizes, with a command that sets them all.
+struct Small(Fault);
+
+struct Session {
+    sizes: Vec<i64>,
+    undo: Vec<Vec<i64>>,
+    redo: Vec<Vec<i64>>,
+    own: Option<(PathBuf, Vec<u8>)>,
+}
+
+impl App for Small {
+    type Session = Session;
+    type Snapshot = Vec<i64>;
+
+    fn fixtures(&self) -> Vec<&'static str> {
+        vec!["empty", "three sizes"]
+    }
+
+    fn special(&self) -> Vec<&'static str> {
+        vec!["one size"]
+    }
+
+    fn open(&self, fixture: &str) -> Session {
+        let sizes = match fixture {
+            "empty" => vec![],
+            "one size" => vec![4],
+            _ => vec![1, 2, 3],
+        };
+        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], own: None }
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        let size = Kind::Number { min: Some(0.0), max: Some(10.0), whole: true };
+        let param = |name: &str, kind, required| Param { name: name.into(), kind, required };
+        let set = vec![param("size", size, true), param("grow", Kind::Switch, false), param("name", Kind::Other, false)];
+        let set = Command { id: "size.set".into(), params: set, keeps_no_step: false };
+        let named = vec![param("name", Kind::Other, true)];
+        // Takes a document with one size only, which is a special one.
+        let only = Command { id: "size.only".into(), params: vec![], keeps_no_step: false };
+        vec![set, Command { id: "size.named".into(), params: named, keeps_no_step: false }, only]
+    }
+
+    fn run(&self, s: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
+        assert!(self.0 != Fault::Panic, "a fault");
+        match id {
+            "size.set" => {}
+            "size.only" if s.sizes.len() == 1 => return Ok(json!(s.sizes[0])),
+            _ => return Err("there are no names, or not one size".into()),
+        }
+        let size = match params["size"].as_i64() {
+            Some(size) => size,
+            None if self.0 == Fault::WrongTypeIsADefault => 5,
+            None => return Err("`size` must be a whole number".into()),
+        };
+        if !(0..=10).contains(&size) && self.0 != Fault::RangeIsNotChecked {
+            return Err("`size` must be from 0 to 10".into());
+        }
+        let after = vec![size; s.sizes.len()];
+        if self.0 == Fault::ChangeBeforeTheCheck {
+            s.sizes.clone_from(&after);
+        }
+        if params.get("grow").is_some_and(|grow| !grow.is_boolean()) {
+            return Err("`grow` must be true or false".into());
+        }
+        let steps = match self.0 {
+            Fault::StepWithoutChange => 1,
+            Fault::NoStep => 0,
+            Fault::StepForEachObject => s.sizes.iter().filter(|old| **old != size).count(),
+            _ => usize::from(s.sizes != after),
+        };
+        if steps > 0 {
+            s.undo.extend(std::iter::repeat_n(s.sizes.clone(), steps));
+            s.redo.clear();
+        }
+        s.sizes = after;
+        Ok(Value::Null)
+    }
+
+    fn steps(&self, s: &Session) -> Steps {
+        Steps { undo: s.undo.len(), redo: s.redo.len() }
+    }
+
+    fn undo(&self, s: &mut Session) -> Result<(), String> {
+        let before = s.undo.pop().ok_or("nothing to undo")?;
+        s.redo.push(std::mem::replace(&mut s.sizes, before));
+        if self.0 == Fault::InexactUndo {
+            s.sizes.reverse();
+        }
+        Ok(())
+    }
+
+    fn redo(&self, s: &mut Session) -> Result<(), String> {
+        let after = s.redo.pop().ok_or("nothing to redo")?;
+        s.undo.push(std::mem::replace(&mut s.sizes, after));
+        if self.0 == Fault::InexactRedo {
+            s.sizes.push(0);
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self, s: &Session) -> Vec<i64> {
+        s.sizes.clone()
+    }
+
+    fn difference(&self, before: &Vec<i64>, after: &Vec<i64>) -> String {
+        format!("{after:?} and was {before:?}")
+    }
+}
+
+/// The rules that `report` says are broken, each once, in the order of the rules.
+fn rules(report: &Report) -> Vec<&'static str> {
+    let mut rules: Vec<&str> = report.failures().iter().map(|f| f.rule).collect();
+    rules.sort_unstable();
+    rules.dedup();
+    rules
+}
+
+#[test]
+fn a_sound_app_breaks_no_rule_on_commands() {
+    let report = commands::check(&Small(Fault::None), Part::WHOLE);
+    assert_eq!(report.problems(&[]), Vec::<String>::new());
+    assert_eq!(report.unchecked.into_iter().collect::<Vec<_>>(), [("size.named".to_string(), "no value is known for `name`".to_string())]);
+    assert!(report.calls > 10, "{} calls", report.calls);
+}
+
+#[test]
+fn each_fault_of_a_command_breaks_its_rule() {
+    for (fault, rule) in [
+        (Fault::StepWithoutChange, NO_CHANGE),
+        (Fault::StepForEachObject, ONE_STEP),
+        (Fault::NoStep, ONE_STEP),
+        (Fault::InexactUndo, UNDO),
+        (Fault::InexactRedo, REDO),
+        (Fault::ChangeBeforeTheCheck, FAILED),
+        (Fault::WrongTypeIsADefault, WRONG_TYPE),
+        (Fault::RangeIsNotChecked, OUT_OF_RANGE),
+        (Fault::Panic, commands::PANIC),
+    ] {
+        let found = rules(&commands::check(&Small(fault), Part::WHOLE));
+        assert!(found.contains(&rule), "{fault:?} breaks {found:?}");
+    }
+}
+
+#[test]
+fn parts_of_a_suite_share_the_rows() {
+    let parts = [0, 1].map(|index| commands::check(&Small(Fault::None), Part { index, of: 2 }));
+    assert_eq!(parts.each_ref().map(|part| part.rows().len()), [2, 1]);
+}
+
+#[test]
+fn a_known_fault_is_named_once_it_no_longer_fails() {
+    const KNOWN: &[Known] = &[Known { rule: OUT_OF_RANGE, rows: &["size.set / size"], cause: "the range is not checked" }];
+    let found = |fault| commands::check(&Small(fault), Part { index: 0, of: 2 }).problems(KNOWN);
+    assert_eq!(found(Fault::RangeIsNotChecked), Vec::<String>::new());
+    assert_eq!(found(Fault::None), [format!("{OUT_OF_RANGE}: size.set / size no longer fails: remove it from the known faults")]);
+    // The row is in the other part.
+    assert_eq!(commands::check(&Small(Fault::None), Part { index: 1, of: 2 }).problems(KNOWN), Vec::<String>::new());
+    assert_eq!(unknown_rows(KNOWN, ["size.set"]), Vec::<String>::new());
+    assert_eq!(unknown_rows(KNOWN, ["size.other"]), ["size.set / size"]);
+}
+
+#[test]
+fn a_scene_is_not_taken_for_another_whose_name_starts_with_its_name() {
+    const KNOWN: &[Known] = &[Known { rule: TIGHT, rows: &["square in a symbol"], cause: "the symbol is measured by its box" }];
+    assert_eq!(painting::check(&Small(Fault::None), Part::WHOLE).problems(KNOWN), Vec::<String>::new());
+    assert_eq!(unknown_rows(KNOWN, ["square"]), ["square in a symbol"]);
+}
+
+/// What the app writes: a head and many bytes.
+fn content(s: &Session) -> Vec<u8> {
+    let mut bytes = format!("SIZES {:?}", s.sizes).into_bytes();
+    bytes.resize(1000, b'.');
+    bytes
+}
+
+impl WritesFiles for Small {
+    type Saved = Session;
+
+    fn writers(&self) -> Vec<Writer> {
+        vec![Writer { name: "save".into(), file: Some("art.sizes".into()) }, Writer { name: "package".into(), file: None }]
+    }
+
+    fn saved(&self, own: &Path, _beside: &Path, _writer: &Writer) -> Session {
+        let mut s = self.open("three sizes");
+        let bytes = content(&s);
+        fs::write(own, &bytes).expect("the document's file");
+        s.own = Some((own.to_path_buf(), bytes));
+        s.sizes = vec![7, 7, 7];
+        s
+    }
+
+    fn write(&self, s: &mut Session, writer: &Writer, to: &Path) -> Result<(), String> {
+        match self.write_stopped(s, writer, to, Stop::Canceled(usize::MAX)) {
+            Stopped::Here(result) => result,
+            Stopped::Before => Ok(()),
+        }
+    }
+
+    fn write_stopped(&self, s: &mut Session, writer: &Writer, to: &Path, stop: Stop) -> Stopped {
+        if !matches!(stop, Stop::Canceled(0..=1 | usize::MAX)) {
+            return Stopped::Before;
+        }
+        let to = if writer.file.is_some() { to.to_path_buf() } else { to.join("sizes.txt") };
+        let stopped = self.written(s, &to, stop);
+        if stop == Stop::Canceled(usize::MAX) && stopped.is_ok() { Stopped::Before } else { Stopped::Here(stopped) }
+    }
+}
+
+impl Small {
+    fn written(&self, s: &Session, to: &Path, stop: Stop) -> Result<(), String> {
+        let bytes = content(s);
+        if self.0 == Fault::WritesNothing {
+            return Ok(());
+        }
+        let changed = |(own, was): &(PathBuf, Vec<u8>)| {
+            let now = fs::read(own).unwrap_or_default();
+            now != *was && fs::read(to).is_ok_and(|there| there == now)
+        };
+        if self.0 != Fault::NotCompared && s.own.as_ref().is_some_and(changed) {
+            return Err("another program changed the file".into());
+        }
+        if stop == Stop::Canceled(0) {
+            return Err("canceled".into());
+        }
+        if self.0 == Fault::OldFileRemoved && to.is_file() {
+            fs::remove_file(to).map_err(|e| e.to_string())?;
+        }
+        if self.0 == Fault::InPlace {
+            return fs::write(to, bytes).map_err(|e| e.to_string());
+        }
+        let temporary = to.with_extension("part");
+        let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
+        let end = if self.0 == Fault::HalfFile && to.is_file() { 500 } else { bytes.len() };
+        file.write_all(&bytes[..end]).map_err(|e| e.to_string())?;
+        let placed = if stop == Stop::Canceled(1) { Err("canceled".to_string()) } else { fs::rename(&temporary, to).map_err(|e| e.to_string()) };
+        if placed.is_err() && self.0 != Fault::TemporaryFileStays {
+            fs::remove_file(temporary).map_err(|e| e.to_string())?;
+        }
+        if self.0 == Fault::HiddenFileStays {
+            // Under another name for each write, as a temporary file has: the name of the test's own folder.
+            let folder = to.parent().and_then(Path::parent).and_then(Path::file_name).expect("a folder of its own");
+            let hidden = to.with_file_name(format!(".{}.txt", folder.to_string_lossy()));
+            fs::write(hidden, b"half").map_err(|e| e.to_string())?;
+        }
+        placed
+    }
+}
+
+#[test]
+fn a_sound_app_breaks_no_rule_on_writers() {
+    let report = writers::check(&Small(Fault::None), Part::WHOLE);
+    assert_eq!(report.problems(&[]), Vec::<String>::new());
+    assert_eq!(report.rows().iter().collect::<Vec<_>>(), ["package", "save"]);
+}
+
+#[test]
+fn each_fault_of_a_writer_breaks_its_rule() {
+    for (fault, rule) in [
+        (Fault::InPlace, OTHERS),
+        (Fault::HalfFile, COMPLETE),
+        (Fault::TemporaryFileStays, LEFTOVER),
+        (Fault::HiddenFileStays, LEFTOVER),
+        (Fault::NotCompared, FOREIGN),
+        (Fault::OldFileRemoved, REFUSED),
+        (Fault::WritesNothing, WRITES),
+    ] {
+        let found = rules(&writers::check(&Small(fault), Part::WHOLE));
+        assert!(found.contains(&rule), "{fault:?} breaks {found:?}");
+    }
+}
+
+impl Paints for Small {
+    type Scene = ();
+
+    fn scenes(&self) -> Vec<String> {
+        vec!["square".into()]
+    }
+
+    fn scene(&self, _: &str) {}
+
+    fn canvas(&self) -> Area {
+        Area::new(-10.0, -10.0, 50.0, 40.0)
+    }
+
+    fn bounds(&self, (): &()) -> Option<Area> {
+        let past = match self.0 {
+            Fault::PaintOutside => -3.0,
+            Fault::LargeBounds | Fault::LargeClip => 9.0,
+            _ => 1.0,
+        };
+        Some(Area::new(0.0, 0.0, 20.0 + past, 20.0 + past))
+    }
+
+    fn paint(&self, (): &(), area: Area) -> Picture {
+        let side = |from: f64, to: f64| (from as i32..to as i32).collect::<Vec<_>>();
+        let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
+        let shade = if self.0 == Fault::PartsDiffer && columns.len() < 60 { 100 } else { 200 };
+        let paints = |x: i32, y: i32| self.0 != Fault::PaintsNothing && (0..20).contains(&x) && (0..20).contains(&y);
+        let pixel = |x, y| if paints(x, y) { [shade, 0, 0, 255] } else { [0; 4] };
+        let rgba = rows.iter().flat_map(|y| columns.iter().flat_map(move |x| pixel(*x, *y))).collect();
+        Picture { width: columns.len(), height: rows.len(), rgba }
+    }
+
+    fn room(&self, _: &str) -> f64 {
+        2.0
+    }
+
+    fn frame(&self, _: &str) -> Option<Area> {
+        (self.0 == Fault::LargeClip).then(|| Area::new(0.0, 0.0, 29.0, 29.0))
+    }
+}
+
+#[test]
+fn a_sound_app_breaks_no_rule_on_painting() {
+    for sound in [Fault::None, Fault::LargeClip] {
+        let report = painting::check(&Small(sound), Part::WHOLE);
+        assert_eq!(report.problems(&[]), Vec::<String>::new());
+        assert_eq!(report.calls, 1);
+    }
+}
+
+#[test]
+fn each_fault_of_a_scene_breaks_its_rule() {
+    for (fault, rule) in [(Fault::PaintOutside, INSIDE), (Fault::LargeBounds, TIGHT), (Fault::PartsDiffer, PARTS), (Fault::PaintsNothing, SCENE)] {
+        assert_eq!(rules(&painting::check(&Small(fault), Part::WHOLE)), [rule], "{fault:?}");
+    }
+}
+
+#[test]
+fn the_message_names_the_row_the_input_and_the_difference() {
+    let report = commands::check(&Small(Fault::RangeIsNotChecked), Part::WHOLE);
+    let given = json!({"size": 15});
+    let wanted = format!("{OUT_OF_RANGE}: size.set / size {given} in `three sizes`: the command takes it");
+    assert!(report.failures().iter().any(|f| f.input.starts_with(&given.to_string())), "{:?}", report.failures());
+    assert_eq!(report.problems(&[]).len(), 1, "one line for a rule and a row");
+    assert!(
+        report.failures().iter().any(|f| format!("{}: {} {}: {}", f.rule, f.row, f.input, f.what) == wanted),
+        "{wanted} is not in {:?}",
+        report.failures()
+    );
+}

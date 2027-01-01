@@ -1,0 +1,435 @@
+//! What holds for every way to write a file, whatever is at the destination.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::{Part, Report, caught, detailed, short};
+use crate::TempDir;
+
+/// A write that is refused, fails or is canceled leaves every file as it was.
+pub const REFUSED: &str = "a write that is refused changes no file";
+/// A write that the app reports as done leaves the whole file.
+pub const COMPLETE: &str = "a write that is done is complete";
+/// No temporary file stays.
+pub const LEFTOVER: &str = "no temporary file stays";
+/// Files that the writer was not told to write stay as they were: the document's own file under another name among them.
+pub const OTHERS: &str = "other files stay";
+/// A version of the document's file that another program wrote is not replaced.
+pub const FOREIGN: &str = "another program's version stays";
+/// No writer panics.
+pub const PANIC: &str = "no panic";
+/// The writer writes to a folder that holds nothing else, without which nothing else can be checked.
+pub const WRITES: &str = "writes to an empty folder";
+
+/// A way to write a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Writer {
+    /// Its name: the command, with the format when it writes several.
+    pub name: String,
+    /// The name of the file to write. `None` for a writer that is given a folder and names its files itself.
+    pub file: Option<String>,
+}
+
+/// What is at the destination of a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Destination {
+    /// A file of another document.
+    OtherFile,
+    /// The document's own file. Beside the files of a writer that is given a folder.
+    OwnFile,
+    /// A hard link to the document's own file.
+    LinkToOwnFile,
+    /// The document's own file, which another program wrote after the app read it.
+    ChangedOwnFile,
+    /// A hard link to the document's own file, which another program wrote after the app read it.
+    LinkToChangedOwnFile,
+    /// A folder.
+    Folder,
+    /// Nothing, in a folder in which no file can be made.
+    LockedFolder,
+    /// A file, in a folder in which no file can be made.
+    FileInLockedFolder,
+}
+
+impl Destination {
+    /// Every state.
+    pub const ALL: &'static [Destination] = &[
+        Destination::OtherFile,
+        Destination::OwnFile,
+        Destination::LinkToOwnFile,
+        Destination::ChangedOwnFile,
+        Destination::LinkToChangedOwnFile,
+        Destination::Folder,
+        Destination::LockedFolder,
+        Destination::FileInLockedFolder,
+    ];
+
+    /// Its name in a row.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Destination::OtherFile => "other-file",
+            Destination::OwnFile => "own-file",
+            Destination::LinkToOwnFile => "link-to-own-file",
+            Destination::ChangedOwnFile => "changed-own-file",
+            Destination::LinkToChangedOwnFile => "link-to-changed-own-file",
+            Destination::Folder => "folder",
+            Destination::LockedFolder => "locked-folder",
+            Destination::FileInLockedFolder => "file-in-locked-folder",
+        }
+    }
+
+    /// Whether another program wrote the document's file.
+    fn is_changed(self) -> bool {
+        matches!(self, Destination::ChangedOwnFile | Destination::LinkToChangedOwnFile)
+    }
+
+    /// Whether the folder takes no new file.
+    fn is_locked(self) -> bool {
+        matches!(self, Destination::LockedFolder | Destination::FileInLockedFolder)
+    }
+}
+
+/// Where a write stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Someone cancels it at this step, counted from 0.
+    Canceled(usize),
+    /// The system reports a failure of this kind, counted from 0 in the app's own list of the failures that it can cause.
+    Failure(usize),
+}
+
+/// How a write that was to stop ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// It came to the step. The result is what the app reported.
+    Here(Result<(), String>),
+    /// It was done before, or has no such step.
+    Before,
+}
+
+/// An app that writes files.
+pub trait WritesFiles {
+    /// The app with a document that is saved.
+    type Saved;
+
+    /// Every way to write a file or several files.
+    fn writers(&self) -> Vec<Writer>;
+
+    /// A session with a document that is saved as the file `own` and edited after that, so that what a writer writes
+    /// differs from the file. Its other files go to `beside`, a folder that no writer is given. The document is one that
+    /// every writer can write.
+    fn saved(&self, own: &Path, beside: &Path, writer: &Writer) -> Self::Saved;
+
+    /// Writes with `writer` to `to`, a file, or a folder for a writer that names its files itself.
+    ///
+    /// # Errors
+    ///
+    /// The message with which the app refuses it.
+    fn write(&self, session: &mut Self::Saved, writer: &Writer, to: &Path) -> Result<(), String>;
+
+    /// [`Self::write`] that stops at `stop`.
+    fn write_stopped(&self, session: &mut Self::Saved, writer: &Writer, to: &Path, stop: Stop) -> Stopped;
+
+    /// Whether `written` is a whole file of the kind that `whole` is, which the same writer made of the same document.
+    /// Two files of one document differ in dates and ids, so this compares the size and the first bytes.
+    fn is_complete(&self, _writer: &Writer, whole: &[u8], written: &[u8]) -> bool {
+        let room = 64 + whole.len() / 50;
+        whole.len().abs_diff(written.len()) <= room && whole.iter().zip(written).take(4).all(|(a, b)| a == b)
+    }
+}
+
+/// The name of the document's file where the writer does not write to it.
+const OWN: &str = "own document";
+/// The folder inside the one of a test that the writer writes in.
+const TO: &str = "to";
+/// What another program wrote, and the text of a file that is not the document's.
+const FOREIGN_TEXT: &[u8] = b"written by another program";
+/// The steps at which a write is canceled, and the failures. A write with more steps is canceled at some of them.
+const STEPS: [usize; 8] = [0, 1, 2, 3, 5, 8, 13, 21];
+
+/// The files below a folder by their path in it, with their bytes. A folder is there with `None`.
+type Tree = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps. The rows are
+/// the writers, with the destination or the step after the name.
+pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
+    let writers: Vec<Writer> = app.writers().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, w)| w).collect();
+    let mut report = Report::new(writers.iter().map(|w| w.name.clone()));
+    for writer in &writers {
+        let mut suite = Suite { app, writer, report: &mut report };
+        if let Err(why) = suite.writer() {
+            suite.fail(WRITES, "", &why);
+        }
+    }
+    report
+}
+
+/// The suite for one writer.
+struct Suite<'a, A> {
+    app: &'a A,
+    writer: &'a Writer,
+    report: &'a mut Report,
+}
+
+/// A place for one write: the folder, and the paths in it.
+struct Place {
+    folder: TempDir,
+    /// What the writer is given.
+    to: PathBuf,
+}
+
+impl Place {
+    fn new(writer: &Writer) -> io::Result<Self> {
+        let folder = TempDir::new("writers")?;
+        for name in [TO, "beside"] {
+            fs::create_dir(folder.path().join(name))?;
+        }
+        let to = folder.path().join(TO);
+        let to = writer.file.as_ref().map_or(to.clone(), |file| to.join(file));
+        Ok(Self { folder, to })
+    }
+
+    /// The folder that the writer writes in.
+    fn inside(&self) -> PathBuf {
+        self.folder.path().join(TO)
+    }
+
+    fn beside(&self) -> PathBuf {
+        self.folder.path().join("beside")
+    }
+
+    /// Every file of the place.
+    fn tree(&self) -> io::Result<Tree> {
+        let mut tree = Tree::new();
+        let mut folders = vec![self.folder.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder)? {
+                let path = entry?.path();
+                let name = path.strip_prefix(self.folder.path()).unwrap_or(&path).to_path_buf();
+                if path.is_dir() {
+                    tree.insert(name, None);
+                    folders.push(path);
+                } else {
+                    tree.insert(name, Some(fs::read(&path)?));
+                }
+            }
+        }
+        Ok(tree)
+    }
+}
+
+impl<A: WritesFiles> Suite<'_, A> {
+    /// Records a broken rule for the writer with `state`, a destination or a step.
+    fn fail(&mut self, rule: &'static str, state: &str, what: &str) {
+        let row = if state.is_empty() { self.writer.name.clone() } else { detailed(&self.writer.name, state) };
+        self.report.fail(rule, row, "", short(what));
+    }
+
+    /// Checks the writer. An error tells why it cannot write to an empty folder.
+    fn writer(&mut self) -> Result<(), String> {
+        let whole = self.written_whole()?;
+        for &state in Destination::ALL {
+            self.state(state, &whole).map_err(|e| format!("{}: {e}", state.name()))?;
+        }
+        for at in STEPS {
+            if !self.stopped(Stop::Canceled(at), &whole).map_err(|e| e.to_string())? {
+                break;
+            }
+        }
+        for at in STEPS {
+            if !self.stopped(Stop::Failure(at), &whole).map_err(|e| e.to_string())? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The files that the writer writes to an empty folder, by their path in the place.
+    fn written_whole(&mut self) -> Result<Tree, String> {
+        let place = Place::new(self.writer).map_err(|e| e.to_string())?;
+        let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
+        let before = place.tree().map_err(|e| e.to_string())?;
+        self.report.calls += 1;
+        caught(|| self.app.write(&mut session, self.writer, &place.to))??;
+        let mut after = place.tree().map_err(|e| e.to_string())?;
+        after.retain(|path, bytes| before.get(path) != Some(bytes));
+        let given = self.writer.file.as_ref().map(|file| Path::new(TO).join(file));
+        if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
+            return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
+        }
+        Ok(after)
+    }
+
+    /// Writes to a destination in `state`. `whole` is what the writer writes to an empty folder.
+    fn state(&mut self, state: Destination, whole: &Tree) -> io::Result<()> {
+        let place = Place::new(self.writer)?;
+        // The file that is there: the one that the writer is given, or the first one that it names.
+        let first = whole.iter().find(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path));
+        let target = first.filter(|_| self.writer.file.is_none()).unwrap_or_else(|| place.to.clone());
+        let own = self.prepared(state, &place, &target)?;
+        let mut session = self.app.saved(&own, &place.beside(), self.writer);
+        if matches!(state, Destination::LinkToOwnFile | Destination::LinkToChangedOwnFile) {
+            fs::hard_link(&own, &target)?;
+        }
+        if state.is_changed() {
+            fs::write(&own, FOREIGN_TEXT)?;
+        }
+        let Some(_locked) = Locked::new(&place.inside(), state.is_locked())? else {
+            self.report.unchecked.insert(detailed(&self.writer.name, state.name()), "this user can write in every folder".to_string());
+            return Ok(());
+        };
+        let before = place.tree()?;
+        self.report.calls += 1;
+        let result = match caught(|| self.app.write(&mut session, self.writer, &place.to)) {
+            Ok(result) => result,
+            Err(panic) => {
+                self.fail(PANIC, state.name(), &panic);
+                return Ok(());
+            }
+        };
+        let after = place.tree()?;
+        self.compare(state.name(), &result, (&before, &after), whole);
+        if state.is_changed() && before.iter().any(|(path, bytes)| bytes.as_deref() == Some(FOREIGN_TEXT) && after.get(path) != Some(bytes)) {
+            self.fail(FOREIGN, state.name(), &format!("replaced, and the writer reports {result:?}"));
+        }
+        Ok(())
+    }
+
+    /// Makes what is at `target` before the document is saved, and gives the path of the document's file.
+    fn prepared(&self, state: Destination, place: &Place, target: &Path) -> io::Result<PathBuf> {
+        // The files that a writer names itself can be in folders of their own.
+        if let Some(folder) = target.parent().filter(|_| !matches!(state, Destination::LockedFolder)) {
+            fs::create_dir_all(folder)?;
+        }
+        match state {
+            Destination::OtherFile | Destination::FileInLockedFolder => fs::write(target, FOREIGN_TEXT)?,
+            Destination::Folder => fs::create_dir(target)?,
+            // A document need not have a format that the writer's own names can hold.
+            Destination::OwnFile | Destination::ChangedOwnFile if self.writer.file.is_none() => return Ok(place.inside().join(OWN)),
+            Destination::OwnFile | Destination::ChangedOwnFile => return Ok(target.to_path_buf()),
+            Destination::LinkToOwnFile | Destination::LinkToChangedOwnFile | Destination::LockedFolder => {}
+        }
+        Ok(place.beside().join(OWN))
+    }
+
+    /// Writes over a file of another document and stops at `stop`. `false` when the write has no such step.
+    fn stopped(&mut self, stop: Stop, whole: &Tree) -> io::Result<bool> {
+        let place = Place::new(self.writer)?;
+        for path in whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path)) {
+            path.parent().map_or(Ok(()), fs::create_dir_all)?;
+            fs::write(path, FOREIGN_TEXT)?;
+        }
+        let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
+        let before = place.tree()?;
+        let state = match stop {
+            Stop::Canceled(at) => format!("canceled-at-{at}"),
+            Stop::Failure(at) => format!("failure-{at}"),
+        };
+        self.report.calls += 1;
+        match caught(|| self.app.write_stopped(&mut session, self.writer, &place.to, stop)) {
+            Ok(Stopped::Before) => return Ok(false),
+            Ok(Stopped::Here(result)) => {
+                let after = place.tree()?;
+                if result.is_err() && after != before {
+                    self.half_written(&state, (&before, &after), whole);
+                } else {
+                    self.compare(&state, &result, (&before, &after), whole);
+                }
+            }
+            Err(panic) => self.fail(PANIC, &state, &panic),
+        }
+        Ok(true)
+    }
+
+    /// Checks the files of a stopped write that changed some: each one is as before or complete. A writer of several
+    /// files can have written the first ones.
+    fn half_written(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &Tree) {
+        for (path, bytes) in after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes)) {
+            self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole);
+        }
+        for path in before.keys().filter(|path| !after.contains_key(*path)) {
+            self.fail(REFUSED, state, &format!("{} is gone", path.display()));
+        }
+    }
+
+    /// Checks the files after a write with `result`.
+    fn compare(&mut self, state: &str, result: &Result<(), String>, (before, after): (&Tree, &Tree), whole: &Tree) {
+        let changed: Vec<&PathBuf> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes)).map(|(path, _)| path).collect();
+        let gone: Vec<&PathBuf> = before.keys().filter(|path| !after.contains_key(*path)).collect();
+        if let Err(why) = result {
+            let new: Vec<&PathBuf> = changed.iter().copied().filter(|path| !before.contains_key(*path)).collect();
+            if !new.is_empty() {
+                self.fail(LEFTOVER, state, &format!("{new:?} stays; refused with: {why}"));
+            }
+            if new.len() < changed.len() || !gone.is_empty() {
+                self.fail(REFUSED, state, &format!("{changed:?} changed and {gone:?} gone; refused with: {why}"));
+            }
+            return;
+        }
+        for (path, bytes) in changed.iter().filter_map(|path| Some((*path, after.get(*path)?))) {
+            self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole);
+        }
+        if !gone.is_empty() {
+            self.fail(OTHERS, state, &format!("{gone:?} gone"));
+        }
+        if changed.is_empty() && whole.iter().any(|(path, _)| before.get(path).is_some_and(|b| b.as_deref() == Some(FOREIGN_TEXT))) {
+            self.fail(COMPLETE, state, "the writer reports a file and writes none");
+        }
+    }
+
+    /// Checks a file that a write made, or changed when it was `there`.
+    fn file(&mut self, state: &str, (path, bytes): (&Path, Option<&[u8]>), there: bool, whole: &Tree) {
+        // The name can differ: a writer that keeps the files there gives a new one. A hidden file is a temporary one.
+        let hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+        let sibling = || whole.iter().find(|(other, _)| other.extension() == path.extension() && other.parent() == path.parent());
+        let expected = whole.get_key_value(path).or_else(|| if self.writer.file.is_none() && !hidden { sibling() } else { None });
+        match (expected, bytes) {
+            (Some((_, Some(wanted))), Some(written)) => {
+                if !self.app.is_complete(self.writer, wanted, written) {
+                    let what = format!("{} has {} bytes, and a whole file has {}", path.display(), written.len(), wanted.len());
+                    self.fail(COMPLETE, state, &what);
+                }
+            }
+            (Some((_, None)), None) => {}
+            _ if there => self.fail(OTHERS, state, &format!("{} changed", path.display())),
+            _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
+        }
+    }
+}
+
+/// A folder in which no file can be made, until this is dropped.
+struct Locked(Option<(PathBuf, fs::Permissions)>);
+
+impl Locked {
+    /// Takes the permission to make files in `folder`, when `lock`. `None` where that does not stop this user: for a
+    /// superuser, and on a system whose folders have no such permission.
+    fn new(folder: &Path, lock: bool) -> io::Result<Option<Self>> {
+        if !lock {
+            return Ok(Some(Self(None)));
+        }
+        let permissions = fs::metadata(folder)?.permissions();
+        let mut locked = permissions.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(folder, locked)?;
+        let guard = Self(Some((folder.to_path_buf(), permissions)));
+        let probe = folder.join("probe");
+        if fs::write(&probe, b"").is_ok() {
+            fs::remove_file(probe)?;
+            return Ok(None);
+        }
+        Ok(Some(guard))
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        if let Some((folder, permissions)) = self.0.take() {
+            // The folder is a test's own and goes next. When this fails, removing it says so.
+            let _ = fs::set_permissions(folder, permissions);
+        }
+    }
+}
