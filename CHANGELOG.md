@@ -18,6 +18,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A number row of `ParamRows` that is left empty keeps its number, and `ParamRowsOutput::events` ends the edit as a
   cancel. Before, these events had no end of the edit, and a row whose text was deleted in the same frame as Enter kept
   the deleted number.
+- The Opacity of a color row, the cells of a grid row, the fields of a point row and an optional number keep their
+  number too when they are left empty. Before, they kept the deleted number when the deletion and Enter arrived in
+  the same frame.
+- A deleted text, a canceled edit and `before` of the events of a range row of `ParamRows` give the number from before
+  the edit with every digit. Before, it was rounded to the row's decimals.
 - `empty_draft` of `NumberOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says that the user
   deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the number from
   before the typing. An app that writes each `Update` to several items reads the flag and gives each item its own number
@@ -42,6 +47,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deleting the number typed into a field of `GradientEditor`, or Escape in that field, gives the stops back exactly as
   they were. What another field changed in the meantime stays. Before, the stop got the rounded number that the field
   had shown, a midpoint outside the range of the rules moved into it, and a gradient without opacity stops got two.
+- A number that is being typed into a field of `GradientEditor` stays on its stop when the fields turn to another stop.
+  Before, the text stayed open when both stops had the same number, and Escape gave the other stop the old number of
+  the first one.
 - `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
 
 ### craft-draw: artboard Size preset groups and the stored preset

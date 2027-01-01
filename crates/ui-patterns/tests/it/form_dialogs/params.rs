@@ -2026,6 +2026,94 @@ fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
     }
 }
 
+/// A range row stores a typed number at its decimals. Deleting the typed text restores every digit of the number
+/// from before the edit, including digits the row does not show. The cancel event gives back that number.
+#[trial]
+fn a_range_row_left_empty_has_every_digit_of_its_number_again() {
+    let range = || Param::new("row", "Row", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
+    let numbers = [(2, FieldValue::Number(72.345)), (0, FieldValue::Number(72.345)), (0, FieldValue::Int(72))];
+    for (places, start) in numbers {
+        for (kind, param) in [("a slider", range()), ("a popup slider", range().popup_slider())] {
+            for one_frame in [false, true] {
+                let case = format!("{kind} of {places} decimals at {start:?}, the deletion in the same frame: {one_frame}");
+                let values = Rc::new(RefCell::new(DialogFields::new()));
+                values.borrow_mut().set("row", start.clone());
+                let (mut fixture, log) = logged_rows(vec![param.clone().decimals(places)], &values, false);
+                let held = || values.borrow().get("row").cloned();
+                let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+                fixture.click(&field).settle();
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+                assert_eq!(values.borrow().number("row"), Some(7.0), "{case}: the typed number applies");
+
+                let (deletion, enter) = (key_press(Key::Backspace, Modifiers::NONE), key_press(Key::Enter, Modifiers::NONE));
+                if one_frame {
+                    fixture.frame(vec![deletion, enter]);
+                } else {
+                    fixture.frame(vec![deletion]).frame(vec![enter]);
+                }
+                fixture.settle();
+                assert_eq!(held(), Some(start.clone()), "{case}: the row has its number again");
+                let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.get("row").cloned());
+                assert_eq!(given, Some(start.clone()), "{case}: the cancel gives that number");
+            }
+        }
+    }
+}
+
+/// Escape in an inline range field restores every digit of the number from before the edit, including digits the row
+/// does not show.
+#[trial]
+fn escape_in_a_range_row_gives_every_digit_of_its_number_back() {
+    let start = FieldValue::Number(72.345);
+    for places in [0, 2] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("row", start.clone());
+        let param = Param::new("row", "Row", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).decimals(places);
+        let (mut fixture, log) = logged_rows(vec![param], &values, false);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_eq!(values.borrow().number("row"), Some(7.0), "{places} decimals: the typed number applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().get("row"), Some(&start), "{places} decimals: the row has its number again");
+        let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.get("row").cloned());
+        assert_eq!(given, Some(start.clone()), "{places} decimals: the cancel gives that number");
+    }
+}
+
+/// Leaving a number field empty restores its number from before the edit in a color, grid, point or optional number
+/// row, including when the deletion and Enter arrive in the same frame.
+#[trial]
+fn a_field_of_a_row_left_empty_keeps_its_number() {
+    let kinds = [
+        ("the opacity of a color", ParamKind::color_with_alpha(None), FieldValue::Rgba([1.0, 0.0, 0.0, 0.5])),
+        ("a cell of a grid", ParamKind::grid(9, 0), FieldValue::Grid(vec![72; 9])),
+        ("a coordinate of a point", ParamKind::point([50.0, 50.0]), FieldValue::Point([72.0, 72.0])),
+        ("an optional number", ParamKind::optional_number(0.0, 100.0, None, 50.0, 0), FieldValue::Number(72.0)),
+    ];
+    for (kind, control, start) in kinds {
+        for one_frame in [false, true] {
+            let case = format!("{kind}, the deletion in the same frame: {one_frame}");
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set("row", start.clone());
+            let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", control.clone())], &values, false);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+            assert_ne!(values.borrow().get("row"), Some(&start), "{case}: the typed number applies");
+
+            let (deletion, enter) = (key_press(Key::Backspace, Modifiers::NONE), key_press(Key::Enter, Modifiers::NONE));
+            if one_frame {
+                fixture.frame(vec![deletion, enter]);
+            } else {
+                fixture.frame(vec![deletion]).frame(vec![enter]);
+            }
+            fixture.settle();
+            assert_eq!(values.borrow().get("row"), Some(&start), "{case}: the row has its number again");
+        }
+    }
+}
+
 /// The rects of two rows' fields in a form of `params` shown in a room of `room`.
 fn placed(params: Vec<Param>, room: Vec2, first: &str, second: &str) -> [egui::Rect; 2] {
     let values = Rc::new(RefCell::new(DialogFields::new()));

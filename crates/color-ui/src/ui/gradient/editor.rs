@@ -104,7 +104,8 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// for the colour, or opens the colour popover with `color_popover`) and, under `Combined`, an "Opacity"; an opacity
 /// stop has an "Opacity"; a stop has a "Location" and a Delete button, disabled at the row's minimum; a midpoint has a
 /// "Midpoint" in the rules' range. The number fields are percent, and their labels scrub them. A Location run that
-/// passes a neighbour keeps the selection on its stop. Under `StopFields::Transparency` a stop has a "Position" field,
+/// passes a neighbour keeps the selection on its stop. When the fields turn to another stop, a number that is being
+/// typed stays on the stop that it was typed for. Under `StopFields::Transparency` a stop has a "Position" field,
 /// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's

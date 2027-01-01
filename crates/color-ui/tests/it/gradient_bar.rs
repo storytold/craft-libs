@@ -616,6 +616,68 @@ fn a_number_that_is_given_back_keeps_what_another_field_changed() {
     }
 }
 
+/// A number that is being typed stays on its stop when the host selects another stop or the first stop is removed.
+/// Escape changes no stop, including when both stops show the same number. The next number applies to the selected stop.
+#[trial]
+fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.25, Srgba { a: 0.25, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba { a: 0.5, ..BLUE }).with_tag(2),
+        ColorStop::new(1.0, Srgba::BLACK).with_tag(3),
+    ]);
+    let cases = [
+        ("Location", StopFields::Opacity, "Delete stop"),
+        ("Opacity", StopFields::Opacity, "Delete stop"),
+        ("Transparency", StopFields::Transparency, "Remove stop"),
+    ];
+    for (name, fields, delete) in cases {
+        for removed in [false, true] {
+            let case = format!("{name}, the first stop is removed: {removed}");
+            let stops = Rc::new(RefCell::new(start.clone()));
+            let selected = Rc::new(RefCell::new(Some(StopRef::Color(0))));
+            let (shown, selection) = (stops.clone(), selected.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let (mut stops, mut selected) = (shown.borrow_mut(), selection.borrow_mut());
+                let _ = GradientEditor::new("Gradient", Bind::bound(&mut *stops))
+                    .rules(StopRules::new(StopRows::Combined))
+                    .stop_fields(fields)
+                    .shared_selection(Bind::bound(&mut *selected))
+                    .show(ui);
+            });
+            fixture.settle();
+            let stop = |tag: u64| stops.borrow().color.iter().find(|stop| stop.tag == tag).copied();
+            // The slider and the number field share the Transparency label.
+            let field = |fixture: &Fixture| {
+                let found = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
+                found.unwrap_or_else(|| panic!("the number field {name}"))
+            };
+
+            // The second stop has the typed number already.
+            let target = field(&fixture);
+            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            assert_ne!(stop(1), Some(start.color[0]), "{case}: the typed number applies");
+            if removed {
+                let button = fixture.by_label(delete).unwrap_or_else(|| panic!("the button {delete}"));
+                fixture.access(AccessActionKind::Click, &button).settle();
+                assert_eq!(stop(1), None, "{case}: the button removes the first stop");
+            } else {
+                *selected.borrow_mut() = Some(StopRef::Color(1));
+                fixture.settle();
+            }
+
+            let turned = stops.borrow().clone();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*stops.borrow(), turned, "{case}: Escape changes no stop");
+
+            let (first, second) = (stop(1), stop(2));
+            let target = field(&fixture);
+            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("75").settle();
+            assert_eq!(stop(1), first, "{case}: the first stop stays as it is");
+            assert_ne!(stop(2), second, "{case}: the second stop gets the next number");
+        }
+    }
+}
+
 /// A disabled editor paints its ramp, data painted with its content painter, dimmer than an enabled one, and the
 /// ramp's two ends keep their hues.
 #[trial]

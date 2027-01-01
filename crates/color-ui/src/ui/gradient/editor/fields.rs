@@ -13,7 +13,7 @@ use craft_ui::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, Sho
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::text::NumberField;
-use egui::{Id, Rect, Ui};
+use egui::{Rect, Ui};
 
 use super::StopFields;
 use crate::gradient::stops::{self, StopRules, locations, midpoint};
@@ -56,6 +56,24 @@ struct FieldRun {
 /// The run under way of one number field; each field has its own.
 #[derive(Clone, Debug, Default)]
 struct Running(Option<FieldRun>);
+
+/// Identifies the marker shown by the number fields and the number of stops in its row.
+/// The count increases when either changes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Target {
+    at: Option<(StopRef, usize)>,
+    count: u64,
+}
+
+impl Target {
+    /// Sets the fields' target to `marker` in `stops`.
+    fn turn_to(&mut self, marker: StopRef, stops: &GradientStops) {
+        let at = Some((marker, stops.len(marker.row())));
+        if self.at != at {
+            *self = Target { at, count: self.count.wrapping_add(1) };
+        }
+    }
+}
 
 /// Whether the colour popover is open.
 #[derive(Clone, Debug, Default)]
@@ -214,34 +232,6 @@ fn set_event(before: &GradientStops, after: GradientStops, name: &str) -> EditEv
     EditEvent::set(Mixed::Same(before.clone()), after, Arc::from(name), None)
 }
 
-/// A number field in percent named `name`, which its label scrubs.
-fn number(
-    ui: &mut Ui,
-    id: Option<Id>,
-    name: &str,
-    value: f64,
-    range: RangeInclusive<f64>,
-    decimals: usize,
-    enabled: bool,
-) -> craft_ui::contract::EditResponse<Option<f64>> {
-    let shown = Field::new(label(name)).show(ui, |ui, _| {
-        let field = NumberField::new(label(name), Bind::given(Some(value)))
-            .unit_kind(UnitKind::Percent)
-            .range(range.clone())
-            .step(1.0)
-            .commit_decimals(decimals)
-            .scrub_by_label()
-            .enabled(enabled);
-        match id {
-            Some(id) => field.id(id),
-            None => field,
-        }
-        .show(ui)
-        .edit
-    });
-    shown.inner.unwrap_or_else(|| craft_ui::contract::EditResponse::lifted(shown.output, EditEvents::new(), None))
-}
-
 impl Row<'_, '_> {
     /// The selected marker's fields under the bar, as the rows of PhotoCraft's panel, and the colour popover. `now` are
     /// the stops as the pass leaves them; each edit is drawn from them and reported in the order made.
@@ -262,6 +252,7 @@ impl Row<'_, '_> {
             cx.memory::<PopoverOpen>().0 = false;
             return report;
         };
+        cx.memory::<Target>().turn_to(marker, now);
         if self.fields {
             FieldGroup::new(label(self.words.stop_fields.as_str())).show(ui, |ui, _| self.rows(ui, cx, now, marker, &mut report));
         } else if let StopRef::Color(i) = marker
@@ -351,7 +342,10 @@ impl Row<'_, '_> {
             let edited = event.map(|v| run.edited(&now, at, v, self.rules));
             if let Some((stops, to)) = edited.landed().cloned() {
                 if to.field == Number::Location {
-                    report.select = Some(Some(StopRef::stop(to.row, to.i)));
+                    let stop = StopRef::stop(to.row, to.i);
+                    // The fields stay on the stop that the edit takes past a neighbor.
+                    cx.memory::<Target>().at = Some((stop, stops.len(to.row)));
+                    report.select = Some(Some(stop));
                 }
                 (now, at) = (stops, to);
             }
@@ -365,13 +359,15 @@ impl Row<'_, '_> {
         let shown = at.value(now);
         let first = (at.row == StopRow::Opacity).then(|| cx.key(FIRST_FIELD));
         let enabled = self.enabled;
+        let target = cx.memory::<Target>().count;
         let edit = Field::new(name.clone())
             .show(ui, |ui, _| {
                 let slider = SliderField::new(name.clone(), Bind::given(shown), 0.0..=100.0)
                     .layout(SliderFieldLayout::Inline)
                     .unit_kind(UnitKind::Percent)
                     .step(1.0)
-                    .enabled(enabled);
+                    .enabled(enabled)
+                    .edit_target(target);
                 match first {
                     Some(id) => slider.id(id),
                     None => slider,
@@ -394,11 +390,11 @@ impl Row<'_, '_> {
         }
     }
 
-    /// The number field `field` of stop `i` of `row`, and its edit mapped onto the stops. A field left empty keeps the
-    /// stops: its edit ends as a cancel.
+    /// Shows the number field and maps its edits onto the stops. Dragging its label scrubs the value.
+    /// A field left empty keeps the stops because its edit ends as a cancel.
     fn number(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
         let At { field, row, .. } = at;
-        let name = match field {
+        let name = label(match field {
             Number::Opacity => self.words.opacity.as_str(),
             Number::Transparency => self.words.transparency.as_str(),
             Number::Location => match self.stop_fields {
@@ -406,11 +402,31 @@ impl Row<'_, '_> {
                 StopFields::Transparency => self.words.position.as_str(),
             },
             Number::Midpoint => self.words.midpoint_field.as_str(),
-        };
+        });
         let (range, decimals) = self.range(field);
         let id = (field != Number::Location && !(row == StopRow::Color && field == Number::Opacity)).then(|| cx.key(FIRST_FIELD));
-        let shown = number(ui, id, name, at.value(now), range, decimals, self.enabled);
-        self.edits(cx, now, at, shown.events.filter_map_or_cancel(|number| number), report);
+        let (value, enabled, target) = (at.value(now), self.enabled, cx.memory::<Target>().count);
+        let edit = Field::new(name.clone())
+            .show(ui, |ui, _| {
+                let number = NumberField::new(name.clone(), Bind::given(Some(value)))
+                    .unit_kind(UnitKind::Percent)
+                    .range(range.clone())
+                    .step(1.0)
+                    .commit_decimals(decimals)
+                    .scrub_by_label()
+                    .enabled(enabled)
+                    .edit_target(target);
+                match id {
+                    Some(id) => number.id(id),
+                    None => number,
+                }
+                .show(ui)
+                .edit
+            })
+            .inner;
+        if let Some(edit) = edit {
+            self.edits(cx, now, at, edit.events.filter_map_or_cancel(|number| number), report);
+        }
     }
 
     /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the
