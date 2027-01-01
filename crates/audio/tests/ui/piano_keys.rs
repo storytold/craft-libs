@@ -167,3 +167,39 @@ fn a_key_can_slide_onto_a_pad_and_release_it_once() {
     fixture.release_at(pad.get());
     assert_eq!(*reports.borrow(), [(true, C_SHARP), (false, C_SHARP), (true, D), (false, D)]);
 }
+
+/// The key that was struck is the key released, wherever the button comes up: after a short or a long press that drifts
+/// onto the next key within slop, and when a drag reaches the next key in the pass of its release.
+#[trial]
+fn a_release_over_another_key_releases_the_key_that_was_struck() {
+    use craft_behavior::press::MAX_CLICK_TIME;
+    let mut wrong = Vec::new();
+    for axis in [PianoKeysAxis::Vertical, PianoKeysAxis::Horizontal] {
+        for (hold, along) in [(0.0, 0.0), (MAX_CLICK_TIME * 2.0, 0.0), (0.0, 15.0)] {
+            let case = format!("{axis:?}, held {hold} s, then dragged {along} pt along the key");
+            let mut keys = Keys::new(axis);
+            let c = keys.rect(C);
+            // One point inside the edge of C, then past it, onto C sharp of a gutter and D of a keyboard. A key is long
+            // enough to drag along it without leaving it.
+            let (at, next, over) = match axis {
+                PianoKeysAxis::Horizontal => (pos2(c.right() - 1.0, keys.rect(C_SHARP).bottom() + 2.0), D, vec2(2.5, 0.0)),
+                _ => (pos2(c.center().x, c.top() + 1.0), C_SHARP, vec2(0.0, -2.5)),
+            };
+            let along = if axis == PianoKeysAxis::Horizontal { vec2(0.0, along) } else { vec2(along, 0.0) };
+            assert!(c.contains(at + along) && keys.rect(next).contains(at + along + over), "{case}: premise");
+            keys.fixture.frame(vec![pointer::moved(at)]);
+            keys.fixture.frame(vec![pointer::press(at)]);
+            keys.fixture.advance(hold).idle(1);
+            if along != egui::Vec2::ZERO {
+                keys.fixture.frame(vec![pointer::moved(at + along)]).idle(1);
+            }
+            let up = at + along + over;
+            keys.fixture.frame(vec![pointer::moved(up), pointer::release(up)]).idle(2);
+            let edges = keys.take();
+            if edges != [(true, C), (false, C)] {
+                wrong.push((case, edges));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the press strikes C and releases it: {wrong:#?}");
+}

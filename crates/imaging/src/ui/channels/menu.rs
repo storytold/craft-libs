@@ -218,7 +218,8 @@ impl ChannelsCommands {
     }
 
     fn applies_to_row<K>(self, row: Option<&ChannelRow<K>>) -> bool {
-        self.applies_to(row.map(|row| row.kind)) || (self == Self::Delete && row.is_some_and(ChannelRow::can_delete_color))
+        self.applies_to(row.map(|row| row.kind))
+            || (self == Self::Delete && row.is_some_and(|row| row.can_delete_color() || row.can_delete_quick_mask()))
     }
 
     /// The event the command makes over `rows` with the modifiers `mods` held; `None` when it does nothing there.

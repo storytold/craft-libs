@@ -552,9 +552,34 @@ mod tests {
         codes.iter().map(|(c, _)| 0.5f64.powi(parse_code(c).1 as i32)).sum()
     }
 
+    /// Every code of the standard decodes to its own value and length, whatever bits follow it.
     #[test]
     fn tables_build_without_prefix_clashes() {
-        let _ = tables();
+        let decodes = |name: &str, table: &Vlc, codes: &[(&str, i16)]| {
+            for &(code, value) in codes {
+                let (bits, len) = parse_code(code);
+                for after in [0, u32::MAX >> len] {
+                    let word = ((bits << (32 - len)) | after).to_be_bytes();
+                    let mut b = Bits::new(&word);
+                    assert_eq!(table.decode(&mut b), Some(value), "{name}: {code} then {after:b}");
+                    assert_eq!(b.bits_left(), 32 - len as isize, "{name}: length of {code}");
+                }
+            }
+        };
+        let t = tables();
+        let [intra, predicted, bidirectional, dc_only] = &t.mbtype;
+        decodes("mba", &t.mba, MBA);
+        decodes("mbtype I", intra, MBTYPE_I);
+        decodes("mbtype P", predicted, MBTYPE_P);
+        decodes("mbtype B", bidirectional, MBTYPE_B);
+        decodes("mbtype D", dc_only, MBTYPE_D);
+        decodes("cbp", &t.cbp, CBP);
+        decodes("motion", &t.motion, MOTION);
+        decodes("dmv", &t.dmv, DMV);
+        decodes("dc_luma", &t.dc_luma, DC_LUMA);
+        decodes("dc_chroma", &t.dc_chroma, DC_CHROMA);
+        decodes("dct_zero", &t.dct_zero, &dct_table(DCT_ZERO, DCT_ZERO_LONG));
+        decodes("dct_one", &t.dct_one, &dct_table(DCT_ONE, &[]));
     }
 
     #[test]

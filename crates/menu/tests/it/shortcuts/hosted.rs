@@ -3,13 +3,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_keymap::{Binding, CommandRef, Platform};
-use craft_menu::shortcuts::HostedShortcuts;
-use craft_ui::dialog::{DialogHost, DialogResult};
-use craft_ui::testing::{Fixture, trial};
+use craft_keymap::{Binding, CommandRef, Overrides, Platform, Profiles};
+use craft_menu::shortcuts::{HostedShortcuts, Options};
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::dialog::{Dialog, DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, ViewportId, ViewportInfo, vec2};
 use serde_json::json;
 
-use super::fixture::keymap;
+use super::fixture::{builtins, keymap};
 
 /// A keyed dialog keys a command's shortcut cell `<key>.cell.<command key>`: a click on it records, and the recording
 /// field, which holds key focus, carries the cell's key, so one key names the cell before and while it records.
@@ -131,6 +134,202 @@ fn a_hosted_shortcuts_dialog_edits_its_own_keymap_and_hands_it_back_on_ok() {
     let answer = host.borrow_mut().take::<HostedShortcuts>();
     let Some(DialogResult::Ok(answer)) = answer else { panic!("OK hands the keymap back: {answer:?}") };
     assert!(answer.keymap.bindings(&save).contains(&chord), "the answer's keymap has the new key");
+}
+
+/// After Save stored a shortcut in a set, the dialog's Cancel button and the app closing it both answer the keymap and
+/// the sets as that Save left them, without the shortcut assigned later. Without a Save both answer Cancel.
+#[trial]
+fn closing_a_hosted_dialog_after_save_answers_what_save_stored() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let (stored, later) = ("Cmd+Shift+J", "Cmd+Shift+K");
+    for (saves, by_app) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut profiles = Profiles::default();
+        profiles.save_as("Mine", Overrides::new(), &builtins()).expect("a new set");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::vec2(1000.0, 700.0));
+        let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).automation_key("shortcuts");
+        let id = host.borrow_mut().open(dialog);
+        fixture.settle();
+        let ctx = fixture.ctx().clone();
+        let assign = |fixture: &mut Fixture, chord: &str| {
+            for (field, value) in [("command", json!("file.save")), ("pressed", json!(chord)), ("assign", json!(true))] {
+                assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field}");
+            }
+            fixture.settle();
+        };
+        assign(&mut fixture, stored);
+        if saves {
+            if fixture.by_label("Save").is_none() {
+                let more = fixture.by_label("More").expect("the set row's More");
+                fixture.click(&more).settle();
+            }
+            let button = fixture.by_label("Save").expect("the set row's Save");
+            fixture.click(&button).settle();
+        }
+        assign(&mut fixture, later);
+        if by_app {
+            assert!(host.borrow_mut().cancel_by_id(&ctx, id), "the app closes the dialog");
+        } else {
+            let cancel = keyed(&fixture, "shortcuts.cancel");
+            fixture.click(&cancel).settle();
+        }
+        let answer = host.borrow_mut().take::<HostedShortcuts>();
+        if !saves {
+            assert!(matches!(answer, Some(DialogResult::Cancel)), "by the app: {by_app}: {answer:?}");
+            continue;
+        }
+        let Some(DialogResult::Ok(answer)) = answer else { panic!("by the app: {by_app}: {answer:?}") };
+        let bindings = answer.keymap.bindings(&save).to_vec();
+        assert!(bindings.contains(&Binding::parse(stored).expect("a chord")), "by the app: {by_app}: {bindings:?}");
+        assert!(!bindings.contains(&Binding::parse(later).expect("a chord")), "by the app: {by_app}: {bindings:?}");
+        let profiles = answer.profiles.expect("the dialog has sets");
+        assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()), "by the app: {by_app}");
+    }
+}
+
+/// A settings dialog that finishes after showing its window.
+struct WindowSettings {
+    open: bool,
+    finish: bool,
+}
+
+impl StackDialog for WindowSettings {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("settings")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new("Settings").viewport().opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
+            ui.set_min_size(vec2(1100.0, 700.0));
+        });
+        (self.finish || shown.output.closed.is_some()).then_some(DialogResult::Cancel)
+    }
+}
+
+/// Escape in the parent's window preserves the saved set when the parent finishes in the same frame.
+#[trial]
+fn escape_after_save_keeps_the_saved_set_when_the_parent_finishes() {
+    let windows = Windows::new();
+    let place = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(1280.0, 800.0));
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(place),
+        outer_rect: Some(place),
+        native_pixels_per_point: Some(1.0),
+        focused: Some(true),
+        ..Default::default()
+    });
+    let mut host = DialogHost::new();
+    let parent = host.open(WindowSettings { open: true, finish: false });
+    let frame = |host: &mut DialogHost| windows.frame(vec![], vec![], |ui| host.run(ui));
+    let out = frame(&mut host);
+    let window = out
+        .builders
+        .iter()
+        .find(|(id, spec)| *id != ViewportId::ROOT && spec.title.as_deref() == Some("Settings"))
+        .expect("Settings opens in its own window")
+        .0;
+
+    let mut profiles = Profiles::default();
+    profiles.save_as("Mine", Overrides::new(), &builtins()).expect("a new set");
+    let mut options = Options::default();
+    options.size = Some(vec2(1120.0, 700.0));
+    let dialog = HostedShortcuts::new(keymap(Platform::Mac)).sets(profiles, builtins()).options(options);
+    let id = host.open_child(dialog, parent);
+    windows.focus(window);
+    for _ in 0..4 {
+        frame(&mut host);
+    }
+    let chord = "Cmd+Shift+J";
+    for (field, value) in [("command", json!("file.save")), ("pressed", json!(chord)), ("assign", json!(true))] {
+        assert_eq!(host.set_json_field(&windows.ctx, id, field, value), Ok(()), "{field}");
+    }
+    // The set row shows Save, or holds it under More.
+    for label in ["More", "Save"] {
+        let mut out = frame(&mut host);
+        for _ in 0..3 {
+            out = frame(&mut host);
+        }
+        let place = |label: &str| {
+            out.trees.iter().rev().find_map(|(id, tree)| {
+                let named = [Role::BUTTON, Role::MENU_ITEM].into_iter().flat_map(|role| tree.with_role(role));
+                let node = named.into_iter().find(|&node| tree.name_of(node) == Some(label) && !tree.is_disabled_key(node))?;
+                tree.bounds_of(node).map(|rect| (*id, rect.center()))
+            })
+        };
+        if label == "More" && place("Save").is_some() {
+            continue;
+        }
+        let (shown_in, at) = place(label).unwrap_or_else(|| {
+            let names: Vec<_> = out
+                .trees
+                .iter()
+                .map(|(id, tree)| (*id, tree.with_role(Role::BUTTON).into_iter().filter_map(|node| tree.name_of(node)).collect::<Vec<_>>()))
+                .collect();
+            panic!("no enabled {label}: {names:?}")
+        });
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            windows.send(shown_in, vec![event]);
+            frame(&mut host);
+        }
+    }
+
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let stored = Binding::parse(chord).expect("a chord");
+    let out = frame(&mut host);
+    let child = host.get::<HostedShortcuts>().expect("the shortcuts dialog is open");
+    let profiles = child.profiles().expect("the dialog has sets");
+    assert!(child.keymap().bindings(&save).contains(&stored));
+    assert_eq!(profiles.sets().get("Mine"), Some(child.keymap().overrides()));
+
+    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let text_focused = |out: &craft_ui_test_kit::windows::Out| {
+        out.trees.iter().rev().find(|(id, _)| *id == window).is_some_and(|(_, tree)| tree.role_of(tree.focused_key()) == Some(Role::TEXT_INPUT))
+    };
+    if text_focused(&out) {
+        for pressed in [true, false] {
+            windows.send(window, vec![key(Key::Tab, pressed)]);
+            frame(&mut host);
+        }
+        assert!(!text_focused(&frame(&mut host)), "Escape is available to the dialog");
+    }
+
+    host.get_mut::<WindowSettings>().expect("Settings is open").finish = true;
+    windows.send(window, vec![key(Key::Escape, true)]);
+    let out = frame(&mut host);
+    assert!(
+        out.texts.iter().any(|(id, texts)| *id == window && texts.iter().any(|text| text.text == "Keyboard Shortcuts")),
+        "Settings shows the child in its final frame"
+    );
+    assert!(!host.is_open::<WindowSettings>() && !host.is_open::<HostedShortcuts>());
+
+    let answer = host.take::<HostedShortcuts>();
+    let Some(DialogResult::Ok(answer)) = answer else { panic!("the saved set is answered: {answer:?}") };
+    assert!(answer.keymap.bindings(&save).contains(&stored));
+    let profiles = answer.profiles.expect("the dialog has sets");
+    assert_eq!(profiles.active(), "Mine");
+    assert_eq!(profiles.sets().get("Mine"), Some(answer.keymap.overrides()));
+}
+
+/// A list that assigns a shortcut and is then refused leaves the command's shortcuts as they were.
+#[trial]
+fn a_refused_list_leaves_the_shortcuts() {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    let chord = Binding::parse("Cmd+Shift+J").expect("a chord");
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    let assigned = |host: &DialogHost| host.get::<HostedShortcuts>().expect("the dialog is open").keymap().bindings(&save).contains(&chord);
+    let list = [("command", json!("file.save")), ("pressed", json!("Cmd+Shift+J")), ("assign", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert!(!assigned(&host), "the shortcut is not assigned");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..3]), Ok(()));
+    assert!(assigned(&host), "the list without the refused field assigns it");
 }
 
 /// The shortcuts dialog on a host shown each pass, opened with the fixture catalog for the Mac under the key

@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use craft_geom::{Anchor, AnchorKind, SubPath};
-use kurbo::{CubicBez, ParamCurve, ParamCurveArclen};
+use kurbo::{CubicBez, ParamCurveArclen};
 
-use super::{ACCURACY, TINY};
+use super::{ACCURACY, TINY, part};
 
 /// What a piece [`divide_dashes`] cuts is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub enum Piece {
 }
 
 /// How [`divide_dashes`] measures.
+/// A boundary within a billionth of a point of an anchor is placed at that anchor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DashSpec {
     /// Each dash's length (pt), more than 0.
@@ -100,18 +101,20 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
                 if s0 >= b - TINY {
                     break;
                 }
-                let (t0, t1) = ((a - s0).max(0.0), (b - s0).min(l));
+                // `b - s0` can round to less than the length of a segment that ends at `b`.
+                let (t0, t1) = ((a - s0).max(0.0), if b >= s0 + l { l } else { (b - s0).min(l) });
                 if t1 - t0 > TINY {
                     let at = |d: f64| {
-                        if d <= 0.0 {
+                        // The sums of the lengths round: this close to an anchor is the anchor.
+                        if d <= TINY {
                             0.0
-                        } else if d >= l {
+                        } else if d >= l - TINY {
                             1.0
                         } else {
                             super::inv_arclen(c, d, l)
                         }
                     };
-                    piece.push(c.subsegment(at(t0)..at(t1)));
+                    piece.push(part(c, at(t0), at(t1)));
                 }
                 if s0 + l > b + TINY {
                     break;
@@ -146,6 +149,7 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     }
     let mut out = vec![];
     let (mut at, mut on) = (0.0, true);
+    #[expect(clippy::while_float, reason = "the number of pieces is checked against `room` above")]
     while at < end {
         let step = if on { dash } else { gap };
         if step > 0.0 {
@@ -229,6 +233,36 @@ mod tests {
         assert_eq!(p.len(), (total / 10.0).ceil() as usize);
         assert!(p.iter().rev().skip(1).all(|(s, _)| (length(s) - 10.0).abs() < 1e-4));
         assert!((p.iter().map(|(s, _)| length(s)).sum::<f64>() - total).abs() < 1e-4);
+    }
+
+    /// The segments inside a dash have their own handles, to the bit.
+    #[test]
+    fn a_dash_keeps_the_whole_segments_in_it() {
+        let p = Point::new;
+        let anchors = vec![
+            Anchor::with_handles(p(0.1, 0.7), p(0.1, 0.7), p(3.3, 19.1)),
+            Anchor::with_handles(p(20.3, 21.7), p(11.9, 21.7), p(27.7, 25.3)),
+            Anchor::with_handles(p(41.9, 3.1), p(37.3, 13.9), p(41.9, 3.1)),
+        ];
+        let sp = SubPath::new(anchors, false);
+        let pieces = divide_dashes(&sp, None, DashSpec { dash: 1000.0, ..EXACT }, 100).unwrap();
+        assert_eq!(pieces, [(sp, Piece::Dash)]);
+        // Also at the end of a path so long that its length rounds by more than the shortest distance.
+        let long = SubPath::polyline(&[p(0.0, 0.0), p(1e8, 0.0), p(1e8, 1.1)], false);
+        let pieces = divide_dashes(&long, None, DashSpec { dash: 1e9, ..EXACT }, 100).unwrap();
+        assert_eq!(pieces, [(long, Piece::Dash)]);
+    }
+
+    #[test]
+    fn zero_gap_dashes_touch_at_a_nearby_anchor() {
+        let join = Point::new(3.0, 0.0);
+        let sp = SubPath::polyline(&[Point::new(0.0, 0.0), join, Point::new(6.0, 0.0)], false);
+        for dash in [3.0 - 5e-10, 3.0 + 5e-10] {
+            let pieces = divide_dashes(&sp, None, DashSpec { dash, ..EXACT }, 100).unwrap();
+            assert_eq!(pieces.len(), 2, "dash length {dash}");
+            assert_eq!(pieces[0].0.anchors.last().unwrap().p, join, "dash length {dash}");
+            assert_eq!(pieces[1].0.anchors.first().unwrap().p, join, "dash length {dash}");
+        }
     }
 
     #[test]

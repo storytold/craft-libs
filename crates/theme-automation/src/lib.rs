@@ -6,6 +6,7 @@
 //! [`Headless`] works on the theme library folder through `craft-theme-store`: the library only when it was granted,
 //! paths only inside the automation roots unless trusted. A window that hosts the commands implements [`Host`] and
 //! commits each change as one undo step in its open draft.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(feature = "mcp")]
 pub mod args;

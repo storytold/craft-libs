@@ -8,16 +8,15 @@ use std::sync::Arc;
 use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
-use craft_theme::variant::Tone;
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::Pos2;
 
 use super::perspective_crop::{
-    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, grid_steps, is_valid, ordered,
+    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveCropStyle, PerspectiveQuad, grid_lines, grid_steps, is_valid, ordered,
 };
 use super::session::{CropDocKey, DocOwner};
 use super::words::CropWords;
@@ -119,6 +118,11 @@ impl PerspectiveCropTool {
     /// Cancel end it.
     pub fn pending(&self) -> bool {
         self.quad.is_some() || !self.clicks.is_empty() || self.press.is_some()
+    }
+
+    /// A box drag is drawing the quad.
+    pub fn drawing(&self) -> bool {
+        self.press.is_some_and(|press| press.began)
     }
 
     /// The corners clicked so far, before the fourth makes the quad.
@@ -309,8 +313,8 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let view = &space.view;
         let clicks = &self.tool.clicks;
-        let handle = style.handle();
-        let line = style.color(style.tokens.color.overlay.line);
+        let look = style.adjusted_style(PerspectiveCropStyle::of(style));
+        let (handle, line) = (&look.handle, look.line);
         let pointer = cx.pointer.as_ref().map(|p| view.to_doc(p.pos)).filter(|p| p.x.is_finite() && p.y.is_finite());
         let preview = match (clicks.as_slice(), pointer) {
             ([a, b], Some(p)) => Some([*a, *b, p, p]),
@@ -319,20 +323,19 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         };
         if let Some(quad) = preview {
             let ok = clicks.len() == 2 || is_valid(&quad);
-            let grid = grid_color(style);
-            for [a, b] in preview_grid_lines(view, &quad, clicks.len() == 2, ok && self.input.show_grid, grid_step(style)) {
-                draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, grid);
+            for [a, b] in preview_grid_lines(view, &quad, clicks.len() == 2, ok && self.input.show_grid, look.grid_step) {
+                draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, look.grid);
             }
             let outline = PaintShape::Polygon(quad.iter().map(|p| view.to_screen(*p)).collect());
-            draw.stroke(&outline, StrokeWidth::Medium, if ok { line } else { style.tone(Tone::Bad) });
+            draw.stroke(&outline, StrokeWidth::Medium, if ok { line } else { look.invalid });
         } else if clicks.len() > 1 {
             draw.stroke(&PaintShape::Path(clicks.iter().map(|c| view.to_screen(*c)).collect()), StrokeWidth::Medium, line);
         }
         // The preview's final corner is the pointer, even when the two-click preview repeats it.
         for corner in clicks.iter().copied().chain(preview.map(|quad| quad[3])) {
-            let shape = PaintShape::Rect(Rect::from_center_size(view.to_screen(corner), Vec2::splat(handle.side)), CornerRadius::ZERO);
+            let shape = handle.outline(HandleShape::Square, view.to_screen(corner), handle.side);
             draw.fill(&shape, handle.fill.off.rest);
-            draw.stroke(&shape, StrokeWidth::Thin, handle.stroke);
+            draw.stroke(&shape, handle.rim(), handle.stroke);
         }
     }
 

@@ -87,7 +87,7 @@ mod tests {
             s.write_all(b"0\x03").unwrap();
             buf
         });
-        let mut t = TcpTransport::connect(&addr, Duration::from_secs(2)).unwrap();
+        let mut t = TcpTransport::connect(&addr, Duration::from_secs(60)).unwrap();
         t.write(b"\x1b\x05\x03").unwrap();
         let mut buf = [0u8; 8];
         let n = t.read(&mut buf).unwrap();

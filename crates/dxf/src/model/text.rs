@@ -8,7 +8,7 @@
 //! (width), 49 (gutter) and 50 (column heights, after the column type; before it, 50 is the
 //! rotation) before R2018, and an embedded object (group 101) from R2018 on.
 
-use super::{Groups, Point, outside_app};
+use super::{Groups, Point, outside_app, own_tags};
 use crate::Tag;
 
 /// Decode MTEXT contents: `^I` (tab), `^J` (line feed) and `^ ` (caret). Other carets stay as
@@ -74,14 +74,16 @@ pub fn encode_contents(s: &str) -> String {
 
 /// Apply `f` ([`encode_line`] or [`decode_line`]) to the groups of a `kind` record that hold an
 /// encoded string: the text (1), and an ATTDEF's prompt (3). An embedded MTEXT (from group 101)
-/// has its own and is left alone.
+/// has its own and is left alone, and so are application-defined groups.
 pub fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> String) {
     let kind = kind.to_ascii_uppercase();
     if !matches!(kind.as_str(), "TEXT" | "ATTRIB" | "ATTDEF" | "DIMENSION") {
         return;
     }
-    for t in tags.iter_mut().take_while(|t| t.code != 101) {
-        if t.code == 1 || (t.code == 3 && kind == "ATTDEF") {
+    let is_text = |t: &Tag| t.code == 1 || (t.code == 3 && kind == "ATTDEF");
+    let at: Vec<usize> = outside_app(tags).take_while(|(_, t)| t.code != 101).filter(|(_, t)| is_text(t)).map(|(i, _)| i).collect();
+    for i in at {
+        if let Some(t) = tags.get_mut(i) {
             *t = Tag::s(t.code, f(&t.str()));
         }
     }
@@ -90,8 +92,8 @@ pub fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> String) {
 /// A record's groups split at its embedded object (`101 Embedded Object`): its own groups and,
 /// when it has one, the object's.
 pub fn split_embedded(tags: &[Tag]) -> (&[Tag], Option<&[Tag]>) {
-    match tags.iter().position(|t| t.code == 101) {
-        Some(i) => (tags.get(..i).unwrap_or(tags), tags.get(i + 1..)),
+    match outside_app(tags).find(|(_, t)| t.code == 101) {
+        Some((i, _)) => (tags.get(..i).unwrap_or(tags), tags.get(i + 1..)),
         None => (tags, None),
     }
 }
@@ -163,6 +165,7 @@ impl MTextColumns {
     /// 46 heights.
     #[expect(clippy::cast_possible_truncation, reason = "the rounded count is clamped to 1..=MAX_COLUMNS before use")]
     fn read_embedded(own: &[Tag], obj: &[Tag]) -> Option<MTextColumns> {
+        let obj = own_tags(obj);
         let first = |code: i32| obj.iter().find(|t| t.code == code);
         let dynamic = match first(71).map(Tag::i64) {
             Some(1) => false,
@@ -173,7 +176,7 @@ impl MTextColumns {
         let auto_height = first(73).is_some_and(|t| t.i64() != 0);
         let manual = dynamic && !auto_height;
         // The column height: the entity's own 46 (defined height), else the object's 41 or first 46.
-        let own_46 = own.iter().find(|t| t.code == 46).map(|t| pos(t.f64()));
+        let own_46 = Groups(own).f(46).map(pos);
         let defined = [own_46, first(41).map(Tag::f64), heights.first().copied()].into_iter().flatten().find(|h| *h > 0.0).unwrap_or(0.0);
         // A dynamic auto-height object stores 0 columns in 72: the count follows from the total
         // width (42 = n * 44 + (n - 1) * 45).
@@ -236,15 +239,15 @@ impl MText {
         let columns = MTextColumns::read(tags);
         // The MTEXT's own groups: an embedded object reuses their codes (44 is its column
         // width, not the line spacing factor).
-        let (own, _) = split_embedded(tags);
-        let g = Groups(own);
+        let own = own_tags(split_embedded(tags).0);
+        let g = Groups(&own);
         let mut contents = String::new();
         for t in own.iter().filter(|t| t.code == 3) {
             contents.push_str(&t.str());
         }
         contents.push_str(&g.s(1).unwrap_or_default());
         // The direction and rotation come from before the column groups, where 50 is a height.
-        let head = Groups(own.get(..own.iter().position(|t| t.code == 75).unwrap_or(own.len())).unwrap_or(own));
+        let head = Groups(own.get(..own.iter().position(|t| t.code == 75).unwrap_or(own.len())).unwrap_or(&own));
         let background = g.i(90).filter(|f| *f != 0).map(|f| {
             let color = match (g.i(421), g.i(63)) {
                 (Some(tc), _) => super::Color::from_true(tc),

@@ -143,5 +143,11 @@ fn a_grid_inherits_its_tiles_icc_profile() {
     assert!(ctx.props(primary).unwrap().icc.is_none(), "the grid item carries no colr of its own");
     assert_eq!(ctx.props(tiles[0]).unwrap().icc, Some(TILE_ICC), "the tile carries the profile");
 
-    assert_eq!(item_icc(&ctx, primary).as_deref(), Some(TILE_ICC));
+    assert_eq!(item_icc(&mut crate::PropertyReads::within(&ctx), primary).as_deref(), Some(TILE_ICC));
+
+    // A tile whose properties take too much to read is left alone.
+    let mut ctx = ctx;
+    let list = &mut ctx.meta.props.assoc.iter_mut().find(|(id, _)| *id == tiles[0]).unwrap().1;
+    list.extend(vec![list[0]; 1000]);
+    assert_eq!(item_icc(&mut crate::PropertyReads::within(&ctx), primary), None);
 }

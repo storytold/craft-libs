@@ -33,6 +33,14 @@ struct Unit {
     rest: Option<f64>,
 }
 
+impl Unit {
+    /// Whether `other` is this unit, under this spelling or another one with the same tag. Two units can share a factor
+    /// (`1in` and `1%` of a 7200 px page at 72 ppi), so the factor alone does not tell.
+    fn is_same(&self, other: &Unit) -> bool {
+        self.factor == other.factor && self.tag == other.tag && (self.tag.is_some() || self.spelling == other.spelling)
+    }
+}
+
 /// Reads numbers, expressions and unit quantities written in one locale.
 ///
 /// Grammar: `expr = term (('+' | '-') term)*`, `term = factor (('*' | '/' | '÷' | 'x' | 'X' | '×') factor)*`,
@@ -42,9 +50,10 @@ struct Unit {
 /// A leading `-` is a negative number. A unit is the longest
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
 /// quantity when `px` is registered. A unit after the last of some plain numbers multiplied or divided is the unit of
-/// the result: `1/2 in` is half of `1 in`, and `2*3in` is `6in`. A registered spelling that starts with `/` (`/in`) is a
-/// unit when the letters after the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group
-/// separator counts only before exactly three digits; so does one space between digits (`1 234`), in any locale.
+/// the result: `1/2 in` is half of `1 in`, and `2*3in` is `6in`. Units cancel when one quantity is divided by another:
+/// `10in/2in` reads as `5` does. A registered spelling that starts with `/` (`/in`) is a unit when
+/// the letters after the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts
+/// only before exactly three digits; so does one space between digits (`1 234`), in any locale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {
     decimal: char,
@@ -96,7 +105,8 @@ impl Reader {
 
     /// A number with no unit counts as `factor` of the reader's base unit (a picas field reads bare numbers as
     /// points: `1.0 / 12.0`). The factor applies once to each term that names no unit; a number after `*`, `/`, `x` or
-    /// `×` is a plain multiplier, so `12*2` is two factors of twelve points.
+    /// `×` is a plain multiplier, so `12*2` is two factors of twelve points. A quotient whose units cancel has no unit
+    /// either, so `1in/1pt` is seventy-two points there.
     #[must_use]
     pub fn bare(mut self, factor: f64) -> Self {
         self.bare = factor;
@@ -127,6 +137,8 @@ impl Reader {
     }
 
     /// Like [`Reader::unit`], with a `tag` that [`Reader::read_tagged`] returns when the text names this spelling.
+    /// Spellings with one tag and one factor name one unit: `144/(1in + 1″)` reads as `144/2in` does. Without a tag,
+    /// each spelling is a unit of its own.
     #[must_use]
     pub fn unit_tagged(mut self, spelling: &str, factor: f64, tag: u32) -> Self {
         self.units.push(Unit { spelling: spelling.to_lowercase(), factor, tag: Some(tag), rest: None });
@@ -157,8 +169,8 @@ impl Reader {
         self.read_tagged(text, start).map(|(value, _)| value)
     }
 
-    /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged
-    /// unit).
+    /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number, a quotient whose
+    /// units cancel or an untagged unit).
     pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
         let chars = self.squeeze(text)?;
         let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
@@ -234,6 +246,44 @@ impl Reader {
         Err(StrictReadError::WrongDecimalSeparator { leading })
     }
 
+    /// The number `text` begins with, in the reader's base unit using its bare factor: what a field that restores the
+    /// number in front of text it cannot read goes back to ("50%" is 50 where no unit is written `%`, "12abc" is 12).
+    /// `None` when the text begins with none ("abc", "a7b"). As in [`read_tagged_strict`](Self::read_tagged_strict) the
+    /// other of `.` and `,` ends the number, a leading plus adds to `start`, and the rest cannot change the unit.
+    pub fn leading_number(&self, text: &str, start: Option<f64>) -> Option<f64> {
+        let raw: Vec<char> = text.trim().chars().collect();
+        let sign = raw.first().copied().filter(|c| matches!(c, '+' | '-'));
+        // A sign may stand apart from its number ("+ 5"), as in `squeeze`.
+        let unsigned = raw.get(usize::from(sign.is_some())..)?;
+        let digits = unsigned.get(unsigned.iter().take_while(|c| c.is_whitespace()).count()..)?;
+        let other = match self.decimal {
+            '.' => Some(','),
+            ',' => Some('.'),
+            _ => None,
+        };
+        let mut chars = Vec::new();
+        for (at, &c) in digits.iter().enumerate() {
+            if c.is_whitespace() {
+                // One space between a digit and exactly three more groups them, as in `squeeze`; any other ends the number.
+                let after_digit = at.checked_sub(1).and_then(|before| digits.get(before)).is_some_and(|c| digit(*c).is_some());
+                if !after_digit || !three_digits_after(digits, at) {
+                    break;
+                }
+            } else if Some(c) != other && (digit(c).is_some() || c == self.decimal || Some(c) == self.group) {
+                chars.push(c);
+            } else {
+                break;
+            }
+        }
+        let number = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 }.number().ok()?;
+        let value = if sign == Some('-') { -number } else { number } * self.bare;
+        let leading = match (sign, start) {
+            (Some('+'), Some(start)) if !self.leading_plus_absolute => start + value,
+            _ => value,
+        };
+        leading.is_finite().then_some(leading)
+    }
+
     /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
     /// `None` for any other text.
     pub fn share(&self, text: &str) -> Option<f64> {
@@ -247,30 +297,39 @@ impl Reader {
 
 /// What part of an expression is worth, before it is in the reader's base unit.
 #[derive(Clone, Copy)]
-enum Amount {
-    /// A number with no unit.
+enum Amount<'a> {
+    /// A number with no unit, or a quotient whose units cancel.
     Number(f64),
-    /// So many of the unit with this factor.
-    Measure { number: f64, factor: f64 },
-    /// An amount of the base unit.
-    Base(f64),
+    /// So many of one unit.
+    Measure { number: f64, unit: &'a Unit },
+    /// An amount of the base unit to a `power`: 1 for a length, 2 for a length times a length, -1 for a number divided
+    /// by an area. `None` for a sum of different powers, whose units never cancel. `bare` says that the reader's bare
+    /// factor is still to be applied to `value`, once: a number with no unit was divided to give it.
+    Base { value: f64, power: Option<i32>, bare: bool },
 }
 
-impl Amount {
+impl Amount<'_> {
+    /// The value, the power of the base unit it is in, and whether the bare factor is still to be applied to it. A number
+    /// with no unit counts as a length in bare units.
+    fn parts(self) -> (f64, Option<i32>, bool) {
+        match self {
+            Amount::Number(number) => (number, Some(1), true),
+            Amount::Measure { number, unit } => (number * unit.factor, Some(1), false),
+            Amount::Base { value, power, bare } => (value, power, bare),
+        }
+    }
+
     /// The amount in the base unit, where a number with no unit counts as `bare`.
     fn base(self, bare: f64) -> f64 {
-        match self {
-            Amount::Number(number) => number * bare,
-            Amount::Measure { number, factor } => number * factor,
-            Amount::Base(value) => value,
-        }
+        let (value, _, bare_left) = self.parts();
+        if bare_left { value * bare } else { value }
     }
 
     fn negated(self) -> Self {
         match self {
             Amount::Number(number) => Amount::Number(-number),
-            Amount::Measure { number, factor } => Amount::Measure { number: -number, factor },
-            Amount::Base(value) => Amount::Base(-value),
+            Amount::Measure { number, unit } => Amount::Measure { number: -number, unit },
+            Amount::Base { value, power, bare } => Amount::Base { value: -value, power, bare },
         }
     }
 }
@@ -288,23 +347,23 @@ fn three_digits_after(chars: &[char], at: usize) -> bool {
     chars.iter().skip(at + 1).take_while(|c| digit(**c).is_some()).count() == 3
 }
 
-impl Parse<'_> {
+impl<'a> Parse<'a> {
     fn peek(&self) -> Option<char> {
         self.chars.get(self.at).copied()
     }
 
-    fn expr(&mut self) -> Result<Amount, NotAValue> {
+    fn expr(&mut self) -> Result<Amount<'a>, NotAValue> {
         let first = self.term()?;
         self.sum(first)
     }
 
     /// An expression whose left operand is `start`, written without it.
-    fn expr_from(&mut self, start: f64) -> Result<Amount, NotAValue> {
-        let term = self.product(Amount::Base(start))?;
+    fn expr_from(&mut self, start: f64) -> Result<Amount<'a>, NotAValue> {
+        let term = self.product(Amount::Base { value: start, power: Some(1), bare: false })?;
         self.sum(term)
     }
 
-    fn sum(&mut self, mut left: Amount) -> Result<Amount, NotAValue> {
+    fn sum(&mut self, mut left: Amount<'a>) -> Result<Amount<'a>, NotAValue> {
         let bare = self.reader.bare;
         while let Some(op @ ('+' | '-')) = self.peek() {
             self.at += 1;
@@ -312,21 +371,30 @@ impl Parse<'_> {
             let right = if op == '+' { right } else { right.negated() };
             left = match (left, right) {
                 (Amount::Number(left), Amount::Number(right)) => Amount::Number(left + right),
-                (Amount::Measure { number: left, factor }, Amount::Measure { number: right, factor: right_factor }) if factor == right_factor => {
-                    Amount::Measure { number: left + right, factor }
+                (Amount::Measure { number: left, unit }, Amount::Measure { number: right, unit: other }) if unit.is_same(other) => {
+                    Amount::Measure { number: left + right, unit }
                 }
-                (left, right) => Amount::Base(left.base(bare) + right.base(bare)),
+                // A plain number counts as a length here, except that `+0` changes nothing.
+                (Amount::Number(number), other @ Amount::Base { .. }) | (other @ Amount::Base { .. }, Amount::Number(number)) if number == 0.0 => {
+                    other
+                }
+                (left, right) => {
+                    let ((left_value, left_power, left_bare), (right_value, right_power, right_bare)) = (left.parts(), right.parts());
+                    let both_bare = left_bare && right_bare;
+                    let value = if both_bare { left_value + right_value } else { left.base(bare) + right.base(bare) };
+                    Amount::Base { value, power: left_power.filter(|_| left_power == right_power), bare: both_bare }
+                }
             };
         }
         Ok(left)
     }
 
-    fn term(&mut self) -> Result<Amount, NotAValue> {
+    fn term(&mut self) -> Result<Amount<'a>, NotAValue> {
         let first = self.factor(true)?;
         self.product(first)
     }
 
-    fn product(&mut self, mut left: Amount) -> Result<Amount, NotAValue> {
+    fn product(&mut self, mut left: Amount<'a>) -> Result<Amount<'a>, NotAValue> {
         let bare = self.reader.bare;
         // A bare relative `+5` has no product to run; the sum loop takes it.
         while let Some(op @ ('*' | '/' | '÷' | 'x' | 'X' | '×')) = self.peek() {
@@ -337,18 +405,40 @@ impl Parse<'_> {
             left = match (left, self.factor(false)?) {
                 (Amount::Number(left), Amount::Number(right)) => Amount::Number(apply(left, right)),
                 // A unit after the last of some plain numbers is the unit of their product or quotient.
-                (Amount::Number(left), Amount::Measure { number, factor }) => Amount::Measure { number: apply(left, number), factor },
-                (Amount::Number(left), Amount::Base(right)) if !divide => Amount::Base(left * right),
-                (Amount::Measure { number, factor }, Amount::Number(right)) => Amount::Measure { number: apply(number, right), factor },
-                (left, Amount::Number(right)) => Amount::Base(apply(left.base(bare), right)),
-                (left, right) => Amount::Base(apply(left.base(bare), right.base(bare))),
+                (Amount::Number(left), Amount::Measure { number, unit }) => Amount::Measure { number: apply(left, number), unit },
+                (Amount::Number(left), Amount::Base { value, power, bare }) if !divide => Amount::Base { value: left * value, power, bare },
+                (Amount::Measure { number, unit }, Amount::Number(right)) => Amount::Measure { number: apply(number, right), unit },
+                (Amount::Base { value, power, bare }, Amount::Number(right)) => Amount::Base { value: apply(value, right), power, bare },
+                // A number above the line counts as a length in bare units.
+                (left, right) => {
+                    let under_line = matches!(left, Amount::Base { bare: true, .. });
+                    let ((left, left_power, left_bare), (right, right_power, right_bare)) = (left.parts(), right.parts());
+                    // The product or quotient leaves the bare factor to apply at most once. It takes the factor of `right`
+                    // now, unless only that one is left to apply (a product) or the two cancel (a quotient).
+                    let right = if right_bare && left_bare != divide { right * bare } else { right };
+                    let bare = if divide { left_bare && !right_bare } else { left_bare || right_bare };
+                    let value = apply(left, right);
+                    let powers = left_power.zip(right_power);
+                    let power = powers.and_then(|(left, right)| if divide { left.checked_sub(right) } else { left.checked_add(right) });
+                    // The units cancel, so `12*(72pt/1in)` is `12*1` and takes the bare factor once. A number that was
+                    // divided by an area stays a length while its product goes on: `1/(1pt*1pt)*2pt*3pt` is
+                    // `1/(1pt*1pt)*(2pt*3pt)`.
+                    if power == Some(0) && !under_line { Amount::Number(value) } else { Amount::Base { value, power, bare } }
+                }
             };
+            if matches!(left, Amount::Number(_)) {
+                self.tag = None;
+            }
+        }
+        if let Amount::Base { value, power: Some(0), .. } = left {
+            self.tag = None;
+            left = Amount::Number(value);
         }
         Ok(left)
     }
 
     /// A factor; `first` says it starts a term. Otherwise it is a multiplier, which may be a percentage.
-    fn factor(&mut self, first: bool) -> Result<Amount, NotAValue> {
+    fn factor(&mut self, first: bool) -> Result<Amount<'a>, NotAValue> {
         let mut negative = false;
         while let Some(sign @ ('+' | '-')) = self.peek() {
             negative ^= sign == '-';
@@ -359,7 +449,7 @@ impl Parse<'_> {
     }
 
     /// A parenthesised expression; nesting is bounded so hostile text cannot exhaust the stack.
-    fn grouped(&mut self) -> Result<Amount, NotAValue> {
+    fn grouped(&mut self) -> Result<Amount<'a>, NotAValue> {
         if self.depth >= 64 {
             return Err(NotAValue);
         }
@@ -375,7 +465,7 @@ impl Parse<'_> {
     /// A number and the longest registered unit spelling at the start of the letters after it, or after a `/` when a
     /// registered spelling starts with `/`. Letters that start no unit stay unread: a product sign (`2x3`) takes them,
     /// and anything else leaves the text unread, which refuses it. A `/` that starts no unit is left to divide.
-    fn quantity(&mut self, first: bool) -> Result<Amount, NotAValue> {
+    fn quantity(&mut self, first: bool) -> Result<Amount<'a>, NotAValue> {
         let number = self.number()?;
         self.tag = None;
         if !first && self.peek() == Some('%') {
@@ -399,12 +489,12 @@ impl Parse<'_> {
                     Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => {
                         let remainder = self.number()?;
                         if remainder == 0.0 {
-                            Ok(Amount::Measure { number, factor: unit.factor })
+                            Ok(Amount::Measure { number, unit })
                         } else {
-                            Ok(Amount::Base(number * unit.factor + rest * remainder))
+                            Ok(Amount::Base { value: number * unit.factor + rest * remainder, power: Some(1), bare: false })
                         }
                     }
-                    _ => Ok(Amount::Measure { number, factor: unit.factor }),
+                    _ => Ok(Amount::Measure { number, unit }),
                 }
             }
             None => Ok(Amount::Number(number)),
@@ -494,6 +584,34 @@ mod tests {
         assert_eq!(swiss.read_tagged_strict("1'200", None), Ok((1200.0, None)));
         let arabic = Reader::new().decimal('\u{066b}').group('\u{066c}');
         assert_eq!(arabic.read_tagged_strict("١٢٫٥", None), Ok((12.5, None)));
+    }
+
+    #[test]
+    fn a_leading_number_ends_at_the_first_text_that_is_no_part_of_it() {
+        for (decimal, other) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(other).bare(2.0).unit_tagged("px", 1.0, 1);
+            for (text, number) in [
+                ("50%".to_owned(), Some(50.0)),
+                (" 12abc".to_owned(), Some(12.0)),
+                ("-3 foo".to_owned(), Some(-3.0)),
+                ("- 3%".to_owned(), Some(-3.0)),
+                (format!("2{decimal}5?"), Some(2.5)),
+                (format!("1{other}000x"), Some(1.0)),
+                (format!("12{other}"), Some(12.0)),
+                ("1 234x".to_owned(), Some(1234.0)),
+                ("12 5".to_owned(), Some(12.0)),
+                ("abc".to_owned(), None),
+                ("a7b".to_owned(), None),
+                ("-".to_owned(), None),
+                (String::new(), None),
+            ] {
+                assert_eq!(reader.leading_number(&text, Some(100.0)), number.map(|n| n * 2.0), "{decimal}: {text:?}");
+            }
+            for text in ["+5x", "+ 5%"] {
+                assert_eq!(reader.leading_number(text, Some(100.0)), Some(110.0), "{text:?}: a leading plus adds to the start");
+            }
+        }
+        assert_eq!(Reader::new().leading_number(&"9".repeat(400), None), None, "a number past the largest is none");
     }
 
     #[test]
@@ -711,7 +829,7 @@ mod tests {
         for text in ["144/(2in*0)", "2in/0", "144/(2in*)"] {
             assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
         }
-        assert_eq!(reader.read("72in/(2in*1)", None), Ok(36.0));
+        assert_eq!(reader.read("72in/(2in*1)", None), reader.read("36", None), "the inches cancel");
         assert_eq!(reader.read("*2/1", Some(10.0)), Ok(20.0));
         assert_eq!(reader.read("12*2/1", None), Ok(12.0));
         assert_eq!(reader.read_tagged("144/(2in*1)", None).map(|(_, tag)| tag), Ok(None));
@@ -729,6 +847,86 @@ mod tests {
         }
         assert_eq!(reader.read("144/(1in+72pt)", None), Ok(1.0));
         assert_eq!(reader.read("144pt/(1in+1in)", None), Ok(1.0));
+    }
+
+    /// One percent of a 7200 px page is as long as an inch at 72 ppi; a sum of the two is no count of either unit.
+    #[test]
+    fn a_sum_of_two_units_with_one_factor_is_a_length() {
+        let page = Reader::new().unit_tagged("in", 72.0, 1).unit_tagged("″", 72.0, 1).unit_tagged("%", 72.0, 2).unit("px", 1.0);
+        for text in ["144/(1in+1%)", "144/(1%+1in)", "144/(3in-1%)", "144/(1in+72px)"] {
+            assert_eq!(page.read(text, None), Ok(1.0), "{text}");
+        }
+        for text in ["144/(1in+1in)", "144/(1in+1″)", "144/(1%+1%)"] {
+            assert_eq!(page.read(text, None), Ok(5184.0), "{text}: two spellings of one unit add up in it");
+        }
+        assert_eq!(page.read("1in+1%", None), Ok(144.0));
+        let untagged = Reader::new().unit("in", 72.0).unit("%", 72.0);
+        assert_eq!(untagged.read("144/(1in+1%)", None), Ok(1.0));
+        assert_eq!(untagged.read("144/(1in+1in)", None), Ok(5184.0));
+    }
+
+    /// The bare factor applies once to a number with no unit, wherever a quotient that cancels its units stands in it.
+    #[test]
+    fn a_quotient_of_two_quantities_reads_as_the_number_it_is() {
+        // Lengths in points, where a number with no unit is half a point.
+        let halves = Reader::new().bare(0.5).unit("in", 72.0).unit("pt", 1.0).split_unit("p", 12.0, 1.0, 0);
+        for (text, number) in [
+            ("12*(72pt/1in)", "12"),
+            ("(72pt/1in)*12", "12"),
+            ("12*72pt/1in", "12"),
+            ("12/(72pt/1in)", "12"),
+            ("1in/2pt", "36"),
+            ("-(1in/2pt)", "-36"),
+            ("1in/2pt + 4", "40"),
+            ("1in/(2pt+1p2)", "4.5"),
+            ("(1in*1in)/(2in*1in)", "0.5"),
+            ("144/(1in+72pt)", "1"),
+            ("12*(144/(1in+72pt))", "12"),
+            ("(2in*3in+0)/1in/1in", "6"),
+            ("(0+2in*3in)/1in/1in", "6"),
+        ] {
+            assert_eq!(halves.read(text, None), halves.read(number, None), "{text}");
+        }
+        assert_eq!(halves.read("12*(72pt/1in)", None), Ok(6.0));
+        assert_eq!(halves.read("2in*(72pt/1in)", None), Ok(144.0), "a length times a number is a length");
+        assert_eq!(halves.read("1in + 1in/2pt", None), Ok(90.0));
+        assert_eq!(halves.read("2in*3in/1in", None), Ok(432.0), "one of two inches cancels");
+        assert_eq!(halves.read("+(1in/2pt)", Some(100.0)), Ok(118.0));
+        assert_eq!(halves.read("*(1in/2pt)", Some(10.0)), Ok(360.0));
+        // The order of the factors does not matter, also where more units stand below the line than above it for a while.
+        for (text, number) in [
+            ("1in*1in/(1in*1in)", "1"),
+            ("1in/(1in*1in)*1in", "1"),
+            ("1in/(1in*1in*1in)*1in*1in", "1"),
+            ("1in/(1in*1in)/(1pt/(1in*1pt))", "1"),
+            ("(1pt/(1pt*1pt)+1pt/(1pt*1pt))*1pt", "2"),
+            ("(1/(1pt*1pt)+1/(1pt*1pt))*1pt", "2"),
+            ("-(1/(1pt*1pt))*1pt*3", "-3"),
+            ("1/(1pt*1pt)/(1/(1pt*1pt))", "1"),
+        ] {
+            assert_eq!(halves.read(text, None), halves.read(number, None), "{text}");
+        }
+        // Grouping the last factors does not matter either.
+        assert_eq!(halves.read("1/(1pt*1pt)*2pt*3pt", None), Ok(3.0));
+        assert_eq!(halves.read("1/(1pt*1pt)*(2pt*3pt)", None), Ok(3.0));
+        // A number over an area is so many bare units over it: half a point here.
+        assert_eq!(halves.read("(1/(1pt*1pt)+1pt/(1pt*1pt))*1pt", None), halves.read("1.5", None));
+        assert_eq!(halves.read("1/(1pt*1pt)*(1/(1pt*1pt))*1pt*1pt", None), halves.read("0.5", None));
+        assert_eq!(halves.read("1pt/(1/(1pt*1pt))/1pt/1pt", None), halves.read("2", None));
+        // A sum of a length and an area cancels nothing.
+        for text in ["(1pt+1pt*1pt)/(1pt*1pt)", "(1pt*1pt+2)/(1pt*1pt)", "(1pt*1pt+1pt*1pt*1pt)/1pt/1pt"] {
+            assert_eq!(halves.read(text, None), Ok(2.0), "{text}");
+        }
+        for text in ["1/(1pt*1pt)*1pt", "(1/(1pt*1pt)+0)*1pt", "(0+1/(1pt*1pt))*1pt"] {
+            assert_eq!(halves.read(text, None), Ok(0.5), "{text}: the bare factor applies once");
+        }
+
+        let tagged = Reader::new().unit_tagged("in", 72.0, 4).unit_tagged("mm", 3.0, 5);
+        assert_eq!(tagged.read_tagged("10in/2in", None), Ok((5.0, None)), "a field stays in its unit, as for a typed 5");
+        assert_eq!(tagged.read_tagged("1in + 10mm/2mm", None), Ok((77.0, None)), "as for 1in + 5");
+        assert_eq!(tagged.read_tagged("10mm/2mm*1in", None), Ok((360.0, Some(4))));
+        assert_eq!(tagged.read_tagged("10in/2", None), Ok((360.0, None)));
+        assert_eq!(tagged.read_tagged("10/2in", None), Ok((360.0, Some(4))));
     }
 
     #[test]

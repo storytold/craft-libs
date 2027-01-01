@@ -249,6 +249,59 @@ fn the_handles_move_the_centre_and_turn_in_steps_with_shift() {
     assert_eq!(turned.center, moved.center, "turning keeps the centre");
 }
 
+/// Assistive technology sets the rotation handle's angle about the same centre; a request during a drag is dropped, and
+/// a read-only control offers no value to set.
+#[trial]
+fn a_set_value_request_turns_the_axes() {
+    use craft_draw::ui::symmetry::SymmetryHandles;
+    use craft_ui::canvas::Canvas;
+    use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let start = Symmetry::new(SymmetryMode::Vertical, Point::new(200.0, 150.0), 10.0).expect("a valid symmetry");
+    let (symmetry, read_only) = (Rc::new(RefCell::new(start)), Rc::new(Cell::new(false)));
+    let (shown, frozen) = (Rc::clone(&symmetry), Rc::clone(&read_only));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = craft_behavior::CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+        let mut symmetry = shown.borrow_mut();
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            SymmetryHandles::new("Symmetry", Bind::bound(&mut *symmetry), Size::new(400.0, 300.0)).read_only(frozen.get()).show_at(ui, body.rect)
+        });
+    });
+    fixture.settle();
+    let handle = fixture.by_role(Role::SLIDER)[0];
+    for (asked, expected) in [(-10.0, 0.0), (75.0, 75.0)] {
+        fixture.access(AccessActionKind::SetValue(asked), &handle).settle();
+        assert_eq!((symmetry.borrow().rotation, symmetry.borrow().center), (expected, start.center), "{asked}");
+    }
+
+    let from = fixture.by_role(Role::SLIDER)[0].center();
+    fixture.drag_hold_at(from, egui::vec2(20.0, 20.0));
+    let dragged = symmetry.borrow().rotation;
+    fixture.access(AccessActionKind::SetValue(200.0), &handle).settle();
+    assert_eq!(symmetry.borrow().rotation, dragged);
+    fixture.release_at(from + egui::vec2(20.0, 20.0));
+
+    symmetry.borrow_mut().rotation = 360.0;
+    fixture.settle();
+    let shown = fixture.tree().numeric_of(handle.node).and_then(|number| number.value).expect("the handle has an angle");
+    fixture.access(AccessActionKind::SetValue(shown), &handle).settle();
+    assert_eq!(symmetry.borrow().rotation, 360.0);
+
+    for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+        assert!(fixture.tree().declares_key(handle.node, action), "{action:?}");
+    }
+    read_only.set(true);
+    fixture.settle();
+    for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+        assert!(!fixture.tree().declares_key(handle.node, action), "{action:?}");
+    }
+}
+
 /// Radial and Mandala on 800 x 600 draw one spoke per segment from the centre (400, 300), 225 long, the first straight
 /// up and the rest clockwise 360°/count apart, as measured in the reference application: Radial 6 ends at (400, 75),
 /// (594.9, 187.5), (594.9, 412.5), (400, 525), (205.1, 412.5), (205.1, 187.5); Mandala 4 up, right, down, left.

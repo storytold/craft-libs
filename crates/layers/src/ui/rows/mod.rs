@@ -68,10 +68,14 @@ craft_ui::words! {
         no_layer: "blendRows.noLayer" = "No layer is selected";
         /// Why the blend mode, Opacity and Fill are disabled on the Background.
         background: "blendRows.background" = "The Background layer has no blend mode, opacity or fill";
+        /// Why the blend mode, Opacity and Fill are disabled on a layer with Lock all on.
+        locked: "blendRows.locked" = "Lock all is on for this layer";
         /// Why a host has temporarily disabled a control.
         unavailable: "blendRows.unavailable" = "This control is unavailable";
         /// Why the lock buttons are disabled in a document that takes no locks.
         locks_unavailable: "blendRows.locksUnavailable" = "Locks are not available in this color mode";
+        /// Why a lock button is disabled on a layer of a kind the lock does not apply to.
+        lock_not_applicable: "blendRows.lockNotApplicable" = "This lock does not apply to this kind of layer";
     }
 }
 
@@ -86,8 +90,9 @@ craft_ui::words! {
 ///   all shows the other four on and disabled.
 /// - **Caption**: a drag on the "Opacity" or "Fill" caption scrubs its field.
 /// - **States**: with no properties the rows show Normal, 100 %, unlocked, all disabled with a
-///   reason. With `editable` false (the Background) the select, Opacity and Fill are disabled with
-///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason.
+///   reason. With `editable` false (the Background, a layer with Lock all on) the select, Opacity and Fill are disabled with
+///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason,
+///   and each lock in `locks_not_applicable` has its button disabled with a reason.
 ///   The host can disable Fill alone with [`Self::fill_enabled`], or the Lock caption and buttons with [`Self::lock_buttons_enabled`].
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
@@ -108,6 +113,9 @@ pub struct BlendRows<'a> {
     /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
     #[prop(vis = "pub(super)")]
     background_percent_hover_only: bool,
+    /// The active layer is the Background, whose own reason comes before Lock all's, also with other layers selected.
+    #[prop(vis = "pub(super)")]
+    background: bool,
     /// Whether the controls can be edited while their values remain visible. Defaults to true.
     #[prop]
     enabled: bool,
@@ -147,6 +155,7 @@ impl<'a> BlendRows<'a> {
             blend_modes,
             locks: true,
             background_percent_hover_only: false,
+            background: false,
             enabled: true,
             lock_buttons_enabled: true,
             fill_enabled: true,
@@ -155,23 +164,28 @@ impl<'a> BlendRows<'a> {
 
     /// Draws the rows over the available width.
     pub fn show(self, ui: &mut Ui) -> BlendRowsOutput {
-        let Self { properties, blend_modes, locks, background_percent_hover_only, enabled, lock_buttons_enabled, fill_enabled } = self;
+        let Self { properties, blend_modes, locks, background_percent_hover_only, background, enabled, lock_buttons_enabled, fill_enabled } = self;
         let words = Env::of(ui).words::<BlendRowsWords>();
         let fallback = LayerProperties::new("normal");
         let live = properties.is_some();
         let props = properties.unwrap_or(&fallback);
         let editable = live && props.editable;
+        // The host greyed the controls of a layer with Lock all on; the Background keeps its own reason.
+        let locked = live && !editable && props.locks.all && !background;
         let no_layer = words.no_layer.clone();
         let unavailable = if !live {
             no_layer.clone()
         } else if !enabled {
             words.unavailable.clone()
+        } else if locked {
+            words.locked.clone()
         } else {
             words.background.clone()
         };
         let percent_tooltip = |caption: &Label| {
-            if background_percent_hover_only && !editable {
-                // A disabled-text reason keeps an editor focusable. The Background values only need a hover explanation.
+            if (background_percent_hover_only || locked) && !editable {
+                // A disabled-text reason keeps an editor focusable. The Background's and a locked layer's values only
+                // need a hover explanation.
                 TooltipSpec::new(unavailable.clone())
             } else {
                 TooltipSpec::new(caption.clone()).disabled_text(unavailable.clone())
@@ -213,8 +227,15 @@ impl<'a> BlendRows<'a> {
                                 let held = props.locks;
                                 let included = kind != LockKind::All && held.all;
                                 let unavailable = live && !props.locks_enabled;
-                                let reason = if unavailable {
+                                let not_taken = if unavailable {
                                     Some(&words.locks_unavailable)
+                                } else if live && props.locks_not_applicable.get(kind) {
+                                    Some(&words.lock_not_applicable)
+                                } else {
+                                    None
+                                };
+                                let reason = if not_taken.is_some() {
+                                    not_taken
                                 } else if included {
                                     Some(&words.all_included)
                                 } else if kind == LockKind::Transparency && held.pixels {
@@ -230,8 +251,9 @@ impl<'a> BlendRows<'a> {
                                     .size(ControlSize::Sm)
                                     .enabled(live && lock_buttons_enabled && reason.is_none())
                                     .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
-                                // Where the document takes no locks a screen reader hears why, not only the tooltip.
-                                let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                                // Where the document or the layer does not take the lock a screen reader hears why, not
+                                // only the tooltip.
+                                let button = if let Some(why) = not_taken { button.description(why.as_str()) } else { button };
                                 let button = button.show(ui);
                                 if let Some(on) = button.value() {
                                     events.push(LayerPropertyEdit::Lock { kind, on: *on });

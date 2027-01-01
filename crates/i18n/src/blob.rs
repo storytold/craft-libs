@@ -41,6 +41,7 @@ fn owned((bytes, len): (&[u8], usize)) -> Result<BlobDataProvider, DataError> {
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
+#[expect(clippy::disallowed_methods, reason = "the build script makes the stream, and `take` stops the read one byte past `len`")]
 fn unpack(bytes: &[u8], len: usize) -> Option<Vec<u8>> {
     use std::io::Read as _;
     // Generated blobs are currently below 1 MiB. Bound allocation and decoding even for corrupt metadata.

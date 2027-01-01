@@ -3,9 +3,13 @@
 //! Bounded SBS package/schema XML parsing, sniffing, embedded resource codecs, and envelope writing.
 //!
 //! Applications interpret material graph semantics locally on top of the parsed XML tree.
+//!
+//! [`sbsar`] reads compiled packages: their graphs, inputs, outputs, presets and icons.
 
 pub mod embedded;
 pub mod lookups;
+pub mod sbsar;
+mod sevenz;
 pub mod stream;
 pub mod uri;
 pub mod value;

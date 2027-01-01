@@ -431,15 +431,66 @@ fn axis_format_code_length_is_capped() {
 }
 
 #[test]
-fn civil_is_exact_beyond_chronos_range() {
+fn civil_is_exact_beyond_jiffs_range() {
     // Serial 1 is 1899-12-31, serial 60 Excel's phantom 1900-02-29 handled by `excel_stamp`.
     assert_eq!(civil(1), (1899, 12, 31));
-    // Past `NaiveDate`'s ±262143 the 400-year cycles carry the year, exactly, both sides of
-    // the epoch; values from the pre-chrono proleptic Gregorian formula.
+    // Past jiff's years, which end at 9999, the 400-year cycles carry the year, exactly, both
+    // sides of the epoch; values from the proleptic Gregorian formula.
     assert_eq!(civil(100_000_000), (275_690, 9, 11));
     assert_eq!(civil(-100_000_000), (-271_891, 4, 18));
-    // The extremes must not overflow or panic (i128 intermediates).
-    let _ = (civil(i64::MAX), civil(i64::MIN));
+    // The extremes must not overflow or panic.
+    assert_eq!(civil(i64::MAX), (25_252_734_927_768_454, 7, 25));
+    assert_eq!(civil(i64::MIN), (-25_252_734_927_764_655, 6, 4));
+}
+
+/// Days at leap years, at both ends of a 400-year cycle, before year 1 and after year 9999.
+#[test]
+fn civil_days_at_the_edges_of_the_calendar() {
+    let days = [
+        (-693_595, (0, 12, 30)),
+        (-693_594, (0, 12, 31)),
+        (-693_593, (1, 1, 1)),
+        (-1, (1899, 12, 29)),
+        (0, (1899, 12, 30)),
+        (60, (1900, 2, 28)),
+        (61, (1900, 3, 1)),
+        (36_585, (2000, 2, 29)),
+        (36_586, (2000, 3, 1)),
+        (73_109, (2100, 2, 28)),
+        (73_110, (2100, 3, 1)),
+        (146_096, (2299, 12, 29)),
+        (146_097, (2299, 12, 30)),
+        (2_958_465, (9999, 12, 31)),
+        (2_958_466, (10_000, 1, 1)),
+    ];
+    for (n, ymd) in days {
+        assert_eq!(civil(n), ymd, "day {n}");
+    }
+}
+
+/// The dates and weekdays of a chart's labels in both date systems, up to the last day a serial
+/// can name. A serial outside the calendar is no date.
+#[test]
+fn chart_dates_at_the_edges_of_the_calendar() {
+    let t = |v: f64, date1904: bool| category_text(v, "yyyy-mm-dd dddd", 1.0, date1904);
+    let last = 2_958_465.0;
+    let labels = [
+        (36_585.0, false, "2000-02-29 Tuesday"),
+        (73_110.0, false, "2100-03-01 Monday"),
+        (last, false, "9999-12-31 Friday"),
+        (0.0, true, "1904-01-01 Friday"),
+        (59.0, true, "1904-02-29 Monday"),
+        (last - 1462.0, true, "9999-12-31 Friday"),
+    ];
+    for (serial, date1904, text) in labels {
+        assert_eq!(t(serial, date1904), text, "serial {serial}, 1904 system: {date1904}");
+    }
+    // A fraction that rounds up to midnight stays in its day.
+    assert_eq!(category_text(last + 0.999_999, "yyyy-mm-dd hh:mm:ss", 1.0, false), "9999-12-31 23:59:59");
+    assert_eq!(excel_stamp(last + 1.0, false), None);
+    assert_eq!(excel_stamp(last - 1461.0, true), None);
+    assert_eq!(excel_stamp(-1.0, false), None);
+    assert_eq!(excel_stamp(-1463.0, true), None);
 }
 
 #[test]
