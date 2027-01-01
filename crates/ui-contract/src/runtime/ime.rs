@@ -730,10 +730,10 @@ pub(crate) fn queued_edits_behind(ctx: &Context, viewport: ViewportId, split: In
 /// next frame: behind the end of the composition that runs there when this frame has it, else behind that event. The
 /// editor takes the end of its composition in the pass of the press.
 ///
-/// The end is the commit, or the empty update that clears the marked text when no commit follows. An empty commit behind a
-/// deletion is not the end: with the two, the input method takes text of the editor back into the marked text that
-/// follows. Typed text behind the clear was typed after the press: the web host can send composed text that way, but it
-/// sends no press during a composition.
+/// The end is what the input method answers to the press: the commit, or the empty update that clears the marked text
+/// when no commit follows. Later input is none of it: an update of the marked text, the window being left, or typed text
+/// behind the clear (the web host can send composed text that way, but no press during a composition). Nor is a deletion
+/// with an empty commit, with which the input method takes text of the editor back into the marked text that follows.
 pub(crate) fn split_behind(ctx: &Context, viewport: ViewportId, place: usize) -> InputSplit {
     with(ctx, viewport, |engine| {
         let (before, behind) = engine.queue.split_at(engine.queue.partition_point(|(_, at)| *at <= place));
