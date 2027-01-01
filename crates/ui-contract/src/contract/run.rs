@@ -1400,8 +1400,14 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
     let enabled = resolved.enabled && !inert;
-    if !inert && !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
-        crate::runtime::pointer::record_idle_control(&ctx, id);
+    if !inert {
+        if !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
+            crate::runtime::pointer::record_idle_control(&ctx, id);
+        }
+        // An inactive part that takes no press (a disabled item of a toolbar) is such a control by itself.
+        for part in decls.iter().filter(|part| part.inactive && !part.sense.takes_press()) {
+            crate::runtime::pointer::record_idle_control(&ctx, access::sub_node_id(id, part.part_ref()));
+        }
     }
     // A control that draws only its mark senses over its own label too: indicator, gap and label are one target.
     let label = if facts.labelled_after && !inert { scope::claim(&ctx) } else { None };

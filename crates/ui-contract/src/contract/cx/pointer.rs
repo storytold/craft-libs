@@ -450,25 +450,25 @@ impl<C: Component> Cx<'_, C> {
     /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
     /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
     /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
-    /// on top wins still gives the part its click. For a component on a layer with no transform; it resolves the press
-    /// among last pass's shapes, so a later pass of the press may answer otherwise.
+    /// on top wins still gives the part its click. It resolves the press among last pass's shapes, so a later pass of the
+    /// press may answer otherwise.
     #[doc(hidden)]
     pub fn press_is_own(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
         let targets = pointer::pass_pointer(&self.ctx).press_targets;
-        let under = pointer::under_at(&self.ctx, start.origin, targets).press;
+        let under = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).press;
         [under.click, under.drag].into_iter().flatten().all(|(winner, _)| winner.owner == self.id)
             && ![targets.click, targets.drag].into_iter().flatten().any(|widget| pointer::foreign_target(&self.ctx, widget))
     }
 
     /// Whether another component's shape that hovers and takes no press lies on top where `press` went down: a disabled
-    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass and on the layers
+    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass that
     /// [`press_is_own`](Self::press_is_own) names. A layout container that only places children is no such shape.
     #[doc(hidden)]
     pub fn press_under_hover(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start() else { return false };
         let targets = pointer::pass_pointer(&self.ctx).press_targets;
-        let top = pointer::under_at(&self.ctx, start.origin, targets).hover_top;
+        let top = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).hover_top;
         top.is_some_and(|(winner, _)| winner.owner != self.id && winner.sense.contains(Sense::HOVER))
     }
 
