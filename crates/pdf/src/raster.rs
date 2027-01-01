@@ -88,7 +88,11 @@ pub struct Diagnostics {
     /// renderer's own limits (such as 2^28 pixels, whatever the document's decode limits allow),
     /// or a buffer for drawing it could not be allocated.
     pub image_decode_failed: bool,
-    /// Reserved by the backend, which currently does not emit this warning.
+    /// Text that would show is left out: it has no font or one that can't be read, it is
+    /// not ASCII in the fallback font, a Type 3 glyph has no procedure, or a glyph of a letter,
+    /// digit or other mark has no outline. Text drawn with a stand-in font is not reported, nor are
+    /// spaces, invisible text and hidden optional content. Whether the stand-in has the right shapes
+    /// is not known.
     pub unsupported_font: bool,
     /// The backend reported omitted, failed, or budget-limited content.
     pub content_truncated: bool,

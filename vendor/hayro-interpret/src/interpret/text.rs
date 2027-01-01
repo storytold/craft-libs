@@ -160,19 +160,30 @@ fn show_string_pass<'a>(
     text: &object::String<'_>,
     pass: TextPass,
 ) {
+    let bytes = text.as_bytes();
+
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
+        // Craft patch (omission reports): the text is not drawn.
+        report_text_not_drawn(ctx, bytes, |b| b > 0x20 && b != 0x7F);
 
         return;
     };
-
-    let bytes = text.as_bytes();
 
     // In case we have a fallback font (which occurs if either no font was set at all
     // in the content stream, or an invalid one), we only want to show the glyphs
     // using Helvetica if the bytes are actually valid ASCII.
     let show_glyphs = matches!(font, TextStateFont::Font(_))
-        || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
+        || (matches!(font, TextStateFont::Fallback(_) | TextStateFont::Unreadable(_)) && bytes.is_ascii());
+
+    if matches!(font, TextStateFont::Unreadable(_)) {
+        // Craft patch (omission reports): no stand-in reads the codes of this font.
+        report_text_not_drawn(ctx, bytes, |b| b > 0x20 && b != 0x7F && b != 0xA0);
+    } else if !show_glyphs {
+        // Craft patch (omission reports): non-ASCII text in the fallback font advances but is
+        // not drawn. A byte that is not ASCII is a character, but the no-break space.
+        report_text_not_drawn(ctx, bytes, |b| b >= 0x80 && b != 0xA0);
+    }
 
     let mut cur_idx = 0;
 
@@ -192,6 +203,18 @@ fn show_string_pass<'a>(
         }
 
         ctx.get_mut().text_state.apply_code_advance(code);
+    }
+}
+
+/// Craft patch (omission reports): reports `UnsupportedFont` for text that is not drawn, when it
+/// would show: in visible optional content, in a mode that paints or clips (not 3), and when a
+/// byte is a character.
+fn report_text_not_drawn(ctx: &Context<'_>, bytes: &[u8], is_character: impl Fn(u8) -> bool) {
+    if ctx.ocg_state.is_visible()
+        && !matches!(ctx.get().text_state.render_mode, TextRenderingMode::Invisible)
+        && bytes.iter().any(|b| is_character(*b))
+    {
+        (ctx.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);
     }
 }
 

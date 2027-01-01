@@ -262,6 +262,8 @@ impl<'a> Type3<'a> {
         if glyph.nesting_depth > crate::context::MAX_PAINT_NESTING
             || !crate::context::take_nested_paint(glyph.nesting_depth)
         {
+            // Craft patch (omission reports): the glyph is left out for a limit.
+            (glyph.settings.warning_sink)(crate::InterpreterWarning::ContentTruncated);
             return None;
         }
         let mut state = glyph.state.clone();
@@ -279,9 +281,20 @@ impl<'a> Type3<'a> {
         // (though the graphics state itself should be preserved).
         state.text_state = TextState::default();
 
-        let name = self.glyph_simulator.glyph_to_string(glyph.glyph_id)?;
-        let program = self.char_procs.get(&name)?;
-        let (decoded, _held) = self.decoded_proc(&name, program, &glyph.cache.type3_procs)?;
+        // Craft patch (omission reports): a glyph with no procedure, or one that can't be read,
+        // is not drawn.
+        let Some((name, program)) = self
+            .glyph_simulator
+            .glyph_to_string(glyph.glyph_id)
+            .and_then(|name| self.char_procs.get(&name).map(|program| (name, program)))
+        else {
+            glyph.report_lost();
+            return None;
+        };
+        let Some((decoded, _held)) = self.decoded_proc(&name, program, &glyph.cache.type3_procs) else {
+            glyph.report_lost();
+            return None;
+        };
         let iter = TypedIter::new(&decoded);
 
         let is_shape_glyph = {

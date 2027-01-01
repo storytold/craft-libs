@@ -152,6 +152,13 @@ impl OutlineGlyph {
         self.font.outline_glyph(self.id, self.char_code)
     }
 
+    /// Craft patch (omission reports): whether a shape is expected for this glyph, so that an
+    /// empty outline means the font lacks it. `false` for a space, a control or another blank
+    /// character, and when a multi-byte code has no Unicode value to tell.
+    pub fn expects_shape(&self) -> bool {
+        shape_expected(self.as_unicode(), self.char_code.value, self.char_code.len)
+    }
+
     /// Return the identifier of the glyph. You can use this to calculate the cache key
     /// for the glyph.
     ///
@@ -224,6 +231,18 @@ impl OutlineGlyph {
     }
 }
 
+/// Craft patch (omission reports): whether a code is a character that has a visible shape. A
+/// known Unicode value decides; without one, a one-byte code above the space and not the no-break
+/// space is taken to have one, and a longer code is not (nothing can tell).
+pub(crate) fn shape_expected(unicode: Option<hayro_cmap::BfString>, value: u32, len: u8) -> bool {
+    let visible = |c: char| !(c.is_whitespace() || c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'));
+    match unicode {
+        Some(hayro_cmap::BfString::Char(c)) => visible(c),
+        Some(hayro_cmap::BfString::String(s)) => s.chars().any(visible),
+        None => len == 1 && value > 0x20 && value != 0x7F && value != 0xA0,
+    }
+}
+
 /// A type3 glyph.
 #[derive(Clone)]
 pub struct Type3Glyph<'a> {
@@ -272,6 +291,14 @@ impl<'a> Type3Glyph<'a> {
     /// PdfCraft patch: the advance width in glyph space (1000 units per em), from `/Widths`.
     pub fn advance_width(&self) -> Option<f32> {
         u8::try_from(self.char_code).ok().map(|c| self.font.glyph_width(c))
+    }
+
+    /// Craft patch (omission reports): reports `UnsupportedFont` when the glyph's procedure is
+    /// lost and the glyph is not a blank character.
+    pub(crate) fn report_lost(&self) {
+        if shape_expected(self.as_unicode(), self.char_code, 1) {
+            (self.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);
+        }
     }
 }
 

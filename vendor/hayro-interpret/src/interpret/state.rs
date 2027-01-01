@@ -118,6 +118,9 @@ pub(crate) enum TextStateFont<'a> {
     Font(Font<'a>),
     /// The font was not set or an invalid font was set.
     Fallback(Font<'a>),
+    /// Craft patch (omission reports): a composite or Type 3 font that could not be read. Its
+    /// text is shown as with `Fallback`, but no stand-in reads its codes, so it is reported.
+    Unreadable(Font<'a>),
 }
 
 impl<'a> Deref for TextStateFont<'a> {
@@ -126,7 +129,7 @@ impl<'a> Deref for TextStateFont<'a> {
     fn deref(&self) -> &Self::Target {
         match self {
             TextStateFont::Font(f) => f,
-            TextStateFont::Fallback(f) => f,
+            TextStateFont::Fallback(f) | TextStateFont::Unreadable(f) => f,
         }
     }
 }

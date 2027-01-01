@@ -2682,6 +2682,7 @@ impl Renderer {
         match glyph {
             Glyph::Outline(o) => {
                 let base_outline = self.cached_outline(o);
+                self.report_missing_shape(o, &base_outline);
 
                 self.fill_path(
                     base_outline.as_ref(),
@@ -2717,6 +2718,7 @@ impl Renderer {
         match glyph {
             Glyph::Outline(o) => {
                 let base_outline = self.cached_outline(o);
+                self.report_missing_shape(o, &base_outline);
 
                 self.stroke_path(
                     &(glyph_transform * base_outline.as_ref().clone()),
@@ -2729,6 +2731,14 @@ impl Renderer {
             Glyph::Type3(s) => {
                 s.interpret(self, transform, glyph_transform, paint);
             }
+        }
+    }
+
+    /// Craft patch (omission reports): a glyph of a character that has a shape but whose font
+    /// gives it no outline is not drawn; reported as `UnsupportedFont`.
+    fn report_missing_shape(&self, glyph: &hayro_interpret::font::OutlineGlyph, outline: &BezPath) {
+        if outline.elements().is_empty() && glyph.expects_shape() {
+            (self.warning_sink)(InterpreterWarning::UnsupportedFont);
         }
     }
 

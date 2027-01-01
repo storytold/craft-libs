@@ -1,0 +1,144 @@
+//! Text the renderer leaves out is reported as `InterpreterWarning::UnsupportedFont`, and glyph
+//! procedures skipped for a limit as `ContentTruncated`. Text that is drawn, even with a stand-in
+//! font, and text that is left out on purpose (mode 3, hidden content, spaces) stays silent.
+
+use super::omitted_pictures::{draw, file, has, stream};
+use craft_pdf::interpret::InterpreterWarning;
+use craft_pdf::{
+    open_slice,
+    raster::{self, Diagnostics, Options, RenderCache},
+};
+
+/// What rendering the page of `bytes` twice with one cache reported; both draws must agree.
+fn diagnostics(bytes: &[u8]) -> Diagnostics {
+    let pdf = open_slice(bytes, None).unwrap();
+    let cache = RenderCache::new();
+    let mut runs = (0..2).map(|_| raster::render(&pdf.pages()[0], &cache, &Default::default(), &Options::default()).unwrap().diagnostics);
+    let first = runs.next().unwrap();
+    assert_eq!(runs.next().unwrap(), first, "the second draw reports what the first did");
+    first
+}
+
+const RES: &str = "/Font << /F1 10 0 R >> /Properties << /Hid 9 0 R >>";
+const HELVETICA: &str = "10 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n";
+
+/// A page that shows `text` (a PDF string) in font `/F1`, after `before`.
+fn shown(font_object: &str, before: &str, text: &str) -> Diagnostics {
+    diagnostics(&file(RES, &format!("BT {before} /F1 2 Tf 0 0 Td {text} Tj ET"), "", font_object))
+}
+
+fn silent(d: Diagnostics) {
+    assert!(!d.unsupported_font && !d.content_truncated, "{d:?}");
+}
+
+#[test]
+fn a_standard_font_drawn_with_its_stand_in_is_silent() {
+    silent(shown(HELVETICA, "", "(Hi \\351)"));
+}
+
+#[test]
+fn a_missing_font_resource_is_drawn_in_helvetica_and_is_silent() {
+    silent(diagnostics(&file("", "BT /Nope 2 Tf 0 0 Td (Hi) Tj ET", "", "")));
+    silent(diagnostics(&file("", "BT 0 0 Td (Hi) Tj ET", "", "")));
+}
+
+#[test]
+fn non_ascii_text_in_the_fallback_font_is_reported() {
+    let d = diagnostics(&file("", "BT /Nope 2 Tf 0 0 Td (\\351) Tj ET", "", ""));
+    assert!(d.unsupported_font, "{d:?}");
+    let d = diagnostics(&file("", "BT 0 0 Td <E9> Tj ET", "", ""));
+    assert!(d.unsupported_font, "{d:?}");
+}
+
+#[test]
+fn a_no_break_space_in_the_fallback_font_is_silent() {
+    silent(diagnostics(&file("", "BT /Nope 2 Tf 0 0 Td (\\240) Tj ET", "", "")));
+}
+
+#[test]
+fn invisible_and_hidden_text_is_silent() {
+    silent(diagnostics(&file("", "BT 3 Tr /Nope 2 Tf 0 0 Td (\\351) Tj ET", "", "")));
+    silent(diagnostics(&file(RES, "/OC /Hid BDC BT /Nope 2 Tf 0 0 Td (\\351) Tj ET EMC", "", "")));
+}
+
+const CID_NO_DESCENDANT: &str = "10 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Gone /Encoding /Identity-H >> endobj\n";
+
+#[test]
+fn a_composite_font_that_cannot_be_read_is_reported() {
+    let d = shown(CID_NO_DESCENDANT, "", "<00410042>");
+    assert!(d.unsupported_font, "{d:?}");
+}
+
+#[test]
+fn an_unreadable_composite_font_shows_nothing_to_report_when_invisible_hidden_or_blank() {
+    silent(shown(CID_NO_DESCENDANT, "3 Tr", "<00410042>"));
+    silent(shown(CID_NO_DESCENDANT, "", "<0020>"));
+    silent(diagnostics(&file(RES, "/OC /Hid BDC BT /F1 2 Tf 0 0 Td <00410042> Tj ET EMC", "", CID_NO_DESCENDANT)));
+}
+
+/// A Type 3 font whose `/a` has the procedure `proc` (none when `None`), and whose `/space` has none.
+fn type3(proc: Option<&str>, font_resources: &str) -> String {
+    let procs = if proc.is_some() { "/a 11 0 R" } else { "" };
+    let font = format!(
+        "10 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << {procs} >> \
+         /Encoding << /Type /Encoding /Differences [32 /space 97 /a] >> /FirstChar 32 /LastChar 97 /Widths [{}] {font_resources} >> endobj\n",
+        vec!["1"; 66].join(" ")
+    );
+    font + &proc.map(|p| stream(11, font_resources, p)).unwrap_or_default()
+}
+
+const SQUARE: &str = "1 0 d0 0 0 1 1 re f";
+
+#[test]
+fn a_type3_glyph_with_its_procedure_is_silent() {
+    silent(shown(&type3(Some(SQUARE), ""), "", "(a a)"));
+}
+
+#[test]
+fn a_type3_glyph_with_no_procedure_is_reported() {
+    let d = shown(&type3(None, ""), "", "(a)");
+    assert!(d.unsupported_font, "{d:?}");
+}
+
+#[test]
+fn a_type3_space_with_no_procedure_is_silent() {
+    silent(shown(&type3(Some(SQUARE), ""), "", "( )"));
+}
+
+#[test]
+fn a_type3_glyph_with_no_procedure_in_invisible_or_hidden_text_is_silent() {
+    silent(shown(&type3(None, ""), "3 Tr", "(a)"));
+    silent(diagnostics(&file(RES, "/OC /Hid BDC BT /F1 2 Tf 0 0 Td (a) Tj ET EMC", "", &type3(None, ""))));
+}
+
+#[test]
+fn type3_glyphs_that_show_themselves_are_reported_as_cut() {
+    // Walked by the interpreter alone: each glyph shows the next one, past the nesting limit.
+    let again = "1 0 d0 BT /F1 1 Tf (a) Tj ET";
+    let resources = "/Resources << /Font << /F1 12 0 R >> >>";
+    let font = type3(Some(again), resources);
+    let second = font.lines().next().unwrap().replacen("10 0 obj", "12 0 obj", 1) + "\n";
+    let bytes = file(RES, "BT /F1 2 Tf 0 0 Td (a) Tj ET", "", &(font + &second));
+    for (i, run) in draw(&bytes, 2).iter().enumerate() {
+        assert!(has(run, InterpreterWarning::ContentTruncated), "draw {i}: {:?}", run.warnings);
+    }
+}
+
+/// An encoding that sends code 65 to a glyph name the standard font does not have.
+const NO_SUCH_GLYPH: &str =
+    "10 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [65 /nosuchglyphname] >> >> endobj\n";
+
+#[test]
+fn a_glyph_with_no_outline_is_reported_unless_it_is_a_space() {
+    let d = shown(NO_SUCH_GLYPH, "", "(A)");
+    assert!(d.unsupported_font, "{d:?}");
+    silent(shown(NO_SUCH_GLYPH, "", "(B )"));
+    silent(shown(NO_SUCH_GLYPH, "3 Tr", "(A)"));
+}
+
+#[test]
+fn text_shown_with_no_font_selected_is_drawn_in_helvetica_and_is_silent() {
+    let page = |content: &str| diagnostics(&file(RES, content, "", HELVETICA));
+    silent(page("BT 0 0 Td (Hi) Tj ET"));
+    silent(page("BT 0 0 Td [(Hi) 20 (there)] TJ ET"));
+}

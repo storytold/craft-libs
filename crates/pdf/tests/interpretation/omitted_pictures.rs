@@ -10,10 +10,10 @@ use kurbo::{Affine, BezPath, Rect};
 use std::sync::{Arc, Mutex};
 
 /// What one interpretation drew and reported.
-struct Drawn {
+pub(super) struct Drawn {
     /// Images handed to the device whose decode gave pixels.
-    decoded: usize,
-    warnings: Vec<InterpreterWarning>,
+    pub(super) decoded: usize,
+    pub(super) warnings: Vec<InterpreterWarning>,
 }
 
 #[derive(Default)]
@@ -50,7 +50,7 @@ impl<'a> Device<'a> for Counter {
 
 /// A one-page file: `content` under `resources`, with `page_extra` in the page dictionary and the
 /// objects `objects` (numbered from 10). Object 9 is an optional content group that is off.
-fn file(resources: &str, content: &str, page_extra: &str, objects: &str) -> Vec<u8> {
+pub(super) fn file(resources: &str, content: &str, page_extra: &str, objects: &str) -> Vec<u8> {
     format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >> >> endobj\n\
          2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -63,7 +63,7 @@ fn file(resources: &str, content: &str, page_extra: &str, objects: &str) -> Vec<
 }
 
 /// An object `n` that is a stream with `dict` and `data`.
-fn stream(n: u32, dict: &str, data: &str) -> String {
+pub(super) fn stream(n: u32, dict: &str, data: &str) -> String {
     format!("{n} 0 obj << {dict} /Length {} >> stream\n{data}\nendstream endobj\n", data.len())
 }
 
@@ -73,7 +73,7 @@ fn rgb_image(n: u32, extra: &str) -> String {
 }
 
 /// Interprets the page of `bytes` once for each of `times`, with one cache throughout.
-fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
+pub(super) fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
     let pdf = craft_pdf::open_slice(bytes, None).unwrap();
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
@@ -94,7 +94,7 @@ fn draw(bytes: &[u8], times: usize) -> Vec<Drawn> {
 const DO: &str = "q 4 0 0 2 0 0 cm /Im0 Do Q";
 const IMAGE_RES: &str = "/XObject << /Im0 10 0 R >> /Properties << /Hid 9 0 R >>";
 
-fn has(drawn: &Drawn, warning: InterpreterWarning) -> bool {
+pub(super) fn has(drawn: &Drawn, warning: InterpreterWarning) -> bool {
     drawn.warnings.iter().any(|w| std::mem::discriminant(w) == std::mem::discriminant(&warning))
 }
 

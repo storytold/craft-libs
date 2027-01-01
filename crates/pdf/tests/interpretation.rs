@@ -18,6 +18,11 @@ mod unmapped_codes;
 #[path = "interpretation/omitted_pictures.rs"]
 mod omitted_pictures;
 
+// Text the renderer leaves out is reported; what is drawn with a stand-in or left out on purpose is not.
+#[cfg(all(feature = "interpret", feature = "raster"))]
+#[path = "interpretation/omitted_text.rs"]
+mod omitted_text;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {

@@ -196,6 +196,12 @@ pub enum InterpreterWarning {
     /// An unsupported font kind was encountered.
     ///
     /// Currently, only CID fonts with non-identity encoding are unsupported.
+    /// Craft patch (omission reports): also sent when text that would show is not drawn: text
+    /// with no font or in a font no stand-in can read (a composite or Type 3 font that can't be
+    /// loaded), non-ASCII text in the fallback font, a Type 3 glyph whose procedure is missing or
+    /// unreadable, and a glyph of a character that has a shape but no outline in its font. Text
+    /// drawn with a stand-in font, spaces, invisible text (mode 3) and hidden optional content
+    /// are not reported.
     UnsupportedFont,
     /// An image failed to decode.
     /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
