@@ -2036,12 +2036,13 @@ fn a_field_with_invalid_fractions_cuts_a_fraction_and_reports_an_invalid_entry()
     let (ranges, invalids, kept) = run_in("12.5", 1.0..=100.0, Some(bare_elsewhere));
     assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the field's own codec read unconverted is cut and reported");
     // So does the length reader where the unit named for bare numbers is no length: it reads them as shown. A bare
-    // unit it does convert rounds quietly: 1 mm at 72 pixels to the inch is 2.8 px.
+    // unit it does convert rounds quietly: 2 mm at 72 pixels to the inch is 5.7 px. (The field starts at 1, so the
+    // typed number must differ from it to be an edit.)
     let no_length = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Percent);
     let (ranges, invalids, kept) = run_with("12.5", 1.0..=100.0, Some(no_length), false);
     assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the length reader read unconverted is cut and reported");
-    let (ranges, invalids, kept) = run_with("1", 1.0..=100.0, Some(bare_elsewhere), false);
-    assert_eq!((kept, ranges.len(), invalids.len()), (Some(3.0), 0, 0), "a converted bare number rounds with no report");
+    let (ranges, invalids, kept) = run_with("2", 1.0..=100.0, Some(bare_elsewhere), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(6.0), 0, 0), "a converted bare number rounds with no report");
     // An expression's whole result is no fraction for the rounding error its arithmetic leaves.
     let (ranges, invalids, kept) = run("0.29*100");
     assert_eq!((kept, ranges.len(), invalids.len()), (Some(29.0), 0, 0), "0.29*100 is 29, with no report");
