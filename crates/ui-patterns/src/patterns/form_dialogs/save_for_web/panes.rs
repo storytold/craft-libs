@@ -16,7 +16,7 @@ use crate::runtime::env::{Env, Label, Units};
 use crate::style::TypeRole;
 use craft_behavior::{CanvasTransform, IconId, PixelSize};
 use craft_theme::{Rgba, Srgba};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2, pos2};
 
 // Keep optional pane actions outside the public SaveForWebWords fields.
 craft_ui::words! {
@@ -36,7 +36,46 @@ craft_ui::words! {
         eyedropper: "saveForWeb.eyedropperTool" = "Eyedropper Tool";
         eyedropper_color: "saveForWeb.eyedropperColor" = "Eyedropper Color";
         toggle_slices: "saveForWeb.toggleSlices" = "Toggle Slices Visibility";
+        /// `{name}`: the eyedropper colour's name; `{hex}`: the colour the host answered, as `#RRGGBB`. Announced when it
+        /// changes.
+        eyedropper_taken: template "saveForWeb.eyedropperTaken" = "{name}: {hex}";
+        /// The navigation hint while Zoom is active. `{alt}`: the key held with a click to zoom out; `{modifier}`: the key
+        /// held with the wheel to zoom.
+        zoom_hint: template "saveForWeb.zoomHint" =
+            "Click to zoom in · {alt}+click to zoom out · Arrows move the sample point, Space zooms there · Drag to pan · {modifier}+scroll to zoom";
+        /// The navigation hint while Eyedropper is active. `{modifier}`: the key held with the wheel to zoom.
+        eyedropper_hint: template "saveForWeb.eyedropperHint" =
+            "Click to sample a colour · Arrows move the sample point, Space samples there · Drag to pan · {modifier}+scroll to zoom";
     }
+}
+
+/// The navigation hint of the tools that take the clicks, with no fitting by double click: `None` for Hand and Slice
+/// Select, whose hint is the dialog's own. `modifier` is the key held with the wheel to zoom and `alt` the key held with
+/// a click to zoom out, as the platform names them.
+pub(super) fn tool_hint(env: &Env, tool: WebTool, modifier: &str, alt: &str) -> Option<Label> {
+    let words = env.words::<ToolWords>();
+    match tool {
+        WebTool::Hand | WebTool::SliceSelect => None,
+        WebTool::Zoom => Some(Label::from(words.zoom_hint.fill(&[("alt", alt), ("modifier", modifier)]))),
+        WebTool::Eyedropper => Some(Label::from(words.eyedropper_hint.fill(&[("modifier", modifier)]))),
+    }
+}
+
+/// What a screen reader hears when the host answers an Eyedropper sample with the colour `color`: the colour's name and
+/// its hexadecimal value.
+pub(super) fn eyedropper_announcement(env: &Env, [r, g, b]: [u8; 3]) -> String {
+    let words = env.words::<ToolWords>();
+    words.eyedropper_taken.fill(&[("name", words.eyedropper_color.as_str()), ("hex", format!("#{r:02X}{g:02X}{b:02X}").as_str())])
+}
+
+/// The point of a picture of `picture` points an Eyedropper sample reports for the click at `point`: on the picture, with
+/// the right and bottom edges belonging to the last column and row, as the pixel readout reads them. `None` for a
+/// picture with no pixels.
+fn sample_point(point: Pos2, picture: Vec2) -> Option<Pos2> {
+    if !(picture.x > 0.0 && picture.y > 0.0) {
+        return None;
+    }
+    Some(pos2(point.x.clamp(0.0, picture.x.next_down()), point.y.clamp(0.0, picture.y.next_down())))
 }
 
 /// The tool a click or drag in a pane uses.
@@ -394,7 +433,11 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             // These tools take the click; a drag still pans.
             match (live.tool, shown.clicked, picture) {
                 (WebTool::Zoom, Some(point), Some(picture)) => reported.moved = Some(zoomed_about(&shown.shown, point, picture, mods.alt)),
-                (WebTool::Eyedropper, Some(point), Some(_)) => reported.sample = Some((pane, point)),
+                (WebTool::Eyedropper, Some(point), Some(picture)) => {
+                    if let Some(point) = sample_point(point, picture) {
+                        reported.sample = Some((pane, point));
+                    }
+                }
                 _ => {}
             }
         } else if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {

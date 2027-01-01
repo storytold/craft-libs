@@ -8,7 +8,8 @@ use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
     SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant,
 };
-use craft_ui::testing::access::NodeKey;
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::access::{Declared, NodeKey};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
@@ -383,17 +384,25 @@ fn output_settings_reports_each_press_once_for_a_host_that_offers_it() {
     assert_eq!(current(&host), before, "the settings are unchanged");
 }
 
-/// A refused batch of fields leaves the settings, the view, the table edits and the Output Settings press as they were.
+/// A refused batch of fields leaves the settings, the view, the tool, the slices' visibility, the table edits and the
+/// Output Settings press as they were, at once and after the next pass.
 #[trial]
 fn a_refused_batch_of_fields_changes_nothing() {
-    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).output_settings());
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).output_settings().slices(slices()));
     let shown = || host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the dialog's fields");
     let before = (current(&host), shown());
-    let fields = serde_json::json!({ "colors": 4, "view": "original", "path": "a.gif", "choice": "done", "outputSettingsOpen": true });
+    assert_eq!((&before.1["tool"], &before.1["slicesVisible"]), (&serde_json::json!("hand"), &serde_json::json!(true)));
+    let fields = serde_json::json!({
+        "colors": 4, "view": "original", "path": "a.gif", "choice": "done", "outputSettingsOpen": true, "tool": "zoom", "slicesVisible": false
+    });
     let mut fields: Vec<(String, serde_json::Value)> = fields.as_object().expect("an object").clone().into_iter().collect();
     fields.push(("quality".to_owned(), "bad".into()));
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields).expect_err("a bad quality");
     assert_eq!((current(&host), shown()), before);
+    fixture.idle(3);
+    assert_eq!((current(&host), shown()), before, "the next pass finds nothing of the refused batch");
+    assert!(pressed(&fixture, "Hand Tool"), "the strip still shows the tool");
+    assert!(pressed(&fixture, "Toggle Slices Visibility"), "and the slices");
     assert_eq!(table_events(&host), [], "the refused color count restores no table");
     assert!(!output_settings_pressed(&host));
 }
@@ -1986,6 +1995,162 @@ fn space_on_a_focused_pane_is_the_tools_click_at_its_centre() {
     space_on_pane(&mut fixture);
     fixture.settle();
     assert!(zoom(&host).is_some_and(|zoom| zoom > before), "Space zooms in with the Zoom tool");
+}
+
+/// The sample the host has not taken yet.
+fn taken(host: &Rc<RefCell<DialogHost>>) -> Option<(WebPane, Pos2)> {
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_eyedropper_sample)
+}
+
+/// The pane of a Zoom or Eyedropper tool advertises a Click to assistive technology (Hand's does not), and invoking it
+/// acts at the pane's sample point, as Space does.
+#[trial]
+fn a_tool_pane_advertises_click_and_it_acts_at_the_sample_point() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let before = zoom(&host).expect("100% is a zoom");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(!fixture.tree().declares_key(pane.node, Declared::Click), "with Hand the pane offers no click");
+
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(fixture.tree().declares_key(pane.node, Declared::Click), "the Eyedropper pane offers a click");
+    fixture.access(AccessActionKind::Click, &pane).idle(3);
+    let (from, point) = taken(&host).expect("the Click action takes a sample");
+    assert_eq!(from, WebPane::Original, "the sample names the pane");
+    let centre = pos2(IMAGE.width as f32 / 2.0, IMAGE.height as f32 / 2.0);
+    assert!((point - centre).length() < 1.5, "the sample is at the pane's centre: {point:?}");
+
+    pick_tool(&mut fixture, "Zoom Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(fixture.tree().declares_key(pane.node, Declared::Click), "the Zoom pane offers a click");
+    fixture.access(AccessActionKind::Click, &pane).settle();
+    assert!(zoom(&host).is_some_and(|zoom| zoom > before), "the Click action zooms in");
+
+    pick_tool(&mut fixture, "Hand Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(!fixture.tree().declares_key(pane.node, Declared::Click), "Hand takes the click away again");
+}
+
+/// The arrow keys move the tool's sample point by picture pixels, and Shift by ten, to every edge pixel: in a picture
+/// that fits its pane, where the view cannot pan, and in one larger than the pane. Space samples there, and the pane
+/// names the point.
+#[trial]
+fn the_arrow_keys_move_the_sample_point_to_every_pixel() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(pane.rect.width() > IMAGE.width as f32 && pane.rect.height() > IMAGE.height as f32, "the picture fits its pane: {:?}", pane.rect);
+    fixture.access(AccessActionKind::Focus, &pane).idle(1);
+    let press = |fixture: &mut Fixture, key: Key, times: usize, modifiers: Modifiers| {
+        for _ in 0..times {
+            fixture.key(key, modifiers).idle(2);
+        }
+    };
+    let sample = |fixture: &mut Fixture| {
+        fixture.key(Key::Space, Modifiers::NONE).idle(3);
+        taken(&host).expect("Space takes a sample").1
+    };
+
+    let centre = sample(&mut fixture);
+    press(&mut fixture, Key::ArrowRight, 3, Modifiers::NONE);
+    press(&mut fixture, Key::ArrowDown, 2, Modifiers::NONE);
+    let moved = sample(&mut fixture);
+    assert!((moved.x - centre.x - 3.0).abs() < 0.01 && (moved.y - centre.y - 2.0).abs() < 0.01, "one pixel a press: {centre:?} to {moved:?}");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    let name = fixture.tree().description_of(pane.node).unwrap_or_default();
+    assert!(name.contains(&format!("{}, {}", moved.x.floor(), moved.y.floor())), "the pane names the point: {name:?}");
+
+    press(&mut fixture, Key::ArrowRight, 30, Modifiers::SHIFT);
+    press(&mut fixture, Key::ArrowDown, 30, Modifiers::SHIFT);
+    let far = sample(&mut fixture);
+    assert!(far.x > IMAGE.width as f32 - 1.0 && far.x < IMAGE.width as f32, "the last column: {far:?}");
+    assert!(far.y > IMAGE.height as f32 - 1.0 && far.y < IMAGE.height as f32, "the last row: {far:?}");
+    press(&mut fixture, Key::ArrowLeft, 30, Modifiers::SHIFT);
+    press(&mut fixture, Key::ArrowUp, 30, Modifiers::SHIFT);
+    let near = sample(&mut fixture);
+    assert!(near.x < 1.0 && near.y < 1.0, "the first column and row: {near:?}");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "zoom", 8.0.into()).expect("8 is a zoom");
+    fixture.idle(3);
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    assert!(pane.rect.width() < IMAGE.width as f32 * 8.0, "the picture is larger than its pane now");
+    press(&mut fixture, Key::ArrowRight, 30, Modifiers::SHIFT);
+    press(&mut fixture, Key::ArrowDown, 30, Modifiers::SHIFT);
+    let corner = sample(&mut fixture);
+    assert!(corner.x > IMAGE.width as f32 - 1.0 && corner.y > IMAGE.height as f32 - 1.0, "the bottom right pixel of a larger picture: {corner:?}");
+    press(&mut fixture, Key::ArrowLeft, 30, Modifiers::SHIFT);
+    press(&mut fixture, Key::ArrowUp, 30, Modifiers::SHIFT);
+    let origin = sample(&mut fixture);
+    assert!(origin.x < 1.0 && origin.y < 1.0, "the top left pixel of a larger picture: {origin:?}");
+}
+
+/// An Eyedropper sample lies on the picture's pixels: a click on its right or bottom edge is the last column or row,
+/// and a picture with no pixels gives none.
+#[trial]
+fn an_eyedropper_sample_is_a_pixel_of_the_picture() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    let (width, height) = (IMAGE.width as f32, IMAGE.height as f32);
+    for edge in [vec2(width / 2.0, 0.0), vec2(0.0, height / 2.0), vec2(width / 2.0, height / 2.0), vec2(-width / 2.0, -height / 2.0)] {
+        fixture.advance(1.0);
+        fixture.click_at(pane.rect.center() + edge).idle(2);
+        let (_, point) = taken(&host).expect("a click on the picture's edge takes a sample");
+        assert!((0.0..width).contains(&point.x) && (0.0..height).contains(&point.y), "the sample is a pixel of the picture: {point:?}");
+    }
+
+    let empty = SizedTexture::new(egui::TextureId::Managed(1), Vec2::new(0.0, 100.0));
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, empty));
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    fixture.click_at(pane.rect.center()).idle(2);
+    assert_eq!(taken(&host), None, "a click on a picture with no pixels takes no sample");
+    fixture.access(AccessActionKind::Focus, &pane).idle(1);
+    fixture.key(Key::Space, Modifiers::NONE).idle(3);
+    assert_eq!(taken(&host), None, "nor does Space");
+}
+
+/// The navigation hint under the zoom row follows the tool: the double-click fit is Hand's and Slice Select's, and Zoom
+/// and Eyedropper say what their clicks and Space do.
+#[trial]
+fn the_navigation_hint_follows_the_tool() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let hint = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|painted| painted.text.contains(text));
+    for (tool, fits) in [("Hand Tool", true), ("Zoom Tool", false), ("Eyedropper Tool", false), ("Slice Select Tool", true)] {
+        pick_tool(&mut fixture, tool);
+        assert_eq!(hint(&fixture, "Double-click to fit"), fits, "{tool}: the double-click fit is listed only where it works");
+    }
+    pick_tool(&mut fixture, "Zoom Tool");
+    assert!(hint(&fixture, "Click to zoom in"), "Zoom says what a click does");
+    assert!(hint(&fixture, "Space zooms"), "and Space");
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    assert!(hint(&fixture, "Click to sample a colour"), "Eyedropper says what a click does");
+    assert!(hint(&fixture, "Space samples"), "and Space");
+}
+
+/// The host's Eyedropper answer is announced once, with the colour's name and hexadecimal value: not at opening, and
+/// not again on the passes that follow.
+#[trial]
+fn the_eyedropper_answer_is_announced() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let said = |fixture: &Fixture| {
+        take_output(fixture.ctx()).announcements.iter().filter(|text| text.contains("Eyedropper Color")).cloned().collect::<Vec<_>>()
+    };
+    assert!(said(&fixture).is_empty(), "nothing is announced at opening");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_eyedropper(Srgba::rgb(1.0, 0.0, 0.0));
+    fixture.idle(2);
+    let announced = said(&fixture);
+    assert_eq!(announced.len(), 1, "the answer is announced once: {announced:?}");
+    assert!(announced[0].contains("#FF0000"), "with its hexadecimal value: {announced:?}");
+    fixture.idle(4);
+    assert!(said(&fixture).is_empty(), "later passes repeat nothing");
 }
 
 /// With Slice Select a click selects a slice and Shift-click adds one, as a pane click does.

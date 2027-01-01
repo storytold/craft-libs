@@ -667,11 +667,11 @@ impl StackDialog for HostedSaveForWeb {
     /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
     /// [`json_fields`](StackDialog::json_fields) does not list.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done);
+        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
         let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
         if set.is_err() {
-            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done) = shown;
+            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
             self.inputs.truncate(filed.0);
             self.table_events.truncate(filed.1);
             self.output_settings_pressed = filed.2;

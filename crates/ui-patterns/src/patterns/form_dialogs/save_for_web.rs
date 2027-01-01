@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -614,9 +614,14 @@ impl WebPictures {
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
 ///   settings. While the Optimize rows are open Save… cannot be accepted, so Enter is the rows' OK.
-/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
-///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
-///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
+/// - Panes: a drag pans every pane and Ctrl with the wheel zooms about the pointer. With Hand or Slice Select a double
+///   click fits, a plain click on a ready 4-Up alternative adopts its settings unless it hits an explicit slice, other
+///   slice clicks select the slice, and Shift adds or removes it. With Zoom or Eyedropper every click, a quick second
+///   one too, zooms in a step about the point (Alt with it zooms out) or samples that pixel, and no double click fits.
+///   Their hint says so. The arrow keys move the tool's sample point by one picture pixel, ten with Shift, to any pixel
+///   up to the picture's edges, and Space or the pane's Click action zooms or samples at it; the pane marks the point and
+///   names it. A host's Eyedropper answer is announced politely with the colour's name
+///   and hexadecimal value. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
@@ -792,7 +797,6 @@ impl<'a> SaveForWebDialog<'a> {
         let words = env.words::<SaveForWebWords>();
         let sizing = env.words::<SizingWords>();
         let units = env.units();
-        let hint = zoom_hint(&env, &words);
 
         // PLAN: `FormDialog::enter_confirms` is fixed before the body runs, so it cannot follow the Optimize rows' state,
         // which lives in the body's memory slot; the body's validity gives the same result: while the rows are open the
@@ -862,6 +866,8 @@ impl<'a> SaveForWebDialog<'a> {
                     HostAnswer::Eyedropper { key, color } if key == EYEDROPPER_KEY => {
                         let Rgba([r, g, b, _]) = color.to_rgba();
                         live.eyedropper = [r, g, b];
+                        // The sample is taken from the focused pane, away from the swatch that shows it.
+                        crate::runtime::access::announce(ui.ctx(), panes::eyedropper_announcement(&env, [r, g, b]), Politeness::Polite);
                     }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
                         chosen = Some(path);
@@ -904,6 +910,8 @@ impl<'a> SaveForWebDialog<'a> {
             let mut columns = |ui: &mut Ui| {
                 let mut variant_click = None;
                 panes::tool_strip(ui, &mut live, !slices.is_empty(), below);
+                // The hint names what a click does with the tool the strip has just made active.
+                let hint = zoom_hint(&env, &words, live.tool);
                 Stack::new().sizing(preview_sizing).gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -1177,12 +1185,19 @@ fn save_request(name: &str, format: WebFormat) -> PathRequest {
     PathRequest::save(SAVE_PATH_KEY, format!("{stem}.{extension}"), [PathFilter::new(format.name(), &[extension])])
 }
 
-/// The pan and zoom hint, naming the key the wheel zooms with on this platform.
-fn zoom_hint(env: &Env, words: &SaveForWebWords) -> Label {
+/// The pan and zoom hint of `tool`, naming the key the wheel zooms with on this platform. Zoom and Eyedropper take every
+/// click, so their hints say what a click and Space do, not that a double click fits; Hand and Slice Select keep the
+/// double-click fit.
+fn zoom_hint(env: &Env, words: &SaveForWebWords, tool: panes::WebTool) -> Label {
     let view = env.view();
-    let mut keys = Chord::new(Mods::CMD, Key::Plus).parts_for(view.shell().os, view.keyboard_layout());
-    keys.pop();
-    Label::from(words.pan_hint.fill(&[("modifier", keys.join("+").as_str())]))
+    let keys_of = |mods: Mods| {
+        let mut keys = Chord::new(mods, Key::Plus).parts_for(view.shell().os, view.keyboard_layout());
+        keys.pop();
+        keys.join("+")
+    };
+    let modifier = keys_of(Mods::CMD);
+    panes::tool_hint(env, tool, &modifier, &keys_of(Mods::ALT))
+        .unwrap_or_else(|| Label::from(words.pan_hint.fill(&[("modifier", modifier.as_str())])))
 }
 
 /// The frame rate to use: `fps`, or the default for one that is not a positive number.
