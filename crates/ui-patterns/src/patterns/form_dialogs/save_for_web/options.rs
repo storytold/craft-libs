@@ -453,7 +453,9 @@ fn colors_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
     let offers_auto = options.color_table == ColorTable::Restrictive;
     let shown = (!options.automatic_colors()).then_some(f64::from(options.colors));
     row(ui, &words.colors, "colors", |ui| {
-        let field = whole(units, words.colors.clone(), shown, COLORS).automatic(offers_auto);
+        // While automatic, a typed count waits for the commit: a draft that is then rejected leaves Auto, and the
+        // host's table edits, as they were.
+        let field = whole(units, words.colors.clone(), shown, COLORS).automatic(offers_auto).commit_typed(options.automatic_colors());
         match field.show(ui).edit.value().cloned() {
             Some(Some(v)) => {
                 options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;

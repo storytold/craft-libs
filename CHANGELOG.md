@@ -6554,8 +6554,10 @@ default, and without them everything is drawn as before.
 
 - `SaveForWebOptions` gains `auto_colors` (serde `autoColors`, default off) and `automatic_colors()`: with the
   Restrictive table the color count can be automatic, and the Colors field then reads Auto instead of a number.
-  Picking Restrictive turns it on, a typed count turns it off, and a cleared field with Restrictive turns it back on.
-  Picking another table turns it off again. Hosts that read it keep only the table's colors the image uses.
+  Picking Restrictive turns it on (also while Restrictive is held), a typed count turns it off once it is committed,
+  and a cleared field with Restrictive turns it back on. Picking another table turns it off again. A preset matches
+  the settings by what they show: the count is left out while it is automatic. Hosts that read it keep only the
+  table's colors the image uses.
 - Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic and a count
   turns that off. 4-Up's half and quarter panes always carry a count.
 - The dither Amount slider of GIF and PNG-8 greys with No Dither and keeps its value.

@@ -630,13 +630,19 @@ impl SaveForWebOptions {
         (self.format, self.color_table, if automatic { 0 } else { self.colors }, automatic)
     }
 
-    /// Picks `table`. A pick of Restrictive makes the count automatic; a pick of another table drops the flag, which
-    /// that table ignores, so settings that look the same compare equal.
+    /// Picks `table`. Every pick, also of the table already held, makes the count automatic for Restrictive (dropping a
+    /// count typed since) and drops the flag for another table, which ignores it, so settings that look the same
+    /// compare equal.
     pub(super) fn pick_color_table(&mut self, table: ColorTable) {
-        if self.color_table != table {
-            self.auto_colors = table == ColorTable::Restrictive;
-        }
+        self.auto_colors = table == ColorTable::Restrictive;
         self.color_table = table;
+    }
+
+    /// The options with what the color count hides left out, for comparing settings by what they show: an automatic
+    /// count ignores `colors`, and another table ignores `auto_colors`. The options themselves keep both.
+    fn without_hidden_colors(&self) -> Self {
+        let automatic = self.automatic_colors();
+        SaveForWebOptions { auto_colors: automatic, colors: if automatic { 0 } else { self.colors }, ..self.clone() }
     }
 
     /// Whether the color count is automatic: [`auto_colors`](Self::auto_colors) with the Restrictive table, the one
@@ -682,7 +688,7 @@ impl WebPreset {
     /// resample method, the slices and the artboard.
     pub fn is_set_in(&self, current: &SaveForWebOptions) -> bool {
         let own = &self.options;
-        own == &SaveForWebOptions {
+        let current = SaveForWebOptions {
             percent: own.percent,
             size: own.size,
             constrain_proportions: own.constrain_proportions,
@@ -690,7 +696,8 @@ impl WebPreset {
             slices: own.slices.clone(),
             artboard: own.artboard,
             ..current.clone()
-        }
+        };
+        own.without_hidden_colors() == current.without_hidden_colors()
     }
 }
 

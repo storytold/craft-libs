@@ -758,6 +758,15 @@ fn restrictive_makes_the_color_count_automatic() {
     fixture.click(&field).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
     assert!(current(&host).automatic_colors(), "a cleared field is Auto again");
 
+    let mut automatic = gif(64);
+    automatic.color_table = ColorTable::Restrictive;
+    automatic.auto_colors = true;
+    let preset = WebPreset::new("Web", automatic);
+    assert!(preset.is_set_in(&current(&host)), "a count typed and cleared leaves the automatic preset named");
+    let mut counted = current(&host);
+    counted.auto_colors = false;
+    assert!(!preset.is_set_in(&counted), "a count in force is not the automatic preset");
+
     pick(&mut fixture, "Color Table", "Selective");
     assert!(!current(&host).automatic_colors(), "the other tables have no automatic count");
     assert_eq!(colors_field(&fixture), (Some(32.0), false), "and show their count");
@@ -767,6 +776,25 @@ fn restrictive_makes_the_color_count_automatic() {
     assert_eq!(saved.as_object_mut().expect("an object").remove("autoColors"), Some(false.into()));
     let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
     assert!(!read.auto_colors, "older settings keep a count");
+}
+
+/// While the count is automatic, a typed count waits for the commit: a draft that is rejected and abandoned leaves Auto
+/// on and files no Restore, so the host's edits of the generated table stay.
+#[trial]
+fn a_rejected_colors_draft_leaves_the_automatic_count() {
+    let mut options = gif(64);
+    options.color_table = ColorTable::Restrictive;
+    options.auto_colors = true;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    fixture.settle();
+    let _ = table_events(&host);
+    let (key, _) = named_node(&fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field");
+    fixture.click(&field).type_text("2").settle();
+    fixture.type_text("+x").settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(current(&host).automatic_colors(), "a rejected draft leaves Auto on");
+    assert!(table_events(&host).is_empty(), "and the host's table edits stay");
 }
 
 /// 4-Up's reduced panes are counts even when the current settings' count is automatic, so the host reduces to them.
@@ -804,6 +832,10 @@ fn automation_writes_follow_the_automatic_count() {
     assert!(!current(&host).automatic_colors(), "a count is a count again");
     assert_eq!(current(&host).colors, 32);
     assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "leaving the automatic count restores the generated table");
+
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    assert!(current(&host).automatic_colors(), "picking Restrictive again makes a count automatic again");
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "and restores the generated table");
 
     set("colorTable", serde_json::to_value(ColorTable::Selective).expect("the table serializes"));
     set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
