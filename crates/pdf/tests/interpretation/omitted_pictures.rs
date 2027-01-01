@@ -364,7 +364,8 @@ fn forms_with_no_box_that_are_too_long_to_judge_are_reported_not_dropped() {
 #[test]
 fn an_annotation_appearance_that_is_not_seen_is_silent() {
     // An empty box, a box off the page, and an appearance under hidden optional content.
-    for (rect, extra) in [("0 0 0 0", ""), ("100 100 104 102", ""), ("0 0 4 2", "/OC 9 0 R")] {
+    // A box just past the page, or only touching its edge, has no area on it.
+    for (rect, extra) in [("0 0 0 0", ""), ("100 100 104 102", ""), ("4.25 0 5 2", ""), ("4 0 5 2", ""), ("0 0 4 2", "/OC 9 0 R")] {
         let annot = format!("11 0 obj << /Type /Annot /Subtype /Square /Rect [{rect}] /AP << /N 12 0 R >> >> endobj\n");
         let form = stream(12, &format!("/Type /XObject /Subtype /Form {extra}"), "0 0 4 2 re f");
         assert_silent(&file("", "", "/Annots [11 0 R]", &format!("{annot}{form}")), 0);
@@ -400,4 +401,98 @@ fn a_null_mask_is_silent() {
     for key in ["/SMask null", "/Mask null"] {
         assert_silent(&file(IMAGE_RES, DO, "", &rgb_image(10, key)), 1);
     }
+}
+
+#[test]
+fn a_size_of_zero_is_silent_whatever_else_the_image_lacks() {
+    let tableless = "/ColorSpace [/Indexed /DeviceRGB 1] /BitsPerComponent 8";
+    for dict in [
+        "/Width 0 /ColorSpace /DeviceRGB /BitsPerComponent 8".to_string(),
+        "/Height 0 /ColorSpace /DeviceRGB /BitsPerComponent 8".to_string(),
+        format!("/Width 0 /Height 2 {tableless}"),
+        format!("/Width 2 /Height 0 {tableless}"),
+    ] {
+        let image = stream(10, &format!("/Type /XObject /Subtype /Image {dict}"), "");
+        assert_silent(&file(IMAGE_RES, DO, "", &image), 0);
+    }
+}
+
+#[test]
+fn a_tableless_indexed_image_with_a_size_is_still_reported() {
+    let dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace [/Indexed /DeviceRGB 1] /BitsPerComponent 8";
+    assert_reported(&file(IMAGE_RES, DO, "", &stream(10, dict, "AAAA")), FAILURE, 0);
+}
+
+#[test]
+fn a_mask_entry_that_is_no_stream_is_reported() {
+    for key in ["/SMask []", "/SMask [1 2]", "/SMask /Broken", "/Mask /Broken", "/SMask << /A 1 >>"] {
+        assert_reported(&file(IMAGE_RES, DO, "", &rgb_image(10, key)), FAILURE, 1);
+    }
+}
+
+/// A two-page file whose pages draw `first` and `second` under the same resources.
+fn two_pages(resources: &str, first: &str, second: &str, objects: &str) -> Vec<u8> {
+    let page = |n: u32, c: u32| {
+        format!("{n} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents {c} 0 R /Resources << {resources} >> >> endobj\n")
+    };
+    format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n{}{}{}{}{objects}trailer << /Root 1 0 R >>\n%%EOF",
+        page(3, 4),
+        stream(4, "", first),
+        page(5, 6),
+        stream(6, "", second)
+    )
+    .into_bytes()
+}
+
+/// What each page of `bytes` reports, all drawn with one context.
+fn reused_context(bytes: &[u8]) -> Vec<Vec<InterpreterWarning>> {
+    let pdf = craft_pdf::open_slice(bytes, None).unwrap();
+    let cache = InterpreterCache::new();
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let sink = warnings.clone();
+    let settings = InterpreterSettings { warning_sink: Arc::new(move |w| sink.lock().unwrap().push(w)), ..Default::default() };
+    let first = &pdf.pages()[0];
+    let mut context = Context::new(first.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, first.xref(), settings);
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            craft_pdf::interpret_page(page, &mut context, &mut Counter::default()).unwrap();
+            std::mem::take(&mut *warnings.lock().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_cut_reported_on_one_page_does_not_taint_the_next() {
+    // Page one names nothing readable; page two holds only a form with no box that paints nothing.
+    let form = stream(10, "/Type /XObject /Subtype /Form", "%nothing");
+    let bytes = two_pages("/XObject << /Im0 10 0 R >>", "/Gone Do", "/Im0 Do", &form);
+    let pages = reused_context(&bytes);
+    assert!(pages[0].iter().any(|w| matches!(w, InterpreterWarning::ContentTruncated)), "{:?}", pages[0]);
+    assert!(pages[1].is_empty(), "{:?}", pages[1]);
+}
+
+#[test]
+fn each_page_reads_its_own_allowance_to_judge_forms() {
+    // Five of these per page are read within the 8 MiB allowance; ten would not be, from one page.
+    let form = stream(10, "/Type /XObject /Subtype /Form", &format!("%{}", "x".repeat(1 << 20)));
+    let five = "/Im0 Do ".repeat(5);
+    let pages = reused_context(&two_pages("/XObject << /Im0 10 0 R >>", &five, &five, &form));
+    assert!(pages.iter().all(Vec::is_empty), "{pages:?}");
+}
+
+#[test]
+fn an_annotation_appearance_that_cannot_be_decoded_is_reported() {
+    // The appearance holds data its filter rejects, so its content cannot be read; the page's
+    // own content ended before the annotations were read.
+    let form = stream(12, "/Type /XObject /Subtype /Form /BBox [0 0 4 2] /Filter /ASCII85Decode", "}}}}}~>");
+    let page = |rect: &str| {
+        let annot = format!("11 0 obj << /Type /Annot /Subtype /Square /Rect [{rect}] /AP << /N 12 0 R >> >> endobj\n{form}");
+        file("", "", "/Annots [11 0 R]", &annot)
+    };
+    assert_reported(&page("0 0 4 2"), TRUNCATED, 0);
+    // Off the page, the same appearance leaves nothing out.
+    assert_silent(&page("100 100 104 102"), 0);
 }

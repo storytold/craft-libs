@@ -275,6 +275,8 @@ pub fn interpret_page<'a>(
     let _allowance = PageJbig2Work;
     // Craft patch (ICC fallback): and reports its own ICC profile fallbacks.
     crate::color::reset_icc_fallbacks();
+    // Craft patch (omission reports): and its reports of what it leaves out.
+    crate::context::reset_page_reports();
     let resources = page.resources();
     let mut content = page.content_reader();
     // PdfCraft patch: the page's own contents count against its content budget too, where they
