@@ -19,12 +19,16 @@ use std::sync::Arc;
 const RAIL: usize = 1;
 const WINDOW_AT: Rect = Rect { min: Pos2::new(100.0, 40.0), max: Pos2::new(148.0, 440.0) };
 
+/// A panel of the app's own beside the rail, and its window.
+const BESIDE: usize = 9;
+const BESIDE_AT: Rect = Rect { min: Pos2::new(250.0, 40.0), max: Pos2::new(500.0, 440.0) };
+
 #[derive(craft_ui::contract::PlainData)]
 struct Specs;
 
 impl PanelSpecs<usize> for Specs {
-    fn spec(&self, _: &usize) -> PanelSpec {
-        PanelSpec::new("Toolbar").grid(DockGrid::rail(4))
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        if *panel == BESIDE { PanelSpec::new("Other") } else { PanelSpec::new("Toolbar").grid(DockGrid::rail(4)) }
     }
 }
 
@@ -79,6 +83,8 @@ struct RailState {
     shown: Rc<Cell<Rect>>,
     /// The `interact_size.y` of the `Ui` the dock is shown in; the rail's measure adds it to the rail's height.
     interact: Rc<Cell<f32>>,
+    /// How many times the body of a panel other than the rail ran.
+    others: Rc<Cell<usize>>,
 }
 
 impl RailState {
@@ -95,13 +101,18 @@ struct Counted {
 }
 
 impl DockPanels<usize> for Counted {
-    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {
+        self.state.others.set(self.state.others.get() + 1);
+    }
 
     fn content(&self, _: &usize) -> Option<u64> {
         self.state.version.get()
     }
 
-    fn group_view(&mut self, _: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if panels.contains(&BESIDE) {
+            return None;
+        }
         let tools = self.state.tools.get();
         if self.slots.len() != usize::from(tools) {
             self.slots = Tracked::new(slots(tools));
@@ -128,15 +139,22 @@ fn counted(version: Option<u64>) -> (Fixture, RailState) {
 
 /// [`counted`] with the rail's spec from `specs`.
 fn counted_with<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S) -> (Fixture, RailState) {
+    counted_beside(version, specs, Vec::new())
+}
+
+/// [`counted_with`] with the windows `others` beside the rail's.
+fn counted_beside<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S, others: Vec<Floating<usize>>) -> (Fixture, RailState) {
     let state = RailState {
+        others: Rc::new(Cell::new(0)),
         version: Rc::new(Cell::new(version)),
         tools: Rc::new(Cell::new(4)),
         measures: Rc::new(Cell::new(0)),
         shown: Rc::new(Cell::new(Rect::NOTHING)),
         interact: Rc::new(Cell::new(18.0)),
     };
-    let layout = Layout::new(None, vec![Floating::new(1, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), WINDOW_AT)]);
-    let workspace = std::cell::RefCell::new(Arc::new(Workspace::new(layout)));
+    let mut windows = vec![Floating::new(1, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), WINDOW_AT)];
+    windows.extend(others);
+    let workspace = std::cell::RefCell::new(Arc::new(Workspace::new(Layout::new(None, windows))));
     let specs = Tracked::new(specs);
     let mut panels = Counted { slots: Tracked::new(slots(4)), last: Tracked::new(LastUsed::default()), state: state.clone() };
     let interact = state.interact.clone();
@@ -202,6 +220,19 @@ fn a_floating_rail_is_measured_again_after_input_runs_its_column() {
     fixture.frame(vec![moved(state.shown.get().center())]).idle(3);
     assert!(state.measures.get() > 0, "the run under the pointer measures the rail again");
     assert!(state.height() > before, "the window grows to the taller rail: {before} to {}", state.height());
+}
+
+/// Input that runs another window's column leaves the rail alone: only a run of its own column measures it again.
+#[trial]
+fn a_floating_rail_is_not_measured_again_when_another_window_runs() {
+    let other = Floating::new(2, Column::new(vec![Group::new(vec![BESIDE], 0)]), BESIDE_AT);
+    let (mut fixture, state) = counted_beside(Some(0), Specs, vec![other]);
+    fixture.idle(3);
+    state.measures.set(0);
+    state.others.set(0);
+    fixture.frame(vec![moved(BESIDE_AT.center())]).idle(3);
+    assert!(state.others.get() > 0, "the pointer runs the other window's column");
+    assert_eq!(state.measures.get(), 0, "the rail keeps its height");
 }
 
 /// A rail without a version is measured every pass, since the dock cannot tell when its content changes: a rail that
@@ -306,6 +337,7 @@ fn stored_with(at: Rect, mode: WorkspaceMode) -> (Fixture, Stored, RailState) {
         measures: Rc::new(Cell::new(0)),
         shown: Rc::new(Cell::new(Rect::NOTHING)),
         interact: Rc::new(Cell::new(18.0)),
+        others: Rc::new(Cell::new(0)),
     };
     let tabs = match mode {
         WorkspaceMode::HiddenTab => vec![RAIL, OTHER],

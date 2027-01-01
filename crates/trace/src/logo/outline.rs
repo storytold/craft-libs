@@ -80,9 +80,11 @@ fn sweep(pts: &[Point], c: Point) -> Option<(f64, f64)> {
     for p in pts.iter().skip(1) {
         let a = ang(p);
         let mut d = a - prev;
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d > std::f64::consts::PI {
             d -= std::f64::consts::TAU;
         }
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d < -std::f64::consts::PI {
             d += std::f64::consts::TAU;
         }

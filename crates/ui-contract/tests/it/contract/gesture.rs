@@ -1,6 +1,6 @@
 //! The gesture record a component reads: the value its running gesture began with.
 
-use craft_behavior::{CancelReason, EditEvent, Mixed};
+use craft_behavior::{CancelReason, EditEvent, EditPolicy, Mixed};
 use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Props as _, Role, Show as _};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::{Frames, trial};
@@ -113,6 +113,90 @@ fn a_canceled_gesture_shows_and_binds_the_value_it_began_with() {
     assert_eq!(canceled.shown, Some(Mixed::Same(Arc::new(4))), "the cancel pass shows it");
     assert_eq!(value, 4, "the binding takes it back");
     assert!(show(Step::Cancel, &mut value).events.is_empty(), "a cancel with no gesture reports nothing");
+}
+
+/// Shows one [`Dragger`] over `bind` for a frame and returns its events.
+fn drag_pass(frames: &mut Frames, step: Step, mut bind: Bind<'_, u8>) -> Vec<EditEvent<u8>> {
+    let mut before = None;
+    let mut events = Vec::new();
+    frames.frame(vec![], |ui| {
+        let out = Dragger { common: Common::new(), value: bind.reborrowed(), step, before: &mut before }.id_salt("dragger").show(ui);
+        events.extend(out.events.iter().cloned());
+    });
+    events
+}
+
+/// The one event is a host cancel, which carries no value to restore, since the app's own change stands.
+fn canceled_by_host(events: &[EditEvent<u8>]) -> bool {
+    matches!(events, [EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. }])
+}
+
+/// A host that changes a written-through field between a single value and a mixed one ends the running gesture and keeps
+/// its change, whether or not the gesture had written a value.
+#[trial]
+fn a_host_change_to_or_from_mixed_cancels_a_write_through_gesture() {
+    let through = EditPolicy::WriteThrough;
+    for (start, first, policy, host) in [
+        (Mixed::Same(4), Step::Propose(5), through, Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), through, Mixed::Mixed),
+        (Mixed::Same(4), Step::Begin, through, Mixed::Mixed),
+        (Mixed::Mixed, Step::Begin, through, Mixed::Same(7)),
+        // The proposal was not written yet, so an equal value in the field is the host's.
+        (Mixed::Mixed, Step::Propose(5), EditPolicy::OnCommit, Mixed::Same(5)),
+    ] {
+        let mut frames = Frames::new();
+        let mut field = start;
+        drag_pass(&mut frames, first, Bind::bound_mixed(&mut field).policy(policy));
+        let kept = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field).policy(policy));
+        assert!(kept.is_empty(), "{start:?}: the gesture runs on while the host changes nothing: {kept:?}");
+        field = host;
+        let events = drag_pass(&mut frames, Step::Idle, Bind::bound_mixed(&mut field).policy(policy));
+        assert!(canceled_by_host(&events), "{start:?} to {host:?}: {events:?}");
+        assert_eq!(field, host, "{start:?} to {host:?}: the host's change stands");
+    }
+}
+
+/// A given binding ends the gesture when the app changes the value between a single and a mixed one, also after it
+/// applied a proposal and before the gesture proposed one.
+#[trial]
+fn a_host_change_to_or_from_mixed_cancels_a_given_gesture() {
+    for (start, first, applied, host) in [
+        (Mixed::Same(4), Step::Propose(5), Some(Mixed::Same(4)), Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), Some(Mixed::Same(5)), Mixed::Mixed),
+        (Mixed::Mixed, Step::Propose(5), Some(Mixed::Mixed), Mixed::Same(7)),
+        (Mixed::Mixed, Step::Begin, None, Mixed::Same(7)),
+    ] {
+        let mut frames = Frames::new();
+        drag_pass(&mut frames, first, Bind::given(start));
+        if let Some(applied) = applied {
+            let kept = drag_pass(&mut frames, Step::Idle, Bind::given(applied));
+            assert!(kept.is_empty(), "{start:?} then {applied:?}: the gesture runs on: {kept:?}");
+        }
+        let events = drag_pass(&mut frames, Step::Idle, Bind::given(host));
+        assert!(canceled_by_host(&events), "{start:?}, {applied:?}, then {host:?}: {events:?}");
+    }
+}
+
+/// A mixed value that stays mixed because the app takes only the commit is no host change, for a given binding and for a
+/// field written on commit.
+#[trial]
+fn a_value_that_stays_mixed_until_the_commit_keeps_the_gesture() {
+    for given in [true, false] {
+        let mut frames = Frames::new();
+        let mut field = Mixed::Mixed;
+        for step in [Step::Propose(5), Step::Propose(6), Step::Idle, Step::Commit] {
+            assert_eq!(field, Mixed::Mixed, "given {given}: nothing is written before the commit");
+            let bind = if given { Bind::given(field) } else { Bind::bound_mixed(&mut field).policy(EditPolicy::OnCommit) };
+            let events = drag_pass(&mut frames, step, bind);
+            assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "given {given}: no cancel: {events:?}");
+            if matches!(step, Step::Commit) {
+                assert!(
+                    matches!(events.as_slice(), [EditEvent::Commit { before: Mixed::Mixed, after: 6, .. }]),
+                    "given {given}: the last proposal is committed over the mixed value: {events:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A gesture that changes nothing is still a gesture: `begin` reports its `Begin`, and its commit carries the value it

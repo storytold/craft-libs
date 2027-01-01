@@ -41,7 +41,7 @@ use crate::Format;
 use crate::cicp::Cicp;
 use crate::error::CodecError;
 use crate::image::{ChannelLayout, Image, Metadata, SampleType};
-use crate::options::Limits;
+use crate::options::{Limits, alloc_empty, alloc_zeroed};
 
 const F: Format = Format::Avif;
 /// Deepest box nesting followed (meta → iprp → ipco → property is 4).
@@ -187,8 +187,9 @@ struct Stored {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Transform {
-    /// Clean aperture: width, height, horizontal and vertical offset of the centre.
-    Clap { w: f64, h: f64, dx: f64, dy: f64 },
+    /// Clean aperture: width, height, horizontal and vertical offset of the centre, each as a
+    /// numerator and a nonzero denominator in lowest terms, so that equal fractions compare equal.
+    Clap { w: (u32, u32), h: (u32, u32), dx: (i32, u32), dy: (i32, u32) },
     /// Anticlockwise rotation by `n` × 90°.
     Rot(u8),
     /// Mirror, as HEIF amendment 2, libheif and libavif read it: 0 = top and bottom exchanged,
@@ -417,17 +418,25 @@ fn parse_prop(t: &[u8; 4], b: &[u8]) -> Result<Prop> {
         b"clap" => {
             // Width and height are unsigned fractions; the centre offsets have signed numerators
             // (and unsigned denominators), as libavif and libheif read them.
-            let mut q = |signed: bool| -> Result<f64> {
-                let raw = r.u32()?;
-                let n = if signed { f64::from(raw as i32) } else { f64::from(raw) };
-                let d = r.u32()?;
+            let mut fraction = || -> Result<(u32, u32)> {
+                let (n, d) = (r.u32()?, r.u32()?);
                 if d == 0 {
                     return Err(bad("clap with a zero denominator"));
                 }
-                Ok(n / f64::from(d))
+                Ok((n, d))
             };
-            let (w, h, dx, dy) = (q(false)?, q(false)?, q(true)?, q(true)?);
-            Prop::T(Transform::Clap { w, h, dx, dy })
+            let (w, h, dx, dy) = (fraction()?, fraction()?, fraction()?, fraction()?);
+            let size = |(n, d): (u32, u32)| {
+                let common = common_divisor(n, d);
+                (n / common, d / common)
+            };
+            let offset = |(n, d): (u32, u32)| {
+                let n = n as i32;
+                let common = common_divisor(n.unsigned_abs(), d);
+                // In 64 bits: the divisor can be 2^31, which is not an `i32`.
+                ((i64::from(n) / i64::from(common)) as i32, d / common)
+            };
+            Prop::T(Transform::Clap { w: size(w), h: size(h), dx: offset(dx), dy: offset(dy) })
         }
         _ => Prop::Other,
     })
@@ -550,19 +559,54 @@ fn item_size(c: &Container, id: u32) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
+/// The greatest common divisor of `a` and `b`, which is above zero when `b` is.
+fn common_divisor(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// The first pixel and the length that a `clap` box keeps of one side of an image, `full` pixels
+/// long: `size` is the aperture's length, and `offset` the distance of its center from the image's.
+/// Both results are rounded to whole pixels. It is `None` for an aperture below one pixel, and for one
+/// with an end half a pixel or more outside the image, which no rounding brings back. The fractions
+/// are compared as integers, so an end at exactly half a pixel is found.
+fn aperture(full: usize, size: (u32, u32), offset: (i32, u32)) -> Option<(usize, usize)> {
+    let full = full as i128;
+    let (size, size_den) = (i128::from(size.0), i128::from(size.1));
+    let (offset, offset_den) = (i128::from(offset.0), i128::from(offset.1));
+    // `size`, twice `offset` and `full + 1` over the denominator `size_den * offset_den`. The
+    // aperture ends less than half a pixel outside the image when size ± 2 offset < full + 1.
+    let (length, shift, room) = (size * offset_den, 2 * offset * size_den, (full + 1) * size_den * offset_den);
+    if size < size_den || length - shift >= room || length + shift >= room {
+        return None;
+    }
+    let kept = ((2 * size + size_den) / (2 * size_den)).min(full);
+    // (full - kept) / 2 + offset, rounded. A negative sum is moved to the first pixel.
+    let twice_start = (full - kept) * offset_den + 2 * offset;
+    let start = ((twice_start + offset_den) / (2 * offset_den)).clamp(0, full - kept);
+    Some((start as usize, kept as usize))
+}
+
+/// The columns and rows that a `clap` box keeps of a `w` × `h` image, each as [`aperture`] gives them.
+/// A box that is impossible on either side keeps the whole image.
+fn kept_by_clap((w, h): (usize, usize), (cw, ch): ((u32, u32), (u32, u32)), (dx, dy): ((i32, u32), (i32, u32))) -> [(usize, usize); 2] {
+    aperture(w, cw, dx).zip(aperture(h, ch, dy)).map_or([(0, w), (0, h)], |(columns, rows)| [columns, rows])
+}
+
 /// The size after `clap` / `irot`, from a stored size.
-fn displayed(mut w: u32, mut h: u32, ts: &[Transform]) -> (u32, u32) {
+fn displayed(w: u32, h: u32, ts: &[Transform]) -> (u32, u32) {
+    let (mut w, mut h) = (w as usize, h as usize);
     for t in ts {
         match *t {
-            Transform::Clap { w: cw, h: ch, .. } if cw >= 1.0 && ch >= 1.0 && cw.is_finite() && ch.is_finite() => {
-                w = (cw.round() as u32).clamp(1, w);
-                h = (ch.round() as u32).clamp(1, h);
-            }
+            Transform::Clap { w: cw, h: ch, dx, dy } => [(_, w), (_, h)] = kept_by_clap((w, h), (cw, ch), (dx, dy)),
             Transform::Rot(n) if n % 2 == 1 => std::mem::swap(&mut w, &mut h),
-            _ => {}
+            Transform::Rot(_) | Transform::Mir(_) => {}
         }
     }
-    (w, h)
+    // No transform makes a side longer than the image's longer one.
+    (w as u32, h as u32)
 }
 
 /// (rows, columns, output size) of a `grid` item.
@@ -790,12 +834,13 @@ fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
-/// Where a decoded picture goes: an interleaved 16-bit canvas of `ch` channels.
+/// Where a decoded picture goes: an interleaved 16-bit canvas of `ch` channels, each sample as the
+/// two native-order bytes that an [`Image`] holds.
 struct Canvas {
     w: usize,
     h: usize,
     ch: usize,
-    data: Vec<u16>,
+    data: Vec<[u8; 2]>,
 }
 
 impl Canvas {
@@ -803,7 +848,13 @@ impl Canvas {
         limits.check(w, h, layout, SampleType::U16)?;
         let (w, h, ch) = (w as usize, h as usize, layout.channels());
         let len = w.checked_mul(h).and_then(|n| n.checked_mul(ch)).ok_or_else(|| bad("image too large"))?;
-        Ok(Canvas { w, h, ch, data: vec![0; len] })
+        Ok(Canvas { w, h, ch, data: alloc_zeroed(len)? })
+    }
+
+    /// The canvas as an image. The image takes the canvas's buffer when `bits` is above 8.
+    fn into_image(self, layout: ChannelLayout, bits: u8) -> Result<Image> {
+        let image = Image::from_raw(self.w as u32, self.h as u32, layout, SampleType::U16, self.data.into_flattened())?;
+        if bits > 8 { Ok(image) } else { image.try_convert(layout, SampleType::U8) }
     }
 
     /// The picture's YCbCr as non-linear R'G'B' into channels 0..3, its top-left at (x0, y0).
@@ -831,7 +882,7 @@ impl Canvas {
                 };
                 let o = ((y0 + y) * self.w + x0 + x) * self.ch;
                 for (d, v) in self.data[o..o + 3].iter_mut().zip(rgb) {
-                    *d = to_u16(v);
+                    *d = to_u16(v).to_ne_bytes();
                 }
             }
         }
@@ -844,7 +895,7 @@ impl Canvas {
         for y in 0..p.h.min(self.h.saturating_sub(y0)) {
             for x in 0..p.w.min(self.w.saturating_sub(x0)) {
                 let a = (f32::from(p.planes[0][y * p.w + x]) - lv.yoff) / lv.yrange;
-                self.data[((y0 + y) * self.w + x0 + x) * self.ch + 3] = to_u16(a);
+                self.data[((y0 + y) * self.w + x0 + x) * self.ch + 3] = to_u16(a).to_ne_bytes();
             }
         }
     }
@@ -988,38 +1039,34 @@ fn render(
 }
 
 /// Applies the container's transforms in order to an interleaved canvas.
-fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Canvas {
+fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Result<Canvas> {
     for t in ts {
         cv = match *t {
-            Transform::Clap { w, h, dx, dy } => clap(cv, w, h, dx, dy),
-            Transform::Rot(n) => (0..n).fold(cv, |cv, _| rotate(cv)),
+            Transform::Clap { w, h, dx, dy } => clap(cv, w, h, dx, dy)?,
+            Transform::Rot(n) => (0..n).try_fold(cv, |cv, _| rotate(cv))?,
             Transform::Mir(axis) => mirror(cv, axis),
         };
     }
-    cv
+    Ok(cv)
 }
 
-fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Canvas {
-    if !(cw >= 1.0 && chh >= 1.0 && cw.is_finite() && chh.is_finite() && dx.is_finite() && dy.is_finite()) {
-        return cv;
+fn clap(cv: Canvas, cw: (u32, u32), chh: (u32, u32), dx: (i32, u32), dy: (i32, u32)) -> Result<Canvas> {
+    let (w, ch) = (cv.w, cv.ch);
+    let [(x0, nw), (y0, nh)] = kept_by_clap((w, cv.h), (cw, chh), (dx, dy));
+    if (nw, nh) == (w, cv.h) {
+        return Ok(cv);
     }
-    let (w, h, ch) = (cv.w, cv.h, cv.ch);
-    let nw = (cw.round() as usize).clamp(1, w);
-    let nh = (chh.round() as usize).clamp(1, h);
-    // The centre of the aperture is the image centre plus the offset.
-    let x0 = ((w as f64 - 1.0) / 2.0 + dx - (nw as f64 - 1.0) / 2.0).round().clamp(0.0, (w - nw) as f64) as usize;
-    let y0 = ((h as f64 - 1.0) / 2.0 + dy - (nh as f64 - 1.0) / 2.0).round().clamp(0.0, (h - nh) as f64) as usize;
-    let mut data = Vec::with_capacity(nw * nh * ch);
+    let mut data = alloc_empty(nw * nh * ch)?;
     for y in y0..y0 + nh {
         data.extend_from_slice(&cv.data[(y * w + x0) * ch..(y * w + x0 + nw) * ch]);
     }
-    Canvas { w: nw, h: nh, ch, data }
+    Ok(Canvas { w: nw, h: nh, ch, data })
 }
 
 /// 90° anticlockwise: (x, y) → (y, w - 1 - x), the new size h × w.
-fn rotate(cv: Canvas) -> Canvas {
+fn rotate(cv: Canvas) -> Result<Canvas> {
     let (w, h, ch) = (cv.w, cv.h, cv.ch);
-    let mut data = vec![0u16; cv.data.len()];
+    let mut data = alloc_zeroed::<[u8; 2]>(cv.data.len())?;
     for y in 0..h {
         for x in 0..w {
             let d = ((w - 1 - x) * h + y) * ch;
@@ -1027,7 +1074,7 @@ fn rotate(cv: Canvas) -> Canvas {
             data[d..d + ch].copy_from_slice(&cv.data[s..s + ch]);
         }
     }
-    Canvas { w: h, h: w, ch, data }
+    Ok(Canvas { w: h, h: w, ch, data })
 }
 
 fn mirror(mut cv: Canvas, axis: u8) -> Canvas {
@@ -1052,12 +1099,12 @@ fn mirror(mut cv: Canvas, axis: u8) -> Canvas {
 /// Straight colour from colour premultiplied by alpha.
 fn unpremultiply(cv: &mut Canvas) {
     for px in cv.data.as_chunks_mut::<4>().0 {
-        let a = u32::from(px[3]);
+        let a = u32::from(u16::from_ne_bytes(px[3]));
         if a == 0 {
             continue;
         }
         for v in &mut px[..3] {
-            *v = (u32::from(*v) * 65535 / a).min(65535) as u16;
+            *v = ((u32::from(u16::from_ne_bytes(*v)) * 65535 / a).min(65535) as u16).to_ne_bytes();
         }
     }
 }
@@ -1116,12 +1163,10 @@ pub(crate) fn decode_with_depth(bytes: &[u8], limits: &Limits, keep_orientation:
     // The decoder's frames aren't needed any more.
     drop(stills);
     if !keep_orientation {
-        canvas = apply_transforms(canvas, &transforms);
+        canvas = apply_transforms(canvas, &transforms)?;
     }
-    let (w, h) = (canvas.w as u32, canvas.h as u32);
-    let image = Image::from_u16(w, h, layout, &canvas.data)?;
-    drop(canvas);
-    let mut img = if bits > 8 { image } else { image.convert(layout, SampleType::U8) };
+    let mut img = canvas.into_image(layout, bits)?;
+    let (w, h) = img.dimensions();
     let cicp = file_cicp.unwrap_or(stream_cicp);
     img.icc = c.icc(id);
     img.cicp = Some(cicp);
@@ -1416,7 +1461,7 @@ mod tests {
             for y in 0..30 {
                 for x in 0..80 {
                     let s = ((y % 17) * 33 + x % 33) * 3;
-                    let got: Vec<u8> = canvas.data[(y * 80 + x) * 3..][..3].iter().map(|&v| (v >> 8) as u8).collect();
+                    let got: Vec<u8> = canvas.data[(y * 80 + x) * 3..][..3].iter().map(|&v| (u16::from_ne_bytes(v) >> 8) as u8).collect();
                     assert_eq!(got, &QUAD_SOURCE[s..s + 3], "({x}, {y})");
                 }
             }
@@ -1658,22 +1703,179 @@ mod tests {
         assert!(matches!(crate::decode(&with(&[1, 2], &[1, 2, 3, 4])), Err(CodecError::Unsupported { .. })));
     }
 
+    /// An alpha plane whose `clap` writes the image's fractions with other numbers has the image's
+    /// aperture. One with other values is refused.
+    #[test]
+    fn feature_config_alpha_with_equal_aperture_fractions_opens() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        let auxc = fbx(b"auxC", b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0");
+        let with = |colour: [u32; 8], alpha: [u32; 8]| {
+            let props = [ispe(33, 17), av1c.clone(), auxc.clone(), clap_box(colour), clap_box(alpha)];
+            build(&[(1, b"av01", &av1, &[1, 2, 4]), (2, b"av01", &av1, &[1, 2, 3, 5])], &props, &[(b"auxl", 2, &[1])])
+        };
+        let minus = |n: i32| (-n) as u32;
+        let clap = [31, 1, 15, 1, minus(1), 2, 0, 1];
+        for (lowest, other) in [
+            (clap, [62, 2, 15, 1, minus(1), 2, 0, 1]),
+            (clap, [31, 1, 45, 3, minus(1), 2, 0, 1]),
+            (clap, [31, 1, 15, 1, minus(3), 6, 0, 1]),
+            (clap, [31, 1, 15, 1, minus(1), 2, 0, 7]),
+            // the lowest numerator there is
+            ([31, 1, 15, 1, minus(1), 1, 0, 1], [31, 1, 15, 1, i32::MIN as u32, 1 << 31, 0, 1]),
+        ] {
+            let expected = crate::decode(&with(lowest, lowest)).unwrap();
+            assert_eq!((expected.dimensions(), expected.layout()), ((31, 15), ChannelLayout::Rgba));
+            for file in [with(lowest, other), with(other, lowest)] {
+                let image = crate::decode(&file).unwrap();
+                assert_eq!(image.dimensions(), (31, 15), "{other:?}");
+                assert_eq!(image.to_rgba8(), expected.to_rgba8(), "{other:?}");
+            }
+        }
+        for alpha in [[61, 2, 15, 1, minus(1), 2, 0, 1], [31, 1, 15, 1, 1, 2, 0, 1]] {
+            assert!(matches!(crate::decode(&with(clap, alpha)), Err(CodecError::Unsupported { .. })), "{alpha:?}");
+        }
+    }
+
     #[test]
     fn feature_config_transforms_rotate_mirror_and_crop() {
         // 3 × 2, one channel, value = index
-        let cv = || Canvas { w: 3, h: 2, ch: 1, data: (0..6).collect() };
-        let r = apply_transforms(cv(), &[Transform::Rot(1)]);
+        let apply = |t: Transform| {
+            let cv = Canvas { w: 3, h: 2, ch: 1, data: (0..6u16).map(u16::to_ne_bytes).collect() };
+            let r = apply_transforms(cv, &[t]).unwrap();
+            (r.w, r.h, r.data.into_iter().map(u16::from_ne_bytes).collect::<Vec<_>>())
+        };
         // anticlockwise: the right column becomes the top row
-        assert_eq!((r.w, r.h, r.data), (2, 3, vec![2, 5, 1, 4, 0, 3]));
+        assert_eq!(apply(Transform::Rot(1)), (2, 3, vec![2, 5, 1, 4, 0, 3]));
         // axis 0 exchanges top and bottom, axis 1 left and right (libheif's and libavif's reading)
-        assert_eq!(apply_transforms(cv(), &[Transform::Mir(0)]).data, vec![3, 4, 5, 0, 1, 2]);
-        assert_eq!(apply_transforms(cv(), &[Transform::Mir(1)]).data, vec![2, 1, 0, 5, 4, 3]);
-        let c = apply_transforms(cv(), &[Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 }]);
-        assert_eq!((c.w, c.h), (1, 1));
-        assert!(c.data == [2] || c.data == [5]);
+        assert_eq!(apply(Transform::Mir(0)).2, [3, 4, 5, 0, 1, 2]);
+        assert_eq!(apply(Transform::Mir(1)).2, [2, 1, 0, 5, 4, 3]);
+        let (w, h, data) = apply(Transform::Clap { w: (1, 1), h: (1, 1), dx: (1, 1), dy: (0, 1) });
+        assert_eq!((w, h), (1, 1));
+        assert!(data == [2] || data == [5]);
+        // The rounded start is 2, but keeping two columns requires starting at 1.
+        assert_eq!(apply(Transform::Clap { w: (8, 5), h: (2, 1), dx: (1, 1), dy: (0, 1) }), (2, 2, vec![1, 2, 4, 5]));
         assert_eq!(displayed(3, 2, &[Transform::Rot(3)]), (2, 3));
-        // A non-finite or empty aperture is ignored.
-        assert_eq!(apply_transforms(cv(), &[Transform::Clap { w: f64::NAN, h: 1.0, dx: 0.0, dy: 0.0 }]).data.len(), 6);
+    }
+
+    /// The size from the boxes and the decoded picture agree on every aperture. One that is empty,
+    /// larger than the image or partly outside it on either side crops nothing, and the transforms
+    /// after it still apply.
+    #[test]
+    fn feature_config_an_impossible_clean_aperture_keeps_the_whole_image() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        let props = |clap: [u32; 8]| [ispe(33, 17), av1c.clone(), clap_box(clap), bx(b"irot", &[1])];
+        let with = |clap: [u32; 8]| build(&[(1, b"av01", &av1, &[1, 2, 3])], &props(clap), &[]);
+        let turned = |clap: [u32; 8]| build(&[(1, b"av01", &av1, &[1, 2, 3, 4])], &props(clap), &[]);
+        let minus = |n: i32| (-n) as u32;
+        for (clap, size) in [
+            ([33, 1, 17, 1, 0, 1, 0, 1], (33, 17)),
+            // against the left and the lower edge
+            ([31, 1, 15, 1, minus(1), 1, 1, 1], (31, 15)),
+            // one pixel in the first corner
+            ([1, 1, 1, 1, minus(16), 1, minus(8), 1], (1, 1)),
+            // an even length of an odd side, half a pixel from the center
+            ([32, 1, 16, 1, minus(1), 2, 1, 2], (32, 16)),
+            // 33.25 pixels, and 31.6 pixels up to 0.1 pixels from the right edge
+            ([133, 4, 17, 1, 0, 1, 0, 1], (33, 17)),
+            ([158, 5, 17, 1, 3, 5, 0, 1], (32, 17)),
+            // 31.4 pixels up to 0.49 pixels outside the left and the right edge
+            ([157, 5, 17, 1, minus(129), 100, 0, 1], (31, 17)),
+            ([157, 5, 17, 1, 129, 100, 0, 1], (31, 17)),
+        ] {
+            let file = with(clap);
+            assert_eq!(crate::probe_size(&file).unwrap(), size, "{clap:?}");
+            assert_eq!(crate::decode(&file).unwrap().dimensions(), size, "{clap:?}");
+        }
+        let whole_turned = rgb8(&crate::decode(&turned([33, 1, 17, 1, 0, 1, 0, 1])).unwrap());
+        for clap in [
+            // an empty side, and one below a pixel
+            [0, 1, 17, 1, 0, 1, 0, 1],
+            [33, 1, 2, 3, 0, 1, 0, 1],
+            // larger than the image
+            [34, 1, 17, 1, 0, 1, 0, 1],
+            [33, 1, 18, 1, 0, 1, 0, 1],
+            // half a pixel past the left edge
+            [33, 1, 17, 1, minus(1), 2, 0, 1],
+            // 31.4 columns or 15.4 rows, half a pixel past the left, right, upper and lower edges
+            [157, 5, 17, 1, minus(13), 10, 0, 1],
+            [157, 5, 17, 1, 13, 10, 0, 1],
+            [33, 1, 77, 5, 0, 1, minus(13), 10],
+            [33, 1, 77, 5, 0, 1, 13, 10],
+            // past the left, right, upper and lower edges
+            [31, 1, 15, 1, minus(2), 1, 0, 1],
+            [31, 1, 15, 1, 2, 1, 0, 1],
+            [31, 1, 15, 1, 0, 1, minus(2), 1],
+            [31, 1, 15, 1, 0, 1, 2, 1],
+        ] {
+            let file = with(clap);
+            assert_eq!(crate::probe_size(&file).unwrap(), (33, 17), "{clap:?}");
+            let image = crate::decode(&file).unwrap();
+            assert_eq!(image.dimensions(), (33, 17), "{clap:?}");
+            assert_eq!(rgb8(&image), QUAD_SOURCE, "{clap:?}");
+            let file = turned(clap);
+            assert_eq!(crate::probe_size(&file).unwrap(), (17, 33), "{clap:?}");
+            let image = crate::decode(&file).unwrap();
+            assert_eq!(image.dimensions(), (17, 33), "{clap:?}");
+            assert_eq!(rgb8(&image), whole_turned, "{clap:?}");
+        }
+        // A box with a zero denominator does not state a rectangle. The file is refused, as a HEIF
+        // file with such a box is.
+        for denominator in [1, 3, 5, 7] {
+            let mut clap = [31, 1, 15, 1, 0, 1, 0, 1];
+            clap[denominator] = 0;
+            let file = with(clap);
+            for r in [crate::probe_size(&file).map(|_| ()), crate::decode(&file).map(|_| ())] {
+                assert!(matches!(&r, Err(CodecError::Malformed { .. })), "{clap:?}: {r:?}");
+            }
+        }
+        // The aperture is measured on the image as the transforms before it leave it.
+        let clap = Transform::Clap { w: (15, 1), h: (31, 1), dx: (0, 1), dy: (0, 1) };
+        assert_eq!(displayed(33, 17, &[Transform::Rot(1), clap]), (15, 31));
+        assert_eq!(displayed(33, 17, &[clap, Transform::Rot(1)]), (17, 33));
+        // The largest fractions fit the arithmetic.
+        let (side, most) = (u32::MAX as usize, u32::MAX);
+        assert_eq!(aperture(side, (most, 1), (0, most)), Some((0, side)));
+        assert_eq!(aperture(side, (most, most), (i32::MIN, most)), Some((side / 2 - 1, 1)));
+        assert_eq!(aperture(side, (most, 1), (i32::MIN, 1)), None);
+        assert_eq!(aperture(side, (most, 1), (i32::MAX, 1)), None);
+    }
+
+    #[test]
+    fn feature_config_a_deep_canvas_becomes_the_image_without_a_copy() {
+        let canvas = || {
+            let mut canvas = Canvas::new(2, 1, ChannelLayout::Rgb, &Limits::default()).unwrap();
+            canvas.data = [0, 257, 65535, 128 * 257, 300, 1].map(u16::to_ne_bytes).to_vec();
+            canvas
+        };
+        let deep = canvas();
+        let buffer = deep.data.as_ptr().cast::<u8>();
+        let image = deep.into_image(ChannelLayout::Rgb, 10).unwrap();
+        assert_eq!(image.data().as_ptr(), buffer);
+        assert_eq!(image.to_u16_samples().unwrap(), [0, 257, 65535, 128 * 257, 300, 1]);
+        assert_eq!(canvas().into_image(ChannelLayout::Rgb, 8).unwrap().as_u8().unwrap(), [0, 1, 255, 128, 1, 0]);
+    }
+
+    /// Premultiplied color is divided by its alpha. A pixel with no alpha keeps its samples.
+    #[test]
+    fn feature_config_premultiplied_samples_become_straight() {
+        let mut canvas = Canvas::new(2, 1, ChannelLayout::Rgba, &Limits::default()).unwrap();
+        canvas.data = [0x1234, 0x0001, 0x9000, 0x8000, 0x1234, 1, 2, 0].map(u16::to_ne_bytes).to_vec();
+        unpremultiply(&mut canvas);
+        let samples: Vec<u16> = canvas.data.iter().map(|b| u16::from_ne_bytes(*b)).collect();
+        assert_eq!(samples, [0x2467, 1, 0xFFFF, 0x8000, 0x1234, 1, 2, 0]);
+    }
+
+    /// A refused canvas, turned canvas, cropped canvas or 8-bit copy is an error, and does not abort.
+    #[test]
+    fn feature_config_a_refused_allocation_is_an_error() {
+        let decoded = || {
+            let canvas = Canvas::new(4, 2, ChannelLayout::Rgb, &Limits::default())?;
+            let canvas = apply_transforms(canvas, &[Transform::Clap { w: (2, 1), h: (2, 1), dx: (0, 1), dy: (0, 1) }, Transform::Rot(1)])?;
+            canvas.into_image(ChannelLayout::Rgb, 8)
+        };
+        assert_eq!(crate::options::refusal::count(decoded), 4);
     }
 
     #[test]

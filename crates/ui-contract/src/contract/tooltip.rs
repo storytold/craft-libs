@@ -5,6 +5,11 @@
 //! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
 //! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
 //! swatch, a select's list) is not covered.
+//! Typing into a control hides its tooltip too, also with the pointer elsewhere, so the card covers nothing beside the
+//! field while a value is typed. It stays hidden until neither the pointer nor the keyboard is on the control, or the
+//! pointer comes back to it once the typing has ended. A validity message still shows: it is about what is typed. So
+//! does the tooltip of a part the pointer rests on, such as a clear button. Neither lifts the hiding of the control's
+//! own. Keys sent to a dimmed or read-only field are no typing, so the tooltip that says why a field is dimmed stays.
 //! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
 //! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
 //! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
@@ -21,10 +26,15 @@
 //! the part nor the component has a tooltip: a select narrower than its picked entry.
 //! A field (a container with a side label) shows its tooltip while it is hovered. A control inside that takes the
 //! pointer covers it, so such a control with no text of its own to show (no tooltip, command hint, unpainted label or
-//! cut text) shows the field's, as it does with the keyboard on it.
+//! cut text) shows the field's, as it does with the keyboard on it. An unpainted label that only repeats the field's
+//! caption gives way to the field's tooltip, and any unpainted label to the reason of a disabled field. The field's
+//! caption shows it too, unless the caption is cut or has a tooltip of its own. The caption of a leaf child shows the
+//! child's reason (`TooltipSpec::disabled_text`) while the child is disabled.
 //! A tooltip the pointer opened stands clear of the pointer's picture ([`PointerExtent`]) where the pointer was when it
 //! opened: past the picture on its side, or on the other side when only that has the room. One that is whole on
 //! neither side stays at the control. A tooltip the keyboard opened hangs at the control wherever the pointer is.
+//! A component that draws its content in one part of a wider hit area hangs its own tooltip from that part
+//! (`Component::tooltip_anchor`).
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -49,7 +59,8 @@ use craft_behavior::{Metrics, OwnerClass};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
-/// Seconds the pointer rests on a component before its tooltip shows.
+/// Seconds the pointer rests on a component before its tooltip shows, unless the tooltip sets its own
+/// ([`TooltipSpec::delay`]).
 pub const DELAY: f64 = 0.6;
 /// Seconds after a tooltip hides during which the next one shows at once.
 pub const GRACE: f64 = 0.3;
@@ -64,6 +75,14 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// Typing hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on the component, or the
+    /// pointer comes to it with no typing open. It outlasts a change of subject, and hides neither a validity message nor
+    /// the tooltip of a part the pointer is on.
+    typed: bool,
+    /// The text was the component's validity message in the last pass.
+    validity: bool,
+    /// The pointer was on the component, its subject or the subject before, in the last pass.
+    pointer_on: bool,
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
@@ -88,6 +107,8 @@ pub(crate) struct TipIn<'a> {
     pub shows_label: bool,
     /// The type is a canvas control (`Meta::CANVAS_CONTROL`): its label is never its tooltip.
     pub canvas_control: bool,
+    /// Where the component's own tooltip hangs (`Component::tooltip_anchor`); `None` for its whole rect.
+    pub anchor: Option<Rect>,
     /// The validity message no enclosing container shows as its status line (step 16's report).
     pub message: Option<String>,
 }
@@ -119,8 +140,8 @@ pub(crate) fn resolve_spec(env: &crate::runtime::env::EnvView<'_>, spec: &Toolti
 }
 
 /// The text the component's own tooltip shows, or `None` when it has none: its validity message when no container
-/// shows it (`message`); else a base text with the bound command's chord, and the bound command's hint on a line
-/// after it; else, with no base text, the hint alone with the chord. The base is the tooltip's text, or its disabled
+/// shows it (`message`); else a base text with the bound command's chords, and the bound command's hint on a line
+/// after it; else, with no base text, the hint alone with the chords. The base is the tooltip's text, or its disabled
 /// text while disabled; else the full label when the paint cut it, or its own label when the component declares it
 /// paints no label (`shows_label`), its face dropped the label (`PaintRecord::label_dropped`) or its command has a
 /// hint that is not shown alone (`CommandState::hint_alone`).
@@ -161,10 +182,7 @@ fn text_of(
     };
     let command = core.command.as_deref();
     let platform = crate::runtime::windows::os_of(&core.ctx);
-    let chorded = |text: &str| match command.and_then(|command| command.chord.as_ref()) {
-        Some(chord) => with_chord(text, chord, platform),
-        None => text.to_owned(),
-    };
+    let chorded = |text: &str| with_chords(text, command.map_or(&[][..], |command| &*command.chords), platform);
     match (base, hint) {
         (Some(base), Some(hint)) => Some(format!("{}\n{hint}", chorded(&base))),
         (Some(base), None) => Some(chorded(&base)),
@@ -175,7 +193,13 @@ fn text_of(
 
 /// A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
 pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String {
-    format!("{base} ({})", chord.display(os))
+    with_chords(base, std::slice::from_ref(chord), os)
+}
+
+/// A tooltip's text followed by every chord that does the same (`ResolvedCommand::chords`): "Search (⇧⌘/, F1)". The
+/// text alone for no chord.
+pub fn with_chords(base: &str, chords: &[craft_keymap::Chord], os: craft_keymap::Platform) -> String {
+    if chords.is_empty() { base.to_owned() } else { format!("{base} ({})", craft_keymap::Chord::display_list(chords, os)) }
 }
 
 /// The tooltip of a member of a collection's run (`Collection::MEMBERS`) the pointer rests on: shown by the
@@ -247,6 +271,13 @@ fn face_cut(core: &super::CxCore<'_>, keyboard: bool, single: bool) -> Option<Fa
     }
 }
 
+/// Whether the field of `tip` shows its tooltip under the pointer itself, by the rule [`run`] applies to it. egui's own
+/// response is no answer for a disabled field: egui reports one hovered under a disabled control, which senses no press
+/// there, while the arena gives the pointer to the control.
+fn field_hovered(ctx: &egui::Context, tip: &scope::FieldTip) -> bool {
+    if tip.enabled { ctx.read_response(tip.field).is_some_and(|response| response.hovered()) } else { pointer::hovers(ctx, tip.field) }
+}
+
 /// Step 16, after the component's report: advances the component's tooltip timer and shows its tooltip, or the
 /// tooltip of the part the pointer or the keyboard is on.
 pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
@@ -274,26 +305,32 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             (core.resolved.tooltip.map(Tooltip::spec), core.rect, on || keyboard, None, on)
         }
     };
+    // An anchor the clip hides whole, as the far end of a control a scrolled view cuts, leaves the tooltip at the control.
+    let anchor = input.anchor.filter(|at| subject.is_none() && core.visible.intersect(*at).is_positive());
     let (shows_label, canvas_control, message) = (input.shows_label, input.canvas_control, input.message.as_deref());
     // With only the keyboard on the root of a component with parts, the root implies nothing: its rect is every part's,
     // so a label hung under it names nothing the user points at.
     let implies = input.parts.parts().is_empty() || core.response.hovered();
     let own = || text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str()));
-    // A field's tooltip stands in where the component shows nothing of its own and the field, which shows it under the
-    // pointer, is not hovered: the pointer is on a control that takes it, or only the keyboard is on the component.
-    // That is asked only while the pointer or the keyboard is on the component or its tooltip is still up.
+    // A field's tooltip stands in where the component shows nothing of its own, or only its label, and the field, which
+    // shows it under the pointer, is not hovered: the pointer is on a control that takes it, or only the keyboard is on
+    // the component. That is asked only while the pointer or the keyboard is on the component or its tooltip is still up.
+    // A component under the control the pointer is on (the row of a disabled check box takes the press the box does not)
+    // leaves the tooltip to that control.
     let up = || hovered || store::exists::<TipState>(&core.ctx, sub(core.id, "tip_state"));
     let bare = part.is_none() && core.resolved.tooltip.is_none() && input.rich.is_none();
-    let field = (bare && up())
-        .then(|| scope::field_tooltip(&core.ctx))
-        .flatten()
-        .filter(|(field, _)| !core.ctx.read_response(*field).is_some_and(|response| response.hovered()))
-        .filter(|_| own().is_none())
-        .map(|(_, tooltip)| tooltip);
-    let spec = spec.or(field.as_ref().map(Tooltip::spec));
+    let stands_in = bare && up() && !(pointer_on && pointer::covered(&core.ctx, core.id));
+    let field = stands_in.then(|| scope::field_tip(&core.ctx)).flatten().filter(|field| !field_hovered(&core.ctx, field)).filter(|field| {
+        // A message, a cut text and a command's hint say more than the component's own label, which gives way to the
+        // reason a disabled field gives and to any tooltip of a field whose caption paints the same text.
+        let label = message.is_none() && cut.is_none() && core.paint.borrow().elided.is_none();
+        let reason = !field.enabled && field.tooltip.spec().disabled_text.is_some();
+        own().is_none_or(|text| label && text == core.resolved.label && (reason || field.label.as_deref() == Some(text.as_str())))
+    });
+    let spec = spec.or(field.as_ref().map(|field| field.tooltip.spec()));
     let text = || match (&part, &field) {
         (Some(part), _) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
-        (None, Some(field)) => Some(spec_text(&core.ctx, &core.env, field.spec(), core.resolved.enabled)),
+        (None, Some(field)) => Some(spec_text(&core.ctx, &core.env, field.tooltip.spec(), field.enabled)),
         (None, None) => own(),
     };
     // A part's tooltip is dismissed by a press on that part. The component's own tooltip is dismissed by a press on the
@@ -304,6 +341,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             .unwrap_or_else(|| core.press.phase.is_press()),
         None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
+    let typing = hovered && super::text::run_open(core.memory, core.id);
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -311,6 +349,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         env: input.env,
         layer: input.ui.layer_id(),
         rect,
+        anchor: anchor.unwrap_or(rect),
         text: &text,
         rich: if part.is_some() { None } else { input.rich },
         spec,
@@ -318,6 +357,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         wants_input: hovered,
         pointer_on,
         pressed,
+        typing,
+        validity: subject.is_none() && message.is_some(),
         // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
         // however it was opened.
         opened: core.state.flags.contains(Flags::OPEN),
@@ -342,6 +383,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         env: &env,
         layer: response.layer_id,
         rect: response.rect,
+        anchor: response.rect,
         text: &text,
         rich: None,
         spec: Some(spec),
@@ -349,6 +391,8 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         wants_input: response.hovered() || response.has_focus(),
         pointer_on: response.hovered(),
         pressed: crate::runtime::egui::response::is_pressed(response),
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(response.id),
@@ -366,13 +410,15 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
     let env = Env::of(ui);
     let spec = tip.map(Tooltip::spec);
     let text = || spec.map(|spec| spec_text(ctx, &env.view(), spec, true));
+    let rect = Rect::from_center_size(at.unwrap_or_default(), Vec2::ZERO);
     let call = TipCall {
         ctx,
         owner,
         id: sub(owner, "pointer tip"),
         env: &env,
         layer: ui.layer_id(),
-        rect: Rect::from_center_size(at.unwrap_or_default(), Vec2::ZERO),
+        rect,
+        anchor: rect,
         text: &text,
         rich: None,
         spec,
@@ -380,6 +426,8 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         wants_input: at.is_some(),
         pointer_on: at.is_some(),
         pressed,
+        typing: false,
+        validity: false,
         opened: false,
         subject: None,
         describes: Some(owner),
@@ -394,10 +442,14 @@ struct TipCall<'a> {
     owner: egui::Id,
     id: egui::Id,
     env: &'a Env,
-    /// The layer the rect is in.
+    /// The layer the rects are in.
     layer: areas::Layer,
-    /// The rect the tooltip hangs from, in the layer's space.
+    /// The rect of the subject, in the layer's space: whether an open menu holds it decides if the tooltip shows, and
+    /// beside which menu.
     rect: Rect,
+    /// The rect the tooltip hangs from, in the layer's space: `rect`, or the part of it the component names
+    /// (`Component::tooltip_anchor`).
+    anchor: Rect,
     /// Builds the text; `show_tip` calls it only for a tooltip that is wanted or shown.
     text: &'a dyn Fn() -> Option<String>,
     rich: Option<TipFn<'a>>,
@@ -411,6 +463,10 @@ struct TipCall<'a> {
     /// writes none.
     pointer_on: bool,
     pressed: bool,
+    /// Text typed into the component is not committed yet. The tooltip of a part the pointer is on shows regardless.
+    typing: bool,
+    /// The text is the component's validity message, which typing does not hide.
+    validity: bool,
     /// A popup or container the owner opened shows: the tooltip hides while it does.
     opened: bool,
     subject: Option<PartRef>,
@@ -426,6 +482,7 @@ fn show_tip(call: TipCall<'_>) {
         env,
         layer: rect_layer,
         rect,
+        anchor: hang,
         text: build,
         rich,
         spec,
@@ -433,6 +490,8 @@ fn show_tip(call: TipCall<'_>) {
         wants_input,
         pointer_on,
         pressed,
+        typing,
+        validity,
         opened,
         subject,
         describes,
@@ -471,23 +530,48 @@ fn show_tip(call: TipCall<'_>) {
             motion::end_layer(ctx, left);
             overlay::forget_layer(ctx, left, owner);
         }
-        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
+        state = TipState { subject, scrolled_in: pointer_on && !moved, typed: state.typed, pointer_on: state.pointer_on, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
-    let screen = areas::layer_to_screen(ctx, rect_layer) * rect;
+    let to_screen = areas::layer_to_screen(ctx, rect_layer);
+    let screen = to_screen * rect;
     if !wants_input {
         state.dismissed = false;
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed =
-        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    // A message that comes while typing hides the tooltip waits for the whole delay. A layer that fades draws the text of
+    // now, so the layer of a message that goes, or of the tooltip before it, ends without a fade. A layer that stays
+    // hidden is forgotten below.
+    if state.typed && validity != state.validity {
+        state.since = None;
+        let layer = tip_layer(id, subject);
+        if motion::layer_fading(ctx, layer) {
+            motion::end_layer(ctx, layer);
+        }
+    }
+    if typing {
+        state.typed = true;
+    } else if state.typed && (!wants_input || (pointer_on && !state.pointer_on)) {
+        state.typed = false;
+        state.since = None;
+    }
+    state.validity = validity;
+    state.pointer_on = pointer_on;
+    let suppressed = pressed
+        || opened
+        || state.dismissed
+        || (state.typed && !validity && !(subject.is_some() && pointer_on))
+        || overlay_blocks(ctx, screen.center())
+        || pointer::press_captured(ctx)
+        || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {
         state.since = None;
     }
-    let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
+    let delay = spec.and_then(|spec| spec.delay).unwrap_or(DELAY);
+    let due = state.since.map(|since| since + if when_now { 0.0 } else { delay });
     let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
     let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
@@ -507,7 +591,7 @@ fn show_tip(call: TipCall<'_>) {
     let tip_id = tip_layer(id, subject);
     let policy = overlay::layer_motion(ctx, &Overlay::tooltip(), env.motion);
     let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
-    if state.shown || state.since.is_some() || state.dismissed || presence.visible {
+    if state.shown || state.since.is_some() || state.dismissed || state.typed || presence.visible {
         store::put(ctx, state_id, state);
     }
     if !presence.visible {
@@ -515,7 +599,7 @@ fn show_tip(call: TipCall<'_>) {
         return;
     }
     let at_pointer = at_pointer || spec.is_some_and(|spec| spec.at == TooltipAt::Pointer);
-    let mut anchor = screen;
+    let mut anchor = to_screen * hang;
     let place = if at_pointer {
         Place::anchored(Anchor::Pointer, Side::Below, Align::Start)
     } else if let Some(menu) = menu_at(ctx, screen.center()) {
@@ -532,7 +616,7 @@ fn show_tip(call: TipCall<'_>) {
         };
         Place::anchored(Anchor::Rect(anchor), side, Align::Start)
     } else {
-        Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
+        Place::anchored(Anchor::Rect(hang), Side::Below, Align::Start)
     };
     let place = match state.opened_at {
         Some(at) => place.avoiding(env.get::<PointerExtent>().rect_at(ctx, at)),
@@ -597,15 +681,15 @@ fn menu_at(ctx: &egui::Context, at: egui::Pos2) -> Option<Rect> {
 #[non_exhaustive]
 pub struct TipStyle {
     /// The card's surface.
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// The card's padding, least size and wrap width.
-    card: Metrics,
+    pub card: Metrics,
     /// What the framework adds around `TipText`: nothing, as the card is its whole paint.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
     /// ([`PointerExtent`]).
-    below: f32,
+    pub below: f32,
 }
 
 impl TipStyle {

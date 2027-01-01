@@ -16,7 +16,7 @@ use egui::{Key, Modifiers, Ui};
 
 use super::{
     FamilySet, FilterLayout, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontScript, HostFontGroup, HostFontRow, MissingAdvice,
-    NameClick,
+    NameClick, SampleText,
 };
 use crate::Catalog;
 use crate::craft_font_catalog::{Limits, Source};
@@ -81,6 +81,8 @@ fn cjk_catalog() -> Arc<Catalog> {
 struct Extras<'a> {
     served: &'a [String],
     banner: Option<&'a str>,
+    /// The host's sample texts: the first shows in every row and the banner.
+    texts: &'a [SampleText<'a>],
     sets: &'a [FamilySet<'a>],
     scripts: &'a [FontScript],
     layout: FilterLayout,
@@ -98,6 +100,7 @@ fn show_with(ui: &mut Ui, data: &mut StoryData, init: Demo, catalog: &Arc<Catalo
         .settings(Bind::bound(settings))
         .filters(Bind::bound(filters))
         .served(extras.served)
+        .sample_texts(extras.texts)
         .sets(extras.sets)
         .scripts(extras.scripts)
         .filter_layout(extras.layout)
@@ -229,7 +232,8 @@ fn font_picker_banner_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_arabic_sample_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let settings = FontPickerSettings { preview: crate::picker::FontPreviewSize::Large, ..FontPickerSettings::default() };
-    let extras = Extras { banner: Some(ARABIC_SAMPLE_TEXT), ..Extras::default() };
+    let texts = [SampleText::new("arabic", "Arabic", ARABIC_SAMPLE_TEXT)];
+    let extras = Extras { texts: &texts, ..Extras::default() };
     show_with(ui, data, demo("Inter", settings, FontFilters::default()), &arabic_catalog(), &extras)
 }
 
@@ -286,7 +290,8 @@ fn font_picker_filter_chips_similar(ui: &mut Ui, data: &mut StoryData) -> StoryO
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_cjk_sample_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let settings = FontPickerSettings { preview: crate::picker::FontPreviewSize::Large, ..FontPickerSettings::default() };
-    let extras = Extras { banner: Some(CJK_SAMPLE_TEXT), ..Extras::default() };
+    let texts = [SampleText::new("chinese", "Chinese", CJK_SAMPLE_TEXT)];
+    let extras = Extras { texts: &texts, ..Extras::default() };
     show_with(ui, data, demo("Noto Sans CJK SC", settings, FontFilters::default()), &cjk_catalog(), &extras)
 }
 

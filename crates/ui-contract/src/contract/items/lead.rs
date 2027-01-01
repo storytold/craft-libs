@@ -68,8 +68,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at))
     }
 
-    pub(super) fn range(&self, from: usize, to: usize) -> Vec<C::Key> {
-        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at)).map(|at| self.source.key(at));
+    /// The keys from row `from` to row `to`, in that order. As with Select All, a row that `layout` does not show (past
+    /// the row cap, in a closed group) is left out.
+    pub(super) fn range(&self, layout: Option<&C::ItemLayout>, from: usize, to: usize) -> Vec<C::Key> {
+        let shown = |at: usize| layout.is_none_or(|layout| layout.shown(at));
+        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at) && shown(at)).map(|at| self.source.key(at));
         if from <= to { keys.collect() } else { keys.rev().collect() }
     }
 
@@ -183,7 +186,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                     self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
-                    self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
+                    self.change_by(SelectionChange::Set(self.range(self.layout.as_deref(), anchor, at)), by);
                 } else if toggle {
                     match seed.filter(|&current| current != at) {
                         Some(current) => self.change_by(SelectionChange::Set(vec![self.source.key(current), key]), by),
@@ -207,7 +210,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
             keys[..=held].rotate_right(1);
         }
-        let range = self.range(anchor, at);
+        let range = self.range(self.layout.as_deref(), anchor, at);
         let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
             let held: HashSet<&C::Key> = keys.iter().collect();
             range.into_iter().filter(|key| !held.contains(key)).collect()

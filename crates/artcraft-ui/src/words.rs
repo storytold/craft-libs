@@ -105,5 +105,168 @@ craft_ui::words! {
         /// The button under `remove_warning`, which has said what is removed and from where.
         remove_sign_in: "artcraft.removeSignIn" = "Remove Sign-In";
         remove_warning: "artcraft.removeWarning" = "This computer will forget your sign-in. If you think someone else has used your account, reset your ArtCraft password. That signs out every device.";
+        /// When a picture of the account is not private yet: in the sign-out dialog, and in the panel afterwards.
+        left_visible: "artcraft.leftVisible" = "Other people may be able to see your new picture until you sign in here again and it is made private.";
+
+        /// The name of the panel that makes pictures, for its tab.
+        generate_title: "artcraft.generateTitle" = "Generate Image";
+        generate_invite: "artcraft.generateInvite" = "Make a picture from a description.";
+        generate_invite_more: "artcraft.generateInviteMore" = "You need an ArtCraft account. Each picture costs credits, and you see the price first.";
+        about_credits: "artcraft.aboutCredits" = "About Credits";
+        placed_as_images: "artcraft.placedAsImages" = "Pictures are placed as images. Use Image Trace to turn them into paths.";
+        /// In an app that cannot trace.
+        placed_only: "artcraft.placedOnly" = "Pictures are placed as images.";
+        signed_out_pictures: "artcraft.signedOutPictures" = "You are signed out of ArtCraft. Sign in to see your credits and make pictures.";
+        /// Beside Buy Credits on Website in a panel.
+        check_website_short: template "artcraft.checkWebsiteShort" = "Check that the website is signed in as {name}.";
+        /// `{time}` is a time of day.
+        credits_last: template "artcraft.creditsLast" = "{credits}, last checked {time}";
+        offline: template "artcraft.offline" = "You are offline. Making pictures and opening your ArtCraft library need a connection. The rest of {app} works as usual.";
+        offline_short: "artcraft.offlineShort" = "You are offline.";
+        service_silent: "artcraft.serviceSilent" = "ArtCraft is not responding right now. Your credits and pictures are safe. Try again in a few minutes.";
+        service_silent_short: "artcraft.serviceSilentShort" = "ArtCraft is not responding right now.";
+        dismiss_credit: "artcraft.dismissCredit" = "Dismiss credit notice";
+
+        describe: "artcraft.describe" = "Describe the picture";
+        too_long: count "artcraft.tooLong" = "The description is {n} character too long." | "The description is {n} characters too long.";
+        model: "artcraft.model" = "Model";
+        shape: "artcraft.shape" = "Shape";
+        size: "artcraft.size" = "Size";
+        square: "artcraft.square" = "Square";
+        choose: "artcraft.choose" = "Choose...";
+        models_loading: "artcraft.modelsLoading" = "Loading models...";
+        models_failed: "artcraft.modelsFailed" = "The model list could not be loaded.";
+        model_gone: "artcraft.modelGone" = "This model is no longer offered. Choose another.";
+
+        generate: "artcraft.generate" = "Generate";
+        generate_for: template "artcraft.generateFor" = "Generate for {credits}";
+        /// The price, when the balance is not known.
+        price_alone: template "artcraft.priceAlone" = "{credits}.";
+        /// `{left}` is a number.
+        price_left: template "artcraft.priceLeft" = "{credits}. You will have {left} left.";
+        price_checking: "artcraft.priceChecking" = "Checking the price...";
+        price_unavailable: "artcraft.priceUnavailable" = "The price is not available right now, so nothing was sent.";
+        /// `{was}` is a number.
+        price_changed: template "artcraft.priceChanged" = "The price changed from {was} to {credits}.";
+        need_more: count "artcraft.needMore" = "You need {n} more credit." | "You need {n} more credits.";
+        first_time: template "artcraft.firstTime" = "Other people may be able to see a new picture for a short time, until {app} makes it private.";
+        one_at_a_time: "artcraft.oneAtATime" = "One picture is being made. You can start another when it finishes.";
+        /// Why Generate is disabled, for its tooltip and a screen reader.
+        describe_first: "artcraft.describeFirst" = "Describe the picture first.";
+        choose_first: "artcraft.chooseFirst" = "Choose a model, a shape and a size first.";
+        answer_first: "artcraft.answerFirst" = "Answer the question about your last picture first.";
+        no_records: template "artcraft.noRecords" = "{app} cannot keep a record of pictures on this computer, so it cannot make one.";
+        record_disk_full: template "artcraft.recordDiskFull" = "This picture could not be started, because {app} could not save its record. Nothing was charged. Free some space and try again.";
+        record_folder: template "artcraft.recordFolder" = "This picture could not be started, because {app} could not save its record. Nothing was charged. Check that {app} can write to its settings folder.";
+
+        /// `{balance}` and `{more}` are numbers.
+        not_enough: template "artcraft.notEnough" = "This picture costs {credits} and you have {balance}. You need {more} more.";
+        smaller_size: "artcraft.smallerSize" = "A smaller size may cost less.";
+        picture_ready: template "artcraft.pictureReady" = "Your picture is ready. It used {credits}.";
+        pictures_ready: template "artcraft.picturesReady" = "{count} pictures are ready. They used {credits}.";
+        have_left: template "artcraft.haveLeft" = "You have {left} left.";
+        /// `{pictures}` is `more_pictures`.
+        have_left_for: template "artcraft.haveLeftFor" = "You have {left} left, enough for {pictures} at these settings.";
+        more_pictures: count "artcraft.morePictures" = "{n} more picture" | "{n} more pictures";
+        /// `{pictures}` is `some_pictures`.
+        credits_low: template "artcraft.creditsLow" = "You have {credits} left, enough for {pictures} at these settings.";
+        some_pictures: count "artcraft.somePictures" = "{n} picture" | "{n} pictures";
+
+        making: "artcraft.making" = "Making your picture...";
+        charged_at_start: count "artcraft.chargedAtStart" = "{n} credit was charged when this started." | "{n} credits were charged when this started.";
+        in_background: "artcraft.inBackground" = "Continue in Background";
+        stop_waiting: "artcraft.stopWaiting" = "Stop Waiting";
+        /// The name of the finished picture for a screen reader.
+        new_picture: "artcraft.newPicture" = "Your new picture";
+        place: "artcraft.place" = "Place";
+        place_and_trace: "artcraft.placeAndTrace" = "Place and Trace";
+        show_in_folder: "artcraft.showInFolder" = "Show in Folder";
+        open_document: "artcraft.openDocument" = "Open a document to place the picture.";
+        not_made_private: "artcraft.notMadePrivate" = "This picture could not be made private. Other people may be able to see it.";
+        finished_not_saved: "artcraft.finishedNotSaved" = "The picture is finished but could not be saved. You will not be charged for trying again.";
+        try_download: "artcraft.tryDownload" = "Try Download Again";
+        choose_folder: "artcraft.chooseFolder" = "Choose Folder...";
+        open_on_website: "artcraft.openOnWebsite" = "Open on the Website";
+
+        failed_rules: "artcraft.failedRules" = "The model refused this description.";
+        failed_rules_more: "artcraft.failedRulesMore" = "Change it and try again.";
+        failed_other: "artcraft.failedOther" = "This picture could not be made.";
+        failed_other_more: "artcraft.failedOtherMore" = "Try again, or choose another model.";
+        failed_refused: "artcraft.failedRefused" = "ArtCraft refused this request.";
+        failed_refused_more: "artcraft.failedRefusedMore" = "Change the description or the settings and try again.";
+        failed_no_credits: "artcraft.failedNoCredits" = "You no longer have enough credits for this.";
+        failed_no_credits_more: "artcraft.failedNoCreditsMore" = "Nothing was made and nothing was charged.";
+        was_charged: template "artcraft.wasCharged" = "This picture was charged {credits} when it started. The ArtCraft team handles refunds.";
+        was_charged_unknown: "artcraft.wasChargedUnknown" = "This picture was charged when it started. The ArtCraft team handles refunds.";
+        if_charged: "artcraft.ifCharged" = "If your credits went down, the ArtCraft team handles the refund.";
+
+        question_title: "artcraft.questionTitle" = "Did ArtCraft start this picture?";
+        question_why: "artcraft.questionWhy" = "The answer from ArtCraft did not arrive. This picture may have been started and charged.";
+        /// `{was}` and `{now}` are numbers.
+        question_balance: template "artcraft.questionBalance" = "Your balance was {was}. It is now {now}.";
+        question_balance_was: template "artcraft.questionBalanceWas" = "Your balance was {was}.";
+        if_started: "artcraft.ifStarted" = "If ArtCraft did start it, the picture is in your ArtCraft library, and other people may be able to see it.";
+        question_candidates: "artcraft.questionCandidates" = "These pictures were started in your account at about the same time:";
+        question_looking: "artcraft.questionLooking" = "Looking for the picture in your account...";
+        question_none: "artcraft.questionNone" = "No picture from that time was found in your account.";
+        question_not_read: "artcraft.questionNotRead" = "Your account could not be checked. Check again before you answer.";
+        this_is_mine: "artcraft.thisIsMine" = "This Is Mine";
+        check_again: "artcraft.checkAgain" = "Check Again";
+        none_of_these: "artcraft.noneOfThese" = "None of These...";
+
+        recent: "artcraft.recent" = "Recent Pictures";
+        open_folder: "artcraft.openFolder" = "Open Folder";
+        recent_empty: "artcraft.recentEmpty" = "Pictures you make appear here.";
+        open_library: "artcraft.openLibrary" = "Open Library on Website";
+        not_listed: count "artcraft.notListed" = "{n} picture could not be listed." | "{n} pictures could not be listed.";
+        /// Under a recent picture: `{when}` is its time or its date, `{model}` the model that made it.
+        made_by: template "artcraft.madeBy" = "{when}, {model}";
+        state_making: "artcraft.stateMaking" = "Being made";
+        state_ready: "artcraft.stateReady" = "Ready";
+        state_failed: "artcraft.stateFailed" = "Failed";
+        state_unsure: "artcraft.stateUnsure" = "May have been charged";
+        state_not_downloaded: "artcraft.stateNotDownloaded" = "Could not be downloaded";
+        state_not_saved: "artcraft.stateNotSaved" = "Could not be saved";
+        state_file_missing: "artcraft.stateFileMissing" = "File missing";
+        state_not_private: "artcraft.stateNotPrivate" = "Not private";
+        more_actions: "artcraft.moreActions" = "More Actions";
+        make_private: "artcraft.makePrivate" = "Make Private";
+        download_again: "artcraft.downloadAgain" = "Download Again";
+        answer_question: "artcraft.answerQuestion" = "Answer the Question...";
+        remove_from_list: "artcraft.removeFromList" = "Remove from List";
+        file_stays: "artcraft.fileStays" = "The file stays in the folder.";
+
+        send_title: "artcraft.sendTitle" = "Send to ArtCraft?";
+        send_what: template "artcraft.sendWhat" = "{app} will send your description to ArtCraft. ArtCraft passes it to the company that runs the model.";
+        send_keeps: "artcraft.sendKeeps" = "ArtCraft keeps your description and the finished picture in your account.";
+        send_for: template "artcraft.sendFor" = "Send for {credits}";
+        /// The name of the list of how long the permission lasts.
+        send_term: "artcraft.sendTerm" = "How long this permission lasts";
+        term_this_time: "artcraft.termThisTime" = "This time only";
+        term_hour: "artcraft.termHour" = "For one hour";
+        term_day: "artcraft.termDay" = "For one day";
+        term_always: "artcraft.termAlways" = "Until I turn it off";
+
+        stop_title: "artcraft.stopTitle" = "Stop waiting?";
+        stop_text: "artcraft.stopText" = "The picture is already paid for, and stopping does not return the credits. It will be in Recent Pictures if it finishes.";
+        keep_waiting: "artcraft.keepWaiting" = "Keep Waiting";
+
+        new_try_title: "artcraft.newTryTitle" = "Allow a new try?";
+        new_try_text: "artcraft.newTryText" = "A new try can be charged too. If the first try was charged, the ArtCraft team handles the refund.";
+        new_try_allow: "artcraft.newTryAllow" = "Allow a New Try";
+
+        quit_title: template "artcraft.quitTitle" = "Quit {app}?";
+        quit_making: template "artcraft.quitMaking" = "A picture is still being made. It will be in Recent Pictures next time. Other people may be able to see it until {app} opens again and makes it private.";
+        quit_not_private_one: template "artcraft.quitNotPrivateOne" = "A new picture is not private yet. Other people may be able to see it until {app} opens again and makes it private.";
+        /// `{n}` is a number above one.
+        quit_not_private_many: template "artcraft.quitNotPrivateMany" = "{n} new pictures are not private yet. Other people may be able to see them until {app} opens again and makes them private.";
+        quit: "artcraft.quit" = "Quit";
+
+        permission: "artcraft.permission" = "Permission to send to ArtCraft";
+        permission_none: "artcraft.permissionNone" = "Not given";
+        /// `{when}` is a time of day, or a date with one.
+        permission_until: template "artcraft.permissionUntil" = "Until {when}";
+        permission_always: "artcraft.permissionAlways" = "Until you turn it off";
+        turn_off: "artcraft.turnOff" = "Turn Off";
     }
 }

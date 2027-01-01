@@ -461,6 +461,30 @@ impl RenderContext {
         self.dispatcher.pop_layer();
     }
 
+    /// Craft patch (knockout groups): makes the layer that was just pushed a knockout group, before
+    /// anything is drawn into it (ISO 32000-2 §11.4.6). Each layer pushed straight into the group is an
+    /// element: it replaces what the group holds by as much as its shape covers, and blends with the
+    /// group's initial backdrop, not with the elements before it. A paint drawn straight into the group
+    /// composites with what the group holds: [`Compose::Copy`](crate::peniko::Compose::Copy) replaces
+    /// that by as much as the path covers.
+    ///
+    /// The initial backdrop is transparent, or with `over_backdrop` what is drawn under the layer. Then
+    /// the layer must have no opacity, mask or blend mode, and inside another knockout group the
+    /// backdrop is transparent all the same. The group can't have a clip path or a filter of its own, but
+    /// its elements can: a clip path bounds the shape, and the shape of a layer with a filter is the
+    /// alpha that the filter leaves. With worker threads the layer stays a regular one.
+    pub fn start_knockout_group(&mut self, over_backdrop: bool) {
+        self.dispatcher.start_knockout_group(over_backdrop);
+    }
+
+    /// Craft patch (knockout groups): whether the alpha of the paints drawn and the opacity and mask of
+    /// the layers pushed from now on are part of their shape. If not, as at the start and after
+    /// [`reset`](Self::reset), the shape of a paint is the coverage of its path. It matters only inside
+    /// a knockout group.
+    pub fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.dispatcher.set_alpha_is_shape(alpha_is_shape);
+    }
+
     /// Set the current stroke.
     pub fn set_stroke(&mut self, stroke: Stroke) {
         self.state.stroke = stroke;
@@ -588,6 +612,22 @@ impl RenderContext {
     /// [`reset`](Self::reset).
     pub fn coverage_full(&self) -> bool {
         self.dispatcher.coverage_full()
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the scene has room to draw `path`, or its
+    /// stroke, twice with the current state, for a caller that must draw both or none. If it hasn't
+    /// and the path covers something inside the current clip, every later path is left out and
+    /// [`coverage_full`](Self::coverage_full) says so. A path that covers nothing there ends nothing,
+    /// and the caller can leave it out. Masks and layers are not looked at. Always `true` with worker
+    /// threads, which keep no count.
+    pub fn room_to_draw_twice(&mut self, path: &BezPath, is_stroke: bool) -> bool {
+        self.dispatcher.room_to_draw_twice(
+            path,
+            is_stroke.then_some(&self.state.stroke),
+            self.state.fill_rule,
+            self.state.transform,
+            self.aliasing_threshold,
+        )
     }
 
     /// PdfCraft patch (1): keep the scene to `max` coverage (alpha) values, fewer than the

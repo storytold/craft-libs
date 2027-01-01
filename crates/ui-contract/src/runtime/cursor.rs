@@ -7,7 +7,7 @@ use crate::runtime::egui::{output, pass, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use craft_behavior::cursor::pick_index;
-use craft_behavior::{Cursor, CursorIcon, CursorPriority, PaintedCursor};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, IconId, PaintedCursor};
 use craft_host::target::{Caps, Os, Runtime};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::any::Any;
@@ -41,11 +41,29 @@ pub enum ToolCursorSize {
     Standard,
     /// Five sixths of the art's size or less at every display scale, about as tall as the system's own arrow, with
     /// hairlines, halos and straight edges on whole pixels of the cursor image (points on macOS, which sizes the image in
-    /// points). The size steps by whole pixels and rounds down, so no
-    /// scale draws a cursor larger than `Standard` with [`WindowsToolCursorScale::Continuous`] does at that scale;
-    /// [`WindowsToolCursorScale`] does not apply. The crosshair keeps its size and takes the whole pixels only. Brush tips,
-    /// the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
+    /// points). The size steps by whole pixels and rounds down, so no scale draws a cursor larger than `Standard` with
+    /// [`WindowsToolCursorScale::Continuous`] does at that scale; [`WindowsToolCursorScale`] does not apply. The crosshair
+    /// keeps its size and takes the whole pixels only. Brush tips, the rings round a tool's pointer, the badge beside the
+    /// system's arrow, the precise painting pointers and strokes the app draws do not change.
     Compact,
+}
+
+/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms, a tool's own pointer inside
+/// [`PaintedCursor::Ringed`]'s rings) when the window cannot take the whole tip as its cursor image: the tip is too large
+/// for one, leaves its canvas, or lies under a panel. Set this in `RootEnv::values`. A tip the window takes whole is one
+/// image either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BrushTipMarks {
+    /// The window takes the marks as its cursor image, so they move with the hardware pointer; the ring is painted and
+    /// can trail them.
+    #[default]
+    WithPointer,
+    /// The marks are painted with the ring, on its layer, so the two never part. Only the marks the tip asks for show:
+    /// one without a centre mark is its ring alone, so a tip that can reach past its window needs the mark
+    /// ([`PaintedCursor::marked`]). A pointer that has itself left the canvas, as in a drag onto a panel, shows the marks
+    /// as [`WithPointer`](Self::WithPointer) does.
+    WithRing,
 }
 
 /// What a text field asks for under the pointer in a native Windows window. Set this in `RootEnv::values`. Windows'
@@ -59,6 +77,34 @@ pub enum WindowsTextCursor {
     System,
     /// The painted I-beam ([`PaintedCursor::IBeam`]).
     Painted,
+}
+
+/// The icons an app draws the hand with, open and closed, in place of the library's hand: every
+/// [`PaintedCursor::Hand`] and [`PaintedCursor::Grabbing`], a view tool's included, shows them as
+/// [`PaintedCursor::Drawn`] does. The default is the library's hand, which also shows
+/// for a missing icon, an invalid side or a hotspot outside the box. Set this in `RootEnv::values`.
+#[derive(Clone, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub struct HandPointers {
+    /// The open and the closed hand.
+    icons: Option<(IconId, IconId)>,
+    /// The side of the icons' box, in points.
+    side: f32,
+    /// The point of the box that sits on the pointer.
+    hotspot: Vec2,
+}
+
+impl HandPointers {
+    /// The hand `open` draws, and `closed` while it grabs, each in a box of `side` points whose point `hotspot`, in points
+    /// from its top left, is on the pointer.
+    pub fn new(open: IconId, closed: IconId, side: f32, hotspot: Vec2) -> Self {
+        HandPointers { icons: Some((open, closed)), side, hotspot }
+    }
+
+    /// The app's hand as a drawn pointer, the closed one when `closed`; `None` where the library draws it.
+    pub(crate) fn drawn(self, closed: bool) -> Option<PaintedCursor> {
+        let (open, fist) = self.icons?;
+        Some(PaintedCursor::drawn(if closed { fist } else { open }, self.side, self.hotspot))
+    }
 }
 
 /// How far the mouse pointer's picture reaches from its hot spot, so a tooltip opened by a hover stands clear of it. The
@@ -278,11 +324,14 @@ pub(crate) fn for_lift(ctx: &Context) -> CursorIcon {
 }
 
 fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
+    let i_beam = |pointer: &PaintedCursor| matches!(pointer, PaintedCursor::IBeam);
     match won {
         Some(Cursor::System(icon)) => *icon,
-        Some(Cursor::Painted(PaintedCursor::IBeam)) => CursorIcon::Text,
+        Some(Cursor::Painted(PaintedCursor::Ringed { pointer, .. })) if i_beam(pointer) => CursorIcon::Text,
+        Some(Cursor::Painted(pointer)) if i_beam(pointer) => CursorIcon::Text,
         Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
         Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
+        Some(Cursor::Painted(PaintedCursor::Grabbing)) => CursorIcon::Grabbing,
         _ => CursorIcon::Default,
     }
 }

@@ -3,6 +3,8 @@
 //! A `--workspace` command compiles this bin. Each dependency in the manifest has its line here, so cargo counts it as
 //! used; a dependency added there needs a line too.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use craft_artcraft_ui as _;
 use craft_audio as _;
 use craft_automation as _;
@@ -18,6 +20,7 @@ use craft_imaging as _;
 use craft_layers as _;
 use craft_menu as _;
 use craft_pages as _;
+use craft_plugin_ui as _;
 use craft_print as _;
 use craft_review as _;
 use craft_table as _;

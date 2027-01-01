@@ -2,6 +2,7 @@
 
 use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
+use crate::runtime::commands::EditOrigin;
 use crate::runtime::focus::{self};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
@@ -48,8 +49,10 @@ pub struct Intents {
     /// Whether each of `items` is the move of a Left or Right press, read by index; an AccessKit Increment or
     /// Decrement gives a Forward or Back of no key.
     horizontal_keys: Vec<bool>,
-    /// Whether each of `items` is an edit command a hold binding fired (`keys::Item::from_hold`), read by index.
-    held_edits: Vec<bool>,
+    /// The shortcut origin of each edit in `items`, read by index.
+    edit_origins: Vec<EditOrigin>,
+    /// The one of `items` the pipeline took as the component's activation.
+    activation: Option<usize>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
@@ -60,6 +63,8 @@ pub struct Intents {
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
+    /// The parts AccessKit's Expand and Collapse click (`SubNode::expands_by_click`).
+    expand_clicks: Vec<PartRef>,
     whole_reset: bool,
 }
 
@@ -67,7 +72,9 @@ impl Intents {
     /// Makes the first activation consumed by the component pipeline available in arrival order again.
     /// A component can then read it with navigation through [`take_where`](Self::take_where).
     pub fn restore_activation(&mut self) {
-        self.pass_on(Intent::Activate);
+        if let Some(at) = self.activation.take() {
+            self.items[at].1 = false;
+        }
     }
 
     /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
@@ -78,6 +85,24 @@ impl Intents {
             self.access_click = None;
         }
         on
+    }
+
+    /// Turns each Expand and Collapse that clicks a part (`SubNode::expands_by_click`) into an AccessKit Click on the
+    /// part, in its place among the intents, where `clicks` says the part takes a click this pass; takes the others.
+    /// `clicks` gets whether the node showed the part open, as it did when it offered Collapse.
+    pub(crate) fn settle_expand_clicks(&mut self, clicks: impl Fn(PartRef, bool) -> bool) {
+        for (item, taken) in &mut self.items {
+            let Intent::Access(request) = item else { continue };
+            let Some(part) = request.target.filter(|part| self.expand_clicks.contains(part)) else { continue };
+            if !matches!(request.action, AccessAction::Expand | AccessAction::Collapse) {
+                continue;
+            }
+            if clicks(part, request.action == AccessAction::Collapse) {
+                request.action = AccessAction::Click;
+            } else {
+                *taken = true;
+            }
+        }
     }
 
     /// Queues an intent for this pass, as the key stage does for its own.
@@ -147,11 +172,45 @@ impl Intents {
         }
     }
 
-    /// Takes keyboard activation and returns the modifiers of the press that caused it.
-    pub(crate) fn take_activation(&mut self) -> Option<Mods> {
-        let at = self.items.iter().position(|(item, taken)| !taken && item.same_kind(&Intent::Activate))?;
+    /// Takes the intent equal to `intent`, with the modifiers of the press it came from.
+    pub(crate) fn take_exact_with_mods(&mut self, intent: &Intent) -> Option<Mods> {
+        let at = self.items.iter().position(|(item, taken)| !taken && item == intent)?;
         self.items[at].1 = true;
         Some(self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods))
+    }
+
+    /// Takes keyboard activation and returns the modifiers of the press that caused it, and whether it was an
+    /// auto-repeat of a held key: the first press, or with none the first repeat. With `presses`, every repeat is taken
+    /// and none returned, so no later reader gets one.
+    pub(crate) fn take_activation(&mut self, ctx: &Context, presses: bool) -> Option<(Mods, bool)> {
+        let mut found: Option<(usize, Mods, bool)> = None;
+        for (at, (item, taken)) in self.items.iter_mut().enumerate() {
+            if *taken || !item.same_kind(&Intent::Activate) {
+                continue;
+            }
+            let source = self.sources.get(at).copied().flatten();
+            let repeat = super::is_repeat(ctx, source.map(|source| source.place));
+            if repeat && presses {
+                *taken = true;
+            } else if found.is_none_or(|(_, _, found_repeat)| found_repeat && !repeat) {
+                found = Some((at, source.map_or(Mods::NONE, |source| source.mods), repeat));
+            }
+        }
+        let (at, mods, repeat) = found?;
+        self.items[at].1 = true;
+        self.activation = Some(at);
+        Some((mods, repeat))
+    }
+
+    /// Takes the pass's `intent`s up to the first that a press gave, leaving out the auto-repeats of a held key: for an
+    /// intent that toggles something. Returns whether there was such a press.
+    pub fn take_press(&mut self, ctx: &Context, intent: &Intent) -> bool {
+        while let Some((_, place)) = self.take_where_placed(|held| held == intent) {
+            if !super::is_repeat(ctx, place) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
@@ -195,17 +254,24 @@ impl Intents {
     /// Takes the next move that `wanted` accepts, including the numeric request fallback of [`take_move`](Self::take_move);
     /// the others stay for a later taker, or for the scroll owner around a focused component when they scroll (9.2 rule 5).
     pub fn take_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
-        self.take_keyed_move_where(|mv, mods, _| wanted(mv, mods)).map(|(mv, mods, _)| (mv, mods))
+        self.take_pressed_move_where(|mv, mods, _| wanted(mv, mods)).map(|(mv, mods, ..)| (mv, mods))
     }
 
     /// Takes the next move, as [`take_move`](Self::take_move) does, with whether a Left or Right press gave it: a
     /// component whose text keeps its caret takes those presses and leaves the caret to them, and still acts on the
     /// Forward and Back of an AccessKit Increment or Decrement.
     pub fn take_keyed_move(&mut self) -> Option<(NavMove, MoveMods, bool)> {
-        self.take_keyed_move_where(|_, _, _| true)
+        self.take_pressed_move().map(|(mv, mods, keyed, _)| (mv, mods, keyed))
     }
 
-    fn take_keyed_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods, bool) -> bool) -> Option<(NavMove, MoveMods, bool)> {
+    /// Takes the next move, as [`take_keyed_move`](Self::take_keyed_move) does, with the modifiers of the press that
+    /// caused it: a pass can hold a modifier change after the press, so the pass's own modifiers may differ.
+    #[doc(hidden)]
+    pub fn take_pressed_move(&mut self) -> Option<(NavMove, MoveMods, bool, Mods)> {
+        self.take_pressed_move_where(|_, _, _| true)
+    }
+
+    fn take_pressed_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods, bool) -> bool) -> Option<(NavMove, MoveMods, bool, Mods)> {
         let (at, mv, mods, keyed) = self.items.iter().enumerate().find_map(|(at, (item, taken))| {
             if *taken {
                 return None;
@@ -218,7 +284,8 @@ impl Intents {
         if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
             self.took_arrows.push(mv);
         }
-        Some((mv, mods, keyed))
+        let pressed = self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods);
+        Some((mv, mods, keyed, pressed))
     }
 
     /// The arrow moves `take_move` took this pass: the run step checks that the component holds those keys.
@@ -285,12 +352,12 @@ impl Intents {
         self.take_edit_from().map(|(command, _)| command)
     }
 
-    /// Takes the next edit command, as [`take_edit`](Self::take_edit) does, with whether a hold binding fired it.
-    pub(crate) fn take_edit_from(&mut self) -> Option<(EditCommand, bool)> {
+    /// Takes the next edit command, as [`take_edit`](Self::take_edit) does, with its shortcut origin.
+    pub(crate) fn take_edit_from(&mut self) -> Option<(EditCommand, EditOrigin)> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;
         self.items[at].1 = true;
         match self.items[at].0 {
-            Intent::Edit(command) => Some((command, self.held_edits.get(at).copied().unwrap_or(false))),
+            Intent::Edit(command) => Some((command, self.edit_origins.get(at).copied().unwrap_or_default())),
             _ => None,
         }
     }
@@ -323,12 +390,14 @@ impl Intents {
         std::mem::take(&mut self.chords)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the component's own node.
+    /// Takes the AccessKit `SetValue` request aimed at the component's own node. The value is finite: a request with NaN
+    /// or infinity is dropped before it reaches a component.
     pub fn take_set_value(&mut self) -> Option<f64> {
         self.take_set_value_of(None)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
+    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`. The value is finite, as in
+    /// [`take_set_value`](Self::take_set_value).
     pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64> {
         self.take_set_value_of(Some(part.into()))
     }
@@ -353,7 +422,7 @@ impl Intents {
     /// keep stays for the component's navigation (18.4), and with `KeepKeys::None` so do Home, End and the page keys:
     /// the editor is a part of a grid that navigates until a cell opens. With it, the place among the frame's events of
     /// the press or text it came from, `None` for an intent of no one event, and whether a hold binding fired it.
-    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>, bool)> {
+    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>, EditOrigin)> {
         let kept = |item: &Intent| match item {
             Intent::Move(NavMove::Up | NavMove::Down, _) => keep.keeps_vertical_arrows() || keep == focus::KeepKeys::Tab,
             Intent::Move(NavMove::Back | NavMove::Forward, _) => keep != focus::KeepKeys::None,
@@ -363,8 +432,8 @@ impl Intents {
         let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, None).is_some())?;
         self.items[at].1 = true;
         let source = self.sources.get(at).copied().flatten();
-        let from_hold = self.held_edits.get(at).copied().unwrap_or(false);
-        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place), from_hold))
+        let origin = self.edit_origins.get(at).copied().unwrap_or_default();
+        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place), origin))
     }
 
     /// Whether an `Intent::Access` request with a target part is waiting to be taken.
@@ -430,9 +499,13 @@ fn editor_input_of(intent: &Intent, source: Option<Source>) -> Option<EditorInpu
 /// The intents routed to `id` this pass, with physical horizontal moves read in the component's direction.
 #[doc(hidden)]
 pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
+    // A closed layer still builds its controls during the exit transition. A delayed access action can target a
+    // row that the user already dismissed: whatever the router stored for the component (its items, a SetValue, a
+    // scalar move, a click, a chord, a nudge) is dropped, not only its item list.
+    let exiting = crate::runtime::overlay::drawing_exiting(ctx);
     let routed = current(ctx, |stage| {
         stage.intents_read = true;
-        stage.routed.get(&id).cloned()
+        stage.routed.get(&id).filter(|_| !exiting).cloned()
     })
     .unwrap_or_default();
     let flip = |mv| match (rtl, mv) {
@@ -443,7 +516,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     let sources = routed.items.iter().map(|item| item.source).collect();
     let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let horizontal_keys = routed.items.iter().map(|item| item.horizontal && matches!(item.intent, Intent::Move(..))).collect();
-    let held_edits = routed.items.iter().map(|item| item.from_hold).collect();
+    let edit_origins = routed.items.iter().map(|item| item.edit_origin).collect();
     let items = routed
         .items
         .into_iter()
@@ -457,7 +530,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         sources,
         reported,
         horizontal_keys,
-        held_edits,
+        edit_origins,
+        activation: None,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
         scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
@@ -466,6 +540,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         chords: routed.chords,
         set_value: routed.set_value,
         access_click: routed.access_click,
+        expand_clicks: routed.expand_clicks,
         whole_reset: routed.whole_reset,
     }
 }
@@ -543,6 +618,38 @@ fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents
 /// Whether an intent of the kind of `intent` is routed to `id` and not taken this pass.
 fn holds(ctx: &Context, id: Option<Id>, intent: &Intent) -> bool {
     current(ctx, |stage| stage.routed.get(&id).is_some_and(|routed| routed.items.iter().any(|item| item.intent.same_kind(intent))))
+}
+
+/// Hands the key activations routed to one of the components `from` over to `to` when they came after the press at
+/// place `after` among the frame's events, so a key pressed after a letter that moved the selection (a menu's mnemonic)
+/// reaches the component the letter moved to, not the one that held the focus when the frame began. An activation
+/// before the press, or of no key press (an AccessKit Click names its own component), stays where it is. Returns
+/// whether any moved. For a component that runs before `to` reads its intents; a measuring run moves nothing.
+#[doc(hidden)]
+pub fn hand_over_activation(ctx: &Context, from: &[Id], to: Id, after: usize) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    current(ctx, |stage| {
+        let mut moved = Vec::new();
+        let keys = &stage.key_plain;
+        let later_key = |place: usize| place > after && keys.iter().any(|(at, _)| *at == place);
+        for id in from.iter().copied().filter(|id| *id != to) {
+            let Some(routed) = stage.routed.get_mut(&Some(id)) else { continue };
+            routed.items.retain(|item| {
+                let later = item.intent == Intent::Activate && item.source.is_some_and(|source| later_key(source.place));
+                if later {
+                    moved.push(item.clone());
+                }
+                !later
+            });
+        }
+        let handed = !moved.is_empty();
+        if handed {
+            stage.routed.entry(Some(to)).or_default().items.extend(moved);
+        }
+        handed
+    })
 }
 
 /// Removes one intent of the kind of `intent` routed to `id`; whether there was one.

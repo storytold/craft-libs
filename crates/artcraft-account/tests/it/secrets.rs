@@ -12,6 +12,8 @@ use std::sync::{Mutex, Once};
 thread_local! {
     /// What the log records for the test on this thread. A sign-in sends its requests on it too.
     static LEVEL: Cell<LevelFilter> = const { Cell::new(LevelFilter::Off) };
+    /// A target that is recorded at every level.
+    static TRACED: Cell<Option<&'static str>> = const { Cell::new(None) };
     static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -27,7 +29,7 @@ struct Recorder;
 impl Log for Recorder {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         let level = if on_a_library_thread() { LevelFilter::Debug } else { LEVEL.get() };
-        metadata.level() <= level
+        metadata.level() <= level || TRACED.get() == Some(metadata.target())
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -115,6 +117,61 @@ fn the_library_shows_no_session_and_no_picture_address() {
     assert_clean("a panic with a page", &panic_text(Err::<(), _>(page)));
     assert_clean("a file", &format!("{whole:?}"));
     assert!(host.recorded().iter().all(|request| request.path.contains(PATH)), "the address was used");
+}
+
+#[cfg(feature = "generate")]
+#[test]
+fn a_made_picture_shows_no_session_no_address_and_no_description() {
+    use crate::generate::Studio;
+    let studio = Studio::new();
+    let mut job = None;
+    let mut lines = logged(LevelFilter::Debug, || job = Some(studio.started()));
+    assert!(lines.iter().any(|line| line.contains("POST http")), "the paid request was recorded");
+    let job = job.unwrap();
+    let done = studio.generator.advance(&job.id, &CancelToken::new()).unwrap();
+    lines.append(&mut LIBRARY_LINES.lock().unwrap().clone());
+    lines.push(format!("{done:?} {:?} {:?} {:?}", studio.generator, studio.records, done.job.web_address()));
+    lines.push(panic_text(Err::<(), _>(done)));
+    for line in &lines {
+        assert_clean("a made picture", line);
+        assert!(!line.contains("red fox"), "{line}");
+    }
+
+    let studio = Studio::new();
+    let id = studio.started().id;
+    studio.answer(|request| (!request.path.starts_with("/v1/session")).then(|| status(500)));
+    let refused = studio.generator.advance(&id, &CancelToken::new());
+    assert_clean("a refused question", &format!("{:?}", refused.as_ref().unwrap_err()));
+    assert_clean("a panic with a refused question", &panic_text(refused));
+}
+
+#[cfg(feature = "generate")]
+#[test]
+fn no_picture_is_made_while_the_log_records_addresses() {
+    use crate::generate::Studio;
+    use craft_artcraft_account::generate::NotSent;
+    let studio = Studio::new();
+    let (approval, settings) = (studio.approval(), studio.started().settings);
+    let id = studio.records.jobs().unwrap().jobs.remove(0).id;
+    let before = studio.server.count();
+    let cancel = CancelToken::new();
+    logged(LevelFilter::Off, || {
+        TRACED.set(Some("ureq::util"));
+        let generator = &studio.generator;
+        let refused = generator.submit(approval, &cancel).unwrap_err();
+        assert!(matches!(&refused, NotSent::Unreachable(error) if error.kind == ErrorKind::Internal), "{refused:?}");
+        let errors = [
+            generator.models(&cancel).unwrap_err(),
+            generator.quote(&settings, &cancel).unwrap_err(),
+            generator.advance(&id, &cancel).unwrap_err(),
+            generator.candidates(&id, &cancel).unwrap_err(),
+            generator.make_private(&id, &cancel).unwrap_err(),
+            generator.download_again(&id, None, &cancel).unwrap_err(),
+        ];
+        TRACED.set(None);
+        assert!(errors.iter().all(|error| error.kind == ErrorKind::Internal), "{errors:?}");
+    });
+    assert_eq!(studio.server.count(), before);
 }
 
 #[test]

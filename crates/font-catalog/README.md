@@ -26,7 +26,7 @@ The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
 - Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
-- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families.
+- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all TrueType and OpenType fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families. When fontconfig has no font, the shared collection holds the font store's fonts alone.
 
 `listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.
 
@@ -46,7 +46,7 @@ The font service covers fonts outside those folders:
 
 ## Scanning
 
-The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic.
+The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tables, at most 1 MiB per table, never the whole file. Faces without outline tables (`glyf`, `CFF `, `CFF2`, `VARC`) are left out. Files in folders count when they have a font extension (`.ttf`, `.otf`, `.ttc`, `.otc`); files a font service or lister names count whatever their name. Mac suitcase fonts are read from their resource fork. Damaged files give no faces, never a panic. A file that can't be opened, or that the system fails to read a needed part of, is read again by each rescan until a read is whole; until then it keeps the faces the reads gave.
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
@@ -56,7 +56,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 - Each launch still lists the font folders. A file's faces come from the list while the file has the same size, modification time, change time where the file system keeps one (on Windows with the `system` feature), and file number (creation time on Windows). Removed files leave the list. A file that gave no faces, or that changed during the scan or within 3 seconds before it, is read again at the next launch.
 - A list that is damaged, larger than 64 MiB or from another build of the app is not used, and the scan reads every file. So the first launch after an update reads every font file once. Confined folders are checked as they are for a file the scan reads.
-- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. On Unix only the user can read the file, and a list that others can read is made private again at the next launch. A drive that keeps no permissions can't protect it. On Windows it has the folder's permissions.
+- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. Only the user can read the file, and on Windows SYSTEM too. On Unix, a list whose mode lets others read it is made private again at the next launch, and on macOS its access control list is removed then. Where the system refuses either change, the list is used as it is. On Windows, a list that others can read is made private the next time it is written. A drive that keeps no permissions, such as one with FAT32 or exFAT, can't protect it.
 - The list is replaced in one step after a scan that found a change, once lookups no longer wait for that scan. Several copies of one app can share a folder. Apps with different font folders each need their own.
 
 ## Lookup
@@ -74,6 +74,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
+- `load_faces_within(faces, max)` loads several faces, each file within a byte limit. It opens the resource fork of a Mac suitcase font once for all its faces, where `load`, `load_within` and `load_single` open it for each face. All of them read the fork's list of fonts and only the fonts asked for. `load_family` loads its faces this way.
 - If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
 - `set_confined_dirs` names folders whose fonts are read only from inside them. The scan and the loads check each font file of such a folder again once it is open, so a file or folder replaced by a link after it was listed gives no font from outside. The `manifest.json` of a font store in such a folder is read the same way. A caller that reads a face's file itself calls `FaceInfo::open_file` in place of opening `FaceInfo::path`.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.
@@ -84,18 +85,28 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - `rescan` scans again, reading only new and changed files.
 - `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named), the size and modification time of up to 8,192 font files the scan read (those in the app's folders and the font store first, so a font saved again in place under the same name is a change) and, on Windows, the registry's font list. It costs `stat` calls, not a scan.
 - When a save changes the file size or modification time, `changes_since` lists the family after the next scan and loading reads the file again. This includes files added with `add_file`. The change check detects saves to added files in folders that the scan reads. If the size and modification time stay the same, the scan can reuse cached faces and loading can reuse held bytes.
-- `rescan_if_changed` does both; apps call it when their window is activated.
+- `font_services_changed` asks the listers, and the font service of macOS or Windows, for their files and tells whether they name others than at the last scan. It doesn't ask fontconfig. A font manager that turns a font on or off without installing it changes no font folder, so `installed_fonts_changed` doesn't see it. Asking takes about 7 ms with 800 fonts and 70 ms with 3,800 on macOS.
+- `rescan_if_changed` rescans when `installed_fonts_changed`; apps call it when their window is activated.
 - `store_changed` compares the modification times of the font store's folders only, cheap enough to poll every second.
-- `watch(interval, on_change)` polls on a background thread.
+- `watch(interval, on_change)` waits on a background thread for the system to say that fonts may have changed, then rescans and calls `on_change` if they did. The table lists what it hears. It also looks without a notice every 30 seconds, or every `interval` when that is longer. While a font folder can't be watched, on systems with kqueue and without the `system` feature it looks every `interval`.
+
+  | System | Hears | Doesn't hear |
+  | --- | --- | --- |
+  | macOS | Changes in the font folders, and the notice that the fonts registered for the login session changed | That notice, in a process whose main thread runs no run loop. A font file edited in place outside the font folders is found by the look without a notice. A font folder made after the last scan is found within `interval`. |
+  | Windows | Changes in the font folders and the registry's font lists, and `WM_FONTCHANGE`, also in a process without a window | A font loaded by a program that neither broadcasts `WM_FONTCHANGE` nor registers it. A font file edited in place outside the font folders is found by the look without a notice. A font folder on a drive that was missing is found within `interval` after it becomes available. |
+  | Linux | Changes in the font folders, in folders made later, and in the folders of the files fontconfig names | A new fontconfig configuration |
+  | FreeBSD | As on Linux, but not a font file written in place | A new fontconfig configuration |
+
+  On every system, if a link in a font folder leads to a font file outside the watched folders, an edit in place is found by the look without a notice. Only Linux and FreeBSD watch the folders of files named by the font service outside the font folders. A network drive can send no notices on any system.
 - `generation` counts the catalog's changes; `changes_since(generation)` names the families added, removed and changed since then (`full` when the history of the last 64 changes no longer reaches back that far).
 
 ## In an app
 
-`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
+`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and follows the font store's folders, so a family the launcher installs shows without an activation. It waits for the system's notices as `watch` does, with `AppFonts::store_poll` (one second by default) as the `interval`. When notices are unavailable, it compares the folders' times every `store_poll`. On wasm32, `start` scans on the calling thread and watches nothing. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed or a font service turned a font on or off, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor watches the store.
 
 ## Shared collection for the UI and documents
 
-With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
+With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. If fontconfig has no fonts, the build leaves out fontique's system fonts. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
 
 ## Try it
 

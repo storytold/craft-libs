@@ -81,6 +81,7 @@ pub struct SignOutDialog {
     app: String,
     installation: Installation,
     picture_running: bool,
+    not_private: bool,
     forget: bool,
     stage: Stage,
     /// The stage whose message was announced last; `None` after a press, whose outcome is news even when it is the same.
@@ -100,6 +101,7 @@ impl SignOutDialog {
             app: app.into(),
             installation,
             picture_running: false,
+            not_private: false,
             forget: false,
             stage: Stage::Question,
             announced: None,
@@ -114,6 +116,14 @@ impl SignOutDialog {
     #[must_use]
     pub const fn picture_running(mut self, on: bool) -> Self {
         self.picture_running = on;
+        self
+    }
+
+    /// Sets whether a picture is being made or is not private yet: the dialog says that other people may be able to see
+    /// it until the person signs in again and it is made private.
+    #[must_use]
+    pub const fn not_private(mut self, on: bool) -> Self {
+        self.not_private = on;
         self
     }
 
@@ -246,7 +256,7 @@ impl StackDialog for SignOutDialog {
         buttons.push(leave.focus_without_enter().key("cancel"));
 
         let question = self.question(&words);
-        let (stage, picture_running) = (self.stage, self.picture_running);
+        let (stage, picture_running, not_private) = (self.stage, self.picture_running, self.not_private);
         let forget = &mut self.forget;
         // Each stage opens as a dialog of its own, so its Cancel takes the focus and the control that opened the first
         // one gets it back.
@@ -271,6 +281,9 @@ impl StackDialog for SignOutDialog {
                 Text::new(question.clone()).show(ui);
                 if picture_running {
                     Text::new(words.still_making.clone()).show(ui);
+                }
+                if not_private {
+                    Text::new(words.left_visible.clone()).show(ui);
                 }
                 let mut ticked = *forget;
                 Checkbox::new(Bind::bound(&mut ticked)).label(words.forget.clone()).tooltip(words.forget_tip.clone()).show(ui);

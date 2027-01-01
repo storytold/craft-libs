@@ -300,8 +300,11 @@ fn contents_len(input: &[u8], form: Form, depth: usize) -> Result<usize, Error> 
     }
 }
 
-/// `NaiveDate::num_days_from_ce` of 1970-01-01, so the count can be rebased onto the Unix epoch.
-const UNIX_EPOCH_DAYS_FROM_CE: i64 = 719_163;
+/// Seconds in a 400-year Gregorian cycle (146_097 days), after which the calendar repeats.
+const CYCLE_SECS: i64 = 146_097 * 86_400;
+
+/// The last year whose days [`Time::unix`] counts.
+const LAST_YEAR: u32 = 262_142;
 
 /// A UTC time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -343,37 +346,54 @@ impl Time {
         format!("D:{:04}{:02}{:02}{:02}{:02}{:02}Z", self.year, self.month, self.day, self.hour, self.minute, self.second)
     }
 
-    /// Seconds since 1970-01-01 (proleptic Gregorian).
+    /// Seconds since 1970-01-01 (proleptic Gregorian). A day that does not exist and a year after
+    /// 262142 count as 1970-01-01. The time of day is added as it stands, so an hour 24 or a second
+    /// 60 runs into the next day or minute.
     pub fn unix(&self) -> i64 {
-        use chrono::Datelike;
-        // The calendar date goes through chrono; the time of day is a plain second count, as
-        // before. A date chrono cannot represent (an out-of-range field) reads as the epoch day,
-        // which no well-formed UTCTime/GeneralizedTime produces.
-        let days = i32::try_from(self.year)
-            .ok()
-            .and_then(|y| chrono::NaiveDate::from_ymd_opt(y, self.month, self.day))
-            .map_or(0, |d| i64::from(d.num_days_from_ce()) - UNIX_EPOCH_DAYS_FROM_CE);
-        days * 86_400 + self.hour as i64 * 3600 + self.minute as i64 * 60 + self.second as i64
+        self.midnight().unwrap_or(0) + self.hour as i64 * 3600 + self.minute as i64 * 60 + self.second as i64
+    }
+
+    /// Seconds from 1970-01-01 to the start of the day, if the day exists and its year is at most
+    /// [`LAST_YEAR`].
+    fn midnight(&self) -> Option<i64> {
+        if self.year > LAST_YEAR {
+            return None;
+        }
+        // jiff's years end at 9999, so it gets the same day in the years 2000 to 2399.
+        let year = i16::try_from(2000 + self.year % 400).ok()?;
+        let day = jiff::civil::Date::new(year, i8::try_from(self.month).ok()?, i8::try_from(self.day).ok()?).ok()?;
+        let start = jiff::tz::Offset::UTC.to_timestamp(day.at(0, 0, 0, 0)).ok()?;
+        Some(start.as_second() + (i64::from(self.year / 400) - 5) * CYCLE_SECS)
     }
 
     /// The UTC time at `t` seconds since 1970-01-01.
     ///
-    /// The calendar date goes through chrono's 400-year Gregorian cycle (146_097 days) so a `t`
-    /// past `NaiveDate`'s ±262143-year range keeps the proleptic Gregorian date the old hand-rolled
-    /// converter produced instead of falling back to the epoch. The `year` field is a `u32`, so the
-    /// year is cast exactly as the old code did (`as u32`, wrapping) — no well-formed signing time
-    /// is anywhere near that range, and this preserves byte-for-byte the old output everywhere.
+    /// jiff reads the moment in the 400-year cycle that starts in 1970, and the whole cycles go back
+    /// into the year, so every `t` has its proleptic Gregorian date. The `year` field is a `u32`, so
+    /// a year before 0 or past `u32::MAX` wraps.
     pub fn from_unix(t: i64) -> Time {
-        let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-        let (year, month, day) = civil_from_days(days);
-        Time { year: year as u32, month, day, hour: (secs / 3600) as u32, minute: (secs % 3600 / 60) as u32, second: (secs % 60) as u32 }
+        // Always in jiff's range, so the default is never taken.
+        let in_cycle = jiff::Timestamp::from_second(t.rem_euclid(CYCLE_SECS)).unwrap_or_default();
+        let at = jiff::tz::Offset::UTC.to_datetime(in_cycle);
+        let field = |v: i8| u32::from(v.unsigned_abs());
+        Time {
+            year: (i64::from(at.year()) + t.div_euclid(CYCLE_SECS) * 400) as u32,
+            month: field(at.month()),
+            day: field(at.day()),
+            hour: field(at.hour()),
+            minute: field(at.minute()),
+            second: field(at.second()),
+        }
     }
 
     pub fn add_seconds(&self, s: i64) -> Time {
         Time::from_unix(self.unix() + s)
     }
 
-    /// UTCTime before 2050, GeneralizedTime from then on (RFC 5280 §4.1.2.5).
+    /// UTCTime from 1950 to 2049, GeneralizedTime for the other years (RFC 5280 §4.1.2.5).
+    ///
+    /// GeneralizedTime has four digits for the year, so the years this can write end at 9999. A later year is not
+    /// checked, and the value written for it is not a valid GeneralizedTime.
     pub fn encode(&self) -> Vec<u8> {
         if (1950..2050).contains(&self.year) {
             let s = format!("{:02}{:02}{:02}{:02}{:02}{:02}Z", self.year % 100, self.month, self.day, self.hour, self.minute, self.second);
@@ -388,21 +408,6 @@ impl Time {
 impl std::fmt::Display for Time {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:04}.{:02}.{:02} {:02}:{:02}:{:02} UTC", self.year, self.month, self.day, self.hour, self.minute, self.second)
-    }
-}
-
-/// The proleptic Gregorian date `days` after 1970-01-01, through chrono's 400-year cycle so that
-/// any `i64` day count has a date.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    use chrono::Datelike;
-    let (cycles, rest) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    // `rest + 719_163` is 719_163..865_259, always a valid CE day.
-    match i32::try_from(rest + UNIX_EPOCH_DAYS_FROM_CE).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt) {
-        Some(d) => {
-            let y = i128::from(d.year()) + i128::from(cycles) * 400;
-            (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), d.month(), d.day())
-        }
-        None => (1970, 1, 1),
     }
 }
 
@@ -651,13 +656,113 @@ mod tests {
         assert_eq!(Tlv::parse_all(&far.encode()).unwrap().tag, tag::GENERALIZED_TIME);
         assert_eq!(Time::from_pdf("D:20261002113005+02'00'"), Some(Time { year: 2026, month: 10, day: 2, hour: 9, minute: 30, second: 5 }));
         assert_eq!(Time::from_unix(0), Time { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 });
-        // Past chrono's ±262143-year range `from_unix` keeps the proleptic Gregorian date the old
-        // hand-rolled converter gave, not the epoch. No real signing time is near this; the `year`
-        // field is a `u32`, so the year wraps exactly as the old `as u32` cast did (values pinned
-        // from the old formula). This also covers both i64 extremes so neither div_euclid panics.
+        // Far past the years jiff holds, `from_unix` keeps the proleptic Gregorian date, not the
+        // epoch. No real signing time is near this; the `year` field is a `u32`, so the year wraps.
+        // This also covers both i64 extremes so neither div_euclid panics.
         assert_eq!(Time::from_unix(10_000_000_000_000), Time { year: 318857, month: 5, day: 20, hour: 17, minute: 46, second: 40 });
         assert_eq!(Time::from_unix(-10_000_000_000_000), Time { year: 4_294_652_378, month: 8, day: 13, hour: 6, minute: 13, second: 20 });
         assert_eq!(Time::from_unix(i64::MAX), Time { year: 219_250_468, month: 12, day: 4, hour: 15, minute: 30, second: 7 });
         assert_eq!(Time::from_unix(i64::MIN), Time { year: 4_075_720_767, month: 1, day: 27, hour: 8, minute: 29, second: 52 });
+    }
+
+    fn at((year, month, day): (u32, u32, u32), (hour, minute, second): (u32, u32, u32)) -> Time {
+        Time { year, month, day, hour, minute, second }
+    }
+
+    /// Both sides of leap days, of the 400-year cycles, of the last second jiff holds and of the years `unix` counts.
+    #[test]
+    fn times_at_the_edges_of_the_calendar() {
+        for (secs, date, time) in [
+            (-62_167_219_200, (0, 1, 1), (0, 0, 0)),
+            (-62_162_121_600, (0, 2, 29), (0, 0, 0)),
+            (-62_135_596_800, (1, 1, 1), (0, 0, 0)),
+            (-11_670_955_200, (1600, 2, 29), (12, 0, 0)),
+            (-2_203_891_201, (1900, 2, 28), (23, 59, 59)),
+            (-2_203_891_200, (1900, 3, 1), (0, 0, 0)),
+            (-1, (1969, 12, 31), (23, 59, 59)),
+            (951_782_400, (2000, 2, 29), (0, 0, 0)),
+            (2_147_483_648, (2038, 1, 19), (3, 14, 8)),
+            (4_107_542_399, (2100, 2, 28), (23, 59, 59)),
+            (4_107_542_400, (2100, 3, 1), (0, 0, 0)),
+            (12_622_780_799, (2369, 12, 31), (23, 59, 59)),
+            (12_622_780_800, (2370, 1, 1), (0, 0, 0)),
+            (13_574_563_200, (2400, 2, 29), (0, 0, 0)),
+            (253_402_207_201, (9999, 12, 30), (22, 0, 1)),
+            (253_402_300_799, (9999, 12, 31), (23, 59, 59)),
+            (253_402_300_800, (10_000, 1, 1), (0, 0, 0)),
+            (253_407_398_400, (10_000, 2, 29), (0, 0, 0)),
+            (8_210_266_876_799, (262_142, 12, 31), (23, 59, 59)),
+        ] {
+            assert_eq!(Time::from_unix(secs), at(date, time), "{secs}");
+            assert_eq!(at(date, time).unix(), secs, "{date:?} {time:?}");
+        }
+        // The next second is read, but `unix` counts no day of its year.
+        assert_eq!(Time::from_unix(8_210_266_876_800), at((262_143, 1, 1), (0, 0, 0)));
+    }
+
+    /// A day that does not exist counts as 1970-01-01, and the time of day is added as it stands.
+    #[test]
+    fn a_day_that_does_not_exist_counts_as_the_first_of_1970() {
+        for date in [
+            (2026, 0, 1),
+            (2026, 13, 1),
+            (2026, 10, 0),
+            (2026, 4, 31),
+            (1900, 2, 29),
+            (2025, 2, 29),
+            (2100, 2, 29),
+            (10_001, 2, 29),
+            (2026, 257, 1),
+            (2026, 1, 257),
+            (2026, u32::MAX, u32::MAX),
+            (262_143, 1, 1),
+            (u32::MAX, 12, 31),
+        ] {
+            assert_eq!(at(date, (1, 2, 3)).unix(), 3723, "{date:?}");
+        }
+        assert_eq!(at((2026, 12, 31), (23, 59, 60)).unix(), at((2027, 1, 1), (0, 0, 0)).unix());
+        assert_eq!(at((2024, 2, 28), (24, 0, 0)).unix(), at((2024, 2, 29), (0, 0, 0)).unix());
+        // 99 h 99 min 99 s
+        assert_eq!(at((1970, 1, 1), (99, 99, 99)).unix(), 362_439);
+    }
+
+    #[test]
+    fn utc_time_and_generalized_time_keep_their_forms() {
+        let read = |tag_byte: u8, text: &str| Tlv::parse_all(&tlv(tag_byte, text.as_bytes())).unwrap().time();
+        for (tag_byte, text, time) in [
+            // UTCTime has two digits of the year: 50 to 99 are 1950 to 1999.
+            (tag::UTC_TIME, "500101000000Z", at((1950, 1, 1), (0, 0, 0))),
+            (tag::UTC_TIME, "991231235959Z", at((1999, 12, 31), (23, 59, 59))),
+            (tag::UTC_TIME, "000229120000Z", at((2000, 2, 29), (12, 0, 0))),
+            (tag::UTC_TIME, "491231235959Z", at((2049, 12, 31), (23, 59, 59))),
+            (tag::GENERALIZED_TIME, "19491231235959Z", at((1949, 12, 31), (23, 59, 59))),
+            (tag::GENERALIZED_TIME, "20500101000000Z", at((2050, 1, 1), (0, 0, 0))),
+            (tag::GENERALIZED_TIME, "99991231235959Z", at((9999, 12, 31), (23, 59, 59))),
+        ] {
+            assert_eq!(read(tag_byte, text).unwrap(), time, "{text}");
+            assert_eq!(time.encode(), tlv(tag_byte, text.as_bytes()), "{text}");
+        }
+        // Read, but never written.
+        assert_eq!(read(tag::UTC_TIME, "2610020930Z").unwrap(), at((2026, 10, 2), (9, 30, 0)), "no seconds");
+        assert_eq!(read(tag::GENERALIZED_TIME, "20261002093005.123Z").unwrap(), at((2026, 10, 2), (9, 30, 5)), "a fraction");
+        assert_eq!(read(tag::GENERALIZED_TIME, "20260230250000Z").unwrap(), at((2026, 2, 30), (25, 0, 0)), "no such day");
+        for text in ["261002093005", "261002093005+0200", "261002093005-0530", "2610020930+0000"] {
+            assert!(read(tag::UTC_TIME, text).is_err(), "accepted {text}");
+        }
+    }
+
+    #[test]
+    fn the_offset_of_a_pdf_date_moves_its_day() {
+        for (text, time) in [
+            ("D:20000301003000+05'30'", at((2000, 2, 29), (19, 0, 0))),
+            ("D:19000228233000-01'00'", at((1900, 3, 1), (0, 30, 0))),
+            ("D:20270101000000+00'01'", at((2026, 12, 31), (23, 59, 0))),
+            ("D:19700101000000+14'00'", at((1969, 12, 31), (10, 0, 0))),
+            ("D:99991231233000-01'00'", at((10_000, 1, 1), (0, 30, 0))),
+            ("D:00010101000000+01'00'", at((0, 12, 31), (23, 0, 0))),
+        ] {
+            assert_eq!(Time::from_pdf(text), Some(time), "{text}");
+        }
+        assert_eq!(Time::from_pdf("D:00000101000000Z"), None);
     }
 }

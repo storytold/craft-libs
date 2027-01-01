@@ -161,6 +161,37 @@ fn revoking_process_channel_delete_during_a_drag_blocks_the_drop() {
     assert!(deleted(&events).is_empty(), "the current row revokes delete before the drop");
 }
 
+/// A row the host refuses to delete takes neither a click on the trash button nor a drop on it; its neighbour still does.
+#[trial]
+fn a_refused_row_is_not_deleted_from_the_footer() {
+    const INK: u8 = 4;
+    const ALPHA: u8 = 5;
+    for (target, refused) in [(INK, true), (INK, false), (ALPHA, true)] {
+        let mut rows = [
+            ChannelRow::new(INK, ChannelKind::Spot(craft_theme::Srgba::rgb(0.0, 1.0, 1.0)), "Cyan"),
+            ChannelRow::new(ALPHA, ChannelKind::Alpha(Default::default()), "Alpha 1"),
+        ];
+        rows[0].refuse_footer_delete = refused;
+        for row in &mut rows {
+            row.targeted = row.key == target;
+        }
+        let expected = if target == INK && refused { vec![] } else { vec![target] };
+        let events = Events::default();
+        let reported = Rc::clone(&events);
+        let mut fixture = Fixture::new(move |ui| {
+            reported.borrow_mut().extend(ChannelsPanel::new(&rows).show(ui).events);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+        let trash = fixture.by_label("Delete current channel").expect("the trash button");
+        fixture.click(&trash).idle(2);
+        assert_eq!(deleted(&events), expected, "a click with {target} targeted, refused: {refused}");
+        events.borrow_mut().clear();
+        let row = fixture.by_label(if target == INK { "Cyan" } else { "Alpha 1" }).expect("the targeted row");
+        fixture.drag(&row, trash.center() - row.center()).idle(3);
+        assert_eq!(deleted(&events), expected, "a drop of {target}, refused: {refused}");
+    }
+}
+
 /// The panel menu's Delete Channel acts on a targeted Quick Mask row only when the host takes it, as the footer's Delete
 /// does, and on the alpha channel when that is the target (photocraft#28365).
 #[trial]

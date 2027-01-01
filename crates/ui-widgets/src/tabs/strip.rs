@@ -5,7 +5,7 @@
 //! its source drops.
 //!
 //! The tabs are the caller's items (`ShowCollection::show_items` with one `Tab` per key). The source's
-//! `ItemSource::text` is each tab's name in the overflow menu. The drag payload of a tab is `ListDrag<K>`; a dock that
+//! `ItemSource::text` is each tab's name in the overflow menu, unless `TabStrip::entry_label` gives another. The drag payload of a tab is `ListDrag<K>`; a dock that
 //! carries panels reads the same payload with the panel key as `K`.
 
 mod end;
@@ -18,20 +18,20 @@ pub use end::StripEnd;
 use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabAlign, TabKind};
 use super::words::{StripWords, TabWords};
 use super::{Tab, TabPartEvent, TabRole};
-use crate::buttons::IconButton;
+use crate::buttons::{ButtonStyle, IconButton};
 use crate::contract::{
     Access, Animate as _, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps,
     ContextMenuRequest, Cx, DropKind, DropMark, Entry, Line, ListDrag, Meta, MoveBandCursor, Name, NoValue, Outcome, OverlayUi, Overlays as _,
     PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, Show as _, ShowContainer as _, ShowShape,
-    Sizing, WindowDropTarget, WordSetCx as _, spec,
+    Sizing, WindowDropTarget, WordSetCx as _, spec, style_of,
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{PaintShape, RectSide, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::runtime::windows::{self, OnMoveBand, WindowHit};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, RuleLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::fit::{FitItem, TabFit, fit_each, fit_items};
 use craft_behavior::{
     CursorIcon, Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
@@ -216,27 +216,35 @@ fn equal_pitch(pitch: Pitch, natural: &[f32], room: f32) -> Option<f32> {
     }
 }
 
-/// The look of a strip: the focus ring of its end items and of the tab the keyboard is on; its row is as high as its
-/// tabs.
+/// The look of a strip: the band and the rule an app gives it, the focus ring of its end items and of the tab the
+/// keyboard is on, and a ribbon strip's underline; its row is as high as its tabs.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TabStripStyle {
+    /// Padding around the row of tabs and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// A surface under the whole strip: a frame round it, a fill. The `metrics` padding keeps the tabs off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
+    /// A rule along the bottom edge of the strip, under its tabs.
+    pub rule: Option<RuleLook>,
     /// The text line a wheel notch given in lines counts.
-    line: f32,
+    pub line: f32,
     /// The colour of the one underline a ribbon strip slides under its shown tab.
-    underline: StyleColor,
-    /// The underline's distance from the row's bottom edge: half its stroke, so the stroke lies inside the row.
-    underline_inset: f32,
+    pub underline: StyleColor,
+    /// The underline's distance from the row's bottom edge without an `underline_height`: half its stroke, so the stroke
+    /// lies inside the row.
+    pub underline_inset: f32,
     /// How far in from each side of the shown tab the underline starts: the tab's padding less half the stroke, so
     /// it runs just past the label at both ends, as the old ribbon drew it.
-    underline_side: f32,
+    pub underline_side: f32,
     /// The underline's height where a ribbon look sets one (`RibbonLook::tabs`), a bar at the row's bottom; the thick
     /// stroke otherwise.
-    underline_height: Option<f32>,
+    pub underline_height: Option<f32>,
 }
 
 /// What wheel browsing keeps for a viewport: the tab shown when it last ran, the first tab it displays, and the scroll
@@ -379,8 +387,13 @@ pub struct StripLayout {
     /// The room the strip keeps after its last end item (`strip_trail`), out of the width the view gives.
     trail: f32,
     height: f32,
+    /// The least height of the row: what end items an app enlarged need, else 0.
+    least_height: f32,
     /// Space between document tabs; included in the fit budget but not in their hit rectangles.
     tab_gap: f32,
+    /// The room after a text tab's label that the last tab may go without where that shows every tab; 0 for the other
+    /// kinds.
+    last_room: f32,
     /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)): an even strip, and a fill
     /// strip whose tabs do not fit their pitches.
     even: bool,
@@ -411,7 +424,9 @@ impl StripLayout {
             width,
             trail,
             height,
+            least_height: 0.0,
             tab_gap,
+            last_room: 0.0,
             even: false,
             pitch: None,
             measured_height: false,
@@ -479,8 +494,10 @@ impl StripLayout {
             self.share(each, ends_room, ends);
             return;
         }
-        let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, drop_peek, report, measuring, .. } = self;
-        let tab_gap = *tab_gap;
+        let StripLayout {
+            ideal, min, width, trail, height, tab_gap, last_room, even, fitting, shown, left, wide, drop_peek, report, measuring, ..
+        } = self;
+        let (tab_gap, last_room) = (*tab_gap, *last_room);
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
         let Fitting { selected, mode, align, kept, ghosts, departed, own_least, peeks, .. } = &*fitting;
         let mut lane = Vec::with_capacity(count + ghosts.len());
@@ -533,6 +550,13 @@ impl StripLayout {
         if peek_room > 0.0 && cut(&fit) {
             fit = fit_from(0, selected, &held, available, *height);
         }
+        let mut end = f32::INFINITY;
+        if last_room > 0.0 && ghosts.is_empty() && !fit.overflow.is_empty() {
+            let whole = fit_from(0, selected, &held, available + last_room, *height);
+            if whole.overflow.is_empty() {
+                (fit, end) = (whole, *width);
+            }
+        }
         if let Some(first) = fitting.first
             && !fit.overflow.is_empty()
             && ghosts.is_empty()
@@ -563,7 +587,7 @@ impl StripLayout {
         let mut placed = Vec::with_capacity(fit.shown.len());
         let mut slots: Vec<Option<(f32, f32)>> = vec![None; *departed];
         for &(position, padded_extent) in &fit.shown {
-            let extent = (padded_extent - tab_gap).max(0.0);
+            let extent = (padded_extent - tab_gap).min(end - at).max(0.0);
             match lane.get(position) {
                 Some(&Lane::Tab(index)) => {
                     shown[index] = true;
@@ -713,14 +737,14 @@ impl ItemLayout for StripLayout {
         let tallest =
             (0..self.ideal.len()).filter_map(heights).fold(None, |most: Option<f32>, height| Some(most.map_or(height, |held| held.max(height))));
         if let Some(height) = tallest {
-            self.height = height;
+            self.height = height.max(self.least_height);
             self.measured_height = true;
             self.refit();
         }
     }
 
     fn set_height(&mut self, _: usize, height: f32) {
-        self.height = if self.measured_height { self.height.max(height) } else { height };
+        self.height = if self.measured_height { self.height.max(height) } else { height.max(self.least_height) };
         self.measured_height = true;
         self.refit();
     }
@@ -840,6 +864,25 @@ impl<K> TabEntryKeys<'_, K> {
     }
 }
 
+/// The text of the overflow list's entry of the tab of a key: `TabStrip::entry_label`.
+pub struct TabEntryLabels<'a, K>(EntryLabelFn<'a, K>);
+
+type EntryLabelFn<'a, K> = Box<dyn Fn(&K) -> Option<Label> + 'a>;
+
+impl<'a, K> TabEntryLabels<'a, K> {
+    /// The texts `labels` gives.
+    pub fn new(labels: impl Fn(&K) -> Option<Label> + 'a) -> Self {
+        TabEntryLabels(Box::new(labels))
+    }
+}
+
+impl<K> TabEntryLabels<'_, K> {
+    #[doc(hidden)]
+    pub fn label(&self, key: &K) -> Option<Label> {
+        (self.0)(key)
+    }
+}
+
 /// A strip of tabs: one Tab stop, arrows move the lead without showing its tab, a click, Space or Enter shows the tab,
 /// Enter and a double click activate, Cmd/Ctrl+] and [ (or a drag) move the tab later and earlier, Shift to the ends, the menu key
 /// asks for the tab's context menu.
@@ -866,7 +909,7 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The kind of strip: its fit rule and overflow menu, and the kind its tabs take.
     #[style_key]
     kind: TabKind,
-    /// The strip's taller form with the body type.
+    /// The strip's taller form; a document tab's title keeps its type.
     #[prop(flag)]
     large: bool,
     /// The look of a panel strip's tabs ([`TabKind::Panel`]).
@@ -913,6 +956,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The key of each tab's entry in the overflow list, which names the entry's node `<strip key>.list.<key>`.
     #[prop(func = "Fn(&K) -> Option<std::sync::Arc<str>>")]
     entry_key: Option<TabEntryKeys<'a, K>>,
+    /// The text of each tab's entry in the overflow list; where it gives none, the entry has the source's text.
+    #[prop(func = "Fn(&K) -> Option<Label>")]
+    entry_label: Option<TabEntryLabels<'a, K>>,
     /// What the strip takes from drags that did not start in it, in order.
     drops: Vec<DropKind<'a, K>>,
     /// Where the strip's own drag may land: the test gets the drag, the tab under the pointer and the position before which the
@@ -982,6 +1028,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             roles: None,
             marks: None,
             entry_key: None,
+            entry_label: None,
             drops: Vec::new(),
             accepts: None,
             trailing: &[],
@@ -1061,18 +1108,26 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         crate::runtime::memory::with_session(&ctx, id, |kept: &mut Browsed<K>| *kept = (self.shown.clone(), first, carry));
     }
 
+    /// The padding before and after the row of tabs, as the app adjusts the strip's style in `env`.
+    fn row_padding(&self, ui: &egui::Ui, env: &crate::runtime::env::Env) -> f32 {
+        let cx = StyleCx::of_env(ui.ctx(), env);
+        let padding = style_of(&cx, self).metrics.padding;
+        padding.start + padding.end
+    }
+
     /// The width the strip takes to show every tab of `tabs` whole, side by side at its ideal width after the room
     /// before the first: a measure that runs nothing and allocates nothing, so a host that shares a line with the strip
     /// can size its neighbours before the strip runs. The tabs are dressed as the strip dresses its items; end items are
-    /// not counted.
+    /// not counted. In a scope an app may change components in (`Change`), ask the strip `with_changes(ui)`: as it is
+    /// shown.
     pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), &env.tokens);
         let pitch = pitch(self.kind, self.width, &env.tokens);
-        let mut width = strip_lead(self.kind, self.width, &env.tokens);
+        let mut width = self.row_padding(ui, &env);
         let (mut count, mut sum, mut widest) = (0usize, 0.0_f32, 0.0_f32);
         for tab in tabs {
-            let each = Collection::dress(self, tab, &RowState::default()).measure_in(ui, craft_behavior::Proposal::Ideal).x;
+            let each = Collection::dress(self, tab, &RowState::default()).with_changes(ui).measure_in(ui, craft_behavior::Proposal::Ideal).x;
             sum += each;
             widest = widest.max(each);
             count += 1;
@@ -1103,7 +1158,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let widths: Vec<(f32, f32)> = tabs
             .into_iter()
             .map(|tab| {
-                let mut tab = Collection::dress(self, tab, &RowState::default());
+                let mut tab = Collection::dress(self, tab, &RowState::default()).with_changes(ui);
                 (tab.measure_in(ui, craft_behavior::Proposal::Ideal).x, tab.measure_in(ui, craft_behavior::Proposal::Min).x)
             })
             .collect();
@@ -1117,7 +1172,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             .enumerate()
             .map(|(at, &(ideal, least))| if keep_selected && Some(at) == pinned { ideal } else { ideal.min(if own { least } else { minimum }) })
             .sum();
-        strip_lead(self.kind, self.width, &env.tokens) + tabs + gap * widths.len().saturating_sub(1) as f32
+        self.row_padding(ui, &env) + tabs + gap * widths.len().saturating_sub(1) as f32
     }
 
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:
@@ -1378,11 +1433,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let ribbon = key.kind == TabKind::Ribbon;
         // A ribbon strip starts a regular pad in from its start edge, so its first label stands where the old
         // ribbon's did; its underline runs under the label, not the tab's padding.
-        let (lead, side) =
-            (strip_lead(key.kind, key.width, tokens), if ribbon { super::tab::ribbon_pad(tokens) - tokens.stroke.thick / 2.0 } else { 0.0 });
+        let lead = strip_lead(key.kind, key.width, tokens);
+        let side = if ribbon {
+            let tab = cx.adjusted_style(Tab::style(cx, Tab::new(Label::default()).kind(TabKind::Ribbon).style_key()));
+            tab.metrics.padding.start - tokens.stroke.thick / 2.0
+        } else {
+            0.0
+        };
         TabStripStyle {
             metrics: Metrics::new().padding(Insets::new(lead, 0.0, 0.0, 0.0)),
             focus: cx.focus_look(),
+            surface: None,
+            rule: None,
             line: tokens.typography.body.line_height,
             underline: cx.color(tokens.color.accent.indicator),
             underline_inset: tokens.stroke.thick / 2.0,
@@ -1531,7 +1593,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             .enumerate()
             .filter(|(at, _)| all || report.hidden.contains(at))
             .map(|(_, (key, text))| {
-                let entry = Entry::new(key.clone(), text.clone()).checked(all && self.shown.as_ref() == Some(key));
+                let label = self.entry_label.as_ref().and_then(|labels| labels.label(key)).unwrap_or_else(|| text.clone().into());
+                let entry = Entry::new(key.clone(), label).checked(all && self.shown.as_ref() == Some(key));
                 match self.entry_key.as_ref().and_then(|keys| keys.key(key)) {
                     Some(part) => entry.key(part),
                     None => entry,
@@ -1585,6 +1648,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             if end.opens_menu() {
                 node.has_popup(PopupKind::Menu);
             }
+        }
+    }
+
+    /// The rule of the strip, which lies over its band and under its tabs.
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(rule) = &cx.style.rule {
+            ui.draw().edge_rule_with(rule, cx.rect, RectSide::Bottom);
         }
     }
 
@@ -1686,6 +1756,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         tabs + strip_lead(self.kind, self.width, cx.tokens)
     }
 
+    /// The strip lead, which `item_layout` and `ideal_width` count.
+    fn padding_in_layout(&self, _: &TabStripStyle, cx: &StyleCx<'_>) -> Insets {
+        Insets::new(strip_lead(self.kind, self.width, cx.tokens), 0.0, 0.0, 0.0)
+    }
+
     /// The shown tab is the single selection; the strip reports a change and the host applies it.
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
         self.held = Bind::given(self.shown.clone().map_or_else(Selection::default, Selection::single));
@@ -1745,7 +1820,23 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             if self.kind == TabKind::Document && !self.large { cx.env::<super::DocumentTabHeight>() } else { super::DocumentTabHeight::Standard };
         let height = document_height.resolve(cx.tokens, look);
         let mut layout = StripLayout::new(count, Vec2::new(width, height), gap, trail, fitting, self.report.clone(), measuring);
-        layout.height_cache_key = (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()));
+        if !self.trailing.is_empty() {
+            layout.least_height = ButtonStyle::grown_height(cx);
+            layout.height = layout.height.max(layout.least_height);
+        }
+        let text_height = if self.kind == TabKind::Text { cx.env::<super::TextTabHeight>() } else { super::TextTabHeight::Line };
+        // The heights kept for the tabs of a strip whose height the app changes stay apart, those of hidden tabs too.
+        layout.height_cache_key = if text_height == super::TextTabHeight::Line {
+            (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()))
+        } else {
+            Some(text_height as u64)
+        };
+        // Every text tab has at least the section gap after its label (`TabSpacing`), unless the strip sizes its tabs
+        // alike.
+        if self.kind == TabKind::Text && self.width == super::TabWidth::Natural && self.trailing.is_empty() {
+            layout.last_room = cx.tokens.space.gap.section.min(cx.tokens.space.gap.wide_tab);
+            layout.refit();
+        }
         let pitch = pitch(self.kind, self.width, cx.tokens);
         let fill = pitch == Some(Pitch::Fill);
         if even(self.kind, self.width) || fill {

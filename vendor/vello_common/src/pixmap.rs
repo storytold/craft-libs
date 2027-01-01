@@ -195,6 +195,16 @@ impl Pixmap {
         let mut reader = decoder.read_info()?;
         let mut pixmap = {
             let info = reader.info();
+            // Craft patch (PNG palettes): `png` panics when it expands a palette that ends inside a
+            // color.
+            if info.color_type == png::ColorType::Indexed
+                && info.palette.as_ref().is_some_and(|p| p.len() % 3 != 0)
+            {
+                return Err(png::DecodingError::IoError(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the palette ends inside a color",
+                )));
+            }
             let width: u16 = info
                 .width
                 .try_into()
@@ -374,5 +384,26 @@ impl Pixmap {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, feature = "png"))]
+mod pdfcraft_tests {
+    use super::*;
+
+    /// Craft patch (PNG palettes): a palette that ends inside a color is an error.
+    #[test]
+    fn a_png_with_a_cut_palette_is_an_error() {
+        for length in [3, 4] {
+            let mut file = Vec::new();
+            let mut encoder = png::Encoder::new(&mut file, 1, 1);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_palette(vec![7; length]);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0]).unwrap();
+            writer.finish().unwrap();
+            let decoded = Pixmap::from_png(std::io::Cursor::new(file));
+            assert_eq!(decoded.is_ok(), length == 3, "{length} bytes");
+        }
     }
 }

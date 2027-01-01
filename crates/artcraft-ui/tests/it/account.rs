@@ -2,16 +2,21 @@
 
 use std::sync::Arc;
 
-use craft_artcraft_ui::{Account, AccountAction, AccountName, Balance, Installation, SignedIn, SignedOut, WebPage};
+use craft_artcraft_ui::{
+    Account, AccountAction, AccountName, AccountNotices, AccountPage, ArtCraftWords, Balance, Installation, SignedIn, SignedOut, WebPage,
+};
 use craft_host::{AppInfo, Host};
-use craft_i18n::{Format, I18n};
+use craft_i18n::{Format, I18n, strip_isolates};
 use craft_ui::contract::Role;
-use craft_ui::runtime::env::{Scale, Word, WordRows, WordsOverride, with_env};
+use craft_ui::runtime::env::{Direction, Scale, Word, WordRows, WordSet as _, WordsOverride, with_env};
 use craft_ui::testing::relations::{above, inside};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Rect, vec2};
 
-use crate::support::{APP, AccountRig, Shows, click, find, has, inject_click, mira, name, names, press_by_screen_reader};
+use crate::support::{
+    APP, AccountRig, Shows, click, find, has, inject_click, lines_read_left_to_right, mira, name, names, names_as_drawn, press_by_screen_reader,
+    reads_left_to_right,
+};
 
 const PAGE: Shows = Shows::Page(Installation::Shared);
 
@@ -36,6 +41,18 @@ fn a_very_long_name_is_cut_on_the_page_and_stays_another_account() {
     let line = texts.iter().find(|painted| painted.text.starts_with("Signed in as")).expect("whose account it is");
     assert!(line.elided && line.clip.contains_rect(line.rect), "{line:?}");
     assert!(names(&rig.fixture).contains(long("b").as_str()), "a screen reader gets the whole name");
+}
+
+#[trial]
+fn a_cut_name_on_a_right_to_left_page_is_read_once() {
+    let long = name(&"a".repeat(200));
+    let label = format!("Signed in as {}", long.as_str());
+    let mut rig = AccountRig::new(PAGE, Account::SignedIn(SignedIn::new(long, Balance::Known(512))));
+    rig.fixture.direction(Direction::Rtl).settle();
+    let line = rig.fixture.texts().iter().find(|painted| strip_isolates(&painted.text) == label).expect("whose account it is");
+    assert!(line.elided, "{line:?}");
+    let node = find(&rig.fixture, &label).node;
+    assert_eq!(rig.fixture.tree().description_of(node), None);
 }
 
 /// A name that fits its line is not cut.
@@ -110,6 +127,56 @@ fn the_line_under_buy_names_the_account_the_website_needs() {
         let description = rig.fixture.tree().description_of(buy.node).unwrap_or_default().to_owned();
         assert!(description.contains("Sample App uses @mira"), "the tip names the account too: {description:?}");
     }
+}
+
+#[trial]
+fn on_a_right_to_left_screen_the_name_keeps_its_sign_in_front() {
+    let check = "Before you buy, check that the website is signed in as @mira. Credits go to the account that is signed in there.";
+    let mut page = AccountRig::new(PAGE, signed_in(512));
+    page.fixture.direction(Direction::Rtl).settle();
+    let on_website = format!("Plans, payments and account settings are on the website. {check}");
+    lines_read_left_to_right(&mut page.fixture, &["Signed in as @mira", &on_website]);
+    let mut row = AccountRig::new(Shows::Row, signed_in(512));
+    row.fixture.direction(Direction::Rtl).settle();
+    lines_read_left_to_right(&mut row.fixture, &["@mira", check]);
+    let tip = "Sample App uses @mira. Credits bought in another account do not appear here.";
+    let buy = find(&row.fixture, "Buy Credits on Website");
+    assert_eq!(row.fixture.tree().description_of(buy.node), Some(tip), "a screen reader gets the tip without marks");
+    row.fixture.frame(vec![pointer::moved(buy.rect.center())]).advance(2.0).idle(2).settle();
+    reads_left_to_right(&mut row.fixture, &[tip]);
+}
+
+/// A translated sentence keeps its own direction around the name, and a name in right-to-left letters keeps its own.
+#[trial]
+fn right_to_left_text_keeps_its_direction() {
+    let account = |user: &str| Account::SignedIn(SignedIn::new(name(user), Balance::Known(512)));
+    let shown = account("mira");
+    let mut notices = AccountNotices::new();
+    let mut page = Fixture::new(move |ui| {
+        let rows = WordRows::new()
+            .row(Word::keyed("artcraft.signedInAs", "Signed in as {name}"), "تم تسجيل الدخول باسم {name}")
+            .row(ArtCraftWords::word("artcraft.checkWebsite").expect("the word"), "تحقق من {name}.");
+        with_env(
+            ui,
+            |overrides| overrides.words = Some(WordsOverride::Overlay(rows)),
+            |ui| {
+                let _ = AccountPage::new(APP, &shown, Installation::Shared, &mut notices).show(ui);
+            },
+        );
+    });
+    page.room(vec2(520.0, 700.0)).direction(Direction::Rtl).settle();
+    let lines = names_as_drawn(&mut page);
+    let (_, line) = lines.iter().find(|(written, _)| written.starts_with('ت')).expect("the translated line");
+    assert!(line.starts_with("@mira"), "the sentence begins at the right and ends with the name at the left: {line:?}");
+    let (_, note) = lines.iter().find(|(written, _)| written.starts_with("Plans")).expect("the line about the website");
+    assert!(note.contains("website."), "the sentence that is not translated ends at its right: {note:?}");
+    assert!(note.contains(".@mira"), "the translated one after it ends at its left: {note:?}");
+
+    let mut row = AccountRig::new(Shows::Row, account("سارة"));
+    row.fixture.direction(Direction::Rtl).settle();
+    let lines = names_as_drawn(&mut row.fixture);
+    let (_, drawn) = lines.iter().find(|(written, _)| written == "@سارة").expect("the name");
+    assert!(drawn.ends_with('@'), "the name begins at the right: {drawn:?}");
 }
 
 /// The painted text that says the balance.

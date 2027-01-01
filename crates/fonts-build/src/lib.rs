@@ -51,18 +51,25 @@
 //! Web builds can serve the faces beside the wasm instead: [`Embed::serve`] copies the selected
 //! files into a directory and writes a table of [`ServedFace`]s, which carry a URL in place of the
 //! bytes, for the app to fetch the faces it needs at run time.
+//!
+//! With the `packed` feature, `Embed::pack` stores the faces deflated and writes a table of `PackedFace`s, whose bytes
+//! are unpacked in memory the first time they are read.
 #![warn(missing_docs)]
 
 mod cmap;
 pub mod coverage;
 mod embed;
 mod manifest;
+#[cfg(feature = "packed")]
+mod packed;
 mod sha256;
 #[cfg(test)]
 mod tests;
 
 pub use embed::{Embed, Error, target_is_wasm};
 pub use manifest::{CJK_SCRIPTS, MONO_ROLE, ManifestEntry, ParseError, SIGNATURE_ROLE, TAB_FACE, TAB_ROLE, UI_ROLE, parse_manifest};
+#[cfg(feature = "packed")]
+pub use packed::{PackedFace, PackedFont, UnpackError, pack_file};
 
 /// A craft-fonts face embedded by [`Embed`]: one line of `fonts/manifest.txt`.
 ///

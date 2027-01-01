@@ -25,6 +25,7 @@ pub mod protocol;
 pub mod proxy;
 pub mod queue;
 pub mod release;
+pub mod repo;
 pub mod self_update;
 pub mod source;
 pub mod status;
@@ -211,6 +212,20 @@ mod offer_tests {
         assert_eq!(offered_from(PRERELEASES, "0.0.8"), Some("v0.0.9".into()));
         assert_eq!(offered_from(PRERELEASES, "0.0.8-dev"), Some("v0.0.9".into()));
         assert_eq!(offered_from(PRERELEASES, "0.1.0-integration.20261120.a20dfd16"), None);
+    }
+
+    #[trial]
+    fn a_development_build_is_offered_its_own_release_once_it_is_out() {
+        let before = r#"{"tag_name":"v0.29.0-rc.1","prerelease":true,"draft":false,"assets":[]},
+            {"tag_name":"v0.28.0","prerelease":false,"draft":false,"assets":[]}"#;
+        assert_eq!(offered_from(&format!("[{before}]"), "0.29.0-dev"), None);
+        let after = format!(r#"[{{"tag_name":"v0.29.0","prerelease":false,"draft":false,"assets":[]}},{before}]"#);
+        assert_eq!(offered_from(&after, "0.29.0-dev"), Some("v0.29.0".into()));
+        assert_eq!(offered_from(&after, "0.29.0-integration.20261120.a20dfd16"), None);
+        // The signed catalog's release goes through `offer_if_newer`.
+        let release = super::Release { version: crate::version::parse("0.29.0"), tag: "v0.29.0".into(), ..Default::default() };
+        assert!(super::offer_if_newer(release.clone(), "0.29.0-dev").is_some());
+        assert!(super::offer_if_newer(release, "0.29.0-integration.20261120.a20dfd16").is_none());
     }
 
     /// The pre-release precedence examples of Semantic Versioning 2.0.0, section 11

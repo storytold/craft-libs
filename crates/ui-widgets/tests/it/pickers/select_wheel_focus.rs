@@ -117,6 +117,44 @@ fn escape_during_a_wheel_run_puts_the_pick_back() {
     assert!(down > before, "the next gesture steps the pick");
 }
 
+/// A wheel run is for the edit target it began on. When the target changes, the face shows the new target's entry in that
+/// pass, the notches left in the wheel gesture commit nothing, and the next gesture steps the new target.
+#[trial]
+fn a_wheel_run_ends_when_the_edit_target_changes() {
+    let (target, values) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new([2u8, 2])));
+    let (shown_target, shown_values) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+        let (current, mut values) = (shown_target.get(), shown_values.get());
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                let out = Select::new("Pick", Bind::given(values[current]), &entries).edit_target(current).show(ui);
+                if let Some(value) = out.events.committed() {
+                    values[current] = *value;
+                }
+            },
+        );
+        shown_values.set(values);
+    });
+    fixture.settle();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    let shows = |fixture: &Fixture, entry: &str| fixture.texts().iter().any(|text| text.text == entry && face.contains(text.rect.center()));
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    assert!(shows(&fixture, "Three"), "the notch previews the next entry");
+    target.set(1);
+    fixture.frame(vec![]);
+    assert!(shows(&fixture, "Two"), "the face shows the new target's entry at once");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(values.get(), [2, 2], "the rest of the gesture steps nothing");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(values.get(), [2, 3], "the next gesture steps the new target");
+}
+
 #[trial]
 fn a_plain_focused_select_still_steps_on_the_wheel() {
     let (mut fixture, value) = select(false);

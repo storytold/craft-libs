@@ -2,15 +2,16 @@
 //! layout; typing in a coloured field edits it and colours the new text; a text past the limit, and a range past the
 //! text, are not coloured.
 
-use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, text_contrast_min};
+use craft_theme::{ColorToken, Contrast, Mode, Rgba, ThemeId, contrast_ratio, over, text_contrast_min};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::primitives::{COLORED_TEXT_LIMIT, ColorRange, RangeInk};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use egui::{Color32, Key, Modifiers, Shape};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Every ink, in the order [`INKED`] names its words.
 const INKS: [RangeInk; 6] = [RangeInk::Muted, RangeInk::Accent, RangeInk::Good, RangeInk::Warn, RangeInk::Bad, RangeInk::Info];
@@ -84,18 +85,40 @@ fn field(text: &str, ranges: Option<fn(&str) -> Vec<ColorRange>>, fill: Rc<Cell<
     })
 }
 
+/// The ranges of the words of [`INKED`], each in its own ink.
+fn inked(text: &str) -> Vec<ColorRange> {
+    let (mut at, mut out) = (0, Vec::new());
+    for (word, ink) in text.split(' ').zip(INKS) {
+        out.push(ColorRange::new(at..at + word.len(), ink));
+        at += word.len() + 1;
+    }
+    out
+}
+
+/// A theme's translucent ink is measured as it shows on the field: white at a quarter of its strength, too faint on a
+/// dark field, moves until it reads and stays quieter than white, and white at most of its strength is painted as the
+/// theme has it.
+#[trial]
+fn a_translucent_ink_reads_on_the_field() {
+    for (alpha, stays) in [(0x40, false), (0xe0, true)] {
+        let mut theme = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("a built-in theme").clone();
+        theme.id = ThemeId::parse("test.translucent-ink").expect("a theme id");
+        theme.pins.dark.colors.insert(ColorToken::TextMuted, Rgba::WHITE.with_alpha(alpha));
+        let fill = Rc::new(Cell::new(Rgba::BLACK));
+        let mut fixture = field(INKED, Some(inked), fill.clone());
+        fixture.root(RootEnv::new().library_theme(Arc::new(theme))).theme(Mode::Dark, Contrast::Standard).settle();
+        let color = color_of(&galley_with(&mut fixture, "plain"), "muted").expect("the word is one colour");
+        assert_eq!(color == Color32::from_white_alpha(alpha), stays, "whether {color:?} is still white at alpha {alpha:#x}");
+        assert_ne!(color, Color32::WHITE, "white at alpha {alpha:#x} moves no further than it has to");
+        let ratio = contrast_ratio(over(color.into(), fill.get()), fill.get());
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "white at alpha {alpha:#x} shows at {ratio:.2}:1 on the field");
+    }
+}
+
 /// Each word in its own ink: the ink is a colour of its own, and keeps the text contrast minimum on the field's fill in
 /// every built-in theme, both modes and both contrasts, the status inks included, which the theme holds to it only on panels.
 #[trial]
 fn ranges_take_inks_that_read_on_the_field_in_every_theme() {
-    fn inked(text: &str) -> Vec<ColorRange> {
-        let (mut at, mut out) = (0, Vec::new());
-        for (word, ink) in text.split(' ').zip(INKS) {
-            out.push(ColorRange::new(at..at + word.len(), ink));
-            at += word.len() + 1;
-        }
-        out
-    }
     let modes = [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Light, Contrast::High), (Mode::Dark, Contrast::High)];
     for (theme, (mode, contrast)) in craft_theme::builtins().iter().flat_map(|theme| modes.map(|mode| (theme.id.clone(), mode))) {
         let fill = Rc::new(Cell::new(Rgba::BLACK));

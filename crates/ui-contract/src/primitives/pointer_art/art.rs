@@ -109,11 +109,38 @@ impl Mark {
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
             Mark::Block(rect, ..) | Mark::Icon(rect, ..) => *rect,
             Mark::Fill(points, ..) => around(points, &Stroke::NONE),
-            Mark::Polygon(points, _, stroke) | Mark::Path(points, _, stroke) => around(points, stroke),
+            Mark::Polygon(points, _, stroke) => around(points, stroke).union(miter_tips(points, true, stroke.width)),
+            Mark::Path(points, closed, stroke) => around(points, stroke).union(miter_tips(points, *closed, stroke.width)),
             Mark::Solid(shape, ..) => around(&shape.concat(), &Stroke::NONE),
             Mark::Cutout(art, _) => art.bounds().unwrap_or(Rect::NOTHING),
         }
     }
+}
+
+/// The rect of the outer points of the corners of a line `width` wide through `points`, as [`stroke_path`] draws them: a
+/// sharp corner reaches farther out than half the width, and one past the miter limit is cut flat.
+/// [`Rect::NOTHING`] for a line with no such corner.
+fn miter_tips(points: &[Vec2], closed: bool, width: f32) -> Rect {
+    // An edge with no length has no direction and makes no corner.
+    let mut corners = points.to_vec();
+    corners.dedup();
+    if closed && corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    let count = corners.len();
+    let limit = tiny_skia::Stroke::default().miter_limit;
+    let inner = if closed { 0..count } else { 1..count.saturating_sub(1) };
+    let mut tips = Rect::NOTHING;
+    for at in inner.filter(|_| count > 2) {
+        let (before, corner, after) = (corners[(at + count - 1) % count], corners[at], corners[(at + 1) % count]);
+        let out = (corner - before).normalized() - (after - corner).normalized();
+        // The sine of half the angle between the two edges.
+        let half_sine = (1.0 - out.length_sq() / 4.0).max(0.0).sqrt();
+        if half_sine * limit >= 1.0 {
+            tips.extend_with((corner + out.normalized() * (width / 2.0 / half_sine)).to_pos2());
+        }
+    }
+    tips
 }
 
 /// A pointer's marks, drawn in order.
@@ -132,6 +159,12 @@ impl Art {
     /// Adds `mark` above the marks so far.
     pub(crate) fn push(&mut self, mark: Mark) {
         self.marks.push(mark);
+    }
+
+    /// The art with the marks of `above` drawn over it.
+    pub(crate) fn under(mut self, above: Art) -> Self {
+        self.marks.extend(above.marks);
+        self
     }
 
     /// The art `factor` times its size about the hotspot; the art unchanged for a factor of one.
@@ -407,8 +440,8 @@ impl Coverage {
 fn union_path(outlines: &[Outline]) -> Option<tiny_skia::Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     for outline in outlines {
-        let next = outline.iter().cycle().skip(1);
-        let area: f32 = outline.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+        let corner = |i: usize| outline[i % outline.len()] - outline[0];
+        let area: f32 = (0..outline.len()).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
         let mut points: Vec<Vec2> = outline.clone();
         if area < 0.0 {
             points.reverse();

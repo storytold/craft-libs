@@ -41,33 +41,94 @@ pub(crate) fn fill_stroke_path<'a>(
     context.path_mut().truncate(0);
 }
 
-/// PdfCraft patch: when one operator both fills and strokes a path (`B`, `B*`, `b`, `b*`) or
-/// paints a glyph in text rendering mode 2 or 6, the fill and stroke form an implicit
-/// non-isolated knockout transparency group that is composited as a unit with the current
-/// soft mask and blend mode (ISO 32000-2 §11.7.4.4).
-pub(crate) fn with_fill_stroke_group<'a, D: Device<'a>>(
-    context: &mut Context<'a>,
-    device: &mut D,
-    f: impl FnOnce(&mut Context<'a>, &mut D),
-) {
+/// Whether the current graphics state calls for an implicit fill-and-stroke group, before
+/// checking which paints mark the page.
+pub(crate) fn needs_fill_stroke_group<'a>(
+    context: &Context<'a>,
+    device: &mut impl Device<'a>,
+) -> bool {
     let gs = &context.get().graphics_state;
     let has_pattern = gs.stroke_cs.is_pattern()
         || gs.stroke_pattern.is_some()
         || gs.none_stroke_cs.is_pattern()
         || gs.non_stroke_pattern.is_some();
-    let needs_group = context.ocg_state.is_visible()
+    context.ocg_state.is_visible()
         && !device.in_knockout_group()
         && (gs.stroke_alpha < 1.0
             || gs.non_stroke_alpha < 1.0
             || gs.soft_mask.is_some()
             || gs.blend_mode != BlendMode::Normal
-            || has_pattern);
+            || has_pattern)
+}
 
-    if !needs_group {
-        f(context, device);
-        return;
+/// Craft patch (text operators): whether the current fill or stroke leaves the page as it is, so
+/// that it must not knock out the other one: a color of the `None` colorant (ISO 32000-2 §8.6.6.4),
+/// and on a plate an overprinting color without ink for it. The latter counts only where the fill
+/// and the stroke have the same alpha, as §11.7.4.4 says.
+pub(crate) fn paints_nothing(context: &Context<'_>, is_stroke: bool) -> bool {
+    let gs = &context.get().graphics_state;
+    let (space, color, pattern, overprint) = if is_stroke {
+        (&gs.stroke_cs, &gs.stroke_color, &gs.stroke_pattern, gs.overprint_stroke)
+    } else {
+        (&gs.none_stroke_cs, &gs.non_stroke_color, &gs.non_stroke_pattern, gs.overprint_fill)
+    };
+    let equal_alpha = gs.stroke_alpha == gs.non_stroke_alpha;
+    if let Some(Pattern::Shading(s)) = pattern {
+        let space = &s.shading.color_space;
+        return context.settings.plate.as_ref().map_or_else(
+            || space.paints_nothing(),
+            |plate| shading_leaves_plate(space, plate, overprint && equal_alpha),
+        );
     }
+    let color = match pattern {
+        // The cell of an uncolored pattern is drawn in the color it is used with.
+        Some(Pattern::Tiling(t)) if !t.is_coloured() => {
+            if is_stroke { t.stroke_paint.clone() } else { t.non_stroking_paint.clone() }
+        }
+        Some(_) => return false,
+        None if space.is_pattern() => return false,
+        None => Color::new(space.clone(), color.clone(), 1.0),
+    };
+    color.paints_nothing()
+        || (overprint
+            && equal_alpha
+            && context.settings.plate.as_ref().is_some_and(|plate| {
+                color.for_plate(plate, true, gs.overprint_mode).opacity() == 0.0
+            }))
+}
 
+fn shading_leaves_plate(space: &ColorSpace, plate: &Plate, overprint: bool) -> bool {
+    match space.ink_use(&plate.ink, plate.spots_as_process) {
+        InkUse::Nothing => true,
+        InkUse::Unspecified => plate.overprint && overprint,
+        InkUse::Paints => false,
+    }
+}
+
+/// Groups the fill and stroke of a path or a single glyph with text knockout off when both
+/// paints mark the page and the graphics state calls for a group.
+pub(crate) fn with_fill_stroke_group<'a, D: Device<'a>>(
+    context: &mut Context<'a>,
+    device: &mut D,
+    f: impl FnOnce(&mut Context<'a>, &mut D),
+) {
+    if needs_fill_stroke_group(context, device)
+        && !paints_nothing(context, false)
+        && !paints_nothing(context, true)
+    {
+        in_fill_stroke_group(context, device, f);
+    } else {
+        f(context, device);
+    }
+}
+
+/// PdfCraft patch: composites the closure's paints as one implicit non-isolated knockout
+/// group with the current soft mask and blend mode (ISO 32000-2 §11.7.4.4).
+pub(crate) fn in_fill_stroke_group<'a, D: Device<'a>>(
+    context: &mut Context<'a>,
+    device: &mut D,
+    f: impl FnOnce(&mut Context<'a>, &mut D),
+) {
     let soft_mask = context.get_mut().graphics_state.soft_mask.take();
     let blend_mode = std::mem::replace(
         &mut context.get_mut().graphics_state.blend_mode,
@@ -75,13 +136,13 @@ pub(crate) fn with_fill_stroke_group<'a, D: Device<'a>>(
     );
 
     device.set_soft_mask(None);
-    device.push_transparency_group(1.0, soft_mask.clone(), blend_mode);
-    device.set_knockout();
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
+    device.push_fill_stroke_group(soft_mask.clone(), blend_mode);
     device.set_blend_mode(BlendMode::Normal);
 
     f(context, device);
 
-    device.pop_transparency_group();
+    device.pop_fill_stroke_group();
     context.get_mut().graphics_state.soft_mask = soft_mask.clone();
     context.get_mut().graphics_state.blend_mode = blend_mode;
     device.set_soft_mask(soft_mask);
@@ -264,6 +325,7 @@ pub(crate) fn fill_path_impl<'a>(
     let paint = get_paint(context, false);
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     set_overprint(context, device);
 
@@ -338,6 +400,7 @@ pub(crate) fn stroke_path_impl<'a>(
     let stroke_props = context.stroke_props();
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     set_overprint(context, device);
     let paint = get_paint(context, true);
@@ -520,14 +583,8 @@ fn plate_paint<'a>(
     };
     match &mut pattern {
         Pattern::Shading(s) => {
-            match s
-                .shading
-                .color_space
-                .ink_use(&plate.ink, plate.spots_as_process)
-            {
-                InkUse::Nothing => return untouched(),
-                InkUse::Unspecified if plate.overprint && overprint => return untouched(),
-                InkUse::Paints | InkUse::Unspecified => {}
+            if shading_leaves_plate(&s.shading.color_space, plate, overprint) {
+                return untouched();
             }
             std::sync::Arc::make_mut(&mut s.shading).for_plate(plate);
         }

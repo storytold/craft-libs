@@ -11,12 +11,13 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-chrono = { workspace = true }
 craft-xml = { workspace = true }
+jiff = { workspace = true }
 kurbo = { workspace = true }
 log = "0.4"
 serde = { workspace = true }
 
 [dev-dependencies]
+craft-geom = { workspace = true }
 craft-testkit = { workspace = true }
 serde_json = { workspace = true }

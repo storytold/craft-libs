@@ -7,7 +7,7 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 
 | Language | Module | What it writes |
 |---|---|---|
-| HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path, `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. `VS`, `FS` and `AS` after `SP` when an operation sets them; with an `hpgl::Setup`, the blade offset (`FC`), media feeds (`PG`) and band tiling. |
+| HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path (a long path as several `PD` of at most 255 bytes), `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. `VS`, `FS` and `AS` after `SP` when an operation sets them; with an `hpgl::Setup`, the blade offset (`FC`), media feeds (`PG`) and band tiling. |
 | DMPL | `dmpl` | `;:` `EC1` `A`, then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. Absolute coordinates in 0.001 in units, origin bottom-left. One command per line. Experimental. |
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
@@ -114,12 +114,46 @@ observed device behaviour, never GPL driver source.
 `hpgl::lex` also exposes a borrowing HP-GL/2 lexer with PCL/PJL framing,
 label/comment skipping and encoded polyline values. It does not interpret drawing
 commands or replace the existing cutter encoder. The caller supplies numeric
-storage and controls document/geometry budgets; scanning time is proportional to
-input consumed, not capped by this API. PJL language detection copies at most 256
-bytes of a line. Malformed-input recovery retains the original VectorCraft behavior,
-except that only `@PJL ENTER LANGUAGE` selects a language: COMMENT/ECHO/SET text
-mentioning LANGUAGE no longer hides subsequent HP-GL commands. This is not a full
-PJL validator; the remaining permissive language-value handling is unchanged.
+storage and controls document/geometry budgets. For a file in memory, scanning
+time is proportional to input consumed. PJL language detection copies at most 256
+bytes of a line. Only `@PJL ENTER LANGUAGE` selects a language. A value that starts
+with `HPGL` selects HP-GL. Any other value selects PCL. PJL is not validated.
+
+`Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
+reads what comes before an instruction one part at a time. On `Step::More`, the caller
+keeps the unread bytes starting at `pos()` and appends more input. `Lexer::state`
+and `Lexer::resume` carry the printer language and an unfinished escape sequence,
+raster block or PJL line to the next piece. The caller combines `Lexer::raster` over
+the pieces. Only `step()` can be resumed. The readers for parameters, labels,
+comments and encoded data take the end of the slice as the end of the instruction,
+so the caller must give them the whole instruction.
+
+In the example, `read_more` appends at least a fixed number of bytes and at least
+as many as the buffer already holds, unless the file ends sooner. This keeps scanning
+time proportional to the input. It returns whether it read any bytes.
+
+```rust
+use craft_plotter::hpgl::lex::{Lexer, State, Step};
+
+let (mut piece, mut at, mut state) = (Vec::new(), 0, State::default());
+let mut file_ended = false;
+let op = loop {
+    let mut lexer = Lexer::resume(&piece[at..], state);
+    let step = lexer.step(true, file_ended);
+    at += lexer.pos();
+    state = lexer.state();
+    match step {
+        Step::Op(op) => break Some(op),
+        Step::Skipped => {}
+        Step::More => {
+            piece.drain(..at);
+            at = 0;
+            file_ended = !read_more(&mut piece)?;
+        }
+        Step::End => break None,
+    }
+};
+```
 
 This module comes from dotCooCoo's VectorCraft `crates/cad/src/hpgl/lex.rs`,
 commit `74ea25cd6c4dffa4cd41f6ee9a76f7afd4225622` (MIT OR Apache-2.0),

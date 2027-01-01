@@ -28,8 +28,12 @@ fn mp4_avcc_422_10bit() {
     let args: Vec<&str> = X264.iter().map(|&a| if a == "yuv420p" { "yuv422p10le" } else { a }).collect();
     let Some(f) = common::fixture("h264_avcc_422_10bit", "mp4", &args, "yuv422p10le") else { return };
     let track = common::mp4(&f.file);
-    let frames = common::decode(&track);
-    assert!(!frames.is_empty() && frames.iter().all(|f| f.bit_depth() == 10 && f.subsampling() == craft_video::frame::Subsampling::S422));
+    // `check_track` checks the frame count and the samples
+    for (i, frame) in common::decode(&track).iter().enumerate() {
+        let depths: Vec<u8> = frame.planes().iter().map(|p| p.bit_depth()).collect();
+        assert_eq!(frame.subsampling(), craft_video::frame::Subsampling::S422, "frame {i}");
+        assert_eq!(depths, [10, 10, 10], "frame {i}: bit depth of each plane");
+    }
     common::check_track(&track, &f);
 }
 
