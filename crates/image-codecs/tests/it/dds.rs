@@ -322,7 +322,7 @@ fn refuses_cubemaps_arrays_and_volumes() {
     // DXT2 and DXT4 are premultiplied BC2/BC3 and decode with the alpha unmultiplied.
     let mut dxt2 = compressed(4, 4, b"DXT2");
     dxt2.extend([0; 16]);
-    assert!(decode_as(Format::Dds, &dxt2).is_ok());
+    decode_as(Format::Dds, &dxt2).unwrap();
 }
 
 /// A BC4 block of 200 everywhere (eight-value mode, a0 = 200 > a1 = 50, every index 0).

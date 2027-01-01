@@ -325,7 +325,7 @@ fn refuses_cubemaps_arrays_and_volumes() {
     // unmultiplied); craft-dds's extended-format tests hold their known answers.
     for mut b in [compressed(4, 4, b"BC5S"), compressed(4, 4, b"DXT2")] {
         b.extend([0; 16]);
-        assert!(decode(&b).is_ok());
+        decode(&b).unwrap();
     }
 }
 
