@@ -315,6 +315,19 @@ impl OptimizeRows {
             self.k = Some(bytes as f64 / 1024.0);
         }
     }
+
+    /// What the host handed in this pass: its answer, its opening size, and whether to forget the last answer.
+    fn hosted(&mut self, answer: Option<&Result<OptimizeAnswer, Label>>, start: Option<u64>, forget: bool, options: &mut SaveForWebOptions) {
+        if let Some(answer) = answer {
+            self.answered(answer, options);
+        }
+        if let Some(bytes) = start {
+            self.started(bytes);
+        }
+        if forget {
+            self.answer = None;
+        }
+    }
 }
 
 /// A value automation sets on the dialog's own state, handed in once through the host.
@@ -377,6 +390,10 @@ struct Live {
     eyedropper: [u8; 3],
     /// Toggle Slices Visibility hid the slice outlines and numbers.
     slices_hidden: bool,
+    /// The name Save Settings… is asking for, while its rows are open.
+    save_settings: Option<options::SettingsDraft>,
+    /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
+    repopulate: bool,
 }
 
 #[derive(Clone)]
@@ -420,6 +437,8 @@ impl Default for Live {
             tool: panes::WebTool::default(),
             eyedropper: [0, 0, 0],
             slices_hidden: false,
+            save_settings: None,
+            repopulate: false,
         }
     }
 }
@@ -434,6 +453,21 @@ impl Live {
     fn reset(&mut self) {
         self.link = LinkedSize::new(self.link.original());
         self.revision += 1;
+    }
+
+    /// The Four-Up choice whose encode is ready and whose delay has passed; one still waiting stays for a later pass.
+    fn take_ready_variant(&mut self, cx: &impl Animate, pictures: &WebPictures) -> Option<PendingVariant> {
+        let pending = self.pending_variant.take()?;
+        let ready = pictures.variants[pending.index].as_ref().is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+        if pending.revision != self.revision || !ready {
+            return None;
+        }
+        if cx.now() >= pending.deadline {
+            return Some(pending);
+        }
+        cx.wake_at(pending.deadline);
+        self.pending_variant = Some(pending);
+        None
     }
 
     /// Moves the playing animation on by the time that has passed and asks for the pass of the next frame.
@@ -885,15 +919,7 @@ impl<'a> SaveForWebDialog<'a> {
             live.advance(&**cx, animation);
             let view_before = live.view;
 
-            if let Some(answer) = &optimize_answer {
-                live.optimize.answered(answer, options);
-            }
-            if let Some(bytes) = optimize_start {
-                live.optimize.started(bytes);
-            }
-            if optimize_forget {
-                live.optimize.answer = None;
-            }
+            live.optimize.hosted(optimize_answer.as_ref(), optimize_start, optimize_forget, options);
             let palette = palette_of(&pictures, live.selected);
             live.apply(&inputs, palette, options, &mut asked);
 
@@ -946,24 +972,7 @@ impl<'a> SaveForWebDialog<'a> {
                     live.pending_variant =
                         Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
-                let variant = if !measuring {
-                    live.pending_variant.take().and_then(|pending| {
-                        let ready = pictures.variants[pending.index]
-                            .as_ref()
-                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
-                        if pending.revision != live.revision || !ready {
-                            return None;
-                        }
-                        if cx.now() >= pending.deadline {
-                            return Some(pending);
-                        }
-                        cx.wake_at(pending.deadline);
-                        live.pending_variant = Some(pending);
-                        None
-                    })
-                } else {
-                    None
-                };
+                let variant = if measuring { None } else { live.take_ready_variant(&**cx, &pictures) };
                 if let Some(variant) = variant {
                     let [half, quarter] = four_up_variants(options);
                     let selected = if variant.index == 1 { half } else { quarter };
@@ -1022,6 +1031,12 @@ impl<'a> SaveForWebDialog<'a> {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
+                live.revision += 1;
+            }
+            // Repopulate Views asks the host for every shown pane again, from the current settings. A new revision
+            // drops a waiting Four-Up choice, and a held Save or Done with it, so the choice resolves first.
+            if live.repopulate && live.pending_variant.is_none() {
+                live.repopulate = false;
                 live.revision += 1;
             }
             if live.frame != frame_before
