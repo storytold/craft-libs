@@ -182,6 +182,7 @@ impl Lazy {
                 Decision::Run(planned) => planned_wrap = planned,
                 Decision::Skip(size) => {
                     ask_pre_fill_share(&ctx, &env, share, pre_fills);
+                    skip_child_id(ui);
                     let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                     let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                     if real {
@@ -223,6 +224,7 @@ impl Lazy {
             && audited.is_none()
         {
             ask_pre_fill_share(&ctx, &env, share, pre_fills);
+            skip_child_id(ui);
             // A real replay is where the run's content went, moved with the room.
             // A measuring replay selects its line with the extent it returns, which can differ from the last run's.
             let rect = if real { ran_at } else { view_rect(ui, &env, available, size) };
@@ -363,6 +365,12 @@ impl Lazy {
         let _ = name;
         Shown::Ran(out)
     }
+}
+
+/// Takes the auto id of `ui` that the child's own `Ui` takes in a run, for a pass that replays or skips the child: what
+/// `ui` shows after the child has the same ids in every pass.
+fn skip_child_id(ui: &mut Ui) {
+    ui.skip_ahead_auto_ids(1);
 }
 
 /// Asks the enclosing body for a fill share when a skipped or replayed memoized view fills its shared axis.

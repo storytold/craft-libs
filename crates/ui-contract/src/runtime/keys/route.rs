@@ -17,6 +17,7 @@ use craft_host::target::Os;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 /// The begin hook's intents: the pass's key events, AccessKit requests and claimed chords, routed to the
@@ -442,6 +443,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
     });
+    take_from_opener(ctx);
     escapes
 }
 
@@ -912,7 +914,47 @@ pub(crate) fn layout_of(ctx: &Context) -> Layout {
     current(ctx, |stage| stage.layout.clone())
 }
 
+/// Takes what the opener's window routed this frame to the dropdown lists the running viewport, a popup window, shows:
+/// the opener keeps the focus, so the list keys arrive in its window, whose pass runs around this one.
+fn take_from_opener(ctx: &Context) {
+    let Some(opener) = crate::runtime::windows::popup_opener(ctx, crate::runtime::egui::pass::current_viewport(ctx)) else { return };
+    let lists = focus::registration::dropdown_lists(ctx);
+    if lists.is_empty() {
+        return;
+    }
+    let (taken, repeats) = with(ctx, opener, |stage| {
+        let taken: Vec<(Id, Routed)> = lists.iter().filter_map(|list| Some((*list, stage.routed.remove(&Some(*list))?))).collect();
+        (taken, stage.repeats.clone())
+    });
+    current(ctx, |stage| {
+        // Each window counts the places of its own events, so the taken ones follow the last one here.
+        let after = stage.events.iter().map(|(place, _)| place + 1).max().unwrap_or(0);
+        for (list, mut routed) in taken {
+            for source in routed.items.iter_mut().filter_map(|item| item.source.as_mut()) {
+                let repeat = repeats.contains(&source.place);
+                source.place += after;
+                stage.repeats.extend(repeat.then_some(source.place));
+            }
+            match stage.routed.entry(Some(list)) {
+                Entry::Occupied(mut own) => own.get_mut().items.extend(routed.items),
+                Entry::Vacant(own) => {
+                    own.insert(routed);
+                }
+            }
+        }
+    });
+}
+
+/// Whether the running viewport is the popup window of a dropdown, where the press `shortcut` types text. The key belongs
+/// to the opener's typing or to the list, whichever window has the OS focus when it arrives, so it runs no command.
+fn types_in_dropdown(in_dropdown: bool, shortcut: &Shortcut) -> bool {
+    let key = shortcut.input.typed.or(shortcut.input.physical);
+    in_dropdown && shortcut.phase != FirePhase::Release && key.is_some_and(|key| text_of(Chord::new(shortcut.input.mods, key)).is_some())
+}
+
 /// Takes the shortcut events the key stage left to the app this pass, for the dispatcher at H7.
+///
+/// The popup window of a dropdown leaves out the presses that type text (`types_in_dropdown`).
 ///
 /// A press of a chord a chrome command is rebound to fires that command here: it toggles the running viewport's panels
 /// and goes no further. A bare Tab never does: the panels' Tab is the nav leg's, behind `tab_toggles_now`, and a bare Tab
@@ -922,10 +964,14 @@ pub(crate) fn layout_of(ctx: &Context) -> Layout {
 pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut shortcuts = current(ctx, |stage| std::mem::take(&mut stage.shortcuts));
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let in_dropdown = crate::runtime::windows::popup_opener(ctx, viewport).is_some() && focus::registration::shows_dropdown(ctx);
     let kept: Vec<bool> = shortcuts
         .keys
         .iter()
         .map(|shortcut| {
+            if types_in_dropdown(in_dropdown, shortcut) {
+                return false;
+            }
             let fires = shortcut.phase == FirePhase::Press && !bare_tab(&shortcut.input) && !waits_for_text(ctx, &shortcuts, shortcut);
             let toggle = fires.then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
             toggle.inspect(|toggle| request_chrome_toggle(ctx, viewport, *toggle)).is_none()
@@ -1187,8 +1233,9 @@ struct Driven {
 
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
 /// one hands its list keys to. The layer is the innermost `KeepAnchor` scope above the stop; without a driven
-/// collection the list is found as for the layer's opener, and Home and End go to it. Typed text stays with the
-/// field, so the result's `text` is false.
+/// collection the list is found as for the layer's opener, and Home and End go to it. In the layer's popup window, which
+/// does not show the opener, the list is the one the layer names. Typed text stays with the field, so the result's
+/// `text` is false.
 fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
     if !matches!(rec.stop.keys.owner, OwnerClass::Text) {
         return None;
@@ -1196,7 +1243,7 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
     let layer = focus::scope_chain(ctx, rec).into_iter().find_map(|scope| {
         focus::with(ctx, |state| {
             let record = state.last_scopes.get(&scope)?;
-            (record.policy.initial == focus::Initial::KeepAnchor).then_some((scope, record.opener?))
+            (record.policy.initial == focus::Initial::KeepAnchor).then_some((scope, record.opener))
         })
     });
     match (focus::registration::driven(ctx, rec.stop.id), layer) {
@@ -1209,8 +1256,11 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
             // With no lead row to activate, Enter stays the field's submit, so the dialog's default button takes it.
             enter: !focus::registration::lacks_lead(ctx, drive.list),
         }),
-        (None, Some((_, opener))) => {
-            let (layer, list, _) = focus::registration::dropdown_target(ctx, opener)?;
+        (None, Some((layer, opener))) => {
+            let (layer, list) = match opener {
+                Some(opener) => focus::registration::dropdown_target(ctx, opener).map(|(layer, list, _)| (layer, list))?,
+                None => (layer, focus::registration::list_in_popup(ctx, layer)?),
+            };
             Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true })
         }
         (None, None) => None,

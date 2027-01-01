@@ -29,9 +29,12 @@ use craft_ui::style::DataColor;
 /// - While the drag draws a slice, the readout beside the pointer shows the W and H the release would commit, in the
 ///   canvas's ruler units.
 ///
-/// Select mode: a press away from every slice clears the selection. With a slice selected and no drag running the tool
-/// claims Delete and Backspace and always takes them, so they never reach the app's Delete Layer or Clear: a stored slice
-/// reports `Command(Delete)`, an auto slice nothing, and Lock Slices `Refused(Locked)`.
+/// Select mode: a press away from every slice clears the selection.
+///
+/// Delete and Backspace: with no drag running the tool claims them in Slice mode always, and in Select mode with a
+/// slice selected, and always takes a key it claimed, so it never reaches the app's Delete Layer or Clear: a selected
+/// stored slice reports `Command(Delete)`, an auto slice or no selected slice nothing, and Lock Slices with a slice
+/// selected `Refused(Locked)` (with none selected, nothing).
 ///
 /// Colour ([`color`](Self::color)): the slice colour of the dashed preview line; the theme's line colour without one.
 ///
@@ -277,14 +280,20 @@ impl CanvasTool for SliceTool {
     }
 
     fn claims(&self) -> ToolClaims {
-        if self.mode == SliceMode::Select && self.drag.is_none() && self.selected.is_some() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
+        let takes = match self.mode {
+            SliceMode::Slice => true,
+            SliceMode::Select => self.selected.is_some(),
+        };
+        if takes && self.drag.is_none() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Delete { .. } if self.claims() != ToolClaims::NONE => {
                 if self.locked {
-                    self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    if self.selected.is_some() {
+                        self.events.push(SliceEvent::Refused(SliceRefusal::Locked));
+                    }
                 } else if self.items.iter().any(|item| Some(item.number) == self.selected && item.origin.stored()) {
                     self.events.push(SliceEvent::Command(SliceCommand::Delete));
                 }

@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: new panels go behind the tab that a saved layout selects
+
+- `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
+  came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
+  selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
+### craft-ui: typing stays in the field that opened a list in its own window
+
+- A dropdown list that opens in its own window (a font picker, combo box or select in a floating panel) no longer takes
+  the system's focus from the panel. Before, some letters typed in the field ran the main window's shortcuts, closed the
+  list and were missing from the text.
+- The list keys, type-ahead on a select, and Escape work from the panel while the list is open. After a press in the
+  list's window, the panel gets the focus back, unless a text field or another control in that window needs the keys.
+- The search field of a searchable list takes the focus as the list opens, in the list's window.
+- A letter pressed while a list's window has the focus runs no command.
+- Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
+- One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
+
 ### craft-table: Escape in a sheet closes the dialog around it
 
 - `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes

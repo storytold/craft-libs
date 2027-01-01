@@ -83,7 +83,7 @@ notify = { version = "9", optional = true }
 trash = { version = "5.4", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-zbus = { version = "5.19.2", default-features = false, features = ["async-io"], optional = true }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io"], optional = true }
 futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
@@ -166,7 +166,7 @@ wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
 
 # A settings portal at the other end of a socket, for the tests of `appearance`: no session bus is needed.
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]
-zbus = { version = "5.19.2", default-features = false, features = ["async-io", "p2p"] }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io", "p2p"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
