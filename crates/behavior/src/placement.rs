@@ -257,18 +257,34 @@ fn make(size: [f32; 2], pos_px: Option<[i32; 2]>, scale: f32, zoom: f32, monitor
 /// - Without monitors (the platform lists none) nothing can be checked: the saved geometry is kept,
 ///   with the size raised to `min`.
 pub fn place(saved: Option<&Placement>, monitors: &[Monitor], home: Option<usize>, d: &Defaults) -> Placement {
+    place_with_monitor(saved, monitors, home, d).0
+}
+
+/// [`place`], with the monitor of `monitors` that the window lands on: `None` where the platform lists none.
+pub fn place_with_monitor<'m>(
+    saved: Option<&Placement>,
+    monitors: &'m [Monitor],
+    home: Option<usize>,
+    d: &Defaults,
+) -> (Placement, Option<&'m Monitor>) {
     let saved = saved.and_then(Placement::repaired);
     let primary = monitors.iter().find(|m| m.pos_px == [0, 0]).or(monitors.first());
     let home = home.and_then(|i| monitors.get(i)).or(primary);
     match (saved, home) {
-        (None, None) => make(fit(d.size, [MAX_POINTS; 2], d.min), None, 1.0, 1.0, None),
-        (None, Some(h)) => first_launch(h, d),
+        (None, None) => (make(fit(d.size, [MAX_POINTS; 2], d.min), None, 1.0, 1.0, None), None),
+        (None, Some(h)) => (first_launch(h, d), Some(h)),
         (Some(s), None) => {
             let size = fit(s.normal.size, [MAX_POINTS; 2], d.min);
             let pos = if d.no_position { None } else { s.position_px };
-            Placement { maximized: s.maximized, fullscreen: s.fullscreen && d.restore_fullscreen, ..make(size, pos, s.scale, s.zoom, s.monitor) }
+            (
+                Placement { maximized: s.maximized, fullscreen: s.fullscreen && d.restore_fullscreen, ..make(size, pos, s.scale, s.zoom, s.monitor) },
+                None,
+            )
         }
-        (Some(s), Some(h)) => restore(&s, monitors, h, primary.unwrap_or(h), d),
+        (Some(s), Some(h)) => {
+            let (placement, monitor) = restore(&s, monitors, h, primary.unwrap_or(h), d);
+            (placement, Some(monitor))
+        }
     }
 }
 
@@ -279,7 +295,7 @@ fn first_launch(home: &Monitor, d: &Defaults) -> Placement {
     Placement { maximized: too_small, ..make(size, None, home.safe_scale(), 1.0, Some(home.key.clone())) }
 }
 
-fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monitor, d: &Defaults) -> Placement {
+fn restore<'m>(s: &Placement, monitors: &'m [Monitor], home: &'m Monitor, primary: &'m Monitor, d: &Defaults) -> (Placement, &'m Monitor) {
     let size = s.normal.size;
     let saved_pos = if d.no_position { None } else { s.position_px };
     let by_key = || s.monitor.as_ref().and_then(|k| monitors.iter().find(|m| &m.key == k));
@@ -319,11 +335,12 @@ fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monito
     // A kept position on the saved monitor keeps its saved scale: the pixel ranges of mixed-DPI
     // monitors overlap, and the position was measured at that scale.
     let scale = if kept && on_saved { s.scale } else { target.safe_scale() };
-    Placement {
+    let placed = Placement {
         maximized: s.maximized,
         fullscreen: s.fullscreen && d.restore_fullscreen,
         ..make(fitted, pos, scale, s.zoom, Some(target.key.clone()))
-    }
+    };
+    (placed, target)
 }
 
 /// The room in points at `scale` of the window at `pos` (desktop pixels) of `size` points at `scale`, when it lies on
@@ -502,6 +519,15 @@ mod tests {
         let s = saved([-1925, -5], [3970.0, 1110.0], 1.0, &primary);
         let p = place(Some(&s), &[primary, left], None, &defaults());
         assert_eq!((p.position_px, p.normal.size), (Some([-1925, -5]), [3970.0, 1110.0]));
+    }
+
+    #[test]
+    fn placement_returns_the_monitor_showing_the_title_when_displays_share_a_key() {
+        let monitors = [mon("Display", [0, 0], [1600, 900], 1.0), mon("Display", [0, 900], [1600, 900], 1.0)];
+        let s = saved([200, 835], [300.0, 150.0], 1.0, &monitors[0]);
+        let (placed, monitor) = place_with_monitor(Some(&s), &monitors, None, &Defaults::new(s.normal.size, [1.0; 2]));
+        assert_eq!(placed.position_px, s.position_px);
+        assert!(monitor.is_some_and(|monitor| std::ptr::eq(monitor, &monitors[0])));
     }
 
     #[test]
