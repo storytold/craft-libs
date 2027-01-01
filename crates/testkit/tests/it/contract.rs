@@ -20,6 +20,8 @@ enum Fault {
     NoStep,
     /// Only the first change adds a step.
     SecondChangeAddsNoStep,
+    /// A second change leaves another document in front.
+    SecondChangeShowsAnother,
     InexactUndo,
     /// Undo is exact for the first change only.
     InexactSecondUndo,
@@ -127,10 +129,11 @@ impl App for Small {
         let param = |name: &str, kind, required| Param { name: name.into(), kind, required };
         let set = vec![param("size", size, true), param("grow", Kind::Switch, false), param("name", Kind::Other, false)];
         let set = Command { id: "size.set".into(), params: set, keeps_no_step: false };
-        let named = vec![param("name", Kind::Other, true)];
-        // Takes a document with one size only, which is a special one.
+        let named = Command { id: "size.named".into(), params: vec![param("name", Kind::Other, true)], keeps_no_step: false };
+        // Takes a document with one size only, which is a special one, and shows another document after that.
         let only = Command { id: "size.only".into(), params: vec![], keeps_no_step: false };
-        vec![set, Command { id: "size.named".into(), params: named, keeps_no_step: false }, only]
+        let turn = Command { id: "size.turn".into(), params: vec![], keeps_no_step: true };
+        vec![set, named, only, turn]
     }
 
     fn calls(&self, _: &Session, command: &Command) -> Vec<Value> {
@@ -142,7 +145,14 @@ impl App for Small {
         assert!(self.0 != Fault::Panic, "a fault");
         match id {
             "size.set" => {}
-            "size.only" if s.sizes.len() == 1 => return Ok(json!(s.sizes[0])),
+            "size.only" if s.sizes.len() == 1 => {
+                s.in_front = false;
+                return Ok(json!(s.sizes[0]));
+            }
+            "size.turn" => {
+                s.sizes.reverse();
+                return Ok(Value::Null);
+            }
             _ => return Err("there are no names, or not one size".into()),
         }
         let rounded = params["size"].as_f64().filter(|_| self.0 == Fault::FractionIsRounded).map(|size| size.round() as i64);
@@ -174,6 +184,9 @@ impl App for Small {
         }
         if params.get("grow").is_some_and(|grow| !grow.is_boolean()) && !self.seven() {
             return Err("`grow` must be true or false".into());
+        }
+        if self.0 == Fault::SecondChangeShowsAnother && before != after && !s.undo.is_empty() {
+            s.in_front = false;
         }
         let steps = match self.0 {
             Fault::StepWithoutChange => 1,
@@ -262,6 +275,7 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::StepForEachObject, ONE_STEP),
         (Fault::NoStep, ONE_STEP),
         (Fault::SecondChangeAddsNoStep, ONE_STEP),
+        (Fault::SecondChangeShowsAnother, ONE_STEP),
         (Fault::InexactUndo, UNDO),
         (Fault::InexactSecondUndo, UNDO),
         (Fault::InexactRedo, REDO),
@@ -290,7 +304,7 @@ fn a_call_that_the_command_does_not_take_is_no_base_for_invalid_ones() {
 fn a_command_without_a_document_is_unchecked() {
     let report = commands::check(&Small(Fault::NoDocument), Part::WHOLE);
     assert_eq!(report.calls, 0);
-    assert_eq!(report.unchecked.keys().collect::<Vec<_>>(), ["size.named", "size.only", "size.set"]);
+    assert_eq!(report.unchecked.keys().collect::<Vec<_>>(), ["size.named", "size.only", "size.set", "size.turn"]);
 }
 
 #[test]
@@ -299,9 +313,9 @@ fn parts_of_a_suite_share_the_rows() {
         let reports = (0..of).map(|index| commands::check(&Small(Fault::None), Part { index, of }));
         reports.map(|report| (report.rows().len(), report.unchecked.len())).collect::<Vec<_>>()
     };
-    assert_eq!(shares(2), [(2, 0), (1, 1)]);
-    // Three commands leave the last of four parts without one.
-    assert_eq!(shares(4), [(1, 0), (1, 1), (1, 0), (0, 0)]);
+    assert_eq!(shares(2), [(2, 0), (2, 1)]);
+    // Four commands leave the last of five parts without one.
+    assert_eq!(shares(5), [(1, 0), (1, 1), (1, 0), (1, 0), (0, 0)]);
 }
 
 #[test]
@@ -623,4 +637,8 @@ fn the_message_names_the_row_the_input_and_the_difference() {
         "{wanted} is not in {:?}",
         report.failures()
     );
+    // Only the second of two equal calls fails, and the message says so.
+    let report = commands::check(&Small(Fault::SecondChangeAddsNoStep), Part::WHOLE);
+    let starts: Vec<&str> = report.failures().iter().filter_map(|f| f.what.split(": ").next()).collect();
+    assert_eq!(starts, ["the second time"]);
 }
