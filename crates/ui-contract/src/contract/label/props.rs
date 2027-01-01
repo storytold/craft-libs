@@ -143,8 +143,8 @@ impl crate::runtime::env::EnvValue for HeadCaptionColon {
 }
 
 /// The ink of a field's label shown as a link ([`SideLabel::link`]), which opens its control's options. An app sets it
-/// once at its root (`RootEnv::values`); the default is the link look's accent. Either way it stays underlined, so
-/// colour is not its only cue. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.
+/// once at its root (`RootEnv::values`); the default is the link look's accent. [`LinkLabelLook`] says when it is
+/// underlined. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -170,6 +170,23 @@ pub enum LinkLabelUnderline {
     /// On the text box's bottom edge or the rect's, whichever is higher, so the rect always holds it: VectorCraft's
     /// "Stroke" and "Opacity:" links, as production drew them.
     Inside,
+}
+
+/// When the links that label a control and open its options are underlined: a field's label shown as a link
+/// ([`SideLabel::link`]) and a `Link` shown `as_label`. A label that is a glyph ([`LabelKind::Glyph`]) has no underline.
+/// An app sets it once at its root (`RootEnv::values`); the default is `Underlined`. Neither changes the size of the
+/// label or moves its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LinkLabelLook {
+    /// At rest as well, so the label reads as a link before the pointer is over it.
+    #[default]
+    Underlined,
+    /// Only while the label is hovered, including while it holds a drag that has left its bounds. A `Link` is also
+    /// underlined while it shows the focus ring. A field's label takes no keyboard focus. At high contrast an enabled
+    /// label stays underlined. An enabled `Link` in a sentence or on the inverse surface also stays underlined.
+    Hovered,
 }
 
 /// The ink of a side label's name, other than a link's ([`LinkLabelInk`]) and the text after a check box or a radio,

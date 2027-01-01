@@ -336,6 +336,61 @@ fn a_caller_shortcut_wins_over_the_bound_commands_chord_and_hide_shortcut_shows_
     assert_eq!(listed(&fixture, "Plain"), None, "and lists none");
 }
 
+/// A panel menu row with a label and a shortcut text of its own shows and lists both in place of its command's title and
+/// chord, takes its key, its tint and its command's check and enabled state, and runs its command.
+#[trial]
+fn a_panel_row_with_its_own_label_and_shortcut_text_shows_both_and_runs_its_command() {
+    use craft_behavior::Mixed;
+    use craft_ui::runtime::frame::take_output;
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Panel options").automation_key("panelMenu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let own =
+                |label: &'static str, command: RowCommand, keys: &'static str| PanelRow::LabelledShortcut(label.into(), command.into(), keys.into());
+            let tint = craft_theme::Rgba::rgb(190, 60, 60);
+            let host = vec![
+                PanelRow::keyed("find", own("Show Find Panel", RowCommand::Find, "X")),
+                PanelRow::keyed("replace", PanelRow::tinted(tint, own("Show Replace Panel", RowCommand::Replace, "Y"))),
+                own("Show Jump Panel", RowCommand::Jump, "Z"),
+            ];
+            let _ = PanelMenu::new(host, Vec::new()).show(ui);
+        });
+    });
+    fixture.command_state(RowCommand::Find, CommandState::new().checked(true));
+    fixture.command_state(RowCommand::Replace, CommandState::new().enabled(false));
+    fixture.command_state(RowCommand::Jump, CommandState::new().enabled(false));
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+
+    for (label, title, keys) in [("Show Find Panel", "Find", "X"), ("Show Replace Panel", "Replace", "Y"), ("Show Jump Panel", "Jump", "Z")] {
+        let row = fixture.by_label(label).expect("the row is named by its own label");
+        assert!(run(&fixture, label).is_some(), "{label}: the label is painted");
+        assert!(fixture.by_label(title).is_none(), "{label}: the command's title names no row");
+        assert_eq!(beside(&fixture, label), [keys], "{label}: the caller's text shows in place of the command's chord");
+        assert_eq!(fixture.tree().shortcut_of(row.node), Some(keys), "{label}: and is the row's listed shortcut");
+    }
+
+    let find = fixture.by_label("Show Find Panel").expect("the checked row");
+    let replace = fixture.by_label("Show Replace Panel").expect("the tinted row");
+    let jump = fixture.by_label("Show Jump Panel").expect("the row without a tint");
+    assert_eq!(fixture.tree().find_key("panelMenu.find"), [find.node], "the row takes its key under the menu's");
+    assert_eq!(fixture.tree().find_key("panelMenu.replace"), [replace.node], "and so does a tinted one");
+    assert_eq!(fixture.tree().key_of(jump.node), None, "a row without a key has none");
+    assert_eq!(fixture.tree().toggled_of(find.node), Some(Mixed::Same(true)), "the check comes from the command");
+    assert!(!fixture.tree().is_disabled_key(find.node), "the row of an enabled command is enabled");
+    assert!(fixture.tree().is_disabled_key(replace.node), "the row of a disabled command is disabled");
+
+    let shapes = fixture.frame_shapes();
+    assert!(!fills_in(&shapes, replace.rect).is_empty(), "the tinted row is filled");
+    assert!(fills_in(&shapes, jump.rect).is_empty(), "the row without a tint is not");
+
+    take_output(fixture.ctx());
+    fixture.click(&find).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert_eq!(fired, [CommandRef::from(RowCommand::Find).id], "the row runs its command once");
+}
+
 /// A caller's shortcut text that is a word draws in the scope's language, the same text the row lists as its shortcut.
 #[trial]
 fn a_callers_shortcut_word_draws_translated_as_it_is_listed() {

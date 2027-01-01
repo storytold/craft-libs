@@ -443,9 +443,9 @@ fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
     }
 }
 
-/// Alt held while the wheel turns (Alt+wheel zooms a canvas) or a finger touches the window: that release is no lone
-/// Alt, whether the turn or touch shares a frame with Alt's press or release or has frames of its own, and the next
-/// lone Alt still is one.
+/// Alt held while the wheel turns (Alt+wheel zooms a canvas), two fingers pinch or turn a view, or a finger touches the
+/// window: that release is no lone Alt, whether the turn or touch shares a frame with Alt's press or release or has
+/// frames of its own, and the next lone Alt still is one.
 #[trial]
 fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
     let wheel = || Event::MouseWheel {
@@ -462,6 +462,8 @@ fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
             vec![vec![alt(true)], vec![wheel()], vec![alt(false)]],
             vec![vec![alt(true), wheel()], vec![alt(false)]],
             vec![vec![alt(true)], vec![wheel(), alt(false)]],
+            vec![vec![alt(true)], vec![Event::Zoom(1.2)], vec![alt(false)]],
+            vec![vec![alt(true)], vec![Event::Rotate(0.2), alt(false)]],
             vec![vec![alt(true)], vec![touch(egui::TouchPhase::Move)], vec![alt(false)]],
             vec![vec![alt(true)], vec![touch(egui::TouchPhase::End), alt(false)]],
         ] {

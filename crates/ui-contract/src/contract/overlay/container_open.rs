@@ -4,7 +4,7 @@ use super::opener::{Opener, Opening, Trigger};
 use super::popups::{HOLD, PopupHandle, dwell, with_popups};
 use crate::contract::{Component, Cx};
 use crate::runtime::frame;
-use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::memory::{MemoryStage, Resting, sub};
 use crate::runtime::overlay::{self};
 use egui::Id;
 
@@ -21,6 +21,13 @@ struct OpenerOpen {
     written: Option<u64>,
     /// The opener that opened the layer by id and trigger, and how it fired.
     by: Option<(Id, Trigger, Opening)>,
+}
+
+impl Resting for OpenerOpen {
+    fn at_rest(&self) -> bool {
+        // Keep the trigger through the frame so another pass cannot apply it twice
+        !self.open && self.seen.is_some_and(|frame| self.applied != frame && self.written != Some(frame))
+    }
 }
 
 /// The note a replay of the container's run re-issues: its first opener, so the slot's last-shown frame is the replay's
@@ -41,10 +48,11 @@ impl crate::runtime::shift::Shift for SeenNote {
 /// The container `note` names ran in this pass: its opener slot's last-shown frame becomes the replay's, so the next real
 /// run finds no gap (`opener_open`).
 fn refresh_seen(ctx: &egui::Context, note: &SeenNote) {
-    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let mut own = MemoryStage::open_after(ctx, note.0, note.0);
-    mark_shown(own.session::<OpenerOpen>(sub(note.0, "opens")), frame);
-    own.write_back();
+    if let Some(slot) = own.existing_session::<OpenerOpen>(sub(note.0, "opens")) {
+        mark_shown(slot, crate::runtime::egui::pass::root_frame_nr(ctx));
+        own.write_back();
+    }
 }
 
 /// The container was shown in `frame`, by a real run or by a replay of one. A slot still open after a frame the
@@ -70,29 +78,34 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     let ctx = stage.ctx().clone();
     let frame = crate::runtime::egui::pass::root_frame_nr(&ctx);
     let held = first.all().find(|opener| opener.trigger == Trigger::Hold).map(|opener| {
-        // The dwell is the opener's: recorded under its id, it goes with the opener's eviction whether the container
-        // shows or not.
+        // Dwell follows the opener even when the container never shows
         let mut own = if stage.is_peek() { MemoryStage::open_peek(&ctx, opener.id) } else { MemoryStage::open_after(&ctx, opener.id, opener.id) };
         let started = dwell(&ctx, &mut own, opener.id, "dwell", opener.pressed, HOLD);
         own.write_back();
         (opener, started)
     });
     let real = !stage.is_peek();
-    let slot = stage.session::<OpenerOpen>(sub(first.id, "opens"));
-    // A layer does not outlive its anchor's absence: one that was open when the container stopped running (its opener
-    // left with the row it acts on, or the panel holding both stopped drawing) never ran its anchor-gone close, so it
-    // reads closed when it runs again after a gap, unless something opened it since. A peek reads it too, and expires the
-    // same state: a peek's stage is a copy, so what this pass measures is what its real run will read, even where the
-    // opener is clicked in the pass the container returns.
+    let fired = first.all().find(|opener| opener.fired);
+    let key = sub(first.id, "opens");
+
+    // A programmatic open or a fading layer can leave a slot without a new trigger
+    let mut idle = OpenerOpen::default();
+    let slot = if fired.is_some() || matches!(held, Some((_, true))) {
+        stage.session::<OpenerOpen>(key)
+    } else {
+        stage.existing_session::<OpenerOpen>(key).unwrap_or(&mut idle)
+    };
+
+    // Peeks must expire an absent anchor just as the real run does
     mark_shown(slot, frame);
     if real {
-        // A memoized view holding this container replays it without running it (nothing in it changed), so the replay
-        // re-issues this note: the container does not read as gone in the pass it runs again and close a menu it shows.
+        // A replay counts as a showing even when the container does not run
         crate::runtime::replay::journal(&ctx, || SeenNote(first.id), refresh_seen);
     }
-    if let Some(opener) = first.all().find(|opener| opener.fired) {
+
+    if let Some(opener) = fired {
         if slot.applied != frame {
-            // A context request opens, also over the open layer: a new right-click moves it to the pointer.
+            // A second context click moves the open menu to the pointer
             slot.open = opener.trigger == Trigger::Context || !slot.open;
             if slot.open {
                 slot.by = Some((opener.id, opener.trigger, opener.opening));
@@ -117,8 +130,10 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
     for opener in first.all().filter(|opener| opener.clicked || opener.repeated) {
         overlay::claim_activation(&ctx, opener.id);
     }
+
     let (open, by) = (slot.open, slot.by);
-    // A peek leaves the real stage's record alone. An exiting layer keeps its opener until it hides.
+
+    // An exiting layer keeps its opener until it hides
     if real {
         super::popups::drop_with_owners(&ctx);
         with_popups(&ctx, |popups| match by {
@@ -127,6 +142,7 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener
             None => popups.opened_by.remove(&container),
         });
     }
+
     open
 }
 
@@ -144,6 +160,11 @@ pub fn opened_from(ctx: &egui::Context, opener: Id) -> bool {
 pub(crate) fn shows_open(ctx: &egui::Context, opener: Id) -> bool {
     let slot = MemoryStage::peek_session::<OpenerOpen>(ctx, sub(opener, "opens"));
     slot.open && slot.by.is_some_and(|(by, trigger, _)| by == opener && matches!(trigger, Trigger::Click | Trigger::Press | Trigger::Hold))
+}
+
+/// A closed layer past its exit fade needs no anchor once the trigger's frame has passed.
+pub(crate) fn retire_closed_opener(stage: &mut MemoryStage, opener: &Opener) {
+    stage.drop_session_at_rest::<OpenerOpen>(sub(opener.id, "opens"));
 }
 
 /// Writes the opener's slot: the container closed itself (Escape, a press outside, a row ran).

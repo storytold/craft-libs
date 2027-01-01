@@ -17,13 +17,12 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::ObjectIdentifier;
 use hayro_syntax::object::dict::keys::SUBTYPE;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::{Dict, Stream};
+use hayro_syntax::object::{Dict, Object};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, Vec2};
 use outline::OutlineFont;
 use skrifa::GlyphId;
-use std::borrow::Cow;
 use std::fmt::Debug;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -75,7 +74,7 @@ pub(crate) fn strip_subset_prefix(name: &str) -> &str {
 }
 
 use crate::util::hash128;
-use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection};
+use hayro_cmap::{BfString, CMap, CMapName, CharacterCollection, MAX_NESTING_DEPTH};
 pub use outline::OutlineFontData;
 pub use standard_font::StandardFont;
 
@@ -130,11 +129,14 @@ impl Glyph<'_> {
 pub struct GlyphIdentifier {
     id: GlyphId,
     font: OutlineFont,
+    /// Craft patch (outline widths): the width given for the character code, `None` for an outline
+    /// that keeps its own.
+    width: Option<f32>,
 }
 
 impl CacheKey for GlyphIdentifier {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.id, self.font.cache_key()))
+        hash128(&(self.id, self.font.cache_key(), self.width.map(f32::to_bits)))
     }
 }
 
@@ -156,11 +158,13 @@ impl OutlineGlyph {
     /// for the glyph.
     ///
     /// Note that the `glyph_transform` attribute is not considered in the cache key of
-    /// the identifier, only the glyph ID and the font.
+    /// the identifier, only the glyph ID, the font and the width given for the character code
+    /// in a non-embedded font. Two codes can show the same glyph with different widths.
     pub fn identifier(&self) -> GlyphIdentifier {
         GlyphIdentifier {
             id: self.id,
             font: self.font.clone(),
+            width: self.font.outline_width(self.char_code),
         }
     }
 
@@ -889,20 +893,66 @@ pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
         .flatten()
 }
 
+/// Craft patch (used CMaps): the CMap that an `/Encoding` names or holds. An embedded one uses the
+/// CMap that the `/UseCMap` of its stream dictionary names or holds, which can use another one in
+/// the same way (ISO 32000-2 §9.7.5.3). Where that CMap can't be read or is empty, the CMap named
+/// by the `usecmap` operator of the stream takes its place, if the resolver has it.
+pub(crate) fn read_cmap(object: &Object<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
+    read_used_cmap(object, cmap_resolver, &mut Vec::new())
+}
+
+/// [`read_cmap`] for the CMap at the end of the chain `users`, in which each stream uses the next
+/// CMap. The result is `None` past the nesting limit and for a stream that is one of `users`, so a
+/// circle of CMaps ends where it would start again.
+fn read_used_cmap(
+    object: &Object<'_>,
+    cmap_resolver: &CMapResolverFn,
+    users: &mut Vec<ObjectIdentifier>,
+) -> Option<CMap> {
+    let depth = u32::try_from(users.len()).ok()?;
+    if depth >= MAX_NESTING_DEPTH {
+        return None;
+    }
+
+    let resolver = cmap_resolver.clone();
+    match object {
+        Object::Name(name) => match CMapName::from_bytes(name.as_ref()) {
+            CMapName::IdentityH => Some(CMap::identity_h()),
+            CMapName::IdentityV => Some(CMap::identity_v()),
+            name => {
+                CMap::parse_with_base((cmap_resolver)(name)?, None, depth, move |n| (resolver)(n))
+            }
+        },
+        Object::Stream(stream) if !users.contains(&stream.obj_id()) => {
+            users.push(stream.obj_id());
+            let dict = stream.dict();
+            let base = dict
+                .get::<Object<'_>>(USE_CMAP)
+                .and_then(|used| read_used_cmap(&used, cmap_resolver, users))
+                .filter(|used| !used.is_empty());
+            if base.is_none() && dict.contains_key(USE_CMAP) {
+                warn!("unable to use the CMap that the /UseCMap of an embedded CMap gives");
+            }
+
+            CMap::parse_with_base(&stream.decoded().ok()?, base, depth, move |n| (resolver)(n))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
-    dict.get::<Stream<'_>>(TO_UNICODE)
-        .and_then(|s| s.decoded().ok())
+    match dict.get::<Object<'_>>(TO_UNICODE)? {
         // See PDFJS-11915, where `Identity-H` is used for `ToUnicode`. I don't
         // believe it's valid, but at least mupdf seems to be able to deal with it.
-        .or_else(|| {
-            dict.get::<Name<'_>>(TO_UNICODE)
-                .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
-                .map(|d| Cow::Owned(d.to_vec()))
-        })
-        .and_then(|data| {
-            let cmap_resolver = cmap_resolver.clone();
-            CMap::parse(&data, move |name| (cmap_resolver)(name))
-        })
+        Object::Name(name) => {
+            let resolver = cmap_resolver.clone();
+            let data = (cmap_resolver)(CMapName::from_bytes(name.as_ref()))?;
+            CMap::parse(data, move |n| (resolver)(n))
+        }
+        // Craft patch (used CMaps): `/UseCMap` is the one entry of a CMap stream dictionary that
+        // also counts here (ISO 32000-2 §9.10.3).
+        embedded => read_cmap(&embedded, cmap_resolver),
+    }
 }
 
 // When mapping to glyphs, some fonts might only have a glyph for the "normalized"

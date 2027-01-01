@@ -8,6 +8,8 @@
   "upstream_revision": "838b69ef35f3381cefc007d86aa8364f5a6dc673",
   "upstream_directory": "kurbo",
   "local_patches": [
+    "In `src/cubicbez.rs`, `CubicBez::solve_monotonic_for_y` finds the crossing by bisection when the cubic coefficient of y is tiny beside the quadratic or the linear one, because dividing by it loses the precision of the roots. The test `near_quadratic_cubic_y_crossing_is_stable` in the same file covers it.",
+    "The links to `AUTHORS` and `CHANGELOG.md` in `README.md` go to the files in the upstream repository, because the package does not have them.",
     "In `src/stroke.rs`, `StrokeCtx::do_linear` skips a cusp, or the end point, whose tangent from the point before it is exactly zero, instead of passing the tangent to `do_join` and `do_line`, which divide by its length, so a collinear cubic whose cusps round onto the point before them or onto its end point no longer gives NaN coordinates. The test `stroke::tests::linear_cubic_with_coincident_cusps` covers it.",
     "In `src/stroke.rs`, the stroker skips a quadratic or cubic whose start or end tangent from `PathSeg::tangents` is zero, as it skips a zero-length line, so a closed loop with control arms shorter than 1e-6 no longer gives NaN coordinates; a quadratic's own tangents are passed on to `do_cubic` and `do_linear`, since the cubic it raises to has control arms 2/3 as long. The test `stroke::tests::tiny_closed_loops` covers it."
   ],
@@ -18,7 +20,7 @@
     { "path": "Cargo.toml.orig", "source_sha256": "20e9fc1c17fd24b20c7eba09b657f999cc503999b18051dcdf7770e581fab175", "source_git_blob": null, "sha256": "20e9fc1c17fd24b20c7eba09b657f999cc503999b18051dcdf7770e581fab175" },
     { "path": "LICENSE-APACHE", "source_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", "source_git_blob": null, "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
     { "path": "LICENSE-MIT", "source_sha256": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e", "source_git_blob": null, "sha256": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e" },
-    { "path": "README.md", "source_sha256": "d731f0edd82b188d9156cfbd909a1fdce6dd7424299b5d9ab540135d20693aab", "source_git_blob": null, "sha256": "d731f0edd82b188d9156cfbd909a1fdce6dd7424299b5d9ab540135d20693aab" },
+    { "path": "README.md", "source_sha256": "d731f0edd82b188d9156cfbd909a1fdce6dd7424299b5d9ab540135d20693aab", "source_git_blob": null, "sha256": "2e5f6fbf93e69365cdee25c5612afafbfc61e60103f13dfd10061aa035712896" },
     { "path": "benches/cubic.rs", "source_sha256": "753d2822c69a8684032a3b4a5f40e3b03ea4b4553cd8aba39fe6afd159711ab9", "source_git_blob": null, "sha256": "753d2822c69a8684032a3b4a5f40e3b03ea4b4553cd8aba39fe6afd159711ab9" },
     { "path": "benches/cubic_arclen.rs", "source_sha256": "93ad92e94f421ef9b7ee60ed3b59909a59554ade76a18279ccacf8bfcd715477", "source_git_blob": null, "sha256": "93ad92e94f421ef9b7ee60ed3b59909a59554ade76a18279ccacf8bfcd715477" },
     { "path": "benches/nearest.rs", "source_sha256": "8cbf5ead45bce5ea79d1234f72fae704042162a934228b3af9611cf0932ef5fd", "source_git_blob": null, "sha256": "8cbf5ead45bce5ea79d1234f72fae704042162a934228b3af9611cf0932ef5fd" },
@@ -39,7 +41,7 @@
     { "path": "src/bezpath.rs", "source_sha256": "6d9d5769715dfc4c10f90c1de500fca7a2ca35c0d673d2e05d7ddd615a987be4", "source_git_blob": null, "sha256": "6d9d5769715dfc4c10f90c1de500fca7a2ca35c0d673d2e05d7ddd615a987be4" },
     { "path": "src/circle.rs", "source_sha256": "434d23a89e13ad22be300c383cdf027e41a9ccfbd8a3f9152c1e97a5ad330491", "source_git_blob": null, "sha256": "434d23a89e13ad22be300c383cdf027e41a9ccfbd8a3f9152c1e97a5ad330491" },
     { "path": "src/common.rs", "source_sha256": "5d32994b9832dc34738a0d34464d9b2435398404bfd576c838584c301359d062", "source_git_blob": null, "sha256": "5d32994b9832dc34738a0d34464d9b2435398404bfd576c838584c301359d062" },
-    { "path": "src/cubicbez.rs", "source_sha256": "de793f84444c55467a4669de64b4a06209f97540362c2da1fe0ad2b2367f5b80", "source_git_blob": null, "sha256": "de793f84444c55467a4669de64b4a06209f97540362c2da1fe0ad2b2367f5b80" },
+    { "path": "src/cubicbez.rs", "source_sha256": "de793f84444c55467a4669de64b4a06209f97540362c2da1fe0ad2b2367f5b80", "source_git_blob": null, "sha256": "0bd5d3c4fd7cdc1200e80c214311d486c7adf626428a0902a0504176b738f9ea" },
     { "path": "src/ellipse.rs", "source_sha256": "991e9830a32643d2aa5c34c57330323e65f3b15231c80b086eb715b0665fc41d", "source_git_blob": null, "sha256": "991e9830a32643d2aa5c34c57330323e65f3b15231c80b086eb715b0665fc41d" },
     { "path": "src/expand.rs", "source_sha256": "f0ef21c91790097498bfacd2cc624f6ac86b32bc2600aa78c57583e46c5d0ae6", "source_git_blob": null, "sha256": "f0ef21c91790097498bfacd2cc624f6ac86b32bc2600aa78c57583e46c5d0ae6" },
     { "path": "src/fit.rs", "source_sha256": "3d7dace4a4452ce6a5eff3186a48f8dc0d0d625029feae78c24017fb5b68695b", "source_git_blob": null, "sha256": "3d7dace4a4452ce6a5eff3186a48f8dc0d0d625029feae78c24017fb5b68695b" },

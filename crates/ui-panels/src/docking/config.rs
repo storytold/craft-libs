@@ -144,6 +144,17 @@ pub struct DockConfig {
     pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
+    /// A plain double click on a panel's tab minimizes its group to its tab row, or restores a minimized group, in dock
+    /// columns, their flyouts and floating windows, as one on the strip's empty room does; an accordion section opens or
+    /// closes. In the docked tree a row under the canvas with another row below it minimizes, and no other tab group of
+    /// the tree does. The second press acts as it goes down, so a double press that turns into a drag also drags the
+    /// tab, as on the empty room. The first click shows the tab as any click does. Any other press between the two
+    /// clicks, of any button and in any of the app's windows, makes them two single clicks, and so does another
+    /// workspace replacing the shown one between them ([`Workspace::replace`](craft_behavior::dock::Workspace::replace)).
+    /// A panel turns it off for its own tab with [`PanelSpec::tab_double_click_minimizes`](super::PanelSpec);
+    /// a document's tab, Enter on a tab and a title in a titled header ([`titled_headers`](Self::titled_headers)) never
+    /// minimize. Off: a double click on a tab only shows it.
+    pub tab_double_click_minimizes: bool,
     /// A tab group's panel menu and tab menu offer Hide Tabs, which hides the group's tab strip and gives its room to
     /// the shown panel. A mark in the group's corner shows the strip again, by a click or from the keyboard, and so does
     /// the command (`DockCommands::HideTabs`) from a shortcut or the palette. Off by default.
@@ -263,6 +274,7 @@ impl Default for DockConfig {
             titled_headers: false,
             centered_titled_headers: false,
             wheel_selects_tabs: false,
+            tab_double_click_minimizes: false,
             hide_tabs_item: false,
             lock_holds_sizes: false,
             tab_look: PanelTabLook::Plain,
@@ -506,6 +518,13 @@ impl DockConfig {
     #[must_use]
     pub fn wheel_selects_tabs(mut self, on: bool) -> Self {
         self.wheel_selects_tabs = on;
+        self
+    }
+
+    /// See [`DockConfig::tab_double_click_minimizes`].
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 
