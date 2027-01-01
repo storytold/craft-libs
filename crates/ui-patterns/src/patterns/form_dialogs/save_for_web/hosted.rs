@@ -583,7 +583,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             "format" => {
                 let format: WebFormat = parsed(field, &value)?;
-                let landed = switch_format(&mut self.options, &self.presets, format);
+                let landed = switch_format(&mut self.options, &self.presets, format, self.foreground, self.background);
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
                 if let Some(name) = landed {
@@ -595,8 +595,7 @@ impl StackDialog for HostedSaveForWeb {
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
-                apply_preset(&mut self.options, preset);
-                self.options.settle_matte(self.foreground, self.background);
+                apply_preset(&mut self.options, preset, self.foreground, self.background);
                 self.restore_if_reduced(before);
                 self.inputs.push(WebInput::QualitySet);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
@@ -719,7 +718,8 @@ impl StackDialog for HostedSaveForWeb {
     /// press of Output Settings…) is dropped, so a refused batch starts nothing; what was queued before the batch stays.
     ///
     /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
-    /// refused when the entry stands for another colour, which would be lost.
+    /// refused when the batch's colour would be lost: the entry stands for another colour, or a preset the batch
+    /// applies after the colour holds another one.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let path = self.path.clone();
@@ -731,9 +731,8 @@ impl StackDialog for HostedSaveForWeb {
         }
         let mut colour = None;
         for (field, value) in ordered {
-            let held = self.options.matte;
             let set = self.set_json_field(ctx, field, value.clone()).and_then(|()| {
-                let lost = field == "matteKind" && colour == Some(held) && self.options.matte != held;
+                let lost = field == "matteKind" && colour.is_some_and(|colour| colour != self.options.matte);
                 if lost { Err(FieldRefusal::Rejects(value).message(field)) } else { Ok(()) }
             });
             if field == "matte" {

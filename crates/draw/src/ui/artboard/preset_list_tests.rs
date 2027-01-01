@@ -3,7 +3,7 @@
 //! preset was picked so the app can store its name.
 
 use super::{ArtboardBackground, ArtboardBar, ArtboardBarTarget, ArtboardItem, ArtboardPreset, ArtboardProperties, current_preset, preset_entries};
-use craft_behavior::kurbo::{Rect, Size};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, EditEvents, GESTURE_GAP};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Role, ShowContainer as _};
@@ -145,14 +145,20 @@ fn the_properties_section_shows_the_stored_preset() {
 
 const SMALL: Size = Size::new(100.0, 100.0);
 
-/// An app that resizes on every size event, previews included (or, with `commits_only`, on a commit only), and stores
-/// the name of each preset reported.
+/// An app that resizes on every size event, previews included (or, with `commits_only`, on a commit only), and can
+/// store the name of each preset reported.
 struct Applying {
     size: Size,
     name: Option<&'static str>,
     picked: Vec<usize>,
     commits_only: bool,
+    stores_preset: bool,
     cancelled: Vec<CancelReason>,
+    /// The name and center of the selected board; with none the bar shows the next board, and the section a board at
+    /// the origin.
+    board: Option<(&'static str, Point)>,
+    /// The app's key for the target.
+    key: Option<u32>,
 }
 
 impl Applying {
@@ -163,7 +169,29 @@ impl Applying {
 
     /// A target of `size`, stored as `name`.
     fn stored(size: Size, name: &'static str) -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Applying { size, name: Some(name), picked: Vec::new(), commits_only: false, cancelled: Vec::new() }))
+        let name = Some(name);
+        Rc::new(RefCell::new(Applying {
+            size,
+            name,
+            picked: Vec::new(),
+            commits_only: false,
+            stores_preset: true,
+            cancelled: Vec::new(),
+            board: None,
+            key: None,
+        }))
+    }
+
+    /// The selected `board` of `size`, stored as `name`, which the app resizes about its center.
+    fn on_board(size: Size, name: &'static str, board: (&'static str, Point)) -> Rc<RefCell<Self>> {
+        let host = Self::stored(size, name);
+        host.borrow_mut().board = Some(board);
+        host
+    }
+
+    /// The selected board as the widgets take it.
+    fn item(&self) -> Option<ArtboardItem> {
+        self.board.map(|(name, center)| ArtboardItem::new(name, Rect::from_center_size(center, self.size)))
     }
 
     /// A target of `size`, stored as `name`, whose app resizes on a commit only.
@@ -180,7 +208,9 @@ impl Applying {
         }
         self.cancelled.extend(size.cancel_reason());
         if let Some(picked) = picked {
-            self.name = Some(["Alpha", "Beta", "Gamma"][picked]);
+            if self.stores_preset {
+                self.name = Some(["Alpha", "Beta", "Gamma"][picked]);
+            }
             self.picked.push(picked);
         }
     }
@@ -196,10 +226,20 @@ fn applying_bar_of(host: Rc<RefCell<Applying>>) -> (Fixture, Rc<RefCell<Applying
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
         let mut members = None;
-        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let target = ArtboardBarTarget::next(held.size, ArtboardBackground::White);
-            members = Some(ArtboardBar::new(target, &presets).preset(held.name).show(ui));
-        });
+        let board = held.item();
+        // A free wheel scope, so a notch over the closed Size field steps it.
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                    let next = ArtboardBarTarget::next(held.size, ArtboardBackground::White);
+                    let target = board.as_ref().map_or(next, ArtboardBarTarget::Board);
+                    let bar = ArtboardBar::new(target, &presets).preset(held.name);
+                    members = Some(if let Some(key) = held.key { bar.edit_target(key) } else { bar }.show(ui));
+                });
+            },
+        );
         if let Some(members) = members {
             held.report(&members.size, members.preset);
         }
@@ -217,9 +257,11 @@ fn applying_section_of(host: Rc<RefCell<Applying>>) -> (Fixture, Rc<RefCell<Appl
     let presets = presets();
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let board = ArtboardItem::new("Board", Rect::from_origin_size((0.0, 0.0), held.size));
+        let board = held.item().unwrap_or_else(|| ArtboardItem::new("Board", Rect::from_origin_size((0.0, 0.0), held.size)));
         // A free wheel scope, so a notch over the closed Size field steps it.
-        let out = with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| ArtboardProperties::new(&board, &presets).preset(held.name).show(ui));
+        let section = ArtboardProperties::new(&board, &presets).preset(held.name);
+        let section = if let Some(key) = held.key { section.edit_target(key) } else { section };
+        let out = with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| section.show(ui));
         held.report(&out.rect.map(|rect| rect.size()), out.preset);
     });
     fixture.settle();
@@ -308,6 +350,195 @@ fn a_wheel_run_does_not_outlive_a_switch_between_targets_stored_under_unlisted_n
     assert!(host.picked.is_empty(), "a run begun on the other board names no preset here: {:?}", host.picked);
     let field: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).take_while(|text| text != "W").collect();
     assert!(field.contains(&"Alpha".to_string()) && !field.contains(&"Beta".to_string()), "Size shows the new board's own preset: {field:?}");
+}
+
+/// The texts of the Size field: those before the W caption.
+fn size_field(fixture: &Fixture) -> Vec<String> {
+    fixture.texts().iter().map(|run| run.text.clone()).take_while(|text| text != "W").collect()
+}
+
+/// A run belongs to the board it began on: when the app selects another board of the same size, stored under the same
+/// preset, the run names no preset there and Size shows that board's own preset.
+#[trial]
+fn a_wheel_run_does_not_name_another_board_of_the_same_size_and_stored_preset() {
+    const FIRST: (&str, Point) = ("Board", Point::new(0.0, 0.0));
+    let others = [
+        ("a board of another name", Some(("Other", Point::new(0.0, 0.0)))),
+        ("a board of the same name elsewhere", Some(("Board", Point::new(900.0, 0.0)))),
+        ("the next board", None),
+    ];
+    // (stored preset, previewed preset, the preset the other board shows): Alpha and Beta share a size, and a board of
+    // Gamma's size stored as Beta shows Gamma, the row the run previews.
+    for (stored, previewed, own) in [("Alpha", "Beta", "Alpha"), ("Beta", "Gamma", "Gamma")] {
+        for (what, other) in others {
+            for (widget, mut fixture, host) in widgets(|| Applying::on_board(TALL, stored, FIRST)) {
+                if other.is_none() && widget == "the section" {
+                    continue; // The section always shows a board.
+                }
+                notch(&mut fixture, -1.0);
+                fixture.idle(2);
+                let field = size_field(&fixture);
+                assert!(field.contains(&previewed.to_string()), "{widget}: the open run previews {previewed}: {field:?}");
+                host.borrow_mut().board = other;
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+                let host = host.borrow();
+                assert!(host.picked.is_empty(), "{widget}, {what}, from {stored}: the run names no preset: {:?}", host.picked);
+                assert_eq!(host.name, Some(stored), "{widget}, {what}: the board keeps its stored preset");
+                let field = size_field(&fixture);
+                assert!(field.contains(&own.to_string()), "{widget}, {what}: Size shows the board's own preset {own}: {field:?}");
+            }
+        }
+    }
+}
+
+/// The app switches right after the preview to a board of the same name and stored preset. One farther away than the
+/// resize can move a corner is told apart by that, and one at the same center by the app's key.
+#[trial]
+fn a_wheel_run_does_not_resize_or_name_a_board_of_the_same_name_selected_right_after_the_preview() {
+    const AWAY: Point = Point::new(900.0, 0.0);
+    const HERE: Point = Point::ZERO;
+    let switches =
+        [(TALL, AWAY, None, "Beta"), (SMALL, AWAY, None, "Gamma"), (TALL, HERE, Some((1, 2)), "Beta"), (SMALL, HERE, Some((1, 2)), "Gamma")];
+    for (size, center, keys, own) in switches {
+        for (widget, mut fixture, host) in widgets(|| {
+            let host = Applying::on_board(TALL, "Beta", ("Board", Point::new(0.0, 0.0)));
+            host.borrow_mut().key = keys.map(|(first, _)| first);
+            host
+        }) {
+            let case = format!("{widget}, a board of {size:?} at {center:?}, keys {keys:?}");
+            notch(&mut fixture, -1.0);
+            assert_eq!(host.borrow().size, SMALL, "{case}: the notch previews Gamma and the app resizes");
+            {
+                let mut host = host.borrow_mut();
+                (host.size, host.board, host.key) = (size, Some(("Board", center)), keys.map(|(_, second)| second));
+            }
+            fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            let host = host.borrow();
+            assert_eq!(host.size, size, "{case}: the new board keeps its size");
+            assert!(host.picked.is_empty(), "{case}: the run names no preset: {:?}", host.picked);
+            let field = size_field(&fixture);
+            assert!(field.contains(&own.to_string()), "{case}: Size shows {own}: {field:?}");
+        }
+    }
+}
+
+/// An app that stores another preset for the board during the run has changed it: the run does not replace that preset,
+/// also where the key stays.
+#[trial]
+fn a_wheel_run_does_not_replace_a_preset_the_app_stored_during_it() {
+    for (widget, mut fixture, host) in widgets(|| {
+        let host = Applying::committing(TALL, "Beta");
+        host.borrow_mut().key = Some(1);
+        host
+    }) {
+        notch(&mut fixture, -1.0);
+        host.borrow_mut().name = Some("Alpha");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        let host = host.borrow();
+        assert!(host.picked.is_empty(), "{widget}: the run names no preset: {:?}", host.picked);
+        assert_eq!(host.size, TALL, "{widget}: the board keeps its size");
+    }
+}
+
+#[trial]
+fn a_second_wheel_run_retires_the_old_preset_after_the_app_acknowledges_the_commit() {
+    for (widget, mut fixture, host) in widgets(|| {
+        let host = Applying::on_board(TALL, "Alpha", ("Board", Point::ORIGIN));
+        {
+            let mut held = host.borrow_mut();
+            held.key = Some(1);
+            held.commits_only = true;
+            held.stores_preset = false;
+        }
+        host
+    }) {
+        notch(&mut fixture, -1.0);
+        // The next notch starts a new run in the same pass that the first run commits Beta.
+        fixture.advance(GESTURE_GAP * 2.0).frame(vec![wheel_lines(-1.0)]);
+        assert_eq!(host.borrow().picked, [1], "{widget}: the first run committed Beta");
+
+        // Let the host take an extra frame to report Beta. The second run keeps previewing Gamma.
+        fixture.idle(1);
+        assert!(size_field(&fixture).iter().any(|text| text == "Gamma"), "{widget}: the preview survives while Beta is pending");
+        {
+            let mut held = host.borrow_mut();
+            held.name = Some("Beta");
+            held.stores_preset = true;
+        }
+        fixture.idle(1);
+        assert!(size_field(&fixture).iter().any(|text| text == "Gamma"), "{widget}: the preview survives the acknowledgment");
+
+        host.borrow_mut().name = Some("Alpha");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        let host = host.borrow();
+        assert_eq!(host.picked, [1], "{widget}: the second run did not commit Gamma");
+        assert_eq!(host.name, Some("Alpha"), "{widget}: the board keeps the preset the app stored");
+        assert_eq!(host.size, TALL, "{widget}: the board keeps its size");
+    }
+}
+
+/// The app may move and rename a board during the run while its key stays.
+#[trial]
+fn a_wheel_run_goes_on_while_the_key_of_the_board_stays() {
+    for (widget, mut fixture, host) in widgets(|| {
+        let host = Applying::on_board(SMALL, "Gamma", ("Board", Point::new(50.0, 50.0)));
+        host.borrow_mut().key = Some(1);
+        host
+    }) {
+        notch(&mut fixture, 1.0);
+        host.borrow_mut().board = Some(("Renamed", Point::new(70.0, 50.0)));
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(host.borrow().picked, [1], "{widget}: the run reports Beta for the board it began on");
+    }
+}
+
+/// The notches left of a run that began on another board do nothing to the board the app switched to, which shows the
+/// previewed preset too.
+#[trial]
+fn the_rest_of_a_wheel_run_does_not_reach_the_board_the_app_switched_to() {
+    for (widget, mut fixture, host) in widgets(|| Applying::on_board(TALL, "Beta", ("Board", Point::new(0.0, 0.0)))) {
+        notch(&mut fixture, -1.0);
+        assert_eq!(host.borrow().size, SMALL, "{widget}: the notch previews Gamma and the app resizes");
+        host.borrow_mut().board = Some(("Other", Point::new(0.0, 0.0)));
+        fixture.frame(vec![wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        let host = host.borrow();
+        assert_eq!(host.size, SMALL, "{widget}: the new board keeps its size");
+        assert!(host.picked.is_empty(), "{widget}: the run names no preset: {:?}", host.picked);
+    }
+}
+
+/// A width typed for one board is not committed to the board of the same size that the app selects next.
+#[trial]
+fn a_typed_width_is_discarded_when_the_key_of_the_board_changes() {
+    for (switch, width) in [(false, 250.0), (true, TALL.width)] {
+        for (widget, mut fixture, host) in widgets(|| {
+            let host = Applying::committing(TALL, "Alpha");
+            host.borrow_mut().key = Some(1);
+            host
+        }) {
+            let field = fixture.by_label("Width").expect("the W field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("250");
+            if switch {
+                host.borrow_mut().key = Some(2);
+                fixture.idle(1);
+            }
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(host.borrow().size, Size::new(width, TALL.height), "{widget}, another board {switch}");
+        }
+    }
+}
+
+/// An app that resizes a board about its center moves its corner with each preview; the run stays on that board.
+#[trial]
+fn a_wheel_run_survives_an_app_that_resizes_the_board_about_its_center() {
+    for (widget, mut fixture, host) in widgets(|| Applying::on_board(SMALL, "Gamma", ("Board", Point::new(50.0, 50.0)))) {
+        wheel_onto_beta(&mut fixture);
+        let host = host.borrow();
+        assert_eq!(host.size, TALL, "{widget}: the run resizes to the picked preset");
+        assert_eq!(host.picked, [1], "{widget}: the run reports Beta");
+        assert!(host.cancelled.is_empty(), "{widget}: the run ends with no cancel: {:?}", host.cancelled);
+    }
 }
 
 /// Opens Size, moves the keys `keys` times and leaves with `then`.

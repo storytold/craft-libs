@@ -2519,6 +2519,35 @@ fn a_batch_of_matte_colour_and_entry_does_not_depend_on_their_order() {
     }
 }
 
+/// A batch whose preset replaces the batch's own matte colour is refused when it also sets an entry of another colour,
+/// by the preset field and by a format switch that lands on a preset. It is taken when the colour is still the matte.
+#[trial]
+fn a_batch_does_not_lose_its_matte_colour_to_a_preset_between_colour_and_entry() {
+    let mut white = SaveForWebOptions::default();
+    white.format = WebFormat::Jpeg;
+    let preset = WebPreset::new("White", white).switched_from([WebFormat::Gif]);
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![preset]));
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    let before = web.current().clone();
+    let _ = web.take_table_events();
+    let field = |name: &str, value: serde_json::Value| (name.to_owned(), value);
+    let red = || field("matte", serde_json::json!([255, 0, 0]));
+    let black = || field("matteKind", serde_json::json!("black"));
+    for applies in [field("preset", "White".into()), field("format", "jpeg".into())] {
+        for batch in [[red(), applies.clone(), black()], [black(), red(), applies.clone()], [applies.clone(), red(), black()]] {
+            assert!(web.set_json_fields(fixture.ctx(), &batch).is_err(), "red would be lost: {batch:?}");
+            assert_eq!(*web.current(), before, "a refused batch changes nothing: {batch:?}");
+            assert!(web.take_table_events().is_empty(), "a refused batch picks no preset: {batch:?}");
+        }
+    }
+
+    let batch = [field("matte", serde_json::json!([0, 0, 0])), field("preset", "White".into()), black()];
+    web.set_json_fields(fixture.ctx(), &batch).expect("Black is the batch's colour");
+    assert_eq!((web.current().matte_kind, web.current().matte), (WebMatte::Black, [0, 0, 0]));
+    assert_eq!(web.current().format, WebFormat::Jpeg, "the preset applied");
+}
+
 /// The keys of the Preset list's `[Unnamed]` rows that report a selected state (list rows, not the field's text).
 fn unnamed_rows(fixture: &Fixture) -> Vec<NodeKey> {
     let tree = fixture.tree();
@@ -2605,6 +2634,45 @@ fn a_format_switch_lands_on_the_preset_named_for_it() {
     assert_ne!(current(&host).quality, preset.options.quality, "the quality left the preset's");
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "format", "jpeg".into()).unwrap();
     assert!(preset.is_set_in(&current(&host)), "automation's GIF to JPEG lands on the named preset too");
+}
+
+/// A format switch that lands on a Foreground Color or Background Color preset takes the colour of the host at once, by
+/// automation and in every pass of a pick in the Format list; the colour saved with the preset never shows.
+#[trial]
+fn a_format_switch_to_a_host_colour_preset_takes_the_hosts_colour_at_once() {
+    let (foreground, background) = ([10, 20, 30], [4, 5, 6]);
+    for (kind, colour) in [(WebMatte::Foreground, foreground), (WebMatte::Background, background)] {
+        let mut saved = SaveForWebOptions::default();
+        saved.format = WebFormat::Jpeg;
+        saved.matte_kind = kind;
+        saved.matte = [200, 0, 0];
+        let preset = WebPreset::new("Over a host colour", saved).switched_from([WebFormat::Gif]);
+        let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).matte_colors(foreground, background).options(gif(8)).presets(vec![preset]);
+
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let passes: Rc<RefCell<Vec<SaveForWebOptions>>> = Rc::default();
+        let (shown, seen) = (Rc::clone(&host), Rc::clone(&passes));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            seen.borrow_mut().extend(host.get_mut::<HostedSaveForWeb>().map(|web| web.current().clone()));
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        host.borrow_mut().open(web);
+        fixture.settle();
+
+        pick_format(&mut fixture, "JPEG");
+        let mattes: Vec<_> =
+            passes.borrow().iter().filter(|options| options.format == WebFormat::Jpeg).map(|options| (options.matte_kind, options.matte)).collect();
+        assert!(!mattes.is_empty(), "the list switched to JPEG");
+        assert!(mattes.iter().all(|matte| *matte == (kind, colour)), "every pass holds the host's colour: {mattes:?}");
+
+        pick_format(&mut fixture, "GIF");
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+        web.set_json_field(fixture.ctx(), "format", serde_json::json!("jpeg")).expect("JPEG is a format");
+        assert_eq!((web.current().matte_kind, web.current().matte), (kind, colour), "automation's switch takes it before any pass");
+    }
 }
 
 /// A switch that lands on a preset is a pick of it: the host is told to swap in the preset's colour table, after the
