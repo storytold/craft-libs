@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: a table keeps its width and its indent
+
+- `read` takes a table's preferred width (`sprmTTableWidth`), its indent (`sprmTWidthIndent`) and each cell's
+  preferred width (the `TC80`s of `sprmTDefTable`) from a `.doc` file. It read none of them, so a narrow table that Word
+  2000 or later had indented came out at the left margin with no width of its own. A cell merged from several is as wide
+  as those together. A table width that `write` saved now reads back.
+
 ### craft-table: Escape in a sheet closes the dialog around it
 
 - `CellGrid` took each Escape while it had the focus, so Escape did not close a dialog around a sheet. It now takes
